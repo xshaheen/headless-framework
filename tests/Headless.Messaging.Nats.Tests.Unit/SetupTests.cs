@@ -100,12 +100,22 @@ public sealed class SetupTests : TestBase
             .GetRequiredService<IOptions<NatsMessagingOptions>>()
             .Value.Servers.Should()
             .Be("nats://localhost:4222");
+        // NATS starts nothing of its own: 'resources provision' creates its streams and durables.
         services
             .Should()
-            .ContainSingle(descriptor =>
+            .NotContain(descriptor =>
                 descriptor.ServiceType == typeof(IProcessingServer)
-                && descriptor.ImplementationType == typeof(NatsStreamWarmup)
+                && descriptor.ImplementationType != null
+                && descriptor.ImplementationType.Assembly == typeof(NatsTransport).Assembly
             );
+        provider
+            .GetServices<ITransportTopologyProvisioner>()
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeOfType<NatsTopologyProvisioner>()
+            .Which.Kind.Should()
+            .Be(SetupMessagingNats.TopologyResourceKind);
     }
 
     [Fact]

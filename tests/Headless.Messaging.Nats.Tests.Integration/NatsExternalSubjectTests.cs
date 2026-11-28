@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Testing.Tests;
@@ -78,6 +79,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             messaging.AddModule<RawRunModule>();
         });
         await using var provider = services.BuildServiceProvider();
+        await provider.ProvisionResourcesAsync(AbortToken);
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         const string json = """{ "run_id" : "r4",  "note":"café \"q\"" }""";
 
@@ -114,8 +116,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         // when: the host starts, a foreign producer publishes, and Headless publishes to the bound stream
         await using var host = await _StartHostAsync(
             scope,
-            streams => streams.Bind(scope.Stream, scope.StreamSubjects),
-            NatsStreamProvisioning.Reconcile
+            streams => streams.Bind(scope.Stream, scope.StreamSubjects)
         );
         await _PublishNativeAsync(scope.Subject("t1", "r1"), """{"value":"foreign"}""");
         await host
@@ -222,7 +223,6 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
     private async Task<ExternalHost> _StartHostAsync(
         TestScope scope,
         Action<NatsStreamCatalog> declareStreams,
-        NatsStreamProvisioning provisioning = NatsStreamProvisioning.Verify,
         bool consume = true
     )
     {
@@ -234,7 +234,6 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             setup.UseNats(options =>
             {
                 options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = provisioning;
                 declareStreams(options.Streams);
             });
             setup.UseInMemoryStorage();
@@ -265,6 +264,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         try
         {
+            // No host starts here, so the deployment's provision step runs first.
+            await provider.ProvisionResourcesAsync(AbortToken);
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
             var host = new ExternalHost(provider);
 

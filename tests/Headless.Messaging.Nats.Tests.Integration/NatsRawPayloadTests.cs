@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Persistence;
@@ -22,6 +23,9 @@ namespace Tests;
 public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 {
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(30);
+
+    // Covers one transport check interval, which rebuilds a subscription whose listener stopped, plus the redelivery.
+    private static readonly TimeSpan _RebuildWait = TimeSpan.FromSeconds(75);
 
     [Fact]
     public async Task should_consume_a_headerless_message_once_across_a_redelivery_of_the_stored_message()
@@ -47,12 +51,16 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         first.Timestamp.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
         second.MessageId.Should().Be(producerId);
 
-        // when: the durable is deleted, so the consumer binds a new one that delivers both stored messages again
+        // when: the durable is deleted and an operator runs resources provision again, so the consumer binds the new
+        // durable, which delivers both stored messages again. A host only binds, so the listener stops on the missing
+        // durable and the transport check (every 30 seconds) rebuilds the subscription once provisioning recreated it.
         var js = new NatsJSContext(await fixture.GetConnectionAsync());
         await js.DeleteConsumerAsync(host.StreamName, host.DurableName, AbortToken);
+        await host.Services.ProvisionResourcesAsync(AbortToken);
         await _WaitUntilAsync(
             async () => await _AcknowledgedThroughAsync(js, host, streamSequence: 2),
-            "the rebound durable acknowledged both stored messages"
+            "the rebound durable acknowledged both stored messages",
+            _RebuildWait
         );
 
         // then: the inbox recognised both redeliveries by their identifiers, so no handler ran again. The durable
@@ -71,16 +79,15 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         await _PublishNativeAsync(host, """{"value":"before"}""", natsMsgId: null);
         await host.Consumer.WaitForCountAsync(1, _Wait, AbortToken);
 
-        // when: the stream is deleted and recreated, so the next message is stored at sequence 1 again
+        // when: the stream is deleted and resources provision recreates it with its durable, so the next message is
+        // stored at sequence 1 again. The listener stops on the missing durable until the transport check rebuilds it.
         var js = new NatsJSContext(await fixture.GetConnectionAsync());
-        var stream = await js.GetStreamAsync(host.StreamName, cancellationToken: AbortToken);
-        var config = stream.Info.Config;
         await js.DeleteStreamAsync(host.StreamName, AbortToken);
-        await js.CreateStreamAsync(config, AbortToken);
+        await host.Services.ProvisionResourcesAsync(AbortToken);
         await _PublishNativeAsync(host, """{"value":"after"}""", natsMsgId: null);
 
         // then: its stored time tells it apart from the message the old stream held at the same sequence
-        await host.Consumer.WaitForCountAsync(2, _Wait, AbortToken);
+        await host.Consumer.WaitForCountAsync(2, _RebuildWait, AbortToken);
         var ids = host.Consumer.Received.Select(r => r.MessageId).ToArray();
         ids.Should().AllSatisfy(id => id.Should().StartWith($"nats:{host.StreamName}:1:"));
         ids.Should().OnlyHaveUniqueItems();
@@ -140,6 +147,8 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 
         try
         {
+            // No host starts here, so the deployment's provision step runs first.
+            await provider.ProvisionResourcesAsync(AbortToken);
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
             var host = new RawHost(provider, name, subject, streamName, NatsPhysicalAddress.QueueDurable("", name));
 
@@ -228,10 +237,10 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         return row!;
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description)
+    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description, TimeSpan? wait = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
+        timeout.CancelAfter(wait ?? _Wait);
 
         while (!await condition())
         {

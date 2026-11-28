@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Time.Testing;
 using NATS.Client.JetStream;
 using NATS.Client.JetStream.Models;
 using MsOptions = Microsoft.Extensions.Options;
@@ -41,7 +41,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
             new HashSet<string>(StringComparer.Ordinal) { "orders.placed" }
         );
 
-        // then - whoever creates the stream covers the other, so start order cannot fail a host under Verify
+        // then - whichever service provisions the stream covers the other
         publisher.Should().Equal(consumer);
     }
 
@@ -70,14 +70,14 @@ public sealed class NatsStreamProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_create_the_stream_with_the_whole_key_before_the_first_publish()
+    public async Task should_create_the_stream_with_the_whole_key_when_ensuring_it()
     {
         // given
         var js = _CreateJetStreamWithoutStreams();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
+        var provisioner = _CreateProvisioner();
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Queue, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Queue, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -92,245 +92,26 @@ public sealed class NatsStreamProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_ensure_once_per_message_when_ensure_for_publish_is_called_repeatedly()
+    public async Task should_cancel_an_ensure_that_outlives_the_stream_create_timeout()
     {
-        // given
+        // given - the stream lookup never answers, so only StreamCreateTimeout ends it
         var js = _CreateJetStreamWithoutStreams();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
-
-        // when
-        await Task.WhenAll(
-            Enumerable
-                .Range(0, 8)
-                .Select(_ => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken))
-        );
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // then
-        await js.Received(1).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_fail_fast_for_the_configuration_back_off_when_ensure_for_publish_hits_a_configuration_fault()
-    {
-        // given - the first create fails, later ones succeed
-        var js = _CreateJetStreamWithoutStreams();
-        var calls = 0;
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                if (Interlocked.Increment(ref calls) == 1)
-                {
-                    throw new InvalidOperationException("stream diverged");
-                }
-
-                return new ValueTask<INatsJSStream>(_CreateStream(call.Arg<StreamConfig>()));
-            });
-        var clock = new FakeTimeProvider();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify, clock);
-        var publish = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await publish.Should().ThrowAsync<InvalidOperationException>();
-
-        // when - a publish inside the configuration back-off reports the cached failure without a broker request
-        clock.Advance(TimeSpan.FromSeconds(29));
-        await publish.Should().ThrowAsync<InvalidOperationException>().WithMessage("stream diverged");
-        calls.Should().Be(1);
-
-        // then - the first publish after the back-off tries again
-        clock.Advance(TimeSpan.FromSeconds(2));
-        await publish();
-        calls.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_retry_after_a_short_back_off_when_ensure_for_publish_hits_a_transient_fault()
-    {
-        // given - the first create meets a JetStream that is briefly unavailable
-        var js = _CreateJetStreamWithoutStreams();
-        var calls = 0;
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Interlocked.Increment(ref calls) == 1
-                    ? throw new NatsJSApiException(new ApiError { Code = 503, Description = "JetStream not ready" })
-                    : new ValueTask<INatsJSStream>(_CreateStream(call.Arg<StreamConfig>()))
-            );
-        var clock = new FakeTimeProvider();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify, clock);
-        var publish = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await publish.Should().ThrowAsync<NatsJSApiException>();
-
-        // when - just over a second passes
-        clock.Advance(TimeSpan.FromMilliseconds(1100));
-        await publish();
-
-        // then
-        calls.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_use_the_configuration_back_off_when_jetstream_refuses_the_stream()
-    {
-        // given - JetStream refuses the create, as it does for subjects another stream already carries
-        var js = _CreateJetStreamWithoutStreams();
-        var calls = 0;
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<INatsJSStream>>(_ =>
-            {
-                Interlocked.Increment(ref calls);
-                throw new NatsJSApiException(new ApiError { Code = 400, ErrCode = 10065 });
-            });
-        var clock = new FakeTimeProvider();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify, clock);
-        var publish = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await publish.Should().ThrowAsync<NatsJSApiException>();
-
-        // when - a transient back-off would have ended, the configuration one has not
-        clock.Advance(TimeSpan.FromSeconds(5));
-        await publish.Should().ThrowAsync<NatsJSApiException>();
-
-        // then
-        calls.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_double_the_back_off_when_ensure_for_publish_fails_again()
-    {
-        // given - every create fails
-        var js = _CreateJetStreamWithoutStreams();
-        var calls = 0;
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<INatsJSStream>>(_ =>
-            {
-                Interlocked.Increment(ref calls);
-                throw new InvalidOperationException("stream diverged");
-            });
-        var clock = new FakeTimeProvider();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify, clock);
-        var publish = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await publish.Should().ThrowAsync<InvalidOperationException>();
-        clock.Advance(TimeSpan.FromSeconds(31));
-        await publish.Should().ThrowAsync<InvalidOperationException>();
-
-        // when - 31 seconds pass again, inside the doubled 60-second back-off
-        clock.Advance(TimeSpan.FromSeconds(31));
-        await publish.Should().ThrowAsync<InvalidOperationException>();
-
-        // then
-        calls.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_ensure_again_after_forget_published()
-    {
-        // given
-        var js = _CreateJetStreamWithoutStreams();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // when - the stream vanished after the first ensure, so the transport forgets it
-        provisioner.ForgetPublished(MessageLane.Bus, "orders.placed");
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // then
-        await js.Received(2).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_ensure_the_shard_wildcard_when_a_name_equal_to_its_key_is_later_published_with_a_shard()
-    {
-        // given - the first publish of a message named exactly its stream key carries no shard
-        var js = _CreateJetStreamWithoutStreams();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders", false, AbortToken);
-
-        // when - a later publish of the same message carries one
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders", true, AbortToken);
-
-        // then - the unsharded ensure did not stand in for the shard subject the sharded publish needs
-        await js.Received(1)
-            .CreateStreamAsync(
-                Arg.Is<StreamConfig>(config => config.Subjects!.Contains("headless.bus.orders.>")),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_retry_after_the_back_off_when_ensure_for_publish_outlives_the_stream_create_timeout()
-    {
-        // given - the first stream lookup never answers, so only StreamCreateTimeout ends it
-        var js = _CreateJetStreamWithoutStreams();
-        var lookups = 0;
         js.GetStreamAsync(Arg.Any<string>(), Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Interlocked.Increment(ref lookups) == 1
-                    ? _NeverAnswerAsync(call.Arg<CancellationToken>())
-                    : throw new NatsJSApiException(new ApiError { Code = 404, ErrCode = 10059 })
-            );
-        var clock = new FakeTimeProvider();
+            .Returns(call => _NeverAnswerAsync(call.Arg<CancellationToken>()));
         var provisioner = new NatsStreamProvisioner(
-            MsOptions.Options.Create(
-                new NatsMessagingOptions
-                {
-                    StreamProvisioning = NatsStreamProvisioning.Verify,
-                    StreamCreateTimeout = TimeSpan.FromMilliseconds(50),
-                }
-            ),
-            clock
+            MsOptions.Options.Create(new NatsMessagingOptions { StreamCreateTimeout = TimeSpan.FromMilliseconds(50) })
         );
 
-        // when - the timeout surfaces as a cancellation the caller did not request, which the transport fails
-        var publish = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await publish.Should().ThrowAsync<OperationCanceledException>();
-        clock.Advance(TimeSpan.FromMinutes(1));
-        await publish();
-
-        // then - the timed-out ensure was not remembered as done
-        lookups.Should().Be(2);
-        await js.Received(1).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_not_back_off_the_shared_ensure_when_only_the_caller_cancelled()
-    {
-        // given - the first stream lookup is slow, and the first caller gives up
-        var js = _CreateJetStreamWithoutStreams();
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        js.GetStreamAsync(Arg.Any<string>(), Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
-            .Returns(_ => _MissingAfterAsync(gate.Task));
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var cancelled = provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, cts.Token);
-        await cts.CancelAsync();
-        var waitCancelled = async () => await cancelled;
-        await waitCancelled.Should().ThrowAsync<OperationCanceledException>();
-
-        // when - the shared ensure completes for the next caller
-        gate.SetResult();
-        var state = await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // then
-        state.Should().NotBeNull();
-        await js.Received(1).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_not_touch_the_broker_when_stream_provisioning_is_disabled()
-    {
-        // given
-        var js = Substitute.For<INatsJSContext>();
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Disabled);
-
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
+        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
-        // then
-        js.ReceivedCalls().Should().BeEmpty();
-        provisioner.IsEnabled.Should().BeFalse();
+        // then - the timeout surfaces as a cancellation the caller did not request
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await js.DidNotReceive().CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task should_fail_under_verify_when_an_existing_stream_does_not_carry_the_key()
+    public async Task should_add_the_key_when_an_existing_stream_does_not_carry_it()
     {
         // given - a stream an earlier version created with one exact subject
         var js = Substitute.For<INatsJSContext>();
@@ -346,14 +127,30 @@ public sealed class NatsStreamProvisionerTests : TestBase
         );
         js.GetStreamAsync("headless-bus-orders", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<INatsJSStream>(live));
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
+        var provisioner = _CreateProvisioner();
 
         // when
-        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.cancelled"], _NoShards, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.cancelled"], _NoShards, AbortToken);
+        var check = () =>
+            provisioner.CheckStream(
+                MessageLane.Bus,
+                provisioner.Resolve(MessageLane.Bus, "orders.cancelled"),
+                live.Info
+            );
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*headless.bus.orders.>*");
-        await js.DidNotReceive().UpdateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
+        // then - provisioning writes the missing key and keeps the subject the stream already carries; a check only
+        // reports it
+        await js.Received(1)
+            .UpdateStreamAsync(
+                Arg.Is<StreamConfig>(config =>
+                    config.Subjects!.Contains("headless.bus.orders.>") && config.Subjects!.Count == 1
+                ),
+                Arg.Any<CancellationToken>()
+            );
+        check
+            .Should()
+            .Throw<ResourceProvisioningException>()
+            .WithMessage("*headless.bus.orders.>*resources provision*");
     }
 
     [Fact]
@@ -374,7 +171,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
     public void should_return_the_same_spec_when_the_same_message_is_resolved_again()
     {
         // given
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
+        var provisioner = _CreateProvisioner();
         var first = provisioner.Resolve(MessageLane.Bus, "orders", isSharded: false);
 
         // when
@@ -399,7 +196,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -423,7 +220,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(new NatsMessagingOptions { DefaultStreamMaxAge = TimeSpan.FromHours(1) });
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -443,7 +240,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -466,7 +263,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -492,7 +289,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         );
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -515,7 +312,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        var act = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*duplicate window*MaxAge*");
@@ -523,7 +320,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_fail_under_verify_when_an_existing_stream_has_another_duplicate_window()
+    public async Task should_report_and_reconcile_an_existing_stream_with_another_duplicate_window()
     {
         // given - a stream whose duplicate window someone else chose
         var js = Substitute.For<INatsJSContext>();
@@ -541,17 +338,20 @@ public sealed class NatsStreamProvisionerTests : TestBase
         );
         js.GetStreamAsync("headless-bus-orders", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<INatsJSStream>(live));
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
+        var provisioner = _CreateProvisioner();
 
         // when
-        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
+        var check = () =>
+            provisioner.CheckStream(MessageLane.Bus, provisioner.Resolve(MessageLane.Bus, "orders.placed"), live.Info);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*DuplicateWindow*");
+        // then - a check reports the field and names the fix; provisioning writes it
+        check.Should().Throw<ResourceProvisioningException>().WithMessage("*DuplicateWindow*resources provision*");
+        await js.Received(1).UpdateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task should_fail_under_verify_when_an_existing_stream_lacks_the_default_max_age()
+    public async Task should_report_and_reconcile_an_existing_stream_that_lacks_the_default_max_age()
     {
         // given - a stream created without an age limit
         var js = Substitute.For<INatsJSContext>();
@@ -567,13 +367,16 @@ public sealed class NatsStreamProvisionerTests : TestBase
         );
         js.GetStreamAsync("headless-bus-orders", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<INatsJSStream>(live));
-        var provisioner = _CreateProvisioner(NatsStreamProvisioning.Verify);
+        var provisioner = _CreateProvisioner();
 
         // when
-        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
+        var check = () =>
+            provisioner.CheckStream(MessageLane.Bus, provisioner.Resolve(MessageLane.Bus, "orders.placed"), live.Info);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*MaxAge*");
+        // then - a check reports the field and names the fix; provisioning writes it
+        check.Should().Throw<ResourceProvisioningException>().WithMessage("*MaxAge*resources provision*");
+        await js.Received(1).UpdateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -592,7 +395,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await js.Received(1)
@@ -612,7 +415,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var provisioner = _CreateProvisioner(options);
 
         // when
-        var act = () => provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'ORDERS' identity*");
@@ -620,7 +423,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_never_change_a_bound_stream_and_report_its_consumers()
+    public async Task should_never_change_a_bound_stream()
     {
         // given - a stream managed outside the application, with settings Headless would never choose
         var js = Substitute.For<INatsJSContext>();
@@ -636,16 +439,15 @@ public sealed class NatsStreamProvisionerTests : TestBase
         );
         js.GetStreamAsync("ORDERS", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<INatsJSStream>(live));
-        var options = new NatsMessagingOptions { StreamProvisioning = NatsStreamProvisioning.Reconcile };
+        var options = new NatsMessagingOptions();
         options.Streams.Bind("ORDERS", "headless.bus.orders.>");
         var provisioner = _CreateProvisioner(options);
 
         // when
-        var state = await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
         await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
+        provisioner.CheckStream(MessageLane.Bus, provisioner.Resolve(MessageLane.Bus, "orders.placed"), live.Info);
 
         // then
-        state.Should().Be(new NatsStreamState("ORDERS", StreamConfigRetention.Limits, 2));
         await js.DidNotReceive().CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
         await js.DidNotReceive().UpdateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
     }
@@ -663,7 +465,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
         var act = () => provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
 
         // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'ORDERS'*Bind*does not exist*");
+        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*'ORDERS'*Bind*does not exist*");
         await js.DidNotReceive().CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
     }
 
@@ -742,54 +544,7 @@ public sealed class NatsStreamProvisionerTests : TestBase
             );
     }
 
-    [Fact]
-    public async Task should_warm_up_only_owned_declared_streams_and_share_the_result_with_publishes()
-    {
-        // given
-        var js = _CreateJetStreamWithoutStreams();
-        var options = new NatsMessagingOptions();
-        options.Streams.Own("ORDERS", stream => stream.Subjects("headless.bus.orders.>"));
-        options.Streams.Bind("PAYMENTS", "headless.bus.payments.>");
-        var provisioner = _CreateProvisioner(options);
-
-        // when
-        await provisioner.WarmUpAsync(js, AbortToken);
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // then
-        provisioner.HasOwnedDeclaredStreams.Should().BeTrue();
-        await js.Received(1).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-        await js.DidNotReceive()
-            .GetStreamAsync("PAYMENTS", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_not_back_off_publishes_when_the_warm_up_failed()
-    {
-        // given - the warm-up create fails, the publish create succeeds
-        var js = _CreateJetStreamWithoutStreams();
-        var calls = 0;
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Interlocked.Increment(ref calls) == 1
-                    ? throw new InvalidOperationException("broker not ready")
-                    : new ValueTask<INatsJSStream>(_CreateStream(call.Arg<StreamConfig>()))
-            );
-        var options = new NatsMessagingOptions();
-        options.Streams.Own("ORDERS", stream => stream.Subjects("headless.bus.orders.>"));
-        var provisioner = _CreateProvisioner(options);
-        var warmUp = () => provisioner.WarmUpAsync(js, AbortToken);
-        await warmUp.Should().ThrowAsync<InvalidOperationException>();
-
-        // when
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-
-        // then
-        calls.Should().Be(2);
-    }
-
-    private static NatsStreamProvisioner _CreateProvisioner(NatsStreamProvisioning mode, TimeProvider? clock = null) =>
-        new(MsOptions.Options.Create(new NatsMessagingOptions { StreamProvisioning = mode }), clock);
+    private static NatsStreamProvisioner _CreateProvisioner() => _CreateProvisioner(new NatsMessagingOptions());
 
     private static NatsStreamProvisioner _CreateProvisioner(NatsMessagingOptions options) =>
         new(MsOptions.Options.Create(options));
@@ -804,13 +559,6 @@ public sealed class NatsStreamProvisionerTests : TestBase
         js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
             .Returns(call => new ValueTask<INatsJSStream>(_CreateStream(call.Arg<StreamConfig>())));
         return js;
-    }
-
-    private static async ValueTask<INatsJSStream> _MissingAfterAsync(Task gate)
-    {
-        await gate;
-
-        throw new NatsJSApiException(new ApiError { Code = 404, ErrCode = 10059 });
     }
 
     private static async ValueTask<INatsJSStream> _NeverAnswerAsync(CancellationToken cancellationToken)

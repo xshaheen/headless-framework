@@ -112,7 +112,6 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
             setup.UseNats(options =>
             {
                 options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = NatsStreamProvisioning.Reconcile;
                 options.StreamOptions = config => config.Storage = StreamConfigStorage.Memory;
             })
         );
@@ -136,7 +135,8 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
                     : provider.GetRequiredService<IQueueTransport>();
             var consumer = await provider
                 .GetRequiredService<IConsumerClientFactory>()
-                .CreateAsync(new ConsumerClientRequest(group, 1, lane), AbortToken);
+                // The session stands in for a deployed host and its topology at once, so the client creates it.
+                .CreateAsync(new ConsumerClientRequest(group, 1, lane) { ProvisionsTopology = true }, AbortToken);
             await consumer.SubscribeAsync(await consumer.FetchMessageNamesAsync([name], AbortToken), AbortToken);
             session = new TransportConsumerConformanceSession(
                 name,

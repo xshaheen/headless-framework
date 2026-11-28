@@ -41,32 +41,18 @@ public sealed class NatsMessagingOptions
     public int MaxConsecutiveConsumeFailures { get; set; } = 10;
 
     /// <summary>
-    /// How consumer clients, at startup, and publishers, before the first publish to each stream, provision the
-    /// JetStream streams their subjects live on. A stream declared in <see cref="Streams"/> keeps its declared name and
-    /// subjects. Otherwise the stream is derived from the message name's first dot-separated segment, the key
-    /// (<c>headless-{lane}-{key}</c>), and carries the key's wildcard, <c>headless.{lane}.{key}.&gt;</c> (plus the bare
-    /// <c>headless.{lane}.{key}</c> when a message is named exactly the key), so any host that creates it covers every
-    /// message on that key. Individual consumers then use a <c>FilterSubject</c> for precise matching. Defaults to <see cref="NatsStreamProvisioning.Verify"/>, which creates a missing stream but
-    /// never rewrites one that already exists.
-    /// </summary>
-    /// <remarks>
-    /// Subject handling is asymmetric in every mode. Subjects the live stream already carries — contributed by
-    /// another host or an earlier deployment — are left alone rather than replaced. Subjects this
-    /// host requires that the stream does not cover are written under
-    /// <see cref="NatsStreamProvisioning.Reconcile"/> and reported as divergence under
-    /// <see cref="NatsStreamProvisioning.Verify"/>, because JetStream delivers nothing, and reports no error,
-    /// to a filter that matches no subject on the stream.
-    /// </remarks>
-    public NatsStreamProvisioning StreamProvisioning { get; set; } = NatsStreamProvisioning.Verify;
-
-    /// <summary>
     /// The streams the application declares by name. A message lives on the declared stream whose subjects cover its
-    /// subject; a message no declared stream covers lives on a stream derived from its first name segment. Declare a
-    /// stream to choose its name, subjects, retention, or limits.
+    /// subject; a message no declared stream covers lives on a stream derived from its first name segment
+    /// (<c>headless-{lane}-{key}</c>, carrying <c>headless.{lane}.{key}.&gt;</c>, plus the bare
+    /// <c>headless.{lane}.{key}</c> when a message is named exactly the key). Declare a stream to choose its name,
+    /// subjects, retention, or limits.
     /// </summary>
     /// <remarks>
-    /// <see cref="NatsStreamCatalog.Own"/> declares a stream Headless creates and keeps in shape, created at host
-    /// start; <see cref="NatsStreamCatalog.Bind"/> declares one managed elsewhere, which Headless only checks.
+    /// <c>resources provision</c> creates the streams and the shared durable consumers, and brings an existing stream
+    /// Headless owns back to this configuration; a host only checks them. Subjects the live stream already carries,
+    /// contributed by another host or an earlier deployment, are kept rather than replaced.
+    /// <see cref="NatsStreamCatalog.Own"/> declares a stream Headless provisions;
+    /// <see cref="NatsStreamCatalog.Bind"/> declares one managed elsewhere, which Headless only checks.
     /// </remarks>
     public NatsStreamCatalog Streams { get; } = new();
 
@@ -93,8 +79,8 @@ public sealed class NatsMessagingOptions
     /// <c>7 days</c>.
     /// </summary>
     /// <remarks>
-    /// Under <see cref="NatsStreamProvisioning.Verify"/>, an existing stream with a different age limit, such as one
-    /// created before this default, fails as divergent; <see cref="NatsStreamProvisioning.Reconcile"/> updates it.
+    /// An existing stream with a different age limit, such as one created before this default, fails the topology check
+    /// as divergent until <c>resources provision</c> updates it.
     /// </remarks>
     public TimeSpan DefaultStreamMaxAge { get; set; } = TimeSpan.FromDays(7);
 
@@ -121,16 +107,16 @@ public sealed class NatsMessagingOptions
     public Func<NatsOpts, NatsOpts>? ConfigureConnection { get; set; }
 
     /// <summary>
-    /// Customises the JetStream <c>StreamConfig</c> when a missing stream is created and when building the
-    /// desired configuration for an existing stream under <c>Verify</c> or <c>Reconcile</c>. Use this to
+    /// Customises the JetStream <c>StreamConfig</c> Headless provisions and checks a stream it owns against. Use this to
     /// adjust storage, replication, limits, and other supported stream settings. Stream name, subjects, and
     /// retention are provider-owned lane identity.
     /// </summary>
     public Action<StreamConfig>? StreamOptions { get; set; }
 
     /// <summary>
-    /// Customises the JetStream <c>ConsumerConfig</c> for each consumer. Applied after the
-    /// framework sets the durable name, filter subject, and deliver policy.
+    /// Customises the JetStream <c>ConsumerConfig</c> of each durable consumer, applied after the framework sets the
+    /// durable name, filter subject, and deliver policy. <c>resources provision</c> writes it for the shared durables,
+    /// and a runtime subscription for its own; a host that binds a provisioned durable uses the durable as it is.
     /// </summary>
     public Action<ConsumerConfig>? ConsumerOptions { get; set; }
 
@@ -147,8 +133,8 @@ public sealed class NatsMessagingOptions
     >? CustomHeadersBuilder { get; set; }
 
     /// <summary>
-    /// The maximum time to wait for a JetStream stream create-or-update during consumer startup or before the first
-    /// publish of a message. Defaults to <c>30 seconds</c>.
+    /// The maximum time to wait for one JetStream stream create-or-update, during <c>resources provision</c> or when a
+    /// runtime subscription creates the streams it reads. Defaults to <c>30 seconds</c>.
     /// </summary>
     public TimeSpan StreamCreateTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -207,7 +193,6 @@ internal sealed class NatsMessagingOptionsValidator : AbstractValidator<NatsMess
             .WithMessage("ConnectionPoolSize must be 1 when UseConnection supplies the application's connection.");
         RuleFor(x => x.MaxConsecutiveConsumeFailures).GreaterThan(0);
         RuleFor(x => x.StreamCreateTimeout).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.StreamProvisioning).IsInEnum();
         RuleFor(x => x.DefaultStreamMaxAge).GreaterThanOrEqualTo(TimeSpan.Zero);
         RuleFor(x => x.DefaultDuplicateWindow).GreaterThan(TimeSpan.Zero);
     }

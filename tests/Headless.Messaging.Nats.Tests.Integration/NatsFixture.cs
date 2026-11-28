@@ -87,7 +87,7 @@ public sealed class NatsFixture : HeadlessNatsFixture
     }
 
     /// <summary>
-    /// Creates the stream an operator would provision for hosts that run with stream provisioning disabled: it captures
+    /// Creates the stream an operator manages outside this provider, which hosts bind: it captures
     /// every Queue subject under <see cref="OperatorMessageNamePrefix"/>, and keeps acknowledged messages, so a test can
     /// see what was published to it.
     /// </summary>
@@ -96,7 +96,7 @@ public sealed class NatsFixture : HeadlessNatsFixture
         return EnsureStreamAsync(OperatorStreamName, OperatorStreamSubjects, StreamConfigRetention.Limits);
     }
 
-    /// <summary>The stream an operator provisions for hosts without stream provisioning, which they bind to.</summary>
+    /// <summary>The stream an operator manages outside this provider, which hosts bind.</summary>
     public const string OperatorStreamName = "OPERATOR_RR";
 
     /// <summary>The subjects the operator stream captures: every Queue subject under the operator prefix.</summary>
@@ -374,7 +374,6 @@ public sealed class NatsFixture : HeadlessNatsFixture
         var natsOptions = new NatsMessagingOptions
         {
             Servers = connectionString,
-            StreamProvisioning = NatsStreamProvisioning.Reconcile,
             StreamOptions = config =>
             {
                 config.Storage = storage;
@@ -444,7 +443,9 @@ public sealed class NatsFixture : HeadlessNatsFixture
                     sessionOptions.Concurrency,
                     options,
                     services,
-                    lane: _ToMessageLane(lane)
+                    lane: _ToMessageLane(lane),
+                    // A session stands in for a deployed host and its topology at once, so the client creates it.
+                    provisionsTopology: true
                 );
 #pragma warning restore CA2000
                 consumer = client;
@@ -453,7 +454,10 @@ public sealed class NatsFixture : HeadlessNatsFixture
             else
             {
                 consumer = await new NatsConsumerClientFactory(options, services).CreateAsync(
-                    request,
+                    request with
+                    {
+                        ProvisionsTopology = true,
+                    },
                     cancellationToken
                 );
             }

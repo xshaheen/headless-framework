@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Messaging.Nats;
 using Headless.Testing.Tests;
 using NATS.Client.JetStream;
@@ -293,6 +294,79 @@ public sealed class NatsDurableBinderTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*2.10*");
+    }
+
+    #endregion
+
+    #region RequireAsync
+
+    [Fact]
+    public async Task should_bind_an_existing_durable_without_writing()
+    {
+        // given
+        var config = _BusConfig();
+        var live = _Consumer(config);
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(live));
+
+        // when
+        var consumer = await NatsDurableBinder.RequireAsync(_js, _Stream, config, AbortToken);
+
+        // then
+        consumer.Info.Name.Should().Be(_Durable);
+        await _js.DidNotReceive()
+            .CreateOrUpdateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+        await _js.DidNotReceive()
+            .CreateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_name_the_missing_durable_and_the_deploy_step_when_require()
+    {
+        // when - the server answers 404 with the consumer-not-found code
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*durable consumer '{_Stream}/{_Durable}' does not exist*resources provision*");
+        await _js.DidNotReceive()
+            .CreateConsumerAsync(Arg.Any<string>(), Arg.Any<ConsumerConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_name_the_missing_stream_when_require()
+    {
+        // given
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<INatsJSConsumer>>(_ =>
+                throw new NatsJSApiException(new ApiError { Code = 404, ErrCode = 10059 })
+            );
+
+        // when
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*stream '{_Stream}' does not exist*resources provision*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_durable_that_filters_on_other_subjects_when_require()
+    {
+        // given - the live durable reads only one of the two subjects this host consumes
+        var live = _Consumer(new ConsumerConfig(_Durable) { FilterSubject = "headless.bus.orders.created" });
+        _js.GetConsumerAsync(_Stream, _Durable, Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSConsumer>(live));
+
+        // when
+        var act = () => NatsDurableBinder.RequireAsync(_js, _Stream, _BusConfig(), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage("*filters on other subjects*resources provision*");
     }
 
     #endregion

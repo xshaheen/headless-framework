@@ -15,12 +15,11 @@ public sealed class NatsRequestReplyConformanceTests(NatsFixture fixture) : Tran
 }
 
 /// <summary>
-/// The shared request/reply suite with stream provisioning disabled, as in an operator-managed deployment: the reply
-/// channel needs no stream, so the suite passes with only the operator's request stream in place.
+/// The shared request/reply suite on a stream an operator owns, which the hosts only bind: the reply channel needs no
+/// stream, so the suite passes with only the operator's request stream in place.
 /// </summary>
 [Collection("Nats")]
-public sealed class NatsRequestReplyWithoutStreamProvisioningTests(NatsFixture fixture)
-    : TransportRequestReplyConformanceTestsBase
+public sealed class NatsRequestReplyOnBoundStreamTests(NatsFixture fixture) : TransportRequestReplyConformanceTestsBase
 {
     protected override async ValueTask<TransportProviderConformanceDriver> CreateDriverAsync()
     {

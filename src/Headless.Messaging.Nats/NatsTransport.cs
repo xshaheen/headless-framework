@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.Logging;
 using NATS.Client.Core;
 using NATS.Client.JetStream;
-using NATS.Client.JetStream.Models;
 
 namespace Headless.Messaging.Nats;
 
@@ -21,9 +19,6 @@ internal sealed class NatsTransport(
 
     // Set once DisposeAsync runs: a later send fails instead of reaching the broker.
     private int _disposed;
-
-    // Streams already warned about, so a publisher with no consumer logs once per stream rather than per message.
-    private readonly ConcurrentDictionary<string, byte> _warnedNoConsumer = new(StringComparer.Ordinal);
 
     public BrokerAddress BrokerAddress => new("nats", connectionPool.ServersAddress);
 
@@ -49,19 +44,7 @@ internal sealed class NatsTransport(
                 ? ResolveSubject(message, lane, logger, streamProvisioner.HostPrefix)
                 : ResolveExternalSubject(message, external);
 
-            // A publish-only host creates the stream itself rather than waiting for a consumer host to have started.
-            var stream = await streamProvisioner
-                .EnsureForPublishAsync(
-                    js,
-                    lane,
-                    message.Name,
-                    external is null && _IsSharded(message),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            _WarnIfNoConsumer(stream);
-
+            // The stream is the deployment's, made by resources provision: a publish never creates or checks it.
             var ack = await js.PublishAsync(
                     subject: subject,
                     data: message.Body,
@@ -104,8 +87,8 @@ internal sealed class NatsTransport(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Don't wrap the caller's cancellation as a publish failure. Any other cancellation, such as the
-            // StreamCreateTimeout that bounds a publish-time stream ensure, is a failed send the outbox retries.
+            // Don't wrap the caller's cancellation as a publish failure. Any other cancellation is a failed send the
+            // outbox retries.
             throw;
         }
         catch (NatsJSPublishNoResponseException ex)
@@ -180,8 +163,7 @@ internal sealed class NatsTransport(
         return new NatsJSPubOpts { MsgId = message.Id };
     }
 
-    // The stream was deleted or changed after this process ensured it, so forget the ensure: the next publish of the
-    // message provisions the stream again instead of failing until the process restarts.
+    // No stream captures the subject: the deploy step did not provision it, or it was deleted or changed since.
     private OperateResult _FailNoStream(
         string messageName,
         string subject,
@@ -190,40 +172,18 @@ internal sealed class NatsTransport(
         bool streamMissingConfirmed
     )
     {
-        // Forgotten either way: re-ensuring a stream that still exists costs one broker round trip.
-        streamProvisioner.ForgetPublished(lane, messageName);
-
         var streamName = streamProvisioner.StreamName(lane, messageName);
         var message =
             $"NATS JetStream publish to subject '{subject}' {outcome}; "
             + (
-                streamProvisioner.IsEnabled
-                    ? streamMissingConfirmed
-                        ? $"stream '{streamName}' no longer captures the subject; the next publish provisions it again."
-                        : $"the next publish checks that stream '{streamName}' still captures the subject and provisions it again if not."
-                    : $"StreamProvisioning is Disabled, so a JetStream stream (Headless would name it '{streamProvisioner.StreamName(lane, messageName)}') must be configured outside the application to capture this subject."
-            );
+                streamMissingConfirmed
+                    ? $"stream '{streamName}' does not capture the subject. "
+                    : $"check that stream '{streamName}' exists and captures the subject. "
+            )
+            + NatsTopologyErrors.Remedy;
 
         return OperateResult.Failed(new PublisherSentFailedException(message, inner));
     }
-
-    // An interest-retention stream (every derived Bus stream) discards a message no consumer exists for when it is
-    // published, and a Bus consumer created later starts at new messages anyway, so a publisher that starts before its
-    // consumers loses those messages without an error.
-    private void _WarnIfNoConsumer(NatsStreamState? stream)
-    {
-        if (
-            stream is { Retention: StreamConfigRetention.Interest, ConsumerCount: 0 } state
-            && _warnedNoConsumer.TryAdd(state.Stream, 0)
-        )
-        {
-            logger.LogNatsInterestStreamWithoutConsumer(state.Stream);
-        }
-    }
-
-    private static bool _IsSharded(TransportMessage message) =>
-        message.Headers.TryGetValue(NatsMessagingHeaders.SubjectShard, out var shard)
-        && !string.IsNullOrWhiteSpace(shard);
 
     /// <summary>
     /// Returns the subject a message of an external binding goes to: the subject stored with it when its publish request
@@ -279,15 +239,4 @@ internal static partial class NatsTransportLog
         Message = "NATS SubjectShard '{Shard}' is invalid and will be ignored: {Reason}. Falling back to base subject."
     )]
     internal static partial void LogInvalidSubjectShard(this ILogger logger, string shard, string reason);
-
-    [LoggerMessage(
-        EventId = 17,
-        EventName = "NatsInterestStreamWithoutConsumer",
-        Level = LogLevel.Warning,
-        Message = "NATS stream '{Stream}' had no consumer when this process first published to it. It uses interest "
-            + "retention, so a message published while no consumer exists is discarded, and a consumer created later "
-            + "starts at new messages. Start Bus consumers before publishers, or send messages that must wait for a "
-            + "consumer on the Queue lane."
-    )]
-    internal static partial void LogNatsInterestStreamWithoutConsumer(this ILogger logger, string stream);
 }

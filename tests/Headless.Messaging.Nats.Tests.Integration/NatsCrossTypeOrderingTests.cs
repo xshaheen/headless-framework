@@ -119,7 +119,6 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         var natsOptions = new NatsMessagingOptions
         {
             Servers = fixture.ConnectionString,
-            StreamProvisioning = NatsStreamProvisioning.Reconcile,
             StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
         };
         natsOptions.Streams.Own(
@@ -160,14 +159,19 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
             }
         );
 
     private async Task<string> _ProvisionAsync(IOptions<NatsMessagingOptions> options, string[] names)
     {
-        await using var client = new NatsConsumerClient("provisioner", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "provisioner",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync(names, AbortToken);
         return new NatsStreamProvisioner(options).StreamName(MessageLane.Bus, names[0]);
@@ -264,7 +268,9 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
 
         public Listener(string identity, IOptions<NatsMessagingOptions> options, IServiceProvider serviceProvider)
         {
-            var client = new NatsConsumerClient(identity, 0, options, serviceProvider);
+            // A client that creates its own streams and durable, as a runtime subscription does, so it runs the
+            // hand-off from the per-message durables itself.
+            var client = new NatsConsumerClient(identity, 0, options, serviceProvider, provisionsTopology: true);
             _client = client;
             client.OnMessageCallback = async (message, sender) =>
             {

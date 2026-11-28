@@ -35,7 +35,8 @@ internal sealed class NatsConsumerClientFactory(
             serviceProvider,
             lane: request.Lane,
             connect: connect,
-            kind: request.Kind
+            kind: request.Kind,
+            provisionsTopology: request.ProvisionsTopology
         );
         try
         {
