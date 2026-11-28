@@ -203,25 +203,19 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
         return resources;
     }
 
-    // The emulator keeps entities across tests of a run, and it holds only a few dozen.
+    // The emulator keeps entities across tests of a run, and it holds only a few dozen. Each entity is checked before
+    // it is deleted, because the emulator answers a delete of a missing entity with 400 Bad Request instead of the
+    // not-found a real namespace returns, and a test that never created the entity, or deleted it, must still pass.
     private static async Task _DeleteAsync(ServiceBusAdministrationClient administration, string topic, string queue)
     {
-        foreach (
-            var delete in new Func<Task<Azure.Response>>[]
-            {
-                () => administration.DeleteTopicAsync(topic, CancellationToken.None),
-                () => administration.DeleteQueueAsync(queue, CancellationToken.None),
-            }
-        )
+        if (await administration.TopicExistsAsync(topic, CancellationToken.None))
         {
-            try
-            {
-                await delete();
-            }
-            catch (ServiceBusException e) when (e.Reason is ServiceBusFailureReason.MessagingEntityNotFound)
-            {
-                // Never created, or deleted by the test.
-            }
+            await administration.DeleteTopicAsync(topic, CancellationToken.None);
+        }
+
+        if (await administration.QueueExistsAsync(queue, CancellationToken.None))
+        {
+            await administration.DeleteQueueAsync(queue, CancellationToken.None);
         }
     }
 
