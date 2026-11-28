@@ -44,9 +44,10 @@ public sealed class AuthConfig
     /// <summary>
     /// Gets a value indicating whether the dashboard can send a signed-out user to the host's sign-in: only host mode
     /// signs in through the host, and only when <see cref="DashboardHostAuthenticationOptions.ChallengeScheme"/> names
-    /// the scheme to challenge.
+    /// the scheme to challenge or <see cref="DashboardHostAuthenticationOptions.SignInUrl"/> names the host page.
     /// </summary>
-    public bool SignInAvailable => Mode == AuthMode.Host && !string.IsNullOrEmpty(Host.ChallengeScheme);
+    public bool SignInAvailable =>
+        Mode == AuthMode.Host && (!string.IsNullOrEmpty(Host.ChallengeScheme) || !string.IsNullOrEmpty(Host.SignInUrl));
 }
 
 /// <summary>

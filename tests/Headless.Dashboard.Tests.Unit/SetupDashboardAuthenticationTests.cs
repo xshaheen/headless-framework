@@ -202,6 +202,20 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
             { "RevalidationInterval", host => host.RevalidationInterval = TimeSpan.Zero },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard session" },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard;path=/" },
+            { "SignInUrl", host => host.SignInUrl = "https://console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "//console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "/\\console.example/operations" },
+            { "SignInUrl", host => host.SignInUrl = "console/operations" },
+            { "SignInUrl", host => host.SignInUrl = "javascript:alert(1)" },
+            { "SignInUrl", host => host.SignInUrl = "/console/operations#top" },
+            {
+                "SignInUrl",
+                host =>
+                {
+                    host.SignInUrl = "/console/operations";
+                    host.ChallengeScheme = "Idp";
+                }
+            },
         };
 
     [Theory]
@@ -235,6 +249,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
                 cfg.Host.RevalidationInterval = TimeSpan.FromMinutes(5);
                 cfg.Host.Revalidate = (_, _) => ValueTask.FromResult(true);
                 cfg.Host.SessionCookieName = "__Host-ops-dashboard";
+                cfg.Host.SignInUrl = "/console/operations?tab=jobs";
             });
 
         act.Should().NotThrow();

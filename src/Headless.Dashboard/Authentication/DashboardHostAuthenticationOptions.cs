@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.RegularExpressions;
 using FluentValidation;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Headless.Dashboard;
 
@@ -48,10 +49,31 @@ public sealed class DashboardHostAuthenticationOptions
     /// <summary>
     /// Gets or sets the host authentication scheme challenged when a user who is not signed in to the host opens the
     /// dashboard's sign-in page, for example an OpenID Connect or cookie scheme. When <see langword="null"/> or
-    /// empty, the dashboard offers no sign-in redirect, and a host user signs in with a bearer token through the
-    /// session exchange instead.
+    /// empty, the dashboard challenges nothing: it sends the user to <see cref="SignInUrl"/> when that is set, and
+    /// otherwise a host user signs in with a bearer token through the session exchange.
     /// </summary>
     public string? ChallengeScheme { get; set; }
+
+    /// <summary>
+    /// Gets or sets the host page the dashboard's sign-in sends a user to when no host user is signed in, for a host
+    /// whose users sign in to a single-page app with a bearer token, which a browser navigation cannot carry. It is a
+    /// path from the root of the dashboard's origin, such as <c>/console/operations</c>, used as given. When
+    /// <see langword="null"/> or empty, the dashboard sends no one there.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The dashboard appends a <c>returnUrl</c> query parameter, a local path that returns through the dashboard's
+    /// sign-in. The page exchanges the user's bearer token for a session at <c>POST {base}/api/auth/session</c>, then
+    /// navigates to <c>returnUrl</c> unchanged. Arriving there with a session, the user is sent back to where they
+    /// were; arriving without one, they get <c>401</c> rather than another redirect, so a page that cannot sign the
+    /// user in never loops.
+    /// </para>
+    /// <para>
+    /// It must be a local path on the dashboard's own origin, because the exchange is same-origin. It cannot be set
+    /// together with <see cref="ChallengeScheme"/>.
+    /// </para>
+    /// </remarks>
+    public string? SignInUrl { get; set; }
 
     /// <summary>
     /// Gets or sets the name of the dashboard's session cookie. When <see langword="null"/> or empty, the dashboard
@@ -119,6 +141,28 @@ internal sealed partial class DashboardHostAuthenticationOptionsValidator
             .Must(name => _CookieNameRegex.IsMatch(name!))
             .When(x => !string.IsNullOrEmpty(x.SessionCookieName))
             .WithMessage("SessionCookieName must be a cookie name token: letters, digits, and !#$%&'*+-.^_`|~.");
+
+        RuleFor(x => x.SignInUrl)
+            .Must(_IsLocalPath)
+            .When(x => !string.IsNullOrEmpty(x.SignInUrl))
+            .WithMessage(
+                "SignInUrl must be a local path on the dashboard's origin, starting with a single '/' and carrying no fragment."
+            );
+        RuleFor(x => x.SignInUrl)
+            .Empty()
+            .When(x => !string.IsNullOrEmpty(x.ChallengeScheme))
+            .WithMessage("Set SignInUrl or ChallengeScheme, not both.");
+    }
+
+    // An absolute URL, a scheme-relative "//host" or "/\host", or a relative path could send the user, and the
+    // returnUrl appended to it, off the dashboard's origin, where the same-origin exchange cannot issue a session. A
+    // fragment would swallow the appended returnUrl.
+    private static bool _IsLocalPath(string? url)
+    {
+        return url is ['/', ..]
+            && RedirectHttpResult.IsLocalUrl(url)
+            && !url.Contains('#', StringComparison.Ordinal)
+            && !url.Contains('\\', StringComparison.Ordinal);
     }
 
     // RFC 6265 cookie names are RFC 7230 tokens; anything else is dropped or mangled by browsers.
