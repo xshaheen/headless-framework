@@ -39,6 +39,30 @@ In development, call `services.AddDeployStepsOnStartup()` instead, so the host p
 
 **Verify:** `resources provision` prints the `AzureServiceBus` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-broker` reports `Healthy` once a receive or send reaches the namespace ([Broker reachability](operations.md#broker-reachability)). Until provisioning runs, `warmup` stays `Unhealthy` and names every missing entity, such as `Azure Service Bus topology is not provisioned: topic 'messaging' does not exist. Run 'resources provision' ...`.
 
+#### Run against the emulator
+
+The [Azure Service Bus emulator](https://learn.microsoft.com/azure/service-bus-messaging/overview-emulator) serves AMQP on port 5672 and its management API on port 5300. The topology check, `resources provision`, and the other topology verbs call the management API. If you set only `ConnectionString` to the AMQP endpoint, those calls never get an answer and `warmup` stays `Unhealthy`. Set `AdministrationConnectionString` to the management endpoint as well:
+
+```csharp
+setup.UseAzureServiceBus(options =>
+{
+    options.ConnectionString =
+        "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+    options.AdministrationConnectionString =
+        "Endpoint=sb://localhost:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+});
+```
+
+Then provision as you would for a namespace:
+
+```bash
+dotnet MyApp.dll resources provision -k AzureServiceBus
+```
+
+The emulator creates entities beyond its `Config.json` only through the management API, so `resources provision` is the step that adds the topology the host needs. A second `resources delete` succeeds, as it does on a namespace.
+
+**Verify:** `resources provision` prints the `AzureServiceBus` `topology` line with status `Ok`, and the `warmup` readiness check turns `Healthy`. A `warmup` that stays `Unhealthy` with no named entity means the administration client cannot reach port 5300.
+
 ### Topology
 
 **What the topology resource does:**
@@ -60,7 +84,7 @@ In development, call `services.AddDeployStepsOnStartup()` instead, so the host p
 
 Configure the connection, client, topic and queue behavior, sessions, and SQL filters through `AzureServiceBusMessagingOptions`.
 
-- **Authentication.** Set either `ConnectionString`, or both `Namespace` and `TokenCredential`. The validator requires exactly one mode at start.
+- **Authentication.** Set either `ConnectionString`, or both `Namespace` and `TokenCredential`. The validator requires exactly one mode at start. **`AdministrationConnectionString`** (default `null`) sends the topology check and the `resources` verbs to another endpoint, such as the [emulator's](#run-against-the-emulator) management port. When it is `null`, the administration client uses the same authentication as publishers and consumers. When it is set, it also replaces `TokenCredential` for administration calls. Validation rejects an empty or blank value.
 - **`ClientOptions`** (`Action<ServiceBusClientOptions>`) configures the one shared `ServiceBusClient` when it is first created: `RetryOptions`, `TransportType` (`AmqpWebSockets` where port 5671 is blocked), `WebProxy`, and `Identifier`. It applies to every publisher and consumer of the namespace.
 - **`TopicPath`** (default `messaging`) is the Bus topic. `ConfigureCustomProducer<T>(...)` sends one message type to its own topic instead. With `Headless:Prefix` set to `wt1`, both topics and every queue-lane queue start with `wt1.`; subscriptions keep their names, and a path the prefix pushes past 260 characters fails startup. See [host prefix](transports.md#host-prefix). Validation rejects two custom producers for one message type, because a send looks the producer up by message name.
 - **Concurrency comes from the consumer.** A consumer's `Concurrency` sets the processor's `MaxConcurrentCalls`. With `EnableSessions`, it sets `MaxConcurrentSessions` instead, and each session runs one message at a time, so the session stays in order.

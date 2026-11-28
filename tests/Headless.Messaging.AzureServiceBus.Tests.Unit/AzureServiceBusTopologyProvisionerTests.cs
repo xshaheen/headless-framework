@@ -348,6 +348,57 @@ public sealed class AzureServiceBusTopologyProvisionerTests : TestBase
     }
 
     [Fact]
+    public async Task should_treat_a_bad_request_for_a_missing_entity_as_already_deleted()
+    {
+        // given — the emulator answers a delete of a missing entity with a bare 400 instead of not-found
+        var provisioner = _CreateProvisioner();
+        await provisioner.ProvisionAsync(_Topology, AbortToken);
+        await provisioner.DeleteAsync(_Topology, AbortToken);
+        _AnswerDeletesWithBadRequest();
+
+        // when
+        var delete = () => provisioner.DeleteAsync(_Topology, AbortToken);
+
+        // then
+        await delete.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_fail_delete_on_a_bad_request_for_an_entity_that_still_exists()
+    {
+        // given
+        var provisioner = _CreateProvisioner();
+        await provisioner.ProvisionAsync(_Topology, AbortToken);
+        _AnswerDeletesWithBadRequest();
+
+        // when
+        var delete = () => provisioner.DeleteAsync(_Topology, AbortToken);
+
+        // then
+        (await delete.Should().ThrowAsync<ArgumentException>())
+            .WithInnerException<Azure.RequestFailedException>()
+            .Which.Status.Should()
+            .Be(400);
+        _namespace.Subscriptions.Should().ContainKey(_SubscriptionKey);
+    }
+
+    // The shape the administration client gives the emulator's answer: an ArgumentException over a 400 response.
+    private void _AnswerDeletesWithBadRequest()
+    {
+#pragma warning disable MA0015 // False positive: the fake reproduces the client's exception, a message over the 400, with no parameter to name.
+        static ArgumentException badRequest() =>
+            new("Bad Request.", new Azure.RequestFailedException(400, "Bad Request."));
+#pragma warning restore MA0015
+
+        _namespace
+            .Administration.DeleteSubscriptionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<Azure.Response>(badRequest()));
+        _namespace
+            .Administration.DeleteQueueAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<Azure.Response>(badRequest()));
+    }
+
+    [Fact]
     public async Task should_report_each_entity_with_its_message_counts()
     {
         // given

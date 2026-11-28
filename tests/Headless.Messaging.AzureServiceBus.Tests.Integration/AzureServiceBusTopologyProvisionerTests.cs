@@ -93,7 +93,9 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
                     .BeNull("purge receives and deletes every available message");
             }
 
-            // and when
+            // and when — delete runs twice, as a retried teardown would; the emulator answers a delete of a missing
+            // entity with 400 Bad Request instead of not-found, and the second run must still finish
+            await provider.DeleteResourcesAsync(AbortToken);
             await provider.DeleteResourcesAsync(AbortToken);
 
             // then — the owned entities go and the shared topic stays

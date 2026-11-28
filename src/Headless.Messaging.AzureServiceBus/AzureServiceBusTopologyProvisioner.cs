@@ -205,15 +205,29 @@ internal sealed class AzureServiceBusTopologyProvisioner(
 
         foreach (var subscription in plan.Subscriptions)
         {
-            await _IgnoreMissingAsync(() =>
-                    administration.DeleteSubscriptionAsync(subscription.TopicPath, subscription.Name, cancellationToken)
+            await _IgnoreMissingAsync(
+                    () =>
+                        administration.DeleteSubscriptionAsync(
+                            subscription.TopicPath,
+                            subscription.Name,
+                            cancellationToken
+                        ),
+                    () =>
+                        administration.SubscriptionExistsAsync(
+                            subscription.TopicPath,
+                            subscription.Name,
+                            cancellationToken
+                        )
                 )
                 .ConfigureAwait(false);
         }
 
         foreach (var queue in plan.Queues.Where(static q => q.Owned))
         {
-            await _IgnoreMissingAsync(() => administration.DeleteQueueAsync(queue.Name, cancellationToken))
+            await _IgnoreMissingAsync(
+                    () => administration.DeleteQueueAsync(queue.Name, cancellationToken),
+                    () => administration.QueueExistsAsync(queue.Name, cancellationToken)
+                )
                 .ConfigureAwait(false);
         }
     }
@@ -547,7 +561,10 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         }
     }
 
-    private static async Task _IgnoreMissingAsync(Func<Task<Azure.Response>> delete)
+    private static async Task _IgnoreMissingAsync(
+        Func<Task<Azure.Response>> delete,
+        Func<Task<Azure.Response<bool>>> exists
+    )
     {
         try
         {
@@ -557,7 +574,21 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         {
             // Already gone.
         }
+        catch (ArgumentException e) when (_IsBadRequest(e))
+        {
+            // The Azure Service Bus emulator answers a delete of a missing entity with a bare 400 Bad Request, where a
+            // namespace answers not-found, and the 400 carries nothing else to tell the two apart. So a 400 counts as
+            // already gone only when the entity is in fact absent; any other bad request still fails the delete.
+            if ((await exists().ConfigureAwait(false)).Value)
+            {
+                throw;
+            }
+        }
     }
+
+    // The administration client surfaces a 400 response as an ArgumentException over the RequestFailedException.
+    private static bool _IsBadRequest(ArgumentException exception) =>
+        exception.InnerException is Azure.RequestFailedException { Status: 400 };
 }
 
 /// <summary>The shared entities one host's topology needs, in a stable order.</summary>
