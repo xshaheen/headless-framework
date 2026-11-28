@@ -235,25 +235,22 @@ public sealed class NatsTopologyProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_this_hosts_durables_and_only_the_consumed_streams_no_one_else_reads()
+    public async Task should_delete_only_this_hosts_durables_and_keep_every_stream()
     {
-        // given - another service also reads the Bus orders stream
+        // given - another service also reads the Bus orders stream, and no other consumer reads the Queue stream
         await _provisioner.ProvisionAsync(_Topology, AbortToken);
         var busStream = _StreamName(MessageLane.Bus, "orders.placed");
         _broker.Consumers[(busStream, "bus_shipping")] = new ConsumerConfig("bus_shipping");
+        var streamsBefore = _broker.Streams.Keys.ToList();
 
         // when
         await _provisioner.DeleteAsync(_Topology, AbortToken);
 
-        // then
+        // then - a stream may still hold messages for a service whose consumer the broker cannot see
         _broker.Consumers.Keys.Should().Equal((busStream, "bus_shipping"));
-        _broker
-            .Streams.Keys.Should()
-            .BeEquivalentTo(
-                busStream,
-                _StreamName(MessageLane.Bus, "prices.changed"),
-                _StreamName(MessageLane.Bus, "audit.logged")
-            );
+        _broker.Streams.Keys.Should().BeEquivalentTo(streamsBefore);
+        _broker.Streams.Keys.Should().Contain(_StreamName(MessageLane.Queue, "invoices.issue"));
+        await _broker.Context.DidNotReceive().DeleteStreamAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

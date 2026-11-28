@@ -137,7 +137,7 @@ For a transport that offers its topology as a [provisioned resource](../utilitie
 
 ## Topology check
 
-Each provisioned transport topology is a resource named `topology` of kind `RabbitMQ`, `RedisStreams`, or `AmazonSqs`, or `NatsJetStream`. Its startup check is `ResourceStartupCheck.GateReadiness` by default ([what a starting host checks](../utilities.md#resource-provisioning)). After the host starts, the `Resources` [warm-up](../utilities.md#warm-up) verifies the registered topology once per transport per host, not once per consumer client.
+Each provisioned transport topology is a resource named `topology` of kind `RabbitMQ`, `RedisStreams`, `AmazonSqs`, or `NatsJetStream`. Its startup check is `ResourceStartupCheck.GateReadiness` by default ([what a starting host checks](../utilities.md#resource-provisioning)). After the host starts, the `Resources` [warm-up](../utilities.md#warm-up) verifies the registered topology once per transport per host, not once per consumer client.
 
 - Until the check passes, the `warmup` readiness check is `Unhealthy` and names the first missing object, such as `RabbitMQ queue 'queue.orders' does not exist. Run 'resources provision' ...`.
 - A failed check is retried with the warm-up back-off, so readiness turns `Healthy` once the deployment runs `resources provision`. Liveness and the host start are not affected.

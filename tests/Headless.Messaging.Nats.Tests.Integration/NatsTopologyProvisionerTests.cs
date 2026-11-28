@@ -13,7 +13,7 @@ namespace Tests;
 
 /// <summary>
 /// The JetStream streams and shared durables as a deploy-time resource: provision creates what the registered consumers
-/// and Queue messages need, the host only binds and checks them, purge empties them, and delete removes them.
+/// and Queue messages need, the host only binds and checks them, purge empties them, and delete removes the durables and keeps the streams.
 /// </summary>
 [Collection("Nats")]
 public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
@@ -62,18 +62,28 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
             .Be(0);
         (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName)).Should().BeTrue();
 
-        // and when
+        // and when - a message waits on the stream for a consumer that has not bound yet
+        await js.PublishAsync(host.Subject, """{"Value":"second"}"""u8.ToArray(), cancellationToken: AbortToken);
         await host.Provider.DeleteResourcesAsync(AbortToken);
 
-        // then
-        (await _StreamExistsAsync(js, host.StreamName))
+        // then - delete removes this host's durable and keeps the stream and the message stored on it
+        (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName))
             .Should()
             .BeFalse();
+        (await _StreamExistsAsync(js, host.StreamName)).Should().BeTrue();
+        (await _StoredMessagesAsync(js, host.StreamName)).Should().Be(1);
         await FluentActions
             .Awaiting(() => topology.VerifyAsync(AbortToken))
             .Should()
             .ThrowAsync<ResourceProvisioningException>()
-            .WithMessage("*resources provision*");
+            .WithMessage(
+                $"*durable consumer '{host.StreamName}/{host.DurableName}' does not exist*resources provision*"
+            );
+
+        // Delete keeps streams, so the test removes its own.
+        (await js.DeleteStreamAsync(host.StreamName, AbortToken))
+            .Should()
+            .BeTrue();
     }
 
     [Fact]

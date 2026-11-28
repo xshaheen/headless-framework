@@ -127,9 +127,10 @@ internal sealed class NatsTopologyProvisioner(
         }
     }
 
-    // Deletes this host's durables, then each stream Headless owns that this host consumes once no consumer is left on
-    // it: other services' durables keep a shared stream alive, and a stream this host only publishes to, or one declared
-    // with Bind, is never deleted. Deleting what does not exist succeeds, so a half torn-down topology finishes cleanly.
+    // Deletes only this host's durables; deleting one that does not exist succeeds, so a half torn-down topology
+    // finishes cleanly. Every stream stays: a stream holds the messages publishers stored for consumers that may not have
+    // bound yet, and a publish-only service, another service's durable, or an every-instance reader registers nothing a
+    // consumer count can see, so no broker-side check proves the stream is unused. Deleting it is an operator decision.
     public async Task DeleteAsync(MessagingTopology topology, CancellationToken cancellationToken)
     {
         var plan = Plan(topology);
@@ -139,30 +140,6 @@ internal sealed class NatsTopologyProvisioner(
         {
             await _DeleteConsumerAsync(js, durable.Stream, durable.Binding.Durable, cancellationToken)
                 .ConfigureAwait(false);
-        }
-
-        foreach (var name in plan.Durables.Select(static d => d.Stream).Distinct(StringComparer.Ordinal))
-        {
-            if (!plan.IsOwned(name))
-            {
-                continue;
-            }
-
-            var live = await NatsStreamProvisioner.GetStreamAsync(js, name, cancellationToken).ConfigureAwait(false);
-
-            if (live is not { State.ConsumerCount: 0 })
-            {
-                continue;
-            }
-
-            try
-            {
-                _ = await js.DeleteStreamAsync(name, cancellationToken).ConfigureAwait(false);
-            }
-            catch (NatsJSApiException ex) when (NatsStreamProvisioner.IsStreamNotFound(ex))
-            {
-                // Another host deleted it first.
-            }
         }
     }
 
@@ -397,7 +374,7 @@ internal sealed record NatsTopologyPlan(
 )
 {
     /// <summary>
-    /// Whether Headless owns the stream: purge and delete act on it only then, because a stream declared with
+    /// Whether Headless owns the stream: purge removes messages from it only then, because a stream declared with
     /// <see cref="NatsStreamCatalog.Bind"/> is managed outside the application.
     /// </summary>
     public bool IsOwned(string stream) =>
