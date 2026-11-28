@@ -134,6 +134,26 @@ public sealed class KafkaProducerProviderTests : TestBase
     }
 
     [Fact]
+    public void should_leave_broker_topic_auto_creation_off_unless_main_config_sets_it()
+    {
+        // given
+        var defaults = new KafkaMessagingOptions { Servers = "localhost:9092" };
+        var explicitOn = new KafkaMessagingOptions
+        {
+            Servers = "localhost:9092",
+            MainConfig = { ["allow.auto.create.topics"] = "true" },
+        };
+
+        // when
+        var defaultConfig = KafkaProducerProvider.BuildConfig(defaults);
+        var explicitConfig = KafkaProducerProvider.BuildConfig(explicitOn);
+
+        // then
+        defaultConfig.AllowAutoCreateTopics.Should().BeFalse();
+        explicitConfig.AllowAutoCreateTopics.Should().BeTrue();
+    }
+
+    [Fact]
     public void should_build_one_producer_and_share_it_across_concurrent_callers()
     {
         // given

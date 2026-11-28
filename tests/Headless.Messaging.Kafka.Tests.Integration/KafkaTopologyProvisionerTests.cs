@@ -4,10 +4,14 @@ using Confluent.Kafka;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
+using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Tests.Helpers;
+using MessagingHeaders = Headless.Messaging.Headers;
 
 namespace Tests;
 
@@ -138,6 +142,29 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         // then — readiness opens
         await warmup.WarmUpAsync(AbortToken);
         await provider.DeleteResourcesAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_create_no_topic_when_a_default_host_publishes_to_a_missing_one()
+    {
+        // given — default options against a broker that creates any topic a client asks it to
+        var topic = $"topology-{Guid.NewGuid():N}";
+        var options = Options.Create(new KafkaMessagingOptions { Servers = fixture.ConnectionString });
+        using var producers = new KafkaProducerProvider(NullLogger<KafkaProducerProvider>.Instance, options);
+        await using var transport = new KafkaTransport(NullLogger<KafkaTransport>.Instance, producers);
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [MessagingHeaders.MessageId] = Guid.NewGuid().ToString("N"),
+            [MessagingHeaders.MessageName] = topic,
+            [MessagingHeaders.Intent] = nameof(MessageLane.Queue),
+        };
+
+        // when
+        var result = await transport.SendAsync(new TransportMessage(headers, "{}"u8.ToArray()), AbortToken);
+
+        // then — the publish fails instead of creating the topic with the broker's defaults
+        result.Succeeded.Should().BeFalse("the topic is the deployment's to create");
+        (await _TopicExistsAsync(topic)).Should().BeFalse("a default host creates no shared topic when it publishes");
     }
 
     [Fact]

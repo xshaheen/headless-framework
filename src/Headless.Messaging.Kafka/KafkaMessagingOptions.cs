@@ -21,8 +21,9 @@ public sealed class KafkaMessagingOptions
     /// The producer enables <c>enable.idempotence</c> unless this sets it, or sets <c>acks</c> other than
     /// <c>all</c>, more than five in-flight requests, zero retries, or a non-FIFO <c>queuing.strategy</c>, which
     /// librdkafka cannot combine with idempotence (under either name librdkafka accepts for each setting). The
-    /// consumer uses <c>cooperative-sticky</c> assignment unless this sets <c>partition.assignment.strategy</c>, and
-    /// leaves <c>allow.auto.create.topics</c> off unless this sets it, so a subscribe never creates a shared topic.
+    /// consumer uses <c>cooperative-sticky</c> assignment unless this sets <c>partition.assignment.strategy</c>. The
+    /// producer and the consumer leave <c>allow.auto.create.topics</c> off unless this sets it, so neither a publish
+    /// nor a subscribe creates a shared topic.
     /// The transport owns offset commits, so <c>enable.auto.commit</c> and <c>enable.auto.offset.store</c> are
     /// always overridden; <c>auto.commit.interval.ms</c> still sets how often stored offsets reach the broker.
     /// </remarks>
