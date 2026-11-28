@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Confluent.Kafka;
 using Headless.Messaging.Kafka;
 using Headless.Testing.Testcontainers;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,8 +32,15 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
                 TopicOptions = { NumPartitions = 1, ReplicationFactor = 1 },
             }
         );
-        options.Value.MainConfig["allow.auto.create.topics"] = "true";
         configure?.Invoke(options.Value);
+
+        // The topic is the deployment's, so the session creates it the way 'resources provision' does. It goes to the
+        // broker directly because a network-fault test may point Servers at a proxy it is about to cut.
+        await CreateTopicAsync(
+            KafkaPhysicalAddress.Topic(options.Value.HostPrefix, destination),
+            options.Value,
+            cancellationToken
+        );
 
 #pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var producers = new KafkaProducerProvider(NullLogger<KafkaProducerProvider>.Instance, options);
@@ -76,6 +84,13 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
             await services.DisposeAsync();
             throw;
         }
+    }
+
+    /// <summary>Creates a topic with the options' <see cref="KafkaMessagingOptions.TopicOptions"/>, as a deploy step would.</summary>
+    public async Task CreateTopicAsync(string topic, KafkaMessagingOptions options, CancellationToken cancellationToken)
+    {
+        using var admin = KafkaTopics.BuildAdminClient(new AdminClientConfig { BootstrapServers = ConnectionString });
+        await KafkaTopics.CreateAsync(admin, [topic], options.TopicOptions, cancellationToken);
     }
 }
 

@@ -624,7 +624,7 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
     }
 
     [Fact]
-    public async Task should_treat_an_already_existing_topic_as_created_when_fetch_message_names_async()
+    public async Task should_treat_an_already_existing_topic_as_created_when_a_runtime_subscription_creates_it()
     {
         // given
         var adminClient = Substitute.For<IAdminClient>();
@@ -683,7 +683,8 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
             _options,
             _serviceProvider,
             consumerFactory: _ => consumer,
-            adminClientFactory: adminClient is null ? null : _ => adminClient
+            adminClientFactory: adminClient is null ? null : _ => adminClient,
+            provisionsTopology: adminClient is not null
         );
     }
 

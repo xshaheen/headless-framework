@@ -5,11 +5,11 @@ packages: Messaging.Kafka
 
 # Kafka transport
 
-> Part of [Messaging](../messaging.md). The `Headless.Messaging.Kafka` transport: Queue lane only, partition keys, offset commits, rebalances, and the consumer lag metric.
+> Part of [Messaging](../messaging.md). The `Headless.Messaging.Kafka` transport: Queue lane only, deploy-time topics through `resources provision`, partition keys, offset commits, rebalances, and the consumer lag metric.
 
 ## Headless.Messaging.Kafka
 
-Use this transport for ordered partitions and high-throughput streams. It carries only the Queue lane: a `[BusConsumer]` fails startup before any provider or storage side effect, and an `IBus` publish fails when attempted. Startup validates contract routes only on the Queue lane, so any contract is accepted.
+Use this transport for ordered partitions and high-throughput streams. It carries only the Queue lane: a `[BusConsumer]` fails startup before any provider or storage side effect, and an `IBus` publish fails when attempted. Startup validates contract routes only on the Queue lane, so any contract is accepted. Its topics are a [provisioned resource](../utilities.md#resource-provisioning): the deployment creates them, and the running host only checks them.
 
 ### Setup
 
@@ -45,11 +45,32 @@ public sealed class PlaceOrderWorker : IConsume<PlaceOrder>
 }
 ```
 
-**Verify:** the `messaging-broker` readiness check reports `Healthy` once a consumer reaches the brokers ([Broker reachability](operations.md#broker-reachability)), and the `describe` host manifest's `messaging.transports` shows `"queue": "kafka"` with no `bus` entry. A `[BusConsumer]` in the host fails startup with a `MessagingConfigurationException`.
+Then create the topics as a deploy step, before the new release serves traffic. Their kind is `Kafka` (`SetupMessagingKafka.TopologyResourceKind`):
+
+```bash
+dotnet MyApp.dll resources provision -k Kafka
+```
+
+In development, call `services.AddDeployStepsOnStartup()` instead; in a test, call `await provider.ProvisionResourcesAsync(cancellationToken)` before the host starts.
+
+**Verify:** `resources provision` prints the `Kafka` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-broker` reports `Healthy` once a consumer reaches the brokers ([Broker reachability](operations.md#broker-reachability)). Until provisioning runs, `warmup` stays `Unhealthy` and names the missing topics, such as `Kafka topic 'orders.place' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"queue": "kafka"` with no `bus` entry. A `[BusConsumer]` in the host fails startup with a `MessagingConfigurationException`.
+
+### Topics
+
+A Queue message's topic is its message name (`orders.place`), with the [host prefix](#configuration) in front when one is set.
+
+**What the topology resource does:**
+
+- `provision` creates one topic per message a Queue consumer on this host subscribes to, and one per registered Queue-lane message (consumed on this host or not), with `TopicOptions`. A topic that already exists keeps its partitions and settings, so running it again changes nothing. A wildcard subscription (`orders.*`) adds no topic: it matches the topics its publishers' deployments create.
+- `verify` reads the metadata of every topic in one request and fails naming each missing one. The read never asks the broker to create a topic.
+- `purge` deletes every record of the topics this host consumes, up to each partition's end; the topics and the consumer groups' offsets stay. A topic with `cleanup.policy=compact` refuses it, and the operation fails naming the topic.
+- `delete` deletes the topics this host consumes. A topic this host only publishes to belongs to its consumer's deployment, so neither `purge` nor `delete` touches it. Kafka creates a consumer group when its first member joins and removes an empty group once its offsets expire, so no step manages groups.
+
+A consumer never asks the broker to create a topic: `allow.auto.create.topics` stays `false` unless `MainConfig` sets it. A consumer that starts against a reachable broker without its topic fails its listener with a `ResourceProvisioningException` that names `resources provision`, and the next transport check rebuilds it. A subscription an `IRuntimeSubscriber` adds while the host runs creates its own concrete topics, so the runtime identity needs `CREATE` on those topics only.
 
 ### Configuration
 
-Configure bootstrap servers, `MainConfig`, `TopicOptions` (`NumPartitions`, `ReplicationFactor` for auto-created topics), `CustomHeadersBuilder`, and `RetriableErrorCodes` through `KafkaMessagingOptions`. `UseKafka("host:9092")` sets only the servers.
+Configure bootstrap servers, `MainConfig`, `TopicOptions` (`NumPartitions`, `ReplicationFactor` for the topics `resources provision` and runtime subscriptions create), `CustomHeadersBuilder`, and `RetriableErrorCodes` through `KafkaMessagingOptions`. `UseKafka("host:9092")` sets only the servers.
 
 - **`MainConfig` applies to the producer and the consumers.**
 - **Producer.** Idempotence (`enable.idempotence`) is on unless `MainConfig` sets it, or sets something librdkafka cannot combine with it: `acks` other than `all`, more than five in-flight requests, zero retries, or a non-FIFO `queuing.strategy`. Each setting is recognized under every name librdkafka accepts, such as `request.required.acks` for `acks`. `message.timeout.ms` defaults to 5000 and `request.timeout.ms` to 3000.

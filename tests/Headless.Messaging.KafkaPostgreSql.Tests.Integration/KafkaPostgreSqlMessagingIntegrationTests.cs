@@ -32,7 +32,6 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
             kafka.Servers = fixture.KafkaConnectionString;
             kafka.TopicOptions.NumPartitions = 1;
             kafka.TopicOptions.ReplicationFactor = 1;
-            kafka.MainConfig["allow.auto.create.topics"] = "true";
             kafka.MainConfig["auto.commit.interval.ms"] = "100";
         });
     }

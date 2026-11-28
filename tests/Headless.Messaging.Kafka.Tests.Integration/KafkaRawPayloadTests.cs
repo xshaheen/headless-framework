@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Persistence;
@@ -27,6 +28,7 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
 
         await using var firstHost = _BuildHost(topic, consumer, sharedStorage: null);
         var storage = firstHost.GetRequiredService<IDataStorage>();
+        await firstHost.ProvisionResourcesAsync(AbortToken);
         var firstBootstrapper = firstHost.GetRequiredService<IBootstrapper>();
         await firstBootstrapper.BootstrapAsync(AbortToken);
 
@@ -90,7 +92,6 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
                 options.Servers = fixture.ConnectionString;
                 options.TopicOptions.NumPartitions = 1;
                 options.TopicOptions.ReplicationFactor = 1;
-                options.MainConfig["allow.auto.create.topics"] = "true";
                 options.MainConfig["auto.commit.interval.ms"] = "100";
             });
             setup.UseInMemoryStorage();

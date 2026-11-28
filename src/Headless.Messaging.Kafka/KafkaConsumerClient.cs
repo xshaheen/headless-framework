@@ -4,7 +4,6 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using Confluent.Kafka;
-using Confluent.Kafka.Admin;
 using Headless.Checks;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,6 +41,9 @@ internal sealed class KafkaConsumerClient : IConsumerClient
     private readonly KafkaConsumerConfig? _consumerConfig;
     private readonly Func<ConsumerConfig, IConsumer<string, byte[]>> _consumerFactory;
     private readonly Func<AdminClientConfig, IAdminClient> _adminClientFactory;
+
+    // Whether this client creates the topics it subscribes to: only for a subscription added at run time.
+    private readonly bool _provisionsTopology;
     private readonly KafkaOffsetCommitTracker? _offsetCommitTracker;
     private readonly HashSet<TopicPartition> _ownedPartitions = [];
     private readonly KafkaConsumerLagTracker _lagTracker;
@@ -72,7 +74,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         IServiceProvider serviceProvider,
         KafkaConsumerConfig? consumerConfig = null,
         Func<ConsumerConfig, IConsumer<string, byte[]>>? consumerFactory = null,
-        Func<AdminClientConfig, IAdminClient>? adminClientFactory = null
+        Func<AdminClientConfig, IAdminClient>? adminClientFactory = null,
+        bool provisionsTopology = false
     )
     {
         _kafkaOptions = Argument.IsNotNull(options.Value);
@@ -89,7 +92,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             serviceProvider.GetService<ILogger<KafkaConsumerClient>>() ?? NullLogger<KafkaConsumerClient>.Instance;
         _consumerConfig = consumerConfig;
         _consumerFactory = consumerFactory ?? _BuildConsumer;
-        _adminClientFactory = adminClientFactory ?? _BuildAdminClient;
+        _adminClientFactory = adminClientFactory ?? KafkaTopics.BuildAdminClient;
+        _provisionsTopology = provisionsTopology;
 
         // Lag is reported under the group the consumer actually joins, which MainConfig may override.
         _lagTracker = new KafkaConsumerLagTracker(
@@ -144,45 +148,26 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             concreteTopicsToCreate.Add(KafkaPhysicalAddress.Topic(_kafkaOptions.HostPrefix, topicName));
         }
 
-        var allowAutoCreate = true;
-        if (
-            _kafkaOptions.MainConfig.TryGetValue("allow.auto.create.topics", out var autoCreateValue)
-            && bool.TryParse(autoCreateValue, out var parsedValue)
-        )
-        {
-            allowAutoCreate = parsedValue;
-        }
-
-        if (allowAutoCreate && concreteTopicsToCreate.Count > 0)
+        // Shared topics are the deployment's, created by resources provision. Only a subscription an
+        // IRuntimeSubscriber added, which no deploy step knows about, creates its own.
+        if (_provisionsTopology && concreteTopicsToCreate.Count > 0)
         {
             try
             {
-                var config = new AdminClientConfig(_kafkaOptions.MainConfig)
-                {
-                    BootstrapServers = _kafkaOptions.Servers,
-                };
+                using var adminClient = _adminClientFactory(
+                    new AdminClientConfig(_kafkaOptions.MainConfig) { BootstrapServers = _kafkaOptions.Servers }
+                );
 
-                using var adminClient = _adminClientFactory(config);
-
-                await adminClient
-                    .CreateTopicsAsync(
-                        concreteTopicsToCreate.Select(x => new TopicSpecification
-                        {
-                            Name = x,
-                            NumPartitions = _kafkaOptions.TopicOptions.NumPartitions,
-                            ReplicationFactor = _kafkaOptions.TopicOptions.ReplicationFactor,
-                        })
-                    )
-                    .WaitAsync(cancellationToken)
+                await KafkaTopics
+                    .CreateAsync(adminClient, concreteTopicsToCreate, _kafkaOptions.TopicOptions, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (CreateTopicsException e) when (_OnlyAlreadyExists(e)) { }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 var logArgs = new LogMessageEventArgs
                 {
                     LogType = MqLogType.ConsumeError,
-                    Reason = "An error was encountered when automatically creating topic! -->" + e,
+                    Reason = "An error was encountered when creating the topics of a runtime subscription! -->" + e,
                 };
                 _Log(logArgs);
             }
@@ -408,6 +393,12 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 _Log(logArgs);
 
                 continue;
+            }
+            catch (ConsumeException e) when (e.Error.Code is ErrorCode.UnknownTopicOrPart)
+            {
+                // A reachable broker without a subscribed topic is a deployment fault, as for every provisioned
+                // transport: fail the listener naming the deploy step. Librdkafka names the topic in the reason.
+                throw KafkaTopics.MissingTopic($"subscribed by group '{_groupId}'", e.Error.Reason, e);
             }
         }
         // ReSharper disable once FunctionNeverReturns
@@ -638,7 +629,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         config.GroupId ??= groupId;
         config.AutoOffsetReset ??= AutoOffsetReset.Earliest;
         config.IsolationLevel ??= consumerConfig?.IsolationLevel;
-        config.AllowAutoCreateTopics ??= true;
+        // A subscribe must not create shared topics: resources provision does. An explicit MainConfig value stays.
+        config.AllowAutoCreateTopics ??= false;
         config.LogConnectionClose ??= false;
 
         // Incremental rebalancing: a member joining or leaving moves only the partitions that change owner, instead
@@ -761,13 +753,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 }
             );
         }
-    }
-
-    private static bool _OnlyAlreadyExists(CreateTopicsException exception)
-    {
-        return exception.Results.TrueForAll(static result =>
-            result.Error.Code is ErrorCode.NoError or ErrorCode.TopicAlreadyExists
-        );
     }
 
     private async Task _ConsumeAsync(KafkaDelivery delivery)
@@ -1059,11 +1044,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
-    }
-
-    private static IAdminClient _BuildAdminClient(AdminClientConfig config)
-    {
-        return new AdminClientBuilder(config).Build();
     }
 
     private void _ReleaseSemaphore()

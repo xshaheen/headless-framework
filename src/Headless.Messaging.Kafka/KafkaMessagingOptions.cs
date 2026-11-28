@@ -21,7 +21,8 @@ public sealed class KafkaMessagingOptions
     /// The producer enables <c>enable.idempotence</c> unless this sets it, or sets <c>acks</c> other than
     /// <c>all</c>, more than five in-flight requests, zero retries, or a non-FIFO <c>queuing.strategy</c>, which
     /// librdkafka cannot combine with idempotence (under either name librdkafka accepts for each setting). The
-    /// consumer uses <c>cooperative-sticky</c> assignment unless this sets <c>partition.assignment.strategy</c>.
+    /// consumer uses <c>cooperative-sticky</c> assignment unless this sets <c>partition.assignment.strategy</c>, and
+    /// leaves <c>allow.auto.create.topics</c> off unless this sets it, so a subscribe never creates a shared topic.
     /// The transport owns offset commits, so <c>enable.auto.commit</c> and <c>enable.auto.offset.store</c> are
     /// always overridden; <c>auto.commit.interval.ms</c> still sets how often stored offsets reach the broker.
     /// </remarks>
@@ -60,7 +61,8 @@ public sealed class KafkaMessagingOptions
     public List<int> RetriableErrorCodes { get; } = [.. DefaultRetriableErrorCodes];
 
     /// <summary>
-    /// Topic creation options applied when the framework auto-creates topics.
+    /// The partitions and replication of the topics <c>resources provision</c> creates, and of the topics a subscription
+    /// added at run time creates. A topic that already exists keeps its own.
     /// </summary>
     public KafkaTopicOptions TopicOptions { get; set; } = new();
 
@@ -83,17 +85,17 @@ public sealed class KafkaMessagingOptions
     ];
 }
 
-/// <summary>Topic creation settings used when the framework auto-creates Kafka topics.</summary>
+/// <summary>The settings of the Kafka topics the transport creates.</summary>
 public sealed class KafkaTopicOptions
 {
     /// <summary>
-    /// The number of partitions for an auto-created topic. <c>-1</c> (default) delegates
+    /// The number of partitions of a created topic. <c>-1</c> (default) delegates
     /// the decision to the broker's configured default.
     /// </summary>
     public short NumPartitions { get; set; } = -1;
 
     /// <summary>
-    /// The replication factor for an auto-created topic. <c>-1</c> (default) delegates
+    /// The replication factor of a created topic. <c>-1</c> (default) delegates
     /// the decision to the broker's configured default.
     /// </summary>
     public short ReplicationFactor { get; set; } = -1;
