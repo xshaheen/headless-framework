@@ -49,13 +49,16 @@ public sealed class AzureServiceBusEmulatorTransportTests(AzureServiceBusEmulato
         var connectionString = fixture.ConnectionString;
 
         // A plain queue, so the key travels as a header and the sequential consumer alone keeps each key in order.
+        // The scenario provisions as a deployment would. Both entities it needs are in Config.json (the topic stands in
+        // for the Bus topic every host has), so provision only finds them and creates nothing in the shared emulator.
         return TransportKeySequencingConformance.AssertAsync(
             setup =>
                 setup.UseAzureServiceBus(options =>
                 {
                     options.ConnectionString = connectionString;
+                    options.TopicPath = AzureServiceBusEmulatorFixture.TopicName;
                 }),
-            static _ => { },
+            fixture.UseAdministrationEndpoint,
             AzureServiceBusEmulatorFixture.KeySequencingQueueName,
             deliversInPublishOrder: true,
             AbortToken

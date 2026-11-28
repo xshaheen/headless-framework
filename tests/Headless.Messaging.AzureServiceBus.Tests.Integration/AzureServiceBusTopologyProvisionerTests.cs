@@ -5,12 +5,9 @@ using Azure.Messaging.ServiceBus.Administration;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
-using Headless.Messaging.AzureServiceBus.Helpers;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Tests.Helpers;
 
 namespace Tests;
@@ -22,7 +19,7 @@ namespace Tests;
 /// </summary>
 /// <remarks>
 /// The emulator's AMQP connection string reaches no administration endpoint, so the transport's client pool is given an
-/// administration client on the emulator's management port, as a real namespace's connection string carries both.
+/// administration client on the emulator's management port (<see cref="AzureServiceBusEmulatorFixture.UseAdministrationEndpoint"/>).
 /// </remarks>
 [Collection("AzureServiceBusEmulator")]
 public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmulatorFixture fixture) : TestBase
@@ -73,22 +70,28 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             await topology.VerifyAsync(AbortToken);
             await provider.ProvisionResourcesAsync(AbortToken);
 
-            // and when — a message waits in the queue, then the state is cleared
+            // and when — a message waits in the queue, then the state is cleared. The queue's contents are read by
+            // peeking, which locks nothing: the emulator reported an active message count of 0 right after a send it
+            // had accepted, so its runtime counts cannot show that a message waits or that purge removed it.
             await using (var client = new ServiceBusClient(fixture.ConnectionString))
-            await using (var sender = client.CreateSender(queue))
             {
-                await sender.SendMessageAsync(new ServiceBusMessage("waiting"), AbortToken);
+                var waiting = new ServiceBusMessage("waiting") { MessageId = Guid.NewGuid().ToString("N") };
+
+                await using (var sender = client.CreateSender(queue))
+                {
+                    await sender.SendMessageAsync(waiting, AbortToken);
+                }
+
+                var peeked = await _PeekAsync(client, queue);
+                peeked.Should().NotBeNull("the message waits in the queue");
+                peeked!.MessageId.Should().Be(waiting.MessageId);
+                await provider.PurgeResourcesAsync(AbortToken);
+
+                // then
+                (await _PeekAsync(client, queue))
+                    .Should()
+                    .BeNull("purge receives and deletes every available message");
             }
-
-            (await administration.GetQueueRuntimePropertiesAsync(queue, AbortToken))
-                .Value.ActiveMessageCount.Should()
-                .Be(1);
-            await provider.PurgeResourcesAsync(AbortToken);
-
-            // then
-            (await administration.GetQueueRuntimePropertiesAsync(queue, AbortToken))
-                .Value.ActiveMessageCount.Should()
-                .Be(0);
 
             // and when
             await provider.DeleteResourcesAsync(AbortToken);
@@ -156,7 +159,6 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
         var topic = $"topology-{Guid.NewGuid():N}";
         var queue = $"topology-{Guid.NewGuid():N}";
         var connectionString = fixture.ConnectionString;
-        var administrationConnectionString = fixture.AdministrationConnectionString;
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<OrderConsumer>();
@@ -176,16 +178,17 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             messaging.Message<Shipment>(queue + ".bus", "1");
             messaging.AddModule<OrderModule>();
         });
-
-        // Registered last, so it replaces the transport's pool.
-        services.AddSingleton<IAzureServiceBusClientPool>(sp => new AzureServiceBusClientPool(
-            sp.GetRequiredService<ILogger<AzureServiceBusClientPool>>(),
-            sp.GetRequiredService<IOptions<AzureServiceBusMessagingOptions>>(),
-            ServiceBusHelpers.CreateClient,
-            _ => new ServiceBusAdministrationClient(administrationConnectionString)
-        ));
+        fixture.UseAdministrationEndpoint(services);
 
         return (services.BuildServiceProvider(), topic, queue);
+    }
+
+    // A new receiver each time, because a receiver's next peek resumes after the last message it peeked.
+    private static async Task<ServiceBusReceivedMessage?> _PeekAsync(ServiceBusClient client, string queue)
+    {
+        await using var receiver = client.CreateReceiver(queue);
+
+        return await receiver.PeekMessageAsync(cancellationToken: AbortToken);
     }
 
     private static async Task<List<IResourceProvisioner>> _ResourcesAsync(IServiceProvider provider)
