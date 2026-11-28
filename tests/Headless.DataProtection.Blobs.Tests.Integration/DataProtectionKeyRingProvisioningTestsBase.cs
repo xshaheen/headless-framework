@@ -65,7 +65,8 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.AddProvider(LoggerProvider);
         builder.Logging.AddProvider(warmupFailed);
-        _AddKeyRing(builder.Services).ValidateKeyRing();
+        // The registration alone, without the opt-in ValidateKeyRing: the provisioner's own startup check gates.
+        _AddKeyRing(builder.Services);
         using var host = builder.Build();
 
         // when
@@ -73,9 +74,13 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         await warmupFailed.Failed.Bounded();
         var failing = await _CheckReadinessAsync(host.Services);
 
-        // then: unready, naming the deploy step, with no container and no blob created by the start.
+        // then: unready on the key-ring resource, naming the deploy step, with nothing created by the start.
         failing.Status.Should().Be(HealthStatus.Unhealthy);
-        failing.Exception!.Message.Should().Contain("resources provision");
+        failing
+            .Exception!.Message.Should()
+            .Contain(BlobStorageDataProtectionOptions.KeysResourceKind)
+            .And.Contain("resources provision")
+            .And.NotContain("key-ring validation");
         (await _ContainerExistsAsync(host.Services)).Should().BeFalse();
 
         // when: the deploy step runs against the same environment.
@@ -83,6 +88,46 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         await host.Services.WaitForWarmupAsync(AbortToken).Bounded();
 
         // then
+        (await _CheckReadinessAsync(host.Services))
+            .Status.Should()
+            .Be(HealthStatus.Healthy);
+        (await _ListBlobNamesAsync(host.Services)).Should().ContainSingle();
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_hold_readiness_on_the_key_ring_validation_alone_when_opted_in_until_provisioned()
+    {
+        // given: the opt-in validation, with the provisioner's own startup check off so only the validation gates.
+        using var warmupFailed = new WarmupFailedSignal();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.AddProvider(LoggerProvider);
+        builder.Logging.AddProvider(warmupFailed);
+        _AddKeyRing(builder.Services).ValidateKeyRing();
+        builder.Services.ConfigureResourceProvisioning(options =>
+            options.StartupChecks[BlobStorageDataProtectionOptions.KeysResourceKind] = ResourceStartupCheck.None
+        );
+        using var host = builder.Build();
+
+        // when
+        await host.StartAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        await warmupFailed.Failed.Bounded();
+        var failing = await _CheckReadinessAsync(host.Services);
+
+        // then: the validation reports the missing ring and writes nothing.
+        failing.Status.Should().Be(HealthStatus.Unhealthy);
+        failing
+            .Exception!.Message.Should()
+            .Contain("key-ring validation failed")
+            .And.Contain("resources provision")
+            .And.NotContain("Resource verify failed");
+        (await _ContainerExistsAsync(host.Services)).Should().BeFalse();
+
+        // when: the deploy step runs against the same environment.
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+        await host.Services.WaitForWarmupAsync(AbortToken).Bounded();
+
+        // then: the validation's retry reads the provisioned ring.
         (await _CheckReadinessAsync(host.Services))
             .Status.Should()
             .Be(HealthStatus.Healthy);
