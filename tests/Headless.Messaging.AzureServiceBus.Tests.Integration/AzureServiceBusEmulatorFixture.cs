@@ -1,13 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
-using Azure.Messaging.ServiceBus.Administration;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
-using Headless.Messaging.AzureServiceBus.Helpers;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -57,27 +52,13 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
 
     public string ConnectionString => _RequireEmulator().ConnectionString;
 
-    /// <summary>The connection string an administration client uses to create and delete emulator entities.</summary>
-    public string AdministrationConnectionString => _RequireEmulator().AdministrationConnectionString;
-
     /// <summary>
-    /// Gives the transport's client pool an administration client on the emulator's management port, so
-    /// <c>resources provision</c> and the topology check reach it. <see cref="ConnectionString"/> names only the AMQP
-    /// port, and an administration client built from it sends HTTP to that port, which ends the response unanswered.
-    /// A real namespace's connection string carries both. Call it after <c>AddHeadlessMessaging</c>, so it replaces the
-    /// transport's pool.
+    /// The connection string for the emulator's management port. A host sets it as
+    /// <see cref="AzureServiceBusMessagingOptions.AdministrationConnectionString"/>, because <see cref="ConnectionString"/>
+    /// names only the AMQP port, and an administration client built from it sends HTTP to that port, which ends the
+    /// response unanswered.
     /// </summary>
-    public void UseAdministrationEndpoint(IServiceCollection services)
-    {
-        var administrationConnectionString = AdministrationConnectionString;
-
-        services.AddSingleton<IAzureServiceBusClientPool>(sp => new AzureServiceBusClientPool(
-            sp.GetRequiredService<ILogger<AzureServiceBusClientPool>>(),
-            sp.GetRequiredService<IOptions<AzureServiceBusMessagingOptions>>(),
-            ServiceBusHelpers.CreateClient,
-            _ => new ServiceBusAdministrationClient(administrationConnectionString)
-        ));
-    }
+    public string AdministrationConnectionString => _RequireEmulator().AdministrationConnectionString;
 
     public async ValueTask InitializeAsync()
     {

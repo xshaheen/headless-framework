@@ -18,8 +18,8 @@ namespace Tests;
 /// and a host at its defaults creates nothing and holds readiness until the deployment provisions.
 /// </summary>
 /// <remarks>
-/// The emulator's AMQP connection string reaches no administration endpoint, so the transport's client pool is given an
-/// administration client on the emulator's management port (<see cref="AzureServiceBusEmulatorFixture.UseAdministrationEndpoint"/>).
+/// The emulator's AMQP connection string reaches no administration endpoint, so each host sets
+/// <see cref="AzureServiceBusMessagingOptions.AdministrationConnectionString"/> to the emulator's management port.
 /// </remarks>
 [Collection("AzureServiceBusEmulator")]
 public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmulatorFixture fixture) : TestBase
@@ -159,6 +159,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
         var topic = $"topology-{Guid.NewGuid():N}";
         var queue = $"topology-{Guid.NewGuid():N}";
         var connectionString = fixture.ConnectionString;
+        var administrationConnectionString = fixture.AdministrationConnectionString;
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<OrderConsumer>();
@@ -167,6 +168,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             setup.UseAzureServiceBus(options =>
             {
                 options.ConnectionString = connectionString;
+                options.AdministrationConnectionString = administrationConnectionString;
                 options.TopicPath = topic;
             });
             setup.UseInMemoryStorage();
@@ -178,7 +180,6 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             messaging.Message<Shipment>(queue + ".bus", "1");
             messaging.AddModule<OrderModule>();
         });
-        fixture.UseAdministrationEndpoint(services);
 
         return (services.BuildServiceProvider(), topic, queue);
     }

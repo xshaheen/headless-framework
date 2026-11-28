@@ -28,6 +28,20 @@ public sealed class AzureServiceBusMessagingOptions
     public string? ConnectionString { get; set; }
 
     /// <summary>
+    /// The connection string the administration client uses to verify, provision, purge, and delete the topology,
+    /// when it differs from the one publishers and consumers use. Defaults to <see langword="null"/>, which makes the
+    /// administration client use <see cref="ConnectionString"/>, or <see cref="Namespace"/> with
+    /// <see cref="TokenCredential"/>.
+    /// </summary>
+    /// <remarks>
+    /// Set it for the Azure Service Bus emulator, which serves AMQP on one port (5672) and its management API on another
+    /// (5300): <see cref="ConnectionString"/> names the AMQP port, and this one names the management port. When set, it
+    /// takes precedence over <see cref="TokenCredential"/> for administration calls only; publishers and consumers keep
+    /// their own authentication.
+    /// </remarks>
+    public string? AdministrationConnectionString { get; set; }
+
+    /// <summary>
     /// The fully-qualified Service Bus namespace hostname
     /// (for example <c>"mybus.servicebus.windows.net"</c>). Required when authenticating via
     /// <see cref="TokenCredential"/>; ignored when <see cref="ConnectionString"/> is set.
@@ -231,6 +245,14 @@ internal sealed class AzureServiceBusMessagingOptionsValidator : AbstractValidat
                 || (!string.IsNullOrWhiteSpace(x.Namespace) && x.TokenCredential is not null)
             )
             .WithMessage("Azure Service Bus requires either a ConnectionString or both Namespace and TokenCredential.");
+
+        // Null falls back to the main authentication; a blank value is a configuration slip, not a request to fall back.
+        RuleFor(x => x.AdministrationConnectionString)
+            .Must(value => !string.IsNullOrWhiteSpace(value))
+            .When(x => x.AdministrationConnectionString is not null)
+            .WithMessage(
+                "AdministrationConnectionString must not be empty when set; leave it null to use ConnectionString."
+            );
 
         RuleFor(x => x.TopicPath).NotEmpty();
         RuleFor(x => x.PrefetchCount).GreaterThanOrEqualTo(0);

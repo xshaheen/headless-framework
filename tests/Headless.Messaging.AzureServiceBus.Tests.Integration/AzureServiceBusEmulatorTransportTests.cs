@@ -47,6 +47,7 @@ public sealed class AzureServiceBusEmulatorTransportTests(AzureServiceBusEmulato
     {
         AzureServiceBusEmulatorFixture.RequireEulaAccepted();
         var connectionString = fixture.ConnectionString;
+        var administrationConnectionString = fixture.AdministrationConnectionString;
 
         // A plain queue, so the key travels as a header and the sequential consumer alone keeps each key in order.
         // The scenario provisions as a deployment would. Both entities it needs are in Config.json (the topic stands in
@@ -56,9 +57,10 @@ public sealed class AzureServiceBusEmulatorTransportTests(AzureServiceBusEmulato
                 setup.UseAzureServiceBus(options =>
                 {
                     options.ConnectionString = connectionString;
+                    options.AdministrationConnectionString = administrationConnectionString;
                     options.TopicPath = AzureServiceBusEmulatorFixture.TopicName;
                 }),
-            fixture.UseAdministrationEndpoint,
+            static _ => { },
             AzureServiceBusEmulatorFixture.KeySequencingQueueName,
             deliversInPublishOrder: true,
             AbortToken
