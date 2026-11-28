@@ -447,7 +447,11 @@ internal static class ShellTestHost
         return await client.SendAsync(request, cancellationToken);
     }
 
-    /// <summary>Signs in <c>Authorization: Bearer &lt;role&gt;</c> as a user named for, and in, that role.</summary>
+    /// <summary>
+    /// Signs in <c>Authorization: Bearer &lt;role&gt;</c> as a user named for, and in, that role.
+    /// <c>Bearer sub:&lt;role&gt;</c> signs in a user in that role who carries it only as a JWT <c>sub</c> claim, with
+    /// no name or name-identifier claim, as a JWT bearer handler that does not map inbound claims produces.
+    /// </summary>
     private sealed class RoleBearerHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
@@ -465,7 +469,9 @@ internal static class ShellTestHost
             }
 
             var role = header["Bearer ".Length..];
-            var identity = new ClaimsIdentity([new(ClaimTypes.Name, role), new(ClaimTypes.Role, role)], SchemeName);
+            var identity = role.StartsWith("sub:", StringComparison.Ordinal)
+                ? new ClaimsIdentity([new("sub", role[4..]), new(ClaimTypes.Role, role[4..])], SchemeName)
+                : new ClaimsIdentity([new(ClaimTypes.Name, role), new(ClaimTypes.Role, role)], SchemeName);
 
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new(identity), SchemeName)));
         }
