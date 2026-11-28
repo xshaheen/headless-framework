@@ -48,10 +48,11 @@ dotnet MyApp.dll resources provision -k RedisStreams
 - `provision` creates one consumer group, together with its stream, per stream a competing subscription reads (a Bus consumer identity's group on each of its messages' streams) and per registered Queue-lane message, consumed on this host or not. A group that already exists is left as it is, so running it twice is safe. A new group starts at entries added after it was created.
 - `verify` only reads: one `XINFO GROUPS` per stream, sent in one batch, and fails naming the first missing group.
 - `purge` re-creates each group this host consumes at the stream's end, which drops its backlog and its pending entries, and trims a Queue-lane stream to empty. A Bus stream is shared by every consumer identity that subscribes to the message, so purge never trims it and other identities' groups keep their entries.
-- `delete` deletes the groups this host consumes, and a stream only once no group reads it.
+- `delete` deletes the groups this host consumes, and a Queue-lane stream once no group reads it. A Bus stream stays after its last group goes, because every-instance consumers read it without a group; each later publish trims it to `EveryInstanceStreamMaxAge`. To remove one, delete the key yourself once no host reads the message.
 - `status` reports each group's consumer and pending-entry counts, or `missing`.
 - Purge and delete never touch a group the host only publishes to, because it belongs to the service that consumes it.
 - Purge and delete need `EVAL`, because each group's check and change run as one script.
+- Purge and delete treat only a missing stream as done. Any other refusal, such as an ACL that denies `XGROUP` or `XINFO` to the deploy identity, fails the resource with the server's `ACL failure in script` error in `ResourceProvisioningException.Failures`.
 
 **What the running host does:**
 

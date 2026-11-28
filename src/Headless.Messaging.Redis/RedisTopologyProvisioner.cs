@@ -14,32 +14,50 @@ namespace Headless.Messaging.Redis;
 /// </summary>
 /// <remarks>
 /// A Bus stream is shared: every consumer identity that subscribes to the message reads it through a group of its own.
-/// So clearing and teardown act on this host's groups, never on the stream as a whole. Per-process objects stay the
+/// Every-instance consumers read it without any group. So clearing and teardown act on this host's groups, never on the
+/// stream as a whole. Per-process objects stay the
 /// running host's: an every-instance consumer reads without a group, request/reply uses pub/sub, and a subscription an
 /// <c>IRuntimeSubscriber</c> adds is not in the topology at all.
 /// </remarks>
 internal sealed class RedisTopologyProvisioner(IRedisConnectionPool pool, IOptions<RedisMessagingOptions> options)
     : ITransportTopologyProvisioner
 {
-    // Destroys the group, then deletes the stream only when no other group reads it, in one atomic step: a separate
-    // check could delete a stream another service's group was created on in between.
+    // Destroys the group and, on a Queue-lane stream (ARGV[2] = '1'), deletes the stream once no other group reads it, in
+    // one atomic step: a separate check could delete a stream another service's group was created on in between. A Bus
+    // stream is never deleted, because every-instance consumers read it without a group. An absent stream is the only
+    // reply treated as done (destroying an absent group on an existing stream already returns 0); every other error,
+    // such as an ACL denial, fails the script so teardown never reports success it did not achieve. The groups are read
+    // before anything is written, so a refused read leaves the group in place.
     private const string _DeleteGroupScript = """
-        redis.pcall('XGROUP', 'DESTROY', KEYS[1], ARGV[1])
-        local groups = redis.pcall('XINFO', 'GROUPS', KEYS[1])
-        if type(groups) == 'table' and not groups.err and #groups == 0 then
+        if redis.call('EXISTS', KEYS[1]) == 0 then
+            return 0
+        end
+        local others = -1
+        if ARGV[2] == '1' then
+            others = 0
+            for _, group in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
+                for i = 1, #group, 2 do
+                    if group[i] == 'name' and group[i + 1] ~= ARGV[1] then
+                        others = others + 1
+                    end
+                end
+            end
+        end
+        redis.call('XGROUP', 'DESTROY', KEYS[1], ARGV[1])
+        if others == 0 then
             redis.call('DEL', KEYS[1])
         end
         return 0
         """;
 
     // Resets the group only when it exists, in one atomic step, so a consumer never reads between the destroy and the
-    // create and a purge never creates a group setup did not. RESP2 returns each XINFO GROUPS row as a flat name/value
-    // list.
+    // create and a purge never creates a group setup did not. An absent stream or group returns 0; every other error
+    // fails the script. RESP2 returns each XINFO GROUPS row as a flat name/value list.
     private const string _PurgeGroupScript = """
-        local groups = redis.pcall('XINFO', 'GROUPS', KEYS[1])
-        if type(groups) ~= 'table' or groups.err then
+        if redis.call('EXISTS', KEYS[1]) == 0 then
             return 0
         end
+        local groups = redis.call('XINFO', 'GROUPS', KEYS[1])
         local found = false
         for _, group in ipairs(groups) do
             for i = 1, #group, 2 do
@@ -121,17 +139,19 @@ internal sealed class RedisTopologyProvisioner(IRedisConnectionPool pool, IOptio
         }
     }
 
-    // Deletes only the groups this host consumes through, and a stream once no group reads it any more; deleting a group
-    // that does not exist succeeds, so a half torn-down topology finishes cleanly. A group this host only publishes to
-    // belongs to the consuming service and stays.
+    // Deletes only the groups this host consumes through, and a Queue-lane stream once no group reads it any more; a Bus
+    // stream stays, because every-instance consumers of other hosts read it without a group. Deleting a group that does
+    // not exist succeeds, so a half torn-down topology finishes cleanly. A group this host only publishes to belongs to
+    // the consuming service and stays.
     public async Task DeleteAsync(MessagingTopology topology, CancellationToken cancellationToken)
     {
         var database = await _GetDatabaseAsync(cancellationToken).ConfigureAwait(false);
 
         foreach (var group in _OwnedGroups(topology))
         {
+            RedisValue deleteStream = group.Lane is MessageLane.Queue ? 1 : 0;
             await database
-                .ScriptEvaluateAsync(_DeleteGroupScript, [group.Stream], [group.Group])
+                .ScriptEvaluateAsync(_DeleteGroupScript, [group.Stream], [group.Group, deleteStream])
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
         }

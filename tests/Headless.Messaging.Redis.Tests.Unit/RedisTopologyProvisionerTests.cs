@@ -253,7 +253,7 @@ public sealed class RedisTopologyProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_only_the_owned_groups()
+    public async Task should_delete_only_the_owned_groups_and_never_a_shared_bus_stream()
     {
         // given
         _GivenScriptReturns(0);
@@ -262,15 +262,14 @@ public sealed class RedisTopologyProvisionerTests : TestBase
         await _CreateSut().DeleteAsync(_Topology, AbortToken);
         await _CreateSut().DeleteAsync(_Topology, AbortToken);
 
-        // then
+        // then - only the Queue-lane stream may go with its last group; every-instance readers still read the Bus one
         _ScriptCalls()
-            .Select(call => (call.Stream, call.Group))
             .Should()
             .Equal(
-                ("headless:messaging:bus:paid", (RedisValue)"billing"),
-                (_OrdersStream, (RedisValue)"orders"),
-                ("headless:messaging:bus:paid", (RedisValue)"billing"),
-                (_OrdersStream, (RedisValue)"orders")
+                ("headless:messaging:bus:paid", (RedisValue)"billing", (RedisValue)0),
+                (_OrdersStream, (RedisValue)"orders", (RedisValue)1),
+                ("headless:messaging:bus:paid", (RedisValue)"billing", (RedisValue)0),
+                (_OrdersStream, (RedisValue)"orders", (RedisValue)1)
             );
     }
 
@@ -325,7 +324,7 @@ public sealed class RedisTopologyProvisionerTests : TestBase
             .Returns(Task.FromResult(RedisResult.Create(result)));
     }
 
-    private List<(string Stream, RedisValue Group, RedisValue Trim)> _ScriptCalls()
+    private List<(string Stream, RedisValue Group, RedisValue Flag)> _ScriptCalls()
     {
         return
         [

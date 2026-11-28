@@ -175,13 +175,105 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
             .Single(r => string.Equals(r.Kind, "RedisStreams", StringComparison.Ordinal))
             .VerifyAsync(AbortToken);
 
-        // and when - the last service tears down
+        // and when - the last competing service tears down
         await shipping.DeleteResourcesAsync(AbortToken);
 
-        // then
-        (await database.KeyExistsAsync(stream))
+        // then - its group goes; the shared stream stays for readers that hold no group
+        (await database.StreamGroupInfoAsync(stream))
             .Should()
-            .BeFalse();
+            .BeEmpty();
+        (await database.StreamLengthAsync(stream)).Should().Be(1);
+        await database.KeyDeleteAsync(stream);
+    }
+
+    [Fact]
+    public async Task should_keep_a_bus_stream_an_every_instance_consumer_reads_when_the_last_competing_group_goes()
+    {
+        // given - one service consumes the Bus message through its group, another on every instance without one
+        var name = $"topology-{Guid.NewGuid():N}";
+        var (billing, _) = _Build(name, MessageLane.Bus, consumer: _BillingIdentity);
+        await using var _ = billing;
+        var (cache, _) = _Build(name, MessageLane.Bus, consumer: _CacheIdentity);
+        await using var __ = cache;
+        var stream = RedisPhysicalAddress.BusStream("", name);
+        var database = await _DatabaseAsync();
+        await billing.ProvisionResourcesAsync(AbortToken);
+        await cache.ProvisionResourcesAsync(AbortToken);
+        var entry = await database.StreamAddAsync(stream, "body", _Body);
+
+        // when
+        await billing.DeleteResourcesAsync(AbortToken);
+        await cache.DeleteResourcesAsync(AbortToken);
+
+        // then - the every-instance reader still finds the entry it has yet to read
+        (await database.StreamGroupInfoAsync(stream))
+            .Should()
+            .BeEmpty();
+        (await database.StreamRangeAsync(stream)).Select(e => e.Id).Should().Equal(entry);
+        await database.KeyDeleteAsync(stream);
+    }
+
+    [Theory]
+    [InlineData("xgroup|destroy")]
+    [InlineData("xinfo|groups")]
+    public async Task should_fail_clear_and_teardown_when_redis_refuses_a_command_instead_of_reporting_success(
+        string refusedCommand
+    )
+    {
+        // given - the deploy identity may run scripts but not the one command
+        var (owner, name) = _Build();
+        await using var _ = owner;
+        await owner.ProvisionResourcesAsync(AbortToken);
+        var stream = RedisPhysicalAddress.QueueStream("", name);
+        var user = $"deploy-{Guid.NewGuid():N}";
+        const string password = "topology-test";
+        var server = await _ServerAsync();
+        await server.ExecuteAsync(
+            "ACL",
+            "SETUSER",
+            user,
+            "on",
+            $">{password}",
+            "~*",
+            "&*",
+            "+@all",
+            $"-{refusedCommand}"
+        );
+
+        try
+        {
+            var configuration = ConfigurationOptions.Parse(fixture.ConnectionString);
+            configuration.User = user;
+            configuration.Password = password;
+            var (restricted, _) = _Build(name, configuration: configuration);
+            await using var __ = restricted;
+
+            // when
+            var clear = () => restricted.PurgeResourcesAsync(AbortToken);
+            var teardown = () => restricted.DeleteResourcesAsync(AbortToken);
+
+            // then - the denial surfaces, and the group the deployment meant to remove is still there
+            (await clear.Should().ThrowAsync<ResourceProvisioningException>())
+                .Which.Failures.Should()
+                .ContainSingle()
+                .Which.Should()
+                .BeOfType<RedisServerException>()
+                .Which.Message.Should()
+                .Contain($"no permissions to run the '{refusedCommand}' command");
+            (await teardown.Should().ThrowAsync<ResourceProvisioningException>())
+                .Which.Failures.Should()
+                .ContainSingle()
+                .Which.Should()
+                .BeOfType<RedisServerException>()
+                .Which.Message.Should()
+                .Contain($"no permissions to run the '{refusedCommand}' command");
+            (await (await _DatabaseAsync()).StreamGroupInfoAsync(stream)).Should().ContainSingle(g => g.Name == name);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+            await owner.DeleteResourcesAsync(AbortToken);
+        }
     }
 
     [Fact]
@@ -248,12 +340,14 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
     private const string _QueueIdentity = "tests.redis.topology";
     private const string _BillingIdentity = "tests.redis.topology.billing";
     private const string _ShippingIdentity = "tests.redis.topology.shipping";
+    private const string _CacheIdentity = "tests.redis.topology.cache";
 
     private (ServiceProvider Provider, string Name) _Build(
         string? name = null,
         MessageLane lane = MessageLane.Queue,
         string? consumer = _QueueIdentity,
-        string prefix = ""
+        string prefix = "",
+        ConfigurationOptions? configuration = null
     )
     {
         name ??= $"topology-{Guid.NewGuid():N}";
@@ -267,7 +361,9 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
 
         services.AddHeadlessMessaging(setup =>
         {
-            setup.UseRedis(fixture.ConnectionString);
+            setup.UseRedis(options =>
+                options.Configuration = configuration ?? ConfigurationOptions.Parse(fixture.ConnectionString)
+            );
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
         });
@@ -293,6 +389,9 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
                 case _ShippingIdentity:
                     messaging.AddModule<ShippingModule>();
                     break;
+                case _CacheIdentity:
+                    messaging.AddModule<CacheModule>();
+                    break;
             }
         });
 
@@ -300,6 +399,13 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
     }
 
     private async Task<IDatabase> _DatabaseAsync() => (await fixture.GetAdminConnectionAsync()).GetDatabase();
+
+    private async Task<IServer> _ServerAsync()
+    {
+        var admin = await fixture.GetAdminConnectionAsync();
+
+        return admin.GetServer(admin.GetEndPoints()[0]);
+    }
 
     private static async Task<List<IResourceProvisioner>> _ResourcesAsync(IServiceProvider provider)
     {
@@ -340,6 +446,16 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
             catalog.AddBusConsumer<OrderConsumer, Order>(
                 _ShippingIdentity,
                 everyInstance: false,
+                TestConsumerDispatch.FromServices<OrderConsumer, Order>()
+            );
+    }
+
+    public sealed class CacheModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<OrderConsumer, Order>(
+                _CacheIdentity,
+                everyInstance: true,
                 TestConsumerDispatch.FromServices<OrderConsumer, Order>()
             );
     }
