@@ -37,6 +37,9 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             .WithMessage($"Kafka topic '{topic}' does not exist. Run 'resources provision'*");
         await beforeProvision.Should().ThrowAsync<ResourceProvisioningException>();
         (await _TopicExistsAsync(topic)).Should().BeFalse("the check reads metadata and never asks to create a topic");
+        (await resource.GetStatusAsync(AbortToken))
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, string> { [topic] = "missing" });
 
         // and when
         await provider.ProvisionResourcesAsync(AbortToken);
@@ -47,6 +50,9 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             .Should()
             .Be(2);
         await resource.VerifyAsync(AbortToken);
+        (await resource.GetStatusAsync(AbortToken))
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, string> { [topic] = "2 partitions" });
 
         // and when — a record waits in the topic, then the state is purged
         await _ProduceAsync(topic);

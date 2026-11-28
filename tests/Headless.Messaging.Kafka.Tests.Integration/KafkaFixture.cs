@@ -34,8 +34,8 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
         );
         configure?.Invoke(options.Value);
 
-        // The topic is the deployment's, so the session creates it the way 'resources provision' does. It goes to the
-        // broker directly because a network-fault test may point Servers at a proxy it is about to cut.
+        // The topic is the deployment's, so the session creates it the way 'resources provision' does, on the broker
+        // the session uses: a fault test points Servers at its own broker or at a proxy in front of it.
         await CreateTopicAsync(
             KafkaPhysicalAddress.Topic(options.Value.HostPrefix, destination),
             options.Value,
@@ -86,10 +86,17 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
         }
     }
 
-    /// <summary>Creates a topic with the options' <see cref="KafkaMessagingOptions.TopicOptions"/>, as a deploy step would.</summary>
-    public async Task CreateTopicAsync(string topic, KafkaMessagingOptions options, CancellationToken cancellationToken)
+    /// <summary>
+    /// Creates a topic on the options' <see cref="KafkaMessagingOptions.Servers"/> with their
+    /// <see cref="KafkaMessagingOptions.TopicOptions"/>, as a deploy step would.
+    /// </summary>
+    public static async Task CreateTopicAsync(
+        string topic,
+        KafkaMessagingOptions options,
+        CancellationToken cancellationToken
+    )
     {
-        using var admin = KafkaTopics.BuildAdminClient(new AdminClientConfig { BootstrapServers = ConnectionString });
+        using var admin = KafkaTopics.BuildAdminClient(new AdminClientConfig { BootstrapServers = options.Servers });
         await KafkaTopics.CreateAsync(admin, [topic], options.TopicOptions, cancellationToken);
     }
 }
