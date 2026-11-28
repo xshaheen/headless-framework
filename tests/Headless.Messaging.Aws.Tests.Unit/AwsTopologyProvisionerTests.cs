@@ -101,6 +101,7 @@ public sealed class AwsTopologyProvisionerTests : TestBase
         // given
         _GivenCreates();
         _GivenBusQueueAttributes(policy: null);
+        _GivenTopicSubscriptions();
 
         // when
         await _Provisioner().ProvisionAsync(_Topology, AbortToken);
@@ -140,18 +141,74 @@ public sealed class AwsTopologyProvisionerTests : TestBase
     }
 
     [Fact]
-    public async Task should_leave_an_already_allowing_queue_policy_unchanged_on_a_second_provision()
+    public async Task should_change_nothing_when_provisioning_a_provisioned_topology()
     {
-        // given
+        // given: the policy allows the topic and the queue already has a raw subscription to it
         _GivenCreates();
-        _GivenBusQueueAttributes(_AllowingPolicy());
+        _GivenExisting();
 
         // when
         await _Provisioner().ProvisionAsync(_Topology, AbortToken);
 
-        // then: CreateTopic, CreateQueue, and Subscribe are idempotent; the policy is written only when it lacks the topic
-        await _sqs.DidNotReceiveWithAnyArgs().SetQueueAttributesAsync(default!, default!, AbortToken);
+        // then: CreateTopic and CreateQueue return the existing objects; nothing else is written
+        string[] changes = ["SetQueueAttributesAsync", "SubscribeAsync", "SetSubscriptionAttributesAsync"];
+        _sqs.ReceivedCalls()
+            .Concat(_sns.ReceivedCalls())
+            .Select(static call => call.GetMethodInfo().Name)
+            .Should()
+            .NotContain(changes);
+    }
+
+    [Fact]
+    public async Task should_switch_a_wrapped_subscription_to_raw_without_resubscribing()
+    {
+        // given
+        _GivenCreates();
+        _GivenExisting();
+        _GivenRawDelivery("false");
+
+        // when
+        await _Provisioner().ProvisionAsync(_Topology, AbortToken);
+
+        // then
+        await _sns.DidNotReceiveWithAnyArgs().SubscribeAsync(default!, AbortToken);
+        await _sns.Received(1)
+            .SetSubscriptionAttributesAsync(
+                _SubscriptionArn,
+                "RawMessageDelivery",
+                "true",
+                Arg.Any<CancellationToken>()
+            );
+        await _sns.DidNotReceive()
+            .SetSubscriptionAttributesAsync(
+                _TopicArn + ":other",
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_subscribe_when_the_only_subscription_is_pending_confirmation()
+    {
+        // given: SNS lists an unconfirmed subscription with no ARN, which delivers nothing
+        _GivenCreates();
+        _GivenBusQueueAttributes(_AllowingPolicy());
+        _GivenTopicSubscriptions(
+            new Subscription
+            {
+                Protocol = "sqs",
+                Endpoint = _BusQueueArn,
+                SubscriptionArn = "PendingConfirmation",
+            }
+        );
+
+        // when
+        await _Provisioner().ProvisionAsync(_Topology, AbortToken);
+
+        // then
         await _sns.Received(1).SubscribeAsync(Arg.Any<SubscribeRequest>(), Arg.Any<CancellationToken>());
+        await _sns.DidNotReceive().GetSubscriptionAttributesAsync("PendingConfirmation", Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -217,16 +274,7 @@ public sealed class AwsTopologyProvisionerTests : TestBase
     {
         // given
         _GivenExisting();
-        _sns.GetSubscriptionAttributesAsync(_SubscriptionArn, Arg.Any<CancellationToken>())
-            .Returns(
-                new GetSubscriptionAttributesResponse
-                {
-                    Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["RawMessageDelivery"] = "false",
-                    },
-                }
-            );
+        _GivenRawDelivery("false");
 
         // when
         var act = () => _Provisioner().VerifyAsync(_Topology, AbortToken);
@@ -353,38 +401,42 @@ public sealed class AwsTopologyProvisionerTests : TestBase
         _sqs.GetQueueUrlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call => new GetQueueUrlResponse { QueueUrl = _Url(call.Arg<string>()) });
         _GivenBusQueueAttributes(_AllowingPolicy());
+        _GivenTopicSubscriptions(
+            new Subscription
+            {
+                Protocol = "sqs",
+                Endpoint = _BusQueueArn,
+                SubscriptionArn = _SubscriptionArn,
+            },
+            // Another service's queue on the same topic: never touched.
+            new Subscription
+            {
+                Protocol = "sqs",
+                Endpoint = "arn:aws:sqs:us-east-1:1:bus-other",
+                SubscriptionArn = _TopicArn + ":other",
+            }
+        );
+        _GivenRawDelivery("true");
+    }
+
+    private void _GivenTopicSubscriptions(params Subscription[] subscriptions)
+    {
         _sns.ListSubscriptionsByTopicAsync(
                 Arg.Is<ListSubscriptionsByTopicRequest>(r => r.TopicArn == _TopicArn),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(
-                new ListSubscriptionsByTopicResponse
-                {
-                    Subscriptions =
-                    [
-                        new Subscription
-                        {
-                            Protocol = "sqs",
-                            Endpoint = _BusQueueArn,
-                            SubscriptionArn = _SubscriptionArn,
-                        },
-                        // Another service's queue on the same topic: never touched.
-                        new Subscription
-                        {
-                            Protocol = "sqs",
-                            Endpoint = "arn:aws:sqs:us-east-1:1:bus-other",
-                            SubscriptionArn = _TopicArn + ":other",
-                        },
-                    ],
-                }
-            );
+            .Returns(new ListSubscriptionsByTopicResponse { Subscriptions = [.. subscriptions] });
+    }
+
+    private void _GivenRawDelivery(string raw)
+    {
         _sns.GetSubscriptionAttributesAsync(_SubscriptionArn, Arg.Any<CancellationToken>())
             .Returns(
                 new GetSubscriptionAttributesResponse
                 {
                     Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
                     {
-                        ["RawMessageDelivery"] = "true",
+                        ["RawMessageDelivery"] = raw,
                     },
                 }
             );

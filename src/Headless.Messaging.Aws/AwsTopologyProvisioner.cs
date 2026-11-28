@@ -54,6 +54,9 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
             {
                 var plan = Plan(topology, _options.HostPrefix);
                 var topicArns = new Dictionary<string, string>(StringComparer.Ordinal);
+                // Listed once per topic, however many identity queues consume it: each queue looks up only its own
+                // endpoint, so a subscription created for one queue never makes the list stale for another.
+                var topicSubscriptions = new Dictionary<string, ILookup<string, string>>(StringComparer.Ordinal);
 
                 foreach (var topic in plan.Topics)
                 {
@@ -82,8 +85,16 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
 
                     foreach (var topicArn in arns)
                     {
+                        if (!topicSubscriptions.TryGetValue(topicArn, out var existing))
+                        {
+                            existing = await AwsTopology
+                                .ListQueueSubscriptionsAsync(sns, topicArn, cancellationToken)
+                                .ConfigureAwait(false);
+                            topicSubscriptions[topicArn] = existing;
+                        }
+
                         await AwsTopology
-                            .SubscribeQueueAsync(sns, topicArn, queueArn, cancellationToken)
+                            .EnsureRawSubscriptionAsync(sns, topicArn, queueArn, existing, cancellationToken)
                             .ConfigureAwait(false);
                     }
                 }

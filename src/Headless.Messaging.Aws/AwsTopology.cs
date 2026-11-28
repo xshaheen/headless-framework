@@ -210,7 +210,48 @@ internal static class AwsTopology
             .ConfigureAwait(false);
     }
 
-    /// <summary>Lists the ARNs of the topic's SQS subscriptions, keyed by their endpoint (the queue ARN).</summary>
+    /// <summary>
+    /// Makes every subscription of the queue to the topic in <paramref name="existing"/> deliver raw messages, and
+    /// subscribes the queue when it has none. Writes nothing when the queue already has only raw subscriptions, so a
+    /// repeated <c>resources provision</c> changes nothing.
+    /// </summary>
+    /// <param name="existing">The topic's SQS subscriptions, as <see cref="ListQueueSubscriptionsAsync"/> returns them.</param>
+    public static async Task EnsureRawSubscriptionAsync(
+        IAmazonSimpleNotificationService sns,
+        string topicArn,
+        string queueArn,
+        ILookup<string, string> existing,
+        CancellationToken cancellationToken
+    )
+    {
+        var subscriptionArns = existing[queueArn].ToList();
+
+        if (subscriptionArns.Count == 0)
+        {
+            await SubscribeQueueAsync(sns, topicArn, queueArn, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        foreach (var subscriptionArn in subscriptionArns)
+        {
+            if (!await IsRawDeliveryAsync(sns, subscriptionArn, cancellationToken).ConfigureAwait(false))
+            {
+                // The consumer deletes a wrapped message as malformed, so a wrapped subscription is switched, not kept.
+                await sns.SetSubscriptionAttributesAsync(
+                        subscriptionArn,
+                        _RawMessageDelivery,
+                        "true",
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Lists the ARNs of the topic's confirmed SQS subscriptions, keyed by their endpoint (the queue ARN). A
+    /// subscription still pending confirmation has no ARN to read or change yet and delivers nothing, so it is left out.
+    /// </summary>
     /// <remarks>One call per 100 subscriptions of the topic.</remarks>
     public static async Task<ILookup<string, string>> ListQueueSubscriptionsAsync(
         IAmazonSimpleNotificationService sns,
@@ -234,7 +275,10 @@ internal static class AwsTopology
         } while (!string.IsNullOrEmpty(nextToken));
 
         return subscriptions
-            .Where(static s => string.Equals(s.Protocol, "sqs", StringComparison.OrdinalIgnoreCase))
+            .Where(static s =>
+                string.Equals(s.Protocol, "sqs", StringComparison.OrdinalIgnoreCase)
+                && s.SubscriptionArn?.StartsWith("arn:", StringComparison.Ordinal) == true
+            )
             .ToLookup(static s => s.Endpoint, static s => s.SubscriptionArn, StringComparer.Ordinal);
     }
 
