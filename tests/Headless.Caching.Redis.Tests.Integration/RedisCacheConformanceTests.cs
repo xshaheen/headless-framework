@@ -357,8 +357,6 @@ public sealed class RedisCacheConformanceTests(RedisCacheFixture fixture) : Cach
     [Fact]
     public override Task should_refresh_sliding_entry_without_reading_value()
     {
-        // quarantine: #1937 the 150 ms sliding window runs on the Redis server clock while the test waits real time on the host, so a loaded run can miss the margin
-        Assert.Skip("Quarantined: flaky against the Redis server clock (#1937)");
         return base.should_refresh_sliding_entry_without_reading_value();
     }
 
@@ -540,6 +538,24 @@ public sealed class RedisCacheConformanceTests(RedisCacheFixture fixture) : Cach
     public override Task should_return_no_value_from_get_set_when_page_is_past_live_members()
     {
         return base.should_return_no_value_from_get_set_when_page_is_past_live_members();
+    }
+
+    [Fact]
+    public override Task should_read_at_most_the_default_page_size_from_get_set()
+    {
+        return base.should_read_at_most_the_default_page_size_from_get_set();
+    }
+
+    [Fact]
+    public override Task should_read_every_live_member_from_get_all_set_members()
+    {
+        return base.should_read_every_live_member_from_get_all_set_members();
+    }
+
+    [Fact]
+    public override Task should_reject_a_page_index_or_size_below_one_from_get_set()
+    {
+        return base.should_reject_a_page_index_or_size_below_one_from_get_set();
     }
 
     [Fact]
