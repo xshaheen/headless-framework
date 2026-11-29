@@ -5,8 +5,8 @@ using System.Globalization;
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// The quota a lookup or a reset reads with: a declared purpose always uses its declared quota, so the screen reads
-/// the counter the app's flow writes; an undeclared purpose uses the quota the caller names.
+/// The quota a lookup or a reset reads with: a declared purpose always uses the quota the catalog serves now, so the
+/// screen reads the counter the app's flow writes; an undeclared purpose uses the quota the caller names.
 /// </summary>
 internal static class RateLimitingQuotas
 {
@@ -14,7 +14,7 @@ internal static class RateLimitingQuotas
     public const long MaxWindowSeconds = 366L * 24 * 60 * 60;
 
     public static RateLimitingQuotaResolution Resolve(
-        AttemptLimiterOptions options,
+        IAttemptPurposeCatalog catalog,
         string purpose,
         int? limit,
         long? windowSeconds
@@ -22,7 +22,7 @@ internal static class RateLimitingQuotas
     {
         var hasQuota = limit is not null || windowSeconds is not null;
 
-        if (options.Purposes.TryGetValue(purpose, out var declared))
+        if (catalog.GetPurposes().TryGetValue(purpose, out var declared))
         {
             if (hasQuota && (limit != declared.Limit || windowSeconds != (long)declared.Window.TotalSeconds))
             {
@@ -37,7 +37,7 @@ internal static class RateLimitingQuotas
         if (!hasQuota)
         {
             return RateLimitingQuotaResolution.Refused(
-                $"The purpose is not declared in {nameof(AttemptLimiterOptions)}.{nameof(AttemptLimiterOptions.Purposes)}; "
+                $"The purpose is not declared in the {nameof(IAttemptPurposeCatalog)}; "
                     + "send the quota the app acquires it with: { limit, windowSeconds }."
             );
         }

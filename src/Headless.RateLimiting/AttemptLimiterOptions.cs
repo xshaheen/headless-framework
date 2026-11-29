@@ -39,7 +39,8 @@ public sealed class AttemptLimiterOptions
     /// <remarks>
     /// Read the quota for <see cref="IAttemptLimiter.AcquireAsync"/> from here too, so the declared value and the
     /// enforced value cannot drift. A configuration section binds each entry's <c>Limit</c> and <c>Window</c>. A purpose
-    /// containing <c>:</c> cannot be a configuration key, so declare it in code.
+    /// containing <c>:</c> cannot be a configuration key, so declare it in code. A quota that changes while the host runs
+    /// cannot be declared here, because options bind once; register an <see cref="IAttemptPurposeCatalog"/> instead.
     /// </remarks>
     public IDictionary<string, AttemptQuota> Purposes { get; } =
         new Dictionary<string, AttemptQuota>(StringComparer.Ordinal);

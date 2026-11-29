@@ -74,6 +74,7 @@ public static class SetupAttemptLimiter
             services.AddStartupValidator<AttemptLimiterCacheStartupValidator>();
 
             services.TryAddSingleton(TimeProvider.System);
+            services.TryAddSingleton<IAttemptPurposeCatalog, OptionsAttemptPurposeCatalog>();
             services.TryAddSingleton(provider => new AttemptSubjectFingerprinter(
                 provider.GetRequiredService<IOptions<AttemptLimiterOptions>>()
             ));

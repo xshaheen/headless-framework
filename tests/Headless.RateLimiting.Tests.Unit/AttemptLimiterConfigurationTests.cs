@@ -35,6 +35,60 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
     }
 
     [Fact]
+    public void should_serve_the_declared_purposes_through_the_default_purpose_catalog()
+    {
+        // given
+        var quota = new AttemptQuota(5, TimeSpan.FromMinutes(15));
+        var services = new ServiceCollection();
+        services.AddAttemptLimiter(options =>
+        {
+            options.SubjectKey = _SubjectKey;
+            options.Purposes["sign-in.password"] = quota;
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var purposes = provider.GetRequiredService<IAttemptPurposeCatalog>().GetPurposes();
+
+        // then
+        purposes
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new KeyValuePair<string, AttemptQuota>("sign-in.password", quota));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_keep_a_purpose_catalog_the_application_registers(bool registerFirst)
+    {
+        // given
+        var catalog = new FixedPurposeCatalog();
+        var services = new ServiceCollection();
+
+        if (registerFirst)
+        {
+            services.AddSingleton<IAttemptPurposeCatalog>(catalog);
+        }
+
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+
+        if (!registerFirst)
+        {
+            services.AddSingleton<IAttemptPurposeCatalog>(catalog);
+        }
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var resolved = provider.GetRequiredService<IAttemptPurposeCatalog>();
+
+        // then
+        resolved.Should().BeSameAs(catalog);
+    }
+
+    [Fact]
     public void should_bind_declared_purposes_from_configuration()
     {
         // given
@@ -192,4 +246,10 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
 
         act.Should().Throw<ArgumentException>().Which.ParamName.Should().Be("window");
     }
+}
+
+file sealed class FixedPurposeCatalog : IAttemptPurposeCatalog
+{
+    public IReadOnlyDictionary<string, AttemptQuota> GetPurposes() =>
+        new Dictionary<string, AttemptQuota>(StringComparer.Ordinal);
 }

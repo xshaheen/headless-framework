@@ -20,7 +20,7 @@ internal sealed class RateLimitingCommands(
     string moduleId,
     IAttemptLimiter limiter,
     AttemptSubjectFingerprinter fingerprinter,
-    AttemptLimiterOptions limiterOptions
+    IAttemptPurposeCatalog catalog
 )
 {
     public const string SubjectKind = "rate-limit-subject";
@@ -35,7 +35,7 @@ internal sealed class RateLimitingCommands(
     private readonly string _moduleId = Argument.IsNotNullOrWhiteSpace(moduleId);
     private readonly IAttemptLimiter _limiter = Argument.IsNotNull(limiter);
     private readonly AttemptSubjectFingerprinter _fingerprinter = Argument.IsNotNull(fingerprinter);
-    private readonly AttemptLimiterOptions _limiterOptions = Argument.IsNotNull(limiterOptions);
+    private readonly IAttemptPurposeCatalog _catalog = Argument.IsNotNull(catalog);
 
     public string ResetId => _moduleId + ".reset";
 
@@ -133,7 +133,7 @@ internal sealed class RateLimitingCommands(
         }
 
         var resolution = RateLimitingQuotas.Resolve(
-            _limiterOptions,
+            _catalog,
             purpose,
             _ReadInt32(request, LimitArgument),
             _ReadInt64(request, WindowSecondsArgument)

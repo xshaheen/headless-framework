@@ -27,7 +27,7 @@ The framework ships no edge limiter: which endpoints get which limits, and who c
 - Call `ResetAsync` only after the guarded state change is committed, such as after a verification code is consumed. Resetting earlier lets a caller replay a half-finished verification without limit.
 - Do not catch and ignore cache exceptions from `AcquireAsync`. They propagate so the guarded operation fails closed.
 - Pass the quota on every call. Read it from options or settings each time rather than caching an `AttemptQuota` for the process lifetime; a changed limit then applies on the next attempt.
-- Declare every purpose and its quota in `AttemptLimiterOptions.Purposes`, and read the quota from there when you acquire. An operator screen then lists the same purposes and quotas the flows enforce.
+- Declare every purpose and its quota in `AttemptLimiterOptions.Purposes`, and read the quota from there when you acquire. An operator screen then lists the same purposes and quotas the flows enforce. When a quota changes while the host runs, register an `IAttemptPurposeCatalog` that serves the current quotas instead; options bind once.
 - To inspect a budget, call `PeekAsync`, never `AcquireAsync`. `AcquireAsync` charges an attempt even when you only want to look.
 - Expose `ResetAsync(purpose, subject, quota)` only behind operator authorization, and audit each call with the purpose and the fingerprint. It lifts brute-force protection for that subject until the window ends. In application flows, reset with `ResetAsync(attempt)` instead.
 - To give operators that screen without writing one, add `dashboard.AddRateLimiting()` from `Headless.RateLimiting.Dashboard`; see [Headless.RateLimiting.Dashboard](#headlessratelimitingdashboard).
@@ -261,7 +261,7 @@ public sealed class AttemptBudgetOperator(IAttemptLimiter limiter, IOptions<Atte
 | `SubjectKey` | required | Base64 secret of at least 32 bytes. Subjects are HMAC-SHA256'd with it before they reach a cache key. |
 | `KeyPrefix` | `attempts` | First segment of every counter key. Change it when applications share one cache. Environments that share one cache need no change: the cache puts the host-wide `Headless:Prefix` in front of every key ([Isolation prefix](utilities.md#isolation-prefix)). |
 | `CacheName` | `null` | Named cache instance (`setup.AddNamed(name, ...)`) that holds the counters; `null` uses the registered `IRemoteCache` when there is one, otherwise the default `ICache`. An empty or blank name fails options validation. |
-| `Purposes` | empty | The purposes the app acquires with and each one's `AttemptQuota`, keyed by purpose with ordinal comparison. Informational: the limiter still accepts an undeclared purpose. Configuration binds each entry's `Limit` and `Window`. A purpose containing `:` cannot be a configuration key, so declare it in code. A blank purpose or a missing quota fails options validation, and an invalid `Limit` or `Window` fails when the options bind. |
+| `Purposes` | empty | The purposes the app acquires with and each one's `AttemptQuota`, keyed by purpose with ordinal comparison. Informational: the limiter still accepts an undeclared purpose. Configuration binds each entry's `Limit` and `Window`. A purpose containing `:` cannot be a configuration key, so declare it in code. A blank purpose or a missing quota fails options validation, and an invalid `Limit` or `Window` fails when the options bind. `IAttemptPurposeCatalog` serves these to readers; register your own catalog for quotas that change at runtime. |
 
 ### Design and runtime behavior
 
@@ -280,7 +280,7 @@ public sealed class AttemptBudgetOperator(IAttemptLimiter limiter, IOptions<Atte
 
 ## Headless.RateLimiting.Dashboard
 
-The Rate limits module of the unified dashboard: the purposes `AttemptLimiterOptions.Purposes` declares, a lookup of one subject's current window, and a confirmed, reasoned reset of it. Use it instead of writing the operator screen above.
+The Rate limits module of the unified dashboard: the purposes `IAttemptPurposeCatalog` serves (by default those `AttemptLimiterOptions.Purposes` declares), a lookup of one subject's current window, and a confirmed, reasoned reset of it. Use it instead of writing the operator screen above.
 
 Read [dashboards.md](dashboards.md) for the shell, its authentication modes, and the production security boundary. [dashboards/rate-limiting-module.md](dashboards/rate-limiting-module.md) lists the endpoints, the Reset command, its outcomes, and what the operator log records.
 

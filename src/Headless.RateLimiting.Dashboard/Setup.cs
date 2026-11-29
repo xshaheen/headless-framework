@@ -16,7 +16,7 @@ public static class SetupRateLimitingDashboard
     {
         /// <summary>
         /// Adds the Rate limits module to the unified dashboard under <see cref="RateLimitingDashboardOptions.ModuleId"/>,
-        /// in the Platform product: the purposes <see cref="AttemptLimiterOptions.Purposes"/> declares, a lookup of one
+        /// in the Platform product: the purposes <see cref="IAttemptPurposeCatalog"/> serves, a lookup of one
         /// subject's attempts, and a confirmed reset of its current window.
         /// </summary>
         /// <remarks>
@@ -96,17 +96,19 @@ public static class SetupRateLimitingDashboard
         // host fails at start rather than on the first dashboard call.
         services.RequireRegisteredService<IAttemptLimiter>(_RequiredBy, _Remedy);
         services.RequireRegisteredService<AttemptSubjectFingerprinter>(_RequiredBy, _Remedy);
+        services.RequireRegisteredService<IAttemptPurposeCatalog>(_RequiredBy, _Remedy);
 
         services.TryAddSingleton(provider =>
         {
             var limiter = _Require<IAttemptLimiter>(provider);
+            var catalog = _Require<IAttemptPurposeCatalog>(provider);
             var limiterOptions = provider.GetRequiredService<IOptions<AttemptLimiterOptions>>().Value;
 
             return new RateLimitingModule(
                 limiter,
                 _Require<AttemptSubjectFingerprinter>(provider),
-                limiterOptions,
-                RateLimitingCatalogueReader.Create(limiterOptions, limiter, provider)
+                catalog,
+                new RateLimitingCatalogueReader(catalog, limiterOptions, limiter, provider)
             );
         });
 

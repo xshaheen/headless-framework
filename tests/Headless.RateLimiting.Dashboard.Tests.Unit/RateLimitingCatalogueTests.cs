@@ -171,6 +171,53 @@ public sealed class RateLimitingCatalogueTests : TestBase
             .Be(0);
     }
 
+    [Fact]
+    public async Task should_list_and_count_the_current_purposes_when_a_registered_catalog_changes_while_the_host_runs()
+    {
+        // given
+        var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
+        await using var app = await RateLimitingHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        );
+        using var client = RateLimitingHost.Client(app);
+        var cookie = await RateLimitingHost.SignInAsync(client, "viewer", AbortToken);
+        await _ReadAsync(app);
+
+        // when
+        catalog[RateLimitingHost.Purpose] = new AttemptQuota(3, TimeSpan.FromMinutes(1));
+        catalog["otp.verify"] = new AttemptQuota(3, TimeSpan.FromMinutes(10));
+        var body = await _ReadAsync(app);
+        using var counts = await RateLimitingHost.GetAsync(
+            client,
+            "/headless/api/counts?product=platform",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        body.GetProperty("purposes")
+            .EnumerateArray()
+            .Select(static purpose =>
+                (
+                    purpose.GetProperty("name").GetString(),
+                    purpose.GetProperty("limit").GetInt32(),
+                    purpose.GetProperty("windowSeconds").GetInt64()
+                )
+            )
+            .Should()
+            .Equal(("otp.verify", 3, 600L), ("sign-in.password", 3, 60L));
+        (await RateLimitingHost.ReadAsync(counts, AbortToken))
+            .GetProperty("counts")
+            .GetProperty("purposes")
+            .GetProperty("count")
+            .GetInt64()
+            .Should()
+            .Be(2);
+    }
+
     private static async Task<JsonElement> _ReadAsync(Microsoft.AspNetCore.Builder.WebApplication app)
     {
         using var client = RateLimitingHost.Client(app);
