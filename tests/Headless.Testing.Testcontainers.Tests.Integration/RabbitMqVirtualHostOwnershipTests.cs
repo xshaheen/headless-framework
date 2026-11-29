@@ -44,7 +44,7 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
             fixture.UserName,
             fixture.Password,
             AbortToken,
-            deleteTimeout: TimeSpan.FromSeconds(2)
+            commandTimeout: TimeSpan.FromSeconds(2)
         );
 
         var dispose = other.DisposeAsync().AsTask();
@@ -60,6 +60,28 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
             .NotContain(other.VirtualHost, "the lease closes even when the delete fails");
 
         await _RabbitMqCtlAsync("delete_vhost", other.VirtualHost);
+    }
+
+    [Fact]
+    public async Task should_fail_create_within_its_bound_when_a_command_never_returns()
+    {
+#pragma warning disable CA2000 // False positive: the proxy forwards Dispose to the fixture's container, which the fixture owns.
+        var stalled = StalledExecContainer.Create(fixture.Container, "list_vhosts");
+#pragma warning restore CA2000
+        var create = RabbitMqVirtualHostOwnership.CreateAsync(
+            stalled,
+            (ushort)fixture.Port,
+            fixture.UserName,
+            fixture.Password,
+            AbortToken,
+            commandTimeout: TimeSpan.FromSeconds(2)
+        );
+
+        // real-wait: the command bound is a real-time I/O timeout; a start that never returns fails here, not the run.
+        var finished = await Task.WhenAny(create, Task.Delay(TimeSpan.FromSeconds(30), AbortToken));
+
+        finished.Should().BeSameAs(create, "a command that never returns must not hold the fixture's start");
+        (await create.Awaiting(task => task).Should().ThrowAsync<TimeoutException>()).WithMessage("*list_vhosts*");
     }
 
     [Fact]

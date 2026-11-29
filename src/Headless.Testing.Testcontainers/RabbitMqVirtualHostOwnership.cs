@@ -17,25 +17,21 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
 {
     private static readonly TimeSpan _CreationGrace = TimeSpan.FromMinutes(2);
 
-    // A delete takes a few seconds even on a loaded machine. The bound exists because the delete runs during fixture
-    // disposal with no test token, so an exec that never returns would hold the test run until its hang timeout.
-    private static readonly TimeSpan _DefaultDeleteTimeout = TimeSpan.FromMinutes(1);
-
     private readonly IContainer _container;
     private readonly IConnection _leaseConnection;
-    private readonly TimeSpan _deleteTimeout;
+    private readonly TimeSpan _commandTimeout;
 
     private RabbitMqVirtualHostOwnership(
         IContainer container,
         string virtualHost,
         IConnection leaseConnection,
-        TimeSpan deleteTimeout
+        TimeSpan commandTimeout
     )
     {
         _container = container;
         VirtualHost = virtualHost;
         _leaseConnection = leaseConnection;
-        _deleteTimeout = deleteTimeout;
+        _commandTimeout = commandTimeout;
     }
 
     /// <summary>The virtual host this fixture owns.</summary>
@@ -45,26 +41,32 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
     /// Sweeps the virtual hosts of dead owners, creates a new one that <paramref name="userName"/> may use, and opens
     /// the connection that keeps it alive.
     /// </summary>
-    /// <param name="deleteTimeout">How long <see cref="DisposeAsync"/> waits for the virtual host's deletion; one minute by default.</param>
+    /// <param name="commandTimeout">
+    /// How long each <c>rabbitmqctl</c> command may take, here and in <see cref="DisposeAsync"/>;
+    /// <see cref="ContainerExec.DefaultTimeout"/> by default.
+    /// </param>
+    /// <exception cref="TimeoutException">A <c>rabbitmqctl</c> command did not return within the command timeout.</exception>
     public static async Task<RabbitMqVirtualHostOwnership> CreateAsync(
         IContainer container,
         ushort port,
         string userName,
         string password,
         CancellationToken cancellationToken,
-        TimeSpan? deleteTimeout = null
+        TimeSpan? commandTimeout = null
     )
     {
         var virtualHost = TestDatabaseOwner.NewId();
+        var timeout = commandTimeout ?? ContainerExec.DefaultTimeout;
 
-        await _SweepDeadOwnersAsync(container, cancellationToken).ConfigureAwait(false);
+        await _SweepDeadOwnersAsync(container, timeout, cancellationToken).ConfigureAwait(false);
 
         var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        await _RunAsync(container, ["add_vhost", virtualHost, "--description", created], cancellationToken)
+        await _RunAsync(container, ["add_vhost", virtualHost, "--description", created], timeout, cancellationToken)
             .ConfigureAwait(false);
         await _RunAsync(
                 container,
                 ["set_permissions", "-p", virtualHost, userName, ".*", ".*", ".*"],
+                timeout,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -84,21 +86,20 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
 
         var connection = await factory.CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
 
-        return new RabbitMqVirtualHostOwnership(
-            container,
-            virtualHost,
-            connection,
-            deleteTimeout ?? _DefaultDeleteTimeout
-        );
+        return new RabbitMqVirtualHostOwnership(container, virtualHost, connection, timeout);
     }
 
     /// <summary>Deletes the virtual host, then closes the connection that kept it alive.</summary>
-    /// <exception cref="TimeoutException">The deletion did not finish within the delete timeout.</exception>
+    /// <exception cref="TimeoutException">
+    /// The deletion did not return within the command timeout; the virtual host is left for the next fixture's sweep.
+    /// </exception>
     public async ValueTask DisposeAsync()
     {
         try
         {
-            await _DeleteVirtualHostAsync().ConfigureAwait(false);
+            // No test token is live during disposal; the command timeout is the only bound.
+            await _RunAsync(_container, ["delete_vhost", VirtualHost], _commandTimeout, CancellationToken.None)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -115,38 +116,16 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
         return _leaseConnection.DisposeAsync();
     }
 
-    private async Task _DeleteVirtualHostAsync()
-    {
-        using var timeout = new CancellationTokenSource(_deleteTimeout);
-
-        try
-        {
-            // The token reaches the Docker call, but an exec whose output stream stalls need not observe it, so the
-            // wait itself is bounded too.
-            await _RunAsync(_container, ["delete_vhost", VirtualHost], timeout.Token)
-                .WaitAsync(_deleteTimeout, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception exception)
-            when (exception is TimeoutException
-                || (exception is OperationCanceledException && timeout.IsCancellationRequested)
-            )
-        {
-            throw new TimeoutException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"rabbitmqctl delete_vhost {VirtualHost} did not return within {_deleteTimeout.TotalSeconds:0}s. The virtual host is left for the next fixture's sweep."
-                ),
-                exception
-            );
-        }
-    }
-
-    private static async Task _SweepDeadOwnersAsync(IContainer container, CancellationToken cancellationToken)
+    private static async Task _SweepDeadOwnersAsync(
+        IContainer container,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    )
     {
         var virtualHosts = await _RunAsync(
                 container,
                 ["list_vhosts", "-q", "--no-table-headers", "name", "description"],
+                timeout,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -171,6 +150,7 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
         var connections = await _RunAsync(
                 container,
                 ["list_connections", "-q", "--no-table-headers", "vhost"],
+                timeout,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -179,7 +159,7 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
 
         foreach (var virtualHost in candidates.Where(virtualHost => !live.Contains(virtualHost)))
         {
-            await _RunAsync(container, ["delete_vhost", virtualHost], cancellationToken, allowMissing: true)
+            await _RunAsync(container, ["delete_vhost", virtualHost], timeout, cancellationToken, allowMissing: true)
                 .ConfigureAwait(false);
         }
     }
@@ -194,11 +174,14 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
     private static async Task<string> _RunAsync(
         IContainer container,
         IList<string> arguments,
+        TimeSpan timeout,
         CancellationToken cancellationToken,
         bool allowMissing = false
     )
     {
-        var result = await container.ExecAsync(["rabbitmqctl", .. arguments], cancellationToken).ConfigureAwait(false);
+        var result = await ContainerExec
+            .ExecAsync(container, ["rabbitmqctl", .. arguments], timeout, cancellationToken)
+            .ConfigureAwait(false);
 
         // Another sweeper may delete the same dead virtual host first.
         if (
