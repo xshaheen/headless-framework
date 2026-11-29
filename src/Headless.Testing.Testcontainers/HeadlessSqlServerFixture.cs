@@ -147,7 +147,11 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
-        _container = await SharedTestContainers.StartAsync(_Build, cancellationToken).ConfigureAwait(false);
+        var image = Image;
+        var sharedName = _shared ? SharedTestContainers.ContainerName("sqlserver", image, "sa") : null;
+        _container = await SharedTestContainers
+            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
         _ownership = await SqlServerDatabaseOwnership
             .CreateAsync(AdminConnectionString, cancellationToken)
@@ -185,21 +189,17 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
         }
     }
 
-    private IContainer _Build()
+    private static IContainer _Build(string image, string? sharedName)
     {
-        var image = Image;
         var builder = new ContainerBuilder(image)
             .WithPortBinding(_SqlServerPort, assignRandomHostPort: true)
             .WithEnvironment("ACCEPT_EULA", "Y")
             .WithEnvironment("MSSQL_SA_PASSWORD", _Password)
             .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("SQL Server is now ready"));
 
-        if (_shared)
+        if (sharedName is not null)
         {
-            builder = SharedTestContainers.AsShared<ContainerBuilder, IContainer>(
-                builder,
-                SharedTestContainers.ContainerName("sqlserver", image, "sa")
-            );
+            builder = SharedTestContainers.AsShared<ContainerBuilder, IContainer>(builder, sharedName);
         }
 
         return builder.Build();

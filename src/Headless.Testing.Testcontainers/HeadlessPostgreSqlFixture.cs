@@ -179,7 +179,11 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
             );
         }
 
-        _container = await SharedTestContainers.StartAsync(_Build, cancellationToken).ConfigureAwait(false);
+        var image = Image;
+        var sharedName = _shared ? SharedTestContainers.ContainerName("postgresql", image, _MaxConnections) : null;
+        _container = await SharedTestContainers
+            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
 
         if (templateKey is null)
@@ -249,20 +253,16 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         }
     }
 
-    private PostgreSqlContainer _Build()
+    private PostgreSqlContainer _Build(string image, string? sharedName)
     {
-        var image = Image;
         var builder = new PostgreSqlBuilder(image)
             .WithUsername(_Username)
             .WithPassword(_Password)
             .WithDatabase("postgres")
             .WithCommand("-c", _MaxConnections);
 
-        builder = _shared
-            ? SharedTestContainers.AsShared<PostgreSqlBuilder, PostgreSqlContainer>(
-                builder,
-                SharedTestContainers.ContainerName("postgresql", image, _MaxConnections)
-            )
+        builder = sharedName is not null
+            ? SharedTestContainers.AsShared<PostgreSqlBuilder, PostgreSqlContainer>(builder, sharedName)
             : ConfigureContainer(builder);
 
         return builder.Build();

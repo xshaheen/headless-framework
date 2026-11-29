@@ -117,7 +117,13 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
             );
         }
 
-        _container = await SharedTestContainers.StartAsync(_Build, cancellationToken).ConfigureAwait(false);
+        var image = Image;
+        var sharedName = _shared
+            ? SharedTestContainers.ContainerName("rabbitmq", image, RabbitMqBuilder.DefaultUsername)
+            : null;
+        _container = await SharedTestContainers
+            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
         await _WaitUntilBrokerAnswersAsync(_container, cancellationToken).ConfigureAwait(false);
 
@@ -193,16 +199,12 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
         }
     }
 
-    private RabbitMqContainer _Build()
+    private RabbitMqContainer _Build(string image, string? sharedName)
     {
-        var image = Image;
         var builder = new RabbitMqBuilder(image);
 
-        builder = _shared
-            ? SharedTestContainers.AsShared<RabbitMqBuilder, RabbitMqContainer>(
-                builder,
-                SharedTestContainers.ContainerName("rabbitmq", image, RabbitMqBuilder.DefaultUsername)
-            )
+        builder = sharedName is not null
+            ? SharedTestContainers.AsShared<RabbitMqBuilder, RabbitMqContainer>(builder, sharedName)
             : ConfigureContainer(builder);
 
         return builder.Build();

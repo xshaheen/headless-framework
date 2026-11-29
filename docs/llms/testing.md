@@ -456,9 +456,20 @@ The SQL Server, PostgreSQL, and RabbitMQ fixtures attach to one container per im
 
 - Set `HEADLESS_TESTCONTAINERS_SHARED=false` to give every fixture a fresh container that Ryuk removes when the run ends, even after a crash. Use it on a host that must leave no container behind.
 - Two processes that find no shared container both try to create it. Docker refuses the second name with 409 Conflict, and the loser attaches to the winner's container.
-- Ryuk never removes a shared container. Remove idle ones by label: `docker rm -f -v $(docker ps -aq --filter label=org.headless.testing.shared=true)`. A CI runner discarded after the job needs nothing.
 - Override `ShareContainer => false` for a fixture that stops, pauses, or restarts its server, changes server-wide settings, creates logins or roles, or asserts on server-wide views (`pg_stat_activity`, `sys.dm_exec_sessions`).
 - Do not use Testcontainers' `WithReuse`: a reused container keeps one run's schema and rows for the next. The shared fixtures already reuse the server with isolation around it.
+- Every test process that uses a shared container holds a lease on it while it runs: a Docker volume labelled `org.headless.testing.shared.lease=<container name>` (`SharedTestContainers.LeaseLabel`). Ryuk removes the lease a few seconds after the process ends, even after a crash. With Ryuk disabled, the process removes its leases on a normal exit, and a killed process leaves them behind, which keeps the container.
+- Ryuk never removes a shared container. Remove one yourself only when no lease names it. Never remove shared containers by the `org.headless.testing.shared` label alone: that kills the server under every run attached to it, in this checkout or another, and its tests fail with refused or reset connections. A CI runner discarded after the job needs nothing.
+
+```bash
+docker ps -a --filter label=org.headless.testing.shared=true --format '{{.Names}}' | while read -r name; do
+  if [ -z "$(docker volume ls -q --filter "label=org.headless.testing.shared.lease=$name")" ]; then
+    docker rm -f -v "$name"
+  fi
+done
+```
+
+**Verify:** while a suite runs, `docker volume ls --filter label=org.headless.testing.shared.lease` lists one volume per test process and shared container, and the list empties within seconds of the run's end.
 
 ### Port check after start
 
@@ -512,6 +523,7 @@ Emulated startup is slower. The fixture still waits for the "SQL Server is now r
 ### Runtime behavior
 
 - Shared containers stay running after the run. Private containers are removed when the tests complete, or by Ryuk when the test process dies first.
+- A process that uses a shared container starts Ryuk if nothing started it yet, because Ryuk owns the process's lease volumes.
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
 
 ## Tenant isolation

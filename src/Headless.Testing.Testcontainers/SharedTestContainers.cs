@@ -4,9 +4,11 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Docker.DotNet;
+using DotNet.Testcontainers;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Volumes;
 
 namespace Headless.Testing.Testcontainers;
 
@@ -18,12 +20,18 @@ namespace Headless.Testing.Testcontainers;
 /// <para>
 /// Sharing is on unless <see cref="Variable"/> is <c>"false"</c>. On, the fixture attaches to (or creates) the container
 /// named <c>headless-testing-{kind}-{hash}</c> and leaves it running for the next run; the resource reaper never removes
-/// it, so remove idle shared containers by the <see cref="Label"/> label. Off, every fixture starts a fresh container
+/// it, so remove idle shared containers yourself: those with the <see cref="Label"/> label that no lease names. Off, every fixture starts a fresh container
 /// that the resource reaper removes after the run, which suits a host that must leave no container behind.
 /// </para>
 /// <para>
 /// The container name is the cross-process lock: two processes that both find no shared container race to create it,
 /// Docker refuses the second name with 409 Conflict, and the loser attaches to the winner's container.
+/// </para>
+/// <para>
+/// Every process that uses a shared container first takes a lease on it: a Docker volume labelled
+/// <see cref="LeaseLabel"/> with the container's name, which the resource reaper removes once the process ends. Docker
+/// itself cannot tell whether a shared container still serves a run, so a cleanup that removes containers by
+/// <see cref="Label"/> alone cuts every run attached to them. Remove a shared container only when no lease names it.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -35,7 +43,17 @@ public static class SharedTestContainers
     /// <summary>The label every shared container carries, so a host can find and remove idle ones.</summary>
     public const string Label = "org.headless.testing.shared";
 
+    /// <summary>
+    /// The label of a lease: a Docker volume whose label value is the name of the shared container a live test process
+    /// uses. A host cleanup removes a shared container only when no volume carries this label with the container's name.
+    /// </summary>
+    public const string LeaseLabel = "org.headless.testing.shared.lease";
+
     private const int _MaxAttachAttempts = 5;
+
+    private static readonly SemaphoreSlim _LeaseGate = new(1, 1);
+    private static readonly Dictionary<string, IVolume> _Leases = new(StringComparer.Ordinal);
+    private static bool _releaseOnExit;
 
     // Part of every shared container's name. Bump it whenever owner naming, locking, or the sweep changes, so a
     // checkout on the new protocol never shares a server with one still running the old, whose locks the new sweep
@@ -76,14 +94,23 @@ public static class SharedTestContainers
 
     /// <summary>
     /// Starts the container <paramref name="build"/> returns, retrying with a fresh build when another process created
-    /// the same shared container first.
+    /// the same shared container first. When <paramref name="sharedName"/> names a shared container, this process takes
+    /// its lease first, so a host cleanup that honours leases never removes the container under this run.
     /// </summary>
     internal static async Task<TContainer> StartAsync<TContainer>(
+        string? sharedName,
         Func<TContainer> build,
         CancellationToken cancellationToken
     )
         where TContainer : IContainer
     {
+        if (sharedName is not null)
+        {
+            // Before the attach, not after: a cleanup that runs between the two would otherwise see no lease and
+            // remove the container this process is about to use.
+            await LeaseAsync(sharedName, cancellationToken).ConfigureAwait(false);
+        }
+
         for (var attempt = 1; ; attempt++)
         {
             var container = build();
@@ -98,6 +125,103 @@ public static class SharedTestContainers
                 // Another process won the create race; its container now carries the name and reuse label, so the
                 // next build finds and attaches to it.
                 await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes this process's lease on the shared container <paramref name="name"/> unless it already holds one: a Docker
+    /// volume labelled <see cref="LeaseLabel"/> = <paramref name="name"/> that lives as long as the process.
+    /// </summary>
+    internal static async Task LeaseAsync(string name, CancellationToken cancellationToken)
+    {
+        await _LeaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (_Leases.ContainsKey(name))
+            {
+                return;
+            }
+
+            var reaped = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
+
+            // The volume carries the resource reaper's session label (the builder's default), so Ryuk removes it a
+            // few seconds after this process exits or dies; nothing here has to remove it on the way out.
+            var lease = new VolumeBuilder()
+                .WithName($"{name}-lease-{ResourceReaper.DefaultSessionId:N}")
+                .WithLabel(LeaseLabel, name)
+                .Build();
+
+            await lease.CreateAsync(cancellationToken).ConfigureAwait(false);
+            _Leases[name] = lease;
+
+            if (!reaped && !_releaseOnExit)
+            {
+                // No reaper in this process: release the leases on a normal exit. A killed process leaves its leases
+                // behind, which keeps the containers alive (the safe side) until someone removes the volumes.
+                _releaseOnExit = true;
+                AppDomain.CurrentDomain.ProcessExit += static (_, _) => _ReleaseLeases();
+            }
+        }
+        finally
+        {
+            _LeaseGate.Release();
+        }
+    }
+
+    // Returns whether Ryuk runs for this process, starting it when enabled and not yet started: a shared container
+    // never starts it (reuse opts out of the reaper), so a process that only attaches to shared containers would
+    // otherwise have none to remove its leases.
+    private static async Task<bool> _StartResourceReaperAsync(CancellationToken cancellationToken)
+    {
+        if (!TestcontainersSettings.ResourceReaperEnabled)
+        {
+            return false;
+        }
+
+        if (!ResourceReaper.IsUnavailable)
+        {
+            return true;
+        }
+
+        var endpoint = TestcontainersSettings.OS.DockerEndpointAuthConfig;
+
+        if (endpoint is null)
+        {
+            return false;
+        }
+
+        await HeadlessResourceReaperFixture
+            .StartAsync(
+                async token =>
+                    _ = await ResourceReaper
+                        .GetAndStartDefaultAsync(endpoint, ConsoleLogger.Instance, isWindowsEngineEnabled: false, token)
+                        .ConfigureAwait(false),
+                static _ => { },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return true;
+    }
+
+    private static void _ReleaseLeases()
+    {
+        foreach (var lease in _Leases.Values)
+        {
+            try
+            {
+#pragma warning disable VSTHRD002, CA1849 // ProcessExit handlers are synchronous; a bounded wait is the only way to finish the delete before the process ends.
+                _ = lease.DeleteAsync().Wait(TimeSpan.FromSeconds(5));
+#pragma warning restore VSTHRD002, CA1849
+            }
+            catch (AggregateException e)
+            {
+                // Best effort on the way out: a lease left behind only keeps its container alive.
+                Console.Error.WriteLine(
+                    $"Could not release the shared container lease {lease.Name}: {e.InnerException?.Message}"
+                );
             }
         }
     }
