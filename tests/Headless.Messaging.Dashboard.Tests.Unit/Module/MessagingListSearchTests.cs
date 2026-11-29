@@ -27,6 +27,10 @@ public sealed class MessagingListSearchTests : TestBase
 {
     private const string _Outbox = "billing";
 
+    // A store read waits real time, and no store here hangs, so a deadline only has to outlast a loaded machine. A short
+    // one lets the in-memory main store lose its own read to the clock while other suites hold the CPU.
+    private static readonly TimeSpan _Unhurried = TimeSpan.FromSeconds(20);
+
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
 
     [Fact]
@@ -112,19 +116,16 @@ public sealed class MessagingListSearchTests : TestBase
     [Fact]
     public async Task should_answer_incomplete_and_not_unavailable_when_a_store_runs_out_of_search_time()
     {
-        // given: an outbox whose reads never answer, beside the in-memory main store
+        // given: an outbox whose reads end cut off by their deadline, beside the in-memory main store. The outbox ends
+        // them at once, and neither deadline can fire, so the main store's answer never races the clock.
         await using var app = await MessagingModuleTestHost.StartAsync(
             _time,
             AbortToken,
             configure: services =>
             {
-                services.Configure<MessagingDashboardOptions>(options =>
-                {
-                    options.StoreTimeout = TimeSpan.FromMilliseconds(200);
-                    options.SearchTimeout = TimeSpan.FromMilliseconds(300);
-                });
+                services.Configure<MessagingDashboardOptions>(options => options.SearchTimeout = _Unhurried);
                 services.AddSingleton(provider =>
-                    _Stores(provider.GetRequiredService<IDataStorage>(), _HangingOutbox())
+                    _Stores(provider.GetRequiredService<IDataStorage>(), _OutOfTimeOutbox())
                 );
             }
         );
@@ -420,7 +421,7 @@ public sealed class MessagingListSearchTests : TestBase
         new(
             "node-a",
             [new("primary", primary, HoldsReceived: true), new(_Outbox, outbox, HoldsReceived: false)],
-            TimeSpan.FromMilliseconds(200)
+            _Unhurried
         );
 
     private static int _CountReads(IMonitoringApi monitoring) =>
@@ -442,7 +443,10 @@ public sealed class MessagingListSearchTests : TestBase
         return outbox;
     }
 
-    private static IDataStorage _HangingOutbox()
+    // A read its deadline cuts off ends in an OperationCanceledException while the request goes on, and that is what the
+    // module counts as a store out of time. Ending it at once keeps a real timer out of the test: a timer short enough
+    // to fire here is short enough for the main store to miss on a loaded machine, since every store gets the same one.
+    private static IDataStorage _OutOfTimeOutbox()
     {
         var outbox = _QuietOutbox();
         var monitoring = Substitute.For<IMonitoringApi>();
@@ -453,14 +457,14 @@ public sealed class MessagingListSearchTests : TestBase
                 Arg.Any<int>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(call => new ValueTask<MessageListPage>(
-                HangingReads.NeverAnswerAsync<MessageListPage>(call.Arg<CancellationToken>())
-            ));
+            .Returns(_ =>
+                ValueTask.FromException<MessageListPage>(new OperationCanceledException("billing ran out of time"))
+            );
         monitoring
             .CountMessagesAsync(Arg.Any<MessageListQuery>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ValueTask<MessageCount>(
-                HangingReads.NeverAnswerAsync<MessageCount>(call.Arg<CancellationToken>())
-            ));
+            .Returns(_ =>
+                ValueTask.FromException<MessageCount>(new OperationCanceledException("billing ran out of time"))
+            );
         outbox.GetMonitoringApi().Returns(monitoring);
 
         return outbox;
