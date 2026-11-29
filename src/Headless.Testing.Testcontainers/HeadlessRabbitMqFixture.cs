@@ -13,7 +13,8 @@ namespace Headless.Testing.Testcontainers;
 /// <para>
 /// Connect through <see cref="ConnectionString"/>, or through <see cref="HostName"/>, <see cref="Port"/>,
 /// <see cref="UserName"/>, <see cref="Password"/>, and <see cref="VirtualHost"/>. The fixture creates the virtual host
-/// on start and deletes it, with every exchange and queue in it, on dispose. Pass <c>-p</c> <see cref="VirtualHost"/>
+/// on start. On dispose it deletes the virtual host, with every exchange and queue in it, from a shared container, and
+/// removes a private container with its virtual host. Pass <c>-p</c> <see cref="VirtualHost"/>
 /// to any <c>rabbitmqctl</c> command run through <see cref="Container"/>.
 /// </para>
 /// <para>
@@ -154,13 +155,26 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Deletes the fixture's virtual host, then removes its container unless the container is shared.</summary>
+    /// <summary>
+    /// Deletes the fixture's virtual host on a shared container, which stays running for the next fixture, or removes a
+    /// private container, virtual host and all.
+    /// </summary>
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
+    /// <exception cref="TimeoutException">The shared broker did not delete the virtual host within a minute.</exception>
     protected virtual async ValueTask DisposeAsyncCore()
     {
         if (_ownership is not null)
         {
-            await _ownership.DisposeAsync().ConfigureAwait(false);
+            // Removing a private container deletes its virtual host anyway, so its fixture skips the delete, the one
+            // teardown step that runs a command in the container.
+            if (_shared)
+            {
+                await _ownership.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await _ownership.ReleaseLeaseAsync().ConfigureAwait(false);
+            }
         }
 
         if (_container is not null && !_shared)
