@@ -1,10 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using Azure.Messaging.ServiceBus;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
+using Headless.Testing.Testcontainers;
 
 namespace Tests;
 
@@ -27,8 +32,8 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     private const string _AzureSqlEdgeImage =
         "mcr.microsoft.com/azure-sql-edge:1.0.7@sha256:1dcc88d2d9e555d0addb0636648d0da033206978d7c5c4da044c904a0f06f58b";
 
-    private const int _AmqpPort = 5672;
-    private const int _ManagementPort = 5300;
+    internal const int AmqpPort = 5672;
+    internal const int ManagementPort = 5300;
     private const int _SqlPort = 1433;
     private const string _SqlAlias = "sql";
 
@@ -39,20 +44,23 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
 
     private readonly INetwork _network;
     private readonly IContainer _sql;
-    private readonly IContainer _emulator;
     private readonly BrokerPortForwarder? _amqpForwarder;
+    private readonly PublishedPortCheck _portCheck;
 
     private AzureServiceBusEmulatorContainer(
         INetwork network,
         IContainer sql,
         IContainer emulator,
-        bool stableAmqpAddress
+        bool stableAmqpAddress,
+        string identityQueue
     )
     {
         _network = network;
         _sql = sql;
-        _emulator = emulator;
-        _amqpForwarder = stableAmqpAddress ? new BrokerPortForwarder(() => _emulator, _AmqpPort) : null;
+        Emulator = emulator;
+        IdentityQueue = identityQueue;
+        _portCheck = new PublishedPortCheck([ManagementPort, AmqpPort], IdentityProbe(identityQueue));
+        _amqpForwarder = stableAmqpAddress ? new BrokerPortForwarder(() => Emulator, AmqpPort) : null;
     }
 
     /// <summary>
@@ -61,12 +69,18 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     /// </summary>
     public string ConnectionString { get; private set; } = string.Empty;
 
+    /// <summary>Gets the emulator container, for a check of its published ports.</summary>
+    internal IContainer Emulator { get; }
+
+    /// <summary>Gets the queue only this emulator's <c>Config.json</c> declares, which names it on its ports.</summary>
+    internal string IdentityQueue { get; }
+
     /// <summary>
     /// Gets the connection string for the emulator's management endpoint, which a <c>ServiceBusAdministrationClient</c>
     /// uses to create and delete entities beyond the ones <c>Config.json</c> declares.
     /// </summary>
     public string AdministrationConnectionString =>
-        $"Endpoint=sb://{_emulator.Hostname}:{_emulator.GetMappedPublicPort(_ManagementPort).ToString(CultureInfo.InvariantCulture)};"
+        $"Endpoint=sb://{Emulator.Hostname}:{Emulator.GetMappedPublicPort(ManagementPort).ToString(CultureInfo.InvariantCulture)};"
         + "SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
     /// <summary>
@@ -88,6 +102,7 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var identityQueue = $"headless-identity-{Guid.NewGuid():N}";
         var sqlImage =
             RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? _AzureSqlEdgeImage : _SqlServerImage;
 
@@ -101,12 +116,14 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
             .Build();
         var emulator = new ContainerBuilder(_EmulatorImage)
             .WithNetwork(network)
-            .WithResourceMapping(config, FilePath.Of(_ConfigPath))
-            .WithPortBinding(_ManagementPort, assignRandomHostPort: true)
-            .WithPortBinding(_AmqpPort, assignRandomHostPort: true)
+            .WithResourceMapping(_WithIdentityQueue(config, identityQueue), FilePath.Of(_ConfigPath))
+            .WithPortBinding(ManagementPort, assignRandomHostPort: true)
+            .WithPortBinding(AmqpPort, assignRandomHostPort: true)
             .WithEnvironment("ACCEPT_EULA", "Y")
             .WithEnvironment("SQL_SERVER", _SqlAlias)
             .WithEnvironment("MSSQL_SA_PASSWORD", _SqlPassword)
+            // Inside the container only: a health request through the published port never succeeds while another host
+            // listener holds that port, so the start would stall before the port check could move the emulator.
             .WithWaitStrategy(
                 Wait.ForUnixContainer()
                     // Bounded, because an emulator whose internal queue fails to start never logs this line.
@@ -114,17 +131,17 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
                         "Emulator Service is Successfully Up!",
                         wait => wait.WithTimeout(TimeSpan.FromMinutes(5))
                     )
-                    .UntilHttpRequestIsSucceeded(request => request.ForPort(_ManagementPort).ForPath("/health"))
             )
             .Build();
 
-        var started = new AzureServiceBusEmulatorContainer(network, sql, emulator, stableAmqpAddress);
+        var started = new AzureServiceBusEmulatorContainer(network, sql, emulator, stableAmqpAddress, identityQueue);
 
         try
         {
             await network.CreateAsync(cancellationToken).ConfigureAwait(false);
             await sql.StartAsync(cancellationToken).ConfigureAwait(false);
             await emulator.StartAsync(cancellationToken).ConfigureAwait(false);
+            await started._portCheck.VerifyAsync(emulator, cancellationToken: cancellationToken).ConfigureAwait(false);
             started.ConnectionString = started._BuildConnectionString();
             return started;
         }
@@ -141,15 +158,16 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     /// </summary>
     public async Task RestartAsync(CancellationToken cancellationToken)
     {
-        await _emulator.StopAsync(cancellationToken).ConfigureAwait(false);
-        await _emulator.StartAsync(cancellationToken).ConfigureAwait(false);
+        await Emulator.StopAsync(cancellationToken).ConfigureAwait(false);
+        await _portCheck.StartAsync(Emulator, cancellationToken).ConfigureAwait(false);
+        ConnectionString = _BuildConnectionString();
     }
 
     public async ValueTask DisposeAsync()
     {
         try
         {
-            await _emulator.DisposeAsync().ConfigureAwait(false);
+            await Emulator.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -176,12 +194,114 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
 
     private string _BuildConnectionString()
     {
-        var address =
+        return _ConnectionStringFor(
             _amqpForwarder?.Address
-            ?? $"{_emulator.Hostname}:{_emulator.GetMappedPublicPort(_AmqpPort).ToString(CultureInfo.InvariantCulture)}";
+                ?? $"{Emulator.Hostname}:{Emulator.GetMappedPublicPort(AmqpPort).ToString(CultureInfo.InvariantCulture)}"
+        );
+    }
 
-        // The emulator's documented development key; it guards nothing outside this container.
+    // The emulator's documented development key; it guards nothing outside this container.
+    private static string _ConnectionStringFor(string address)
+    {
         return $"Endpoint=sb://{address};SharedAccessKeyName=RootManageSharedAccessKey;"
             + "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+    }
+
+    // The image has no shell to read a value inside the container, so the identity is a queue only this container's
+    // Config.json declares: another emulator on the port answers that it does not exist.
+    private static byte[] _WithIdentityQueue(byte[] config, string identityQueue)
+    {
+        var root = JsonNode.Parse(config)?.AsObject() ?? throw new InvalidOperationException("Config.json is empty.");
+        var queues =
+            root["UserConfig"]?["Namespaces"]?[0]?["Queues"]?.AsArray()
+            ?? throw new InvalidOperationException("Config.json declares no queues to copy.");
+
+        var identity = queues[0]!.DeepClone();
+        identity["Name"] = identityQueue;
+        queues.Add(identity);
+
+        return Encoding.UTF8.GetBytes(root.ToJsonString());
+    }
+
+    /// <summary>
+    /// Names this emulator as the one whose <c>Config.json</c> declares <paramref name="identityQueue"/>, on the
+    /// management port by its entry and on the AMQP port by a peek of it.
+    /// </summary>
+    internal static PublishedPortProbe IdentityProbe(string identityQueue)
+    {
+        return (container, containerPort, stream, cancellationToken) =>
+            containerPort == ManagementPort
+                ? _ProbeManagementAsync(identityQueue, stream, cancellationToken)
+                : _ProbeAmqpAsync(identityQueue, container, containerPort, cancellationToken);
+    }
+
+    // Reads the identity queue's entry from the management endpoint over the probe's own connection.
+    private static async Task<PublishedPortReply> _ProbeManagementAsync(
+        string identityQueue,
+        NetworkStream stream,
+        CancellationToken cancellationToken
+    )
+    {
+        var request =
+            $"GET /{identityQueue}?api-version=2021-05 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken).ConfigureAwait(false);
+
+        var reply = await PublishedPortCheck
+            .ReadReplyAsync(
+                stream,
+                static text =>
+                    text.Contains("</entry>", StringComparison.Ordinal)
+                    || text.Contains("</feed>", StringComparison.Ordinal),
+                maxBytes: 64 * 1024,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return reply switch
+        {
+            null => PublishedPortReply.NotYet,
+            _ when !reply.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) => PublishedPortReply.AnotherListener,
+            // A server error while the emulator still brings its entities up.
+            _ when reply.StartsWith("HTTP/1.1 5", StringComparison.Ordinal) => PublishedPortReply.NotYet,
+            _ when reply.Contains($"<title type=\"text\">{identityQueue}</title>", StringComparison.Ordinal) =>
+                PublishedPortReply.Container,
+            // Another emulator lists an empty feed for a queue it does not declare.
+            _ => PublishedPortReply.AnotherListener,
+        };
+    }
+
+    // AMQP needs SASL, an open, a session, and a link before a server says whether an entity exists, so this probe
+    // dials its own connection with the client the tests use and peeks the identity queue.
+    private static async Task<PublishedPortReply> _ProbeAmqpAsync(
+        string identityQueue,
+        IContainer container,
+        int containerPort,
+        CancellationToken cancellationToken
+    )
+    {
+        var address =
+            $"{container.Hostname}:{container.GetMappedPublicPort(containerPort).ToString(CultureInfo.InvariantCulture)}";
+        var options = new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) },
+        };
+
+        await using var client = new ServiceBusClient(_ConnectionStringFor(address), options);
+        await using var receiver = client.CreateReceiver(identityQueue);
+
+        try
+        {
+            _ = await receiver.PeekMessageAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            return PublishedPortReply.Container;
+        }
+        catch (ServiceBusException e) when (e.Reason == ServiceBusFailureReason.MessagingEntityNotFound)
+        {
+            return PublishedPortReply.AnotherListener;
+        }
+        catch (Exception e) when (e is ServiceBusException or UnauthorizedAccessException)
+        {
+            // Not answering as an emulator yet; the check's answer budget tells a slow start from a lost port.
+            return PublishedPortReply.NotYet;
+        }
     }
 }

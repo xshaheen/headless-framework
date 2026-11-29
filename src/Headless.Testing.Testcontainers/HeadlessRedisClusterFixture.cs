@@ -62,6 +62,14 @@ public class HeadlessRedisClusterFixture()
     /// <summary>Gets a StackExchange.Redis connection string that seeds every primary.</summary>
     public string ConnectionString => string.Join(',', _endpoints);
 
+    /// <summary>
+    /// Gets the check that proves every node's client port reaches this container's node, by its run id. The fixture
+    /// runs it before the nodes announce their host ports, so a start that lands on another host listener's port
+    /// restarts onto new ports instead of failing.
+    /// </summary>
+    public PublishedPortCheck PortCheck { get; } =
+        new(Enumerable.Range(_FirstNodePort, PrimaryCount), PublishedPortProbes.RedisRunId);
+
     protected override ContainerBuilder Configure()
     {
         var builder = base.Configure().WithImage(Image).WithEntrypoint("sh", "-c").WithCommand(_StartScript());
@@ -72,12 +80,11 @@ public class HeadlessRedisClusterFixture()
         {
             builder = builder.WithPortBinding(_NodePort(i), assignRandomHostPort: true);
             wait = wait.UntilCommandIsCompleted(
-                    "redis-cli",
-                    "-p",
-                    _NodePort(i).ToString(CultureInfo.InvariantCulture),
-                    "ping"
-                )
-                .AddCustomWaitStrategy(new RedisHostPingWaitUntil(_NodePort(i)));
+                "redis-cli",
+                "-p",
+                _NodePort(i).ToString(CultureInfo.InvariantCulture),
+                "ping"
+            );
         }
 
         return builder.WithWaitStrategy(wait);
@@ -90,6 +97,10 @@ public class HeadlessRedisClusterFixture()
         await _EnsureLocalDockerHostAsync().ConfigureAwait(false);
 
         var cancellationToken = TestContext.Current.CancellationToken;
+
+        // Before the nodes announce their ports: a restart onto other host ports loses nothing yet, because the
+        // announced addresses, slots, and MEETs below all read the ports this check settles on.
+        await PortCheck.VerifyAsync(Container, cancellationToken: cancellationToken).ConfigureAwait(false);
         var mappedPorts = new int[PrimaryCount];
 
         for (var i = 0; i < PrimaryCount; i++)

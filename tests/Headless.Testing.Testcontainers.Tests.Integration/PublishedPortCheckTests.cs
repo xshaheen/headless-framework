@@ -36,6 +36,17 @@ public sealed class PublishedPortCheckTests : TestBase
     }
 
     [Fact]
+    public async Task should_move_a_redis_cluster_off_a_node_port_another_cluster_answers()
+    {
+        await using var own = new HeadlessRedisClusterFixture();
+        await using var other = new HeadlessRedisClusterFixture();
+        await _StartAsync(own, other);
+
+        // The middle node, so the check has to read past a node that answers as the container.
+        await _AssertMovesOffAsync(own.Container, other.Container, containerPort: 7001, own.PortCheck);
+    }
+
+    [Fact]
     public async Task should_move_a_nats_server_off_a_port_another_nats_server_answers()
     {
         await using var own = new HeadlessNatsFixture();
