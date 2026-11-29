@@ -970,7 +970,8 @@ internal sealed partial class ConsumerRegister(
                 (unreachableTransports ??= new HashSet<string>(StringComparer.Ordinal)).Add(transportKey);
                 continue;
             }
-            catch (ResourceProvisioningException e)
+            // A group that creates its own topology has no deploy step to wait for, so its failure reaches the caller.
+            catch (ResourceProvisioningException e) when (!provisionsTopology)
             {
                 // The broker answered, so only this subscription's objects are missing: it stays without a handle, the
                 // others start, and the next transport check recreates it once the deployment provisions them.
@@ -1125,7 +1126,7 @@ internal sealed partial class ConsumerRegister(
                                 connectivity.ReportBrokerFailure();
                                 _logger.FailedToConnectToBroker(e);
                             }
-                            catch (ResourceProvisioningException e)
+                            catch (ResourceProvisioningException e) when (!provisionsTopology)
                             {
                                 _OnTopologyMissing(handle, startupReady, e);
                             }
@@ -1269,7 +1270,7 @@ internal sealed partial class ConsumerRegister(
             _ConnectivityOf(handle).ReportBrokerFailure();
             _logger.FailedToConnectToBroker(e);
         }
-        catch (ResourceProvisioningException e)
+        catch (ResourceProvisioningException e) when (!provisionsTopology)
         {
             _OnTopologyMissing(handle, startupReady, e);
         }
@@ -1284,7 +1285,9 @@ internal sealed partial class ConsumerRegister(
     /// <summary>
     /// A client that found its broker objects missing leaves its subscription degraded instead of failing the start: the
     /// deployment's <c>resources provision</c> creates them while the host runs unready, and the transport check rebuilds
-    /// the subscription once they exist. Marked before the start is released, so a started host already reports it.
+    /// the subscription once they exist. Marked before the start is released, so a started host already reports it. A
+    /// group that creates its own topology (a runtime subscription) never takes this path: no deploy step would create
+    /// what it is missing, so its failure reaches the caller as any other start failure does.
     /// </summary>
     private void _OnTopologyMissing(
         SubscriptionHandle handle,

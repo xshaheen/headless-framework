@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Messaging;
+using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
 
 namespace Tests;
@@ -15,6 +18,8 @@ namespace Tests;
 /// </summary>
 public sealed class MissingTopologyTests : TestBase
 {
+    private const string _RuntimeMessage = "tests.missing-topology.audit";
+
     // The transport check runs every 30 seconds; a little more than one interval covers the next check.
     private static readonly TimeSpan _PastTransportCheck = TimeSpan.FromSeconds(31);
 
@@ -57,8 +62,94 @@ public sealed class MissingTopologyTests : TestBase
         host.GetRequiredService<IBootstrapper>().IsStarted.Should().BeTrue();
     }
 
-    /// <summary>Whether the deployment has created the order subscription's broker objects yet.</summary>
-    private sealed class SimulatedTopology
+    [Fact]
+    public async Task should_start_unhealthy_then_consume_once_provisioned_when_a_leased_subscription_topology_is_missing()
+    {
+        // given: the ledger consumer is sequential on a transport without a single active consumer, so the order
+        // subscription listens only under the messaging lock, and its client finds its broker objects missing
+        var topology = new SimulatedTopology();
+        var probe = new PipelineProbe();
+
+        // when
+        await using var host = await LedgerHosts.StartAsync(
+            probe,
+            AbortToken,
+            configure: static setup => setup.Tune(LedgerConsumer.Identity, static consumer => consumer.Sequential()),
+            configureServices: static services =>
+            {
+                services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+                services.AddKeyedSingleton<IDistributedLock>(
+                    MessagingKeys.LockProvider,
+                    static (provider, _) => provider.GetRequiredService<IDistributedLock>()
+                );
+            },
+            arrangeClients: factory =>
+                factory.WrapClients(inner => new TopologyCheckingClient(
+                    inner,
+                    topology,
+                    reportedWhenReadingNames: false
+                ))
+        );
+
+        // then: the host started, the refund subscription consumes, and the order one is unhealthy
+        host.GetRequiredService<IBootstrapper>().IsStarted.Should().BeTrue();
+        host.Register().IsHealthy().Should().BeFalse();
+        await host.EnqueueRefundAsync("refund-1", AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("refund-1", 1), AbortToken);
+
+        // and when: the deployment provisions the topology, and the next transport check runs
+        topology.Provision();
+        await host.RunForAsync(_PastTransportCheck, AbortToken);
+        await host.WaitUntilAsync(() => host.Register().IsHealthy(), AbortToken);
+        await host.WithinBoundAsync(host.Register().OnTopologyChangedAsync(AbortToken).AsTask(), AbortToken);
+
+        // then: the rebuilt subscription takes its lease again and consumes
+        await host.EnqueueAsync("order-1", AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("order-1", 1), AbortToken);
+        var intakes = await host.GetRequiredService<IDistributedLock>().ListActiveLocksAsync(AbortToken);
+        intakes
+            .Should()
+            .ContainSingle(
+                lease => lease.Resource.EndsWith(PipelineOrder.Name, StringComparison.Ordinal),
+                "the order subscription listens only under its lease"
+            );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_fail_a_runtime_subscribe_whose_topology_is_missing(bool reportedWhenReadingNames)
+    {
+        // given: a started host whose registered subscriptions exist, and a runtime subscription whose client creates
+        // its own topology yet still finds it missing, as a NATS durable bound to a stream that does not exist does
+        var topology = new SimulatedTopology(_RuntimeMessage);
+        await using var host = await LedgerHosts.StartAsync(
+            new PipelineProbe(),
+            AbortToken,
+            arrangeClients: factory =>
+                factory.WrapClients(inner => new TopologyCheckingClient(inner, topology, reportedWhenReadingNames))
+        );
+
+        // when: no deploy step creates a runtime subscription's topology, so nothing would ever rebuild it
+        var subscribe = async () =>
+            await host.GetRequiredService<IRuntimeSubscriber>()
+                .SubscribeAsync<PipelineRefund>(
+                    static (_, _, _) => ValueTask.CompletedTask,
+                    new RuntimeSubscriptionOptions
+                    {
+                        MessageName = _RuntimeMessage,
+                        Identity = _RuntimeMessage,
+                        HandlerId = _RuntimeMessage,
+                    },
+                    AbortToken
+                );
+
+        // then: the caller hears of it instead of holding a subscription that consumes nothing
+        await subscribe.Should().ThrowAsync<ResourceProvisioningException>();
+    }
+
+    /// <summary>Whether the deployment has created the broker objects of one subscription's message yet.</summary>
+    private sealed class SimulatedTopology(string guardedMessage = PipelineOrder.Name)
     {
         private volatile bool _provisioned;
 
@@ -66,17 +157,17 @@ public sealed class MissingTopologyTests : TestBase
 
         public void EnsureProvisioned(IEnumerable<string> messageNames)
         {
-            if (!_provisioned && messageNames.Contains(PipelineOrder.Name, StringComparer.Ordinal))
+            if (!_provisioned && messageNames.Contains(guardedMessage, StringComparer.Ordinal))
             {
                 throw new ResourceProvisioningException(
-                    $"Simulated queue '{PipelineOrder.Name}' does not exist. Run 'resources provision'."
+                    $"Simulated queue '{guardedMessage}' does not exist. Run 'resources provision'."
                 );
             }
         }
     }
 
     /// <summary>
-    /// A client that refuses to read or start the order subscription until <see cref="SimulatedTopology"/> is
+    /// A client that refuses to read or start the guarded subscription until <see cref="SimulatedTopology"/> is
     /// provisioned, as a transport whose consumer only binds to existing broker objects does. Once it reads the names, it
     /// reports from both readiness and listening, so the report always lands before the start completes.
     /// </summary>

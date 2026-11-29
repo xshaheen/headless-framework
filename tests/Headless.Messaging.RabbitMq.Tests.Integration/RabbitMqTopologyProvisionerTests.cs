@@ -90,6 +90,37 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
     }
 
     [Fact]
+    public async Task should_hold_readiness_and_recover_an_every_instance_consumer_when_the_lane_exchange_is_missing()
+    {
+        // given — an every-instance consumer declares its own queue at subscribe, but binds it to the shared Bus exchange
+        // only the deployment creates
+        var (provider, name, exchange) = _Build(lane: MessageLane.Bus);
+        await using var _ = provider;
+        var consumer = provider.GetRequiredService<OrderConsumer>();
+
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            provider,
+            missing: "*RabbitMQ * does not exist. Run '",
+            // An every-instance queue holds only what arrives after its binding, so publish once the rebuilt
+            // subscription reports itself established.
+            publishAsync: async cancellationToken =>
+            {
+                await consumer
+                    .Established.Task.WaitAsync(StartBeforeProvisioningScenario.RecoveryWindow, cancellationToken)
+                    .ConfigureAwait(false);
+                await _PublishAsync(exchange, name, MessageLane.Bus);
+            },
+            received: () => consumer.Received.Task,
+            AbortToken,
+            beforeProvisioningAsync: async _ =>
+                (await _ExchangeExistsAsync(RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Bus)))
+                    .Should()
+                    .BeFalse("the host only checks the topology; the deployment creates it")
+        );
+    }
+
+    [Fact]
     public async Task should_hold_the_resources_warmup_naming_the_missing_queue_until_resources_provision_runs()
     {
         // given
@@ -231,7 +262,8 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
     private (ServiceProvider Provider, string Name, string Exchange) _Build(
         string? name = null,
         string? exchange = null,
-        bool consume = true
+        bool consume = true,
+        MessageLane lane = MessageLane.Queue
     )
     {
         name ??= $"topology-{Guid.NewGuid():N}";
@@ -256,11 +288,19 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(name, "1").OnQueue(queue => queue.RawPayload());
-
-            if (consume)
+            if (lane is MessageLane.Bus)
             {
-                messaging.AddModule<OrderModule>();
+                messaging.Message<Order>(name, "1").OnBus(bus => bus.RawPayload());
+                messaging.AddModule<CacheModule>();
+            }
+            else
+            {
+                messaging.Message<Order>(name, "1").OnQueue(queue => queue.RawPayload());
+
+                if (consume)
+                {
+                    messaging.AddModule<OrderModule>();
+                }
             }
         });
 
@@ -279,7 +319,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         return resources;
     }
 
-    private async Task _PublishAsync(string exchange, string name)
+    private async Task _PublishAsync(string exchange, string name, MessageLane lane = MessageLane.Queue)
     {
         var connection = await fixture.GetConnectionAsync();
         await using var channel = await connection.CreateChannelAsync(cancellationToken: AbortToken);
@@ -291,8 +331,8 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         };
 
         await channel.BasicPublishAsync(
-            RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Queue),
-            RabbitMqPhysicalAddress.RoutingKey(MessageLane.Queue, name),
+            RabbitMqPhysicalAddress.Exchange(exchange, lane),
+            RabbitMqPhysicalAddress.RoutingKey(lane, name),
             mandatory: true,
             properties,
             // Names match the contract: Order's constructor parameter is required, so a body without "Value" is poison.
@@ -337,9 +377,27 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
             );
     }
 
+    public sealed class CacheModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<OrderConsumer, Order>(
+                "tests.rabbitmq.topology.cache",
+                everyInstance: true,
+                TestConsumerDispatch.FromServices<OrderConsumer, Order>(),
+                onSubscriptionEstablished: static (services, _, _) =>
+                {
+                    services.GetRequiredService<OrderConsumer>().Established.TrySetResult();
+
+                    return ValueTask.CompletedTask;
+                }
+            );
+    }
+
     public sealed class OrderConsumer : IConsume<Order>
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Established { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
