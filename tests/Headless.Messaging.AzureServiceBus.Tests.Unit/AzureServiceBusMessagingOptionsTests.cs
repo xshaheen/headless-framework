@@ -23,6 +23,7 @@ public sealed class AzureServiceBusMessagingOptionsTests
         options.MaxAutoLockRenewalDuration.Should().Be(TimeSpan.FromMinutes(5));
         options.EnableSessions.Should().BeFalse();
         options.TokenCredential.Should().BeNull();
+        options.AdministrationConnectionString.Should().BeNull();
         options.DefaultCorrelationHeaders.Should().BeEmpty();
         options.CustomHeadersBuilder.Should().BeNull();
         options.SqlFilters.Should().BeEmpty();
@@ -134,5 +135,68 @@ public sealed class AzureServiceBusMessagingOptionsTests
 
         // then
         result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_a_blank_administration_connection_string(string administrationConnectionString)
+    {
+        // given
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString = "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v",
+            AdministrationConnectionString = administrationConnectionString,
+        };
+
+        // when
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .ContainSingle(e =>
+                e.PropertyName == nameof(AzureServiceBusMessagingOptions.AdministrationConnectionString)
+            );
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Endpoint=sb://localhost:5300;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;")]
+    public void should_accept_an_unset_or_filled_administration_connection_string(
+        string? administrationConnectionString
+    )
+    {
+        // given
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString =
+                "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;",
+            AdministrationConnectionString = administrationConnectionString,
+        };
+
+        // when
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        // then
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_still_require_main_authentication_when_only_the_administration_connection_string_is_set()
+    {
+        // given
+        var options = new AzureServiceBusMessagingOptions
+        {
+            AdministrationConnectionString =
+                "Endpoint=sb://localhost:5300;SharedAccessKeyName=k;SharedAccessKey=v;UseDevelopmentEmulator=true;",
+        };
+
+        // when
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
     }
 }

@@ -7,8 +7,8 @@ using Headless.Messaging.AzureServiceBus;
 namespace Tests;
 
 /// <summary>
-/// Runs the Azure Service Bus provider against the local emulator with <c>AutoProvision = false</c>, on the fixed entities
-/// <c>Emulator/Config.json</c> declares. The real namespace stays the evidence for provisioning, the administration API,
+/// Runs the Azure Service Bus provider against the local emulator at its defaults, which only check the topology, on the
+/// fixed entities <c>Emulator/Config.json</c> declares. The real namespace stays the evidence for provisioning, the administration API,
 /// and every-instance subscriptions, which the emulator cannot stand in for.
 /// </summary>
 /// <remarks>
@@ -52,7 +52,12 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
 
     public string ConnectionString => _RequireEmulator().ConnectionString;
 
-    /// <summary>The connection string an administration client uses to create and delete emulator entities.</summary>
+    /// <summary>
+    /// The connection string for the emulator's management port. A host sets it as
+    /// <see cref="AzureServiceBusMessagingOptions.AdministrationConnectionString"/>, because <see cref="ConnectionString"/>
+    /// names only the AMQP port, and an administration client built from it sends HTTP to that port, which ends the
+    /// response unanswered.
+    /// </summary>
     public string AdministrationConnectionString => _RequireEmulator().AdministrationConnectionString;
 
     public async ValueTask InitializeAsync()

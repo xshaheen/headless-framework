@@ -28,24 +28,26 @@ public sealed class AzureServiceBusMessagingOptions
     public string? ConnectionString { get; set; }
 
     /// <summary>
+    /// The connection string the administration client uses to verify, provision, purge, and delete the topology,
+    /// when it differs from the one publishers and consumers use. Defaults to <see langword="null"/>, which makes the
+    /// administration client use <see cref="ConnectionString"/>, or <see cref="Namespace"/> with
+    /// <see cref="TokenCredential"/>.
+    /// </summary>
+    /// <remarks>
+    /// Set it for the Azure Service Bus emulator, which serves AMQP on one port (5672) and its management API on another
+    /// (5300): <see cref="ConnectionString"/> names the AMQP port, and this one names the management port. When set, it
+    /// takes precedence over <see cref="TokenCredential"/> for administration calls only; publishers and consumers keep
+    /// their own authentication.
+    /// </remarks>
+    public string? AdministrationConnectionString { get; set; }
+
+    /// <summary>
     /// The fully-qualified Service Bus namespace hostname
     /// (for example <c>"mybus.servicebus.windows.net"</c>). Required when authenticating via
     /// <see cref="TokenCredential"/>; ignored when <see cref="ConnectionString"/> is set.
     /// Defaults to <see langword="null"/>.
     /// </summary>
     public string? Namespace { get; set; }
-
-    /// <summary>
-    /// When set to <see langword="true"/> (default), topics, subscriptions, and rules are automatically created
-    /// using the <see cref="Azure.Messaging.ServiceBus.Administration.ServiceBusAdministrationClient"/>.
-    /// Set to <see langword="false"/> to skip automatic provisioning — useful when the admin API is unavailable
-    /// (e.g., Azure Service Bus Emulator) or entities are managed externally (e.g., via Infrastructure as Code).
-    /// </summary>
-    /// <remarks>
-    /// When <see langword="false"/>, all required topics, subscriptions, and subscription filter rules must already
-    /// exist before the application starts.
-    /// </remarks>
-    public bool AutoProvision { get; set; } = true;
 
     /// <summary>
     /// Whether Service Bus sessions are enabled. If enabled, all messages must contain a
@@ -243,6 +245,14 @@ internal sealed class AzureServiceBusMessagingOptionsValidator : AbstractValidat
                 || (!string.IsNullOrWhiteSpace(x.Namespace) && x.TokenCredential is not null)
             )
             .WithMessage("Azure Service Bus requires either a ConnectionString or both Namespace and TokenCredential.");
+
+        // Null falls back to the main authentication; a blank value is a configuration slip, not a request to fall back.
+        RuleFor(x => x.AdministrationConnectionString)
+            .Must(value => !string.IsNullOrWhiteSpace(value))
+            .When(x => x.AdministrationConnectionString is not null)
+            .WithMessage(
+                "AdministrationConnectionString must not be empty when set; leave it null to use ConnectionString."
+            );
 
         RuleFor(x => x.TopicPath).NotEmpty();
         RuleFor(x => x.PrefetchCount).GreaterThanOrEqualTo(0);
