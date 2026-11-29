@@ -7,6 +7,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Headless.Dashboard;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -22,6 +23,7 @@ internal sealed class MessagingForwarding(
     PeerDirectory directory,
     ForwardingClient client,
     MessagingDashboardOptions options,
+    IOptions<HeadlessDashboardOptions> dashboard,
     TimeProvider timeProvider,
     bool standalone
 )
@@ -426,9 +428,9 @@ internal sealed class MessagingForwarding(
     }
 
     /// <summary>
-    /// Asks every peer for the rows of <paramref name="correlationId"/>, each peer's read bounded by
-    /// <see cref="MessagingDashboardOptions.StoreTimeout"/>, and returns each peer's part in discovery order. A peer
-    /// that does not answer in time, or at all, is named in its part's unavailable sources.
+    /// Asks every peer for the rows of <paramref name="correlationId"/>, each peer's call bounded by
+    /// <see cref="PeerTraceTimeout"/>, and returns each peer's part in discovery order. A peer that does not answer in
+    /// time, or at all, is named in its part's unavailable sources.
     /// </summary>
     /// <remarks>
     /// The id travels in the body of a <c>POST</c>, never in the URL, at view access and without the operator, and a
@@ -590,17 +592,30 @@ internal sealed class MessagingForwarding(
         return answer;
     }
 
+    /// <summary>
+    /// How long a trace waits for one peer: halfway from <paramref name="storeTimeout"/> to
+    /// <paramref name="aggregationTimeout"/>, 1.75 seconds with the defaults.
+    /// </summary>
+    /// <remarks>
+    /// The peer spends up to <paramref name="storeTimeout"/> reading its own stores before it answers, so a wait of
+    /// only that long names a peer with one slow store "not answering" though its answer was on the way. The other half
+    /// of the gap is left to the network and to this node, which must still merge the parts and answer before the
+    /// shell's <paramref name="aggregationTimeout"/> marks the whole module stale. The startup check keeps
+    /// <paramref name="storeTimeout"/> below <paramref name="aggregationTimeout"/>, so the wait falls strictly between
+    /// them.
+    /// </remarks>
+    internal static TimeSpan PeerTraceTimeout(TimeSpan storeTimeout, TimeSpan aggregationTimeout) =>
+        storeTimeout + ((aggregationTimeout - storeTimeout) / 2);
+
     private async Task<MessagingTracePart> _TraceOnPeerAsync(
         MessagingPeer peer,
         byte[] body,
         CancellationToken cancellationToken
     )
     {
-        // A POST waits as long as a write by default; a trace read waits only as long as a store read. StoreTimeout is
-        // validated below the shell's AggregationTimeout, so a hung peer is named "not answering" while this node's own
-        // rows still reach the page. A longer wait would let one hung peer mark the whole module stale.
+        // A POST waits as long as a write by default; a trace read waits only until the shell's window is nearly spent.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(options.StoreTimeout);
+        deadline.CancelAfter(PeerTraceTimeout(options.StoreTimeout, dashboard.Value.AggregationTimeout));
         ForwardResponse response;
 
         try
