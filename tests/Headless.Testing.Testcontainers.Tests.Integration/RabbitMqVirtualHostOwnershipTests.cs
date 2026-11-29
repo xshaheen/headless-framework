@@ -33,6 +33,71 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
     }
 
     [Fact]
+    public async Task should_fail_dispose_within_its_bound_when_the_delete_never_returns()
+    {
+#pragma warning disable CA2000 // False positive: the proxy forwards Dispose to the fixture's container, which the fixture owns.
+        var stalled = StalledExecContainer.Create(fixture.Container, "delete_vhost");
+#pragma warning restore CA2000
+        var other = await RabbitMqVirtualHostOwnership.CreateAsync(
+            stalled,
+            (ushort)fixture.Port,
+            fixture.UserName,
+            fixture.Password,
+            AbortToken,
+            commandTimeout: TimeSpan.FromSeconds(2)
+        );
+
+        var dispose = other.DisposeAsync().AsTask();
+        // real-wait: the delete bound is a real-time I/O timeout; a dispose that never returns fails here, not the run.
+        var finished = await Task.WhenAny(dispose, Task.Delay(TimeSpan.FromSeconds(30), AbortToken));
+
+        finished.Should().BeSameAs(dispose, "a delete that never returns must not hold the fixture's disposal");
+        (await dispose.Awaiting(task => task).Should().ThrowAsync<TimeoutException>()).WithMessage(
+            $"*delete_vhost {other.VirtualHost}*"
+        );
+        (await _ConnectionVirtualHostsAsync())
+            .Should()
+            .NotContain(other.VirtualHost, "the lease closes even when the delete fails");
+
+        await _RabbitMqCtlAsync("delete_vhost", other.VirtualHost);
+    }
+
+    [Fact]
+    public async Task should_fail_create_within_its_bound_when_a_command_never_returns()
+    {
+#pragma warning disable CA2000 // False positive: the proxy forwards Dispose to the fixture's container, which the fixture owns.
+        var stalled = StalledExecContainer.Create(fixture.Container, "list_vhosts");
+#pragma warning restore CA2000
+        var create = RabbitMqVirtualHostOwnership.CreateAsync(
+            stalled,
+            (ushort)fixture.Port,
+            fixture.UserName,
+            fixture.Password,
+            AbortToken,
+            commandTimeout: TimeSpan.FromSeconds(2)
+        );
+
+        // real-wait: the command bound is a real-time I/O timeout; a start that never returns fails here, not the run.
+        var finished = await Task.WhenAny(create, Task.Delay(TimeSpan.FromSeconds(30), AbortToken));
+
+        finished.Should().BeSameAs(create, "a command that never returns must not hold the fixture's start");
+        (await create.Awaiting(task => task).Should().ThrowAsync<TimeoutException>()).WithMessage("*list_vhosts*");
+    }
+
+    [Fact]
+    public async Task should_close_the_lease_and_keep_the_virtual_host_on_release()
+    {
+        var other = await _CreateOwnershipAsync();
+
+        await other.ReleaseLeaseAsync();
+
+        (await _VirtualHostsAsync()).Should().Contain(other.VirtualHost, "the container's removal deletes it instead");
+        (await _ConnectionVirtualHostsAsync()).Should().NotContain(other.VirtualHost);
+
+        await _RabbitMqCtlAsync("delete_vhost", other.VirtualHost);
+    }
+
+    [Fact]
     public async Task should_sweep_an_unused_virtual_host_once_it_is_past_its_creation_grace()
     {
         // A virtual host with the owner naming and no connection is what a killed run leaves behind; one created just
@@ -74,6 +139,14 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
     private async Task<List<string>> _VirtualHostsAsync()
     {
         var output = await _RabbitMqCtlAsync("list_vhosts", "-q", "--no-table-headers", "name");
+
+        return [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+    }
+
+    // Closing the lease waits for the broker's close-ok, so the broker has dropped it from this list by then.
+    private async Task<List<string>> _ConnectionVirtualHostsAsync()
+    {
+        var output = await _RabbitMqCtlAsync("list_connections", "-q", "--no-table-headers", "vhost");
 
         return [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
     }

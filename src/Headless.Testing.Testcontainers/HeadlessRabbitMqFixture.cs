@@ -13,7 +13,8 @@ namespace Headless.Testing.Testcontainers;
 /// <para>
 /// Connect through <see cref="ConnectionString"/>, or through <see cref="HostName"/>, <see cref="Port"/>,
 /// <see cref="UserName"/>, <see cref="Password"/>, and <see cref="VirtualHost"/>. The fixture creates the virtual host
-/// on start and deletes it, with every exchange and queue in it, on dispose. Pass <c>-p</c> <see cref="VirtualHost"/>
+/// on start. On dispose it deletes the virtual host, with every exchange and queue in it, from a shared container, and
+/// removes a private container with its virtual host. Pass <c>-p</c> <see cref="VirtualHost"/>
 /// to any <c>rabbitmqctl</c> command run through <see cref="Container"/>.
 /// </para>
 /// <para>
@@ -29,6 +30,8 @@ namespace Headless.Testing.Testcontainers;
 [PublicAPI]
 public class HeadlessRabbitMqFixture : IAsyncLifetime
 {
+    private static readonly TimeSpan _PollTimeout = TimeSpan.FromSeconds(30);
+
     private RabbitMqContainer? _container;
     private RabbitMqVirtualHostOwnership? _ownership;
     private bool _shared;
@@ -105,6 +108,7 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     /// <exception cref="InvalidOperationException">
     /// A fixture that shares its container also overrides <see cref="ConfigureContainer"/>.
     /// </exception>
+    /// <exception cref="TimeoutException">A <c>rabbitmqctl</c> command did not return within a minute.</exception>
     protected virtual async ValueTask InitializeAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -132,8 +136,13 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
             // A client that leaves out the virtual host lands in the default one, where every run would meet every
             // other run's exchanges. Refuse it there, so a connection that forgot VirtualHost fails at once instead of
             // sharing state.
-            await _container
-                .ExecAsync(["rabbitmqctl", "clear_permissions", "-p", "/", UserName], cancellationToken)
+            await ContainerExec
+                .ExecAsync(
+                    _container,
+                    ["rabbitmqctl", "clear_permissions", "-p", "/", UserName],
+                    ContainerExec.DefaultTimeout,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -154,13 +163,26 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Deletes the fixture's virtual host, then removes its container unless the container is shared.</summary>
+    /// <summary>
+    /// Deletes the fixture's virtual host on a shared container, which stays running for the next fixture, or removes a
+    /// private container, virtual host and all.
+    /// </summary>
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
+    /// <exception cref="TimeoutException">The shared broker did not delete the virtual host within a minute.</exception>
     protected virtual async ValueTask DisposeAsyncCore()
     {
         if (_ownership is not null)
         {
-            await _ownership.DisposeAsync().ConfigureAwait(false);
+            // Removing a private container deletes its virtual host anyway, so its fixture skips the delete, the one
+            // teardown step that runs a command in the container.
+            if (_shared)
+            {
+                await _ownership.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await _ownership.ReleaseLeaseAsync().ConfigureAwait(false);
+            }
         }
 
         if (_container is not null && !_shared)
@@ -181,18 +203,30 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
 
         while (true)
         {
-            var result = await container
-                .ExecAsync(["rabbitmqctl", "list_vhosts", "-q"], cancellationToken)
-                .ConfigureAwait(false);
+            string failure;
 
-            if (result.ExitCode == 0)
+            try
             {
-                return;
+                // A poll that stalls counts as one that failed, so the deadline below still ends the wait.
+                var result = await ContainerExec
+                    .ExecAsync(container, ["rabbitmqctl", "list_vhosts", "-q"], _PollTimeout, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (result.ExitCode == 0)
+                {
+                    return;
+                }
+
+                failure = result.Stderr;
+            }
+            catch (TimeoutException exception)
+            {
+                failure = exception.Message;
             }
 
             if (DateTimeOffset.UtcNow > deadline)
             {
-                throw new InvalidOperationException($"The RabbitMQ broker did not start answering: {result.Stderr}");
+                throw new InvalidOperationException($"The RabbitMQ broker did not start answering: {failure}");
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
