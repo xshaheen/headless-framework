@@ -75,7 +75,7 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
   const notice = isSignInState(shown) ? shown : undefined
   const returnUrl = safeReturnUrl(state.basePath, query.get('returnUrl'))
   const mode = state.authMode
-  // After an explicit sign-out, nothing signs the operator in again until they choose Sign in.
+  // After an explicit sign-out, nothing signs the operator in again or leaves for the host until they choose Sign in.
   const trySilently = mode === 'host' && notice === undefined
   const hostSignIn = `${state.basePath}/auth/sign-in?returnUrl=${encodeURIComponent(returnUrl)}`
   const [phase, setPhase] = useState<Phase>(trySilently ? { kind: 'checking' } : { kind: 'ready' })
@@ -100,49 +100,51 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
     }
 
     let current = true
-
-    fetchAuthInfo(state.apiBase, fetcher)
-      .then((info) => {
-        if (!current) {
-          return
-        }
-
-        // A session that ended on its own, unlike a sign-out, goes straight back through the host's sign-in, which
-        // returns the operator here signed in. The server answers a second failed return with 401, so this never loops.
-        if (notice === 'session-ended' && info.signInAvailable) {
-          assign(hostSignIn)
-          return
-        }
-
-        setSignInAvailable(info.signInAvailable)
-      })
-      .catch(() => {
-        if (current) {
-          setSignInAvailable(false)
-        }
-      })
+    const ready = () => setPhase({ kind: 'ready' })
+    const available = fetchAuthInfo(state.apiBase, fetcher).then(
+      (info) => info.signInAvailable,
+      () => false,
+    )
 
     if (trySilently) {
-      exchange()
-        .then(async (response) => {
-          if (!current) {
-            return
-          }
+      void exchange()
+        .then(
+          async (response) => {
+            if (response.ok) {
+              return () => assign(returnUrl)
+            }
 
-          if (response.ok) {
-            assign(returnUrl)
-          } else if (response.status === 403) {
-            setPhase({ kind: 'forbidden', message: (await readProblem(response)) ?? stateText.forbidden })
-          } else {
-            setPhase({ kind: 'ready' })
-          }
-        })
-        .catch(() => {
+            if (response.status === 403) {
+              const message = (await readProblem(response)) ?? stateText.forbidden
+              return () => setPhase({ kind: 'forbidden', message })
+            }
+
+            // A first visit with no host user goes on to the host's sign-in, which brings the operator back here
+            // signed in; the server answers a second failed return with 401, so this never loops.
+            return (await available) ? () => assign(hostSignIn) : ready
+          },
+          () => ready,
+        )
+        .then((next) => {
           if (current) {
-            setPhase({ kind: 'ready' })
+            next()
           }
         })
     }
+
+    void available.then((isAvailable) => {
+      if (!current) {
+        return
+      }
+
+      // A session that ended on its own, unlike a sign-out, goes straight back through the host's sign-in too.
+      if (notice === 'session-ended' && isAvailable) {
+        assign(hostSignIn)
+        return
+      }
+
+      setSignInAvailable(isAvailable)
+    })
 
     return () => {
       current = false
