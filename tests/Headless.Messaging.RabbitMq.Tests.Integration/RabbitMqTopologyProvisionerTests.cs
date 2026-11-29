@@ -68,17 +68,25 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
     }
 
     [Fact]
-    public async Task should_fail_bootstrap_naming_resources_setup_when_the_topology_is_missing()
+    public async Task should_hold_readiness_and_recover_when_the_host_starts_before_resources_provision()
     {
-        // given
-        var (provider, _, _) = _Build();
+        // given — a reachable broker without the topology is a deployment step not yet run, not an outage
+        var (provider, name, exchange) = _Build();
         await using var _ = provider;
+        var queue = RabbitMqPhysicalAddress.Queue("", MessageLane.Queue, name, name);
 
-        // when
-        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // then — a reachable broker without the topology is a deployment fault, not an outage to retry through
-        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*Run 'resources provision'*");
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            provider,
+            missing: "*RabbitMQ * does not exist. Run '",
+            publishAsync: _ => _PublishAsync(exchange, name),
+            received: () => provider.GetRequiredService<OrderConsumer>().Received.Task,
+            AbortToken,
+            beforeProvisioningAsync: async cancellationToken =>
+                (await fixture.QueueExistsAsync(queue, cancellationToken))
+                    .Should()
+                    .BeFalse("the host only checks the topology; the deployment creates it")
+        );
     }
 
     [Fact]

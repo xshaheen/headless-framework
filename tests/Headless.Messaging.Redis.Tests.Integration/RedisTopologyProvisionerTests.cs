@@ -71,21 +71,25 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
     }
 
     [Fact]
-    public async Task should_fail_bootstrap_naming_resources_provision_and_create_nothing_when_the_topology_is_missing()
+    public async Task should_create_nothing_hold_readiness_and_recover_when_the_host_starts_before_resources_provision()
     {
-        // given
+        // given — a reachable Redis without the group is a deployment step not yet run, not an outage
         var (provider, name) = _Build();
         await using var _ = provider;
         var stream = RedisPhysicalAddress.QueueStream("", name);
 
-        // when
-        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // then - a reachable Redis without the group is a deployment fault, not an outage to retry through
-        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*Run 'resources provision'*");
-        (await (await _DatabaseAsync()).KeyExistsAsync(stream))
-            .Should()
-            .BeFalse("the running host creates no stream or group");
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            provider,
+            missing: $"*Redis Streams consumer group '{name}' on stream '{stream}' does not exist*",
+            publishAsync: async _ => await (await _DatabaseAsync()).StreamAddAsync(stream, "body", _Body),
+            received: () => provider.GetRequiredService<OrderConsumer>().Received.Task,
+            AbortToken,
+            beforeProvisioningAsync: async _ =>
+                (await (await _DatabaseAsync()).KeyExistsAsync(stream))
+                    .Should()
+                    .BeFalse("the running host creates no stream or group")
+        );
     }
 
     [Fact]

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Headless.DistributedLocks;
+using Headless.Hosting;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
@@ -969,6 +970,14 @@ internal sealed partial class ConsumerRegister(
                 (unreachableTransports ??= new HashSet<string>(StringComparer.Ordinal)).Add(transportKey);
                 continue;
             }
+            catch (ResourceProvisioningException e)
+            {
+                // The broker answered, so only this subscription's objects are missing: it stays without a handle, the
+                // others start, and the next transport check recreates it once the deployment provisions them.
+                _needsPartialRestart = true;
+                _logger.LogConsumerTopologyMissing(e, handleName);
+                continue;
+            }
 
             var groupCts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token);
             var handle = new SubscriptionHandle
@@ -1116,6 +1125,10 @@ internal sealed partial class ConsumerRegister(
                                 connectivity.ReportBrokerFailure();
                                 _logger.FailedToConnectToBroker(e);
                             }
+                            catch (ResourceProvisioningException e)
+                            {
+                                _OnTopologyMissing(handle, startupReady, e);
+                            }
                             catch (Exception e)
                             {
                                 startupReady.TrySetException(e);
@@ -1256,12 +1269,32 @@ internal sealed partial class ConsumerRegister(
             _ConnectivityOf(handle).ReportBrokerFailure();
             _logger.FailedToConnectToBroker(e);
         }
+        catch (ResourceProvisioningException e)
+        {
+            _OnTopologyMissing(handle, startupReady, e);
+        }
         catch (Exception e)
         {
             startupReady.TrySetException(e);
             handle.MarkClientLoopFailed();
             _logger.ConsumerProcessingLoopFailed(e);
         }
+    }
+
+    /// <summary>
+    /// A client that found its broker objects missing leaves its subscription degraded instead of failing the start: the
+    /// deployment's <c>resources provision</c> creates them while the host runs unready, and the transport check rebuilds
+    /// the subscription once they exist. Marked before the start is released, so a started host already reports it.
+    /// </summary>
+    private void _OnTopologyMissing(
+        SubscriptionHandle handle,
+        TaskCompletionSource startupReady,
+        ResourceProvisioningException exception
+    )
+    {
+        handle.MarkClientLoopFailed();
+        _logger.LogConsumerTopologyMissing(exception, handle.SubscriptionName);
+        startupReady.TrySetResult();
     }
 
     private async Task<IDistributedLease?> _TryAcquireActiveHostAsync(
@@ -2297,4 +2330,16 @@ internal static partial class ConsumerRegisterLog
         Message = "A consumer client of subscription '{SubscriptionName}' stopped listening before its subscription was stopped; the subscription consumes nothing on it until it is rebuilt."
     )]
     internal static partial void LogConsumerClientStoppedListening(this ILogger logger, string subscriptionName);
+
+    [LoggerMessage(
+        EventId = 4147,
+        EventName = "ConsumerTopologyMissing",
+        Level = LogLevel.Error,
+        Message = "Subscription '{SubscriptionName}' consumes nothing: the broker objects it reads are not provisioned. The transport check retries it every 30 seconds until the deployment provisions them."
+    )]
+    internal static partial void LogConsumerTopologyMissing(
+        this ILogger logger,
+        ResourceProvisioningException exception,
+        string subscriptionName
+    );
 }

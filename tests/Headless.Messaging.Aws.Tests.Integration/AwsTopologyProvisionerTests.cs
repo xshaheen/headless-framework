@@ -110,32 +110,44 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
     }
 
     [Fact]
-    public async Task should_hold_readiness_and_create_nothing_when_a_default_host_starts()
+    public async Task should_create_nothing_hold_readiness_and_recover_on_both_lanes_when_a_default_host_starts()
     {
-        // given
+        // given: a reachable broker without the topology is a deployment step not yet run, not an outage
         await using var provider = _Build();
         using var sqs = AwsClientFactory.CreateSqsClient(_Options());
         using var sns = AwsClientFactory.CreateSnsClient(_Options());
-        var warmup = provider.GetServices<IWarmup>().Should().ContainSingle(w => w.Name == "Resources").Which;
+        var recorder = provider.GetRequiredService<Recorder>();
 
-        // when
-        var readiness = () => warmup.WarmUpAsync(AbortToken);
-        var bootstrap = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // then: a reachable broker without the topology is a deployment fault the start names, not an outage to retry
-        await readiness
-            .Should()
-            .ThrowAsync<ResourceProvisioningException>()
-            .WithMessage($"*SNS topic '{_Topic}'*Run 'resources provision'*");
-        await bootstrap.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*Run 'resources provision'*");
-        (await sns.ListTopicsAsync(new ListTopicsRequest(), AbortToken)).Topics.Should().BeNullOrEmpty();
-        (await sqs.ListQueuesAsync(new ListQueuesRequest(), AbortToken)).QueueUrls.Should().BeNullOrEmpty();
-
-        // and when: the deployment creates the topology
-        await provider.ProvisionResourcesAsync(AbortToken);
-
-        // then
-        await warmup.WarmUpAsync(AbortToken);
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            provider,
+            missing: $"*SNS topic '{_Topic}'*Run '",
+            publishAsync: async cancellationToken =>
+            {
+                await sns.PublishAsync(
+                    new PublishRequest
+                    {
+                        TopicArn = (await sns.FindTopicAsync(_Topic))!.TopicArn,
+                        Message = """{"Value":"paid"}""",
+                    },
+                    cancellationToken
+                );
+                await sqs.SendMessageAsync(
+                    await _QueueUrlAsync(sqs, _OrdersQueue),
+                    """{"Value":"order"}""",
+                    cancellationToken
+                );
+            },
+            received: () => Task.WhenAll(recorder.Bus.Task, recorder.Queue.Task),
+            AbortToken,
+            beforeProvisioningAsync: async cancellationToken =>
+            {
+                (await sns.ListTopicsAsync(new ListTopicsRequest(), cancellationToken)).Topics.Should().BeNullOrEmpty();
+                (await sqs.ListQueuesAsync(new ListQueuesRequest(), cancellationToken))
+                    .QueueUrls.Should()
+                    .BeNullOrEmpty();
+            }
+        );
     }
 
     [Fact]

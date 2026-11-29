@@ -56,7 +56,7 @@ dotnet MyApp.dll resources provision -k RedisStreams
 
 **What the running host does:**
 
-- Consumer clients create no consumer group and no stream. A read that the server answers with `NOGROUP`, because the group or its stream is missing or was deleted while the host runs, ends the subscription with a `ResourceProvisioningException` naming `resources provision`. The client does not re-create the group.
+- Consumer clients create no consumer group and no stream. A read that the server answers with `NOGROUP`, because the group or its stream is missing or was deleted while the host runs, ends the subscription with a `ResourceProvisioningException` naming `resources provision`. The client does not re-create the group. The host keeps running and the transport check rebuilds the subscription once the deployment provisions (see [Topology check](transports.md#topology-check)).
 - A group subscription counts as established only after its first successful group read, so `IOnSubscriptionEstablished` never runs for a subscription whose group is missing.
 - The host still reads without a group for every-instance consumers, uses pub/sub for request/reply, and creates the groups of an `IRuntimeSubscriber` subscription when it subscribes. See [Runtime create rights](transports.md#runtime-create-rights) for the commands they need.
 

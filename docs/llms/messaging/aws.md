@@ -65,7 +65,7 @@ dotnet MyApp.dll resources provision -k AmazonSqs
 
 **What the running host does:**
 
-- Consumer clients create nothing. A missing queue fails the consumer with `ResourceProvisioningException` naming `resources provision`, and the readiness gate holds meanwhile.
+- Consumer clients create nothing. A missing queue fails the consumer with `ResourceProvisioningException` naming `resources provision`, and the readiness gate holds meanwhile. The host keeps running and the transport check rebuilds the consumer once the deployment provisions (see [Topology check](transports.md#topology-check)).
 - A Bus publisher lists the topics once per process and looks up a topic that was not listed. A missing topic fails the send naming `resources provision`. After a miss, sends to that topic fail without a new `sns:ListTopics` lookup for 30 seconds, so a topic provisioned while the host runs is found within that window.
 - A Queue publisher looks a queue up with `sqs:GetQueueUrl` before its first send in each process. A missing queue fails the send naming `resources provision`, and the next send looks again.
 - An `IRuntimeSubscriber` subscription still creates its topic, identity queue, queue policy, and raw-delivery subscription when it attaches, because `resources provision` never sees it.
