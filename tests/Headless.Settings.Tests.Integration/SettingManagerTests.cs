@@ -1,5 +1,6 @@
 using Headless;
 using Headless.Encryption;
+using Headless.MultiTenancy;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Microsoft.Extensions.DependencyInjection;
@@ -46,6 +47,15 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
                 Name = "Setting4",
                 DefaultValue = "Value4",
                 IsVisibleToClients = true,
+                IsEncrypted = true,
+            }
+        );
+        context.Add(
+            new()
+            {
+                Name = "Setting5",
+                DefaultValue = "Value5",
+                IsInherited = true,
                 IsEncrypted = true,
             }
         );
@@ -179,6 +189,39 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         dbRecord.Should().NotBeNull();
         dbRecord.Name.Should().Be(settingName);
         dbRecord.Value.Should().NotBe("NewValue");
+    }
+
+    [Fact]
+    public async Task should_read_a_user_setting_from_host_scope_through_the_users_tenant()
+    {
+        // given a host-scope manager that can tell which tenant the user belongs to, and that tenant's overrides
+        await Fixture.ResetAsync();
+        var userId = Guid.NewGuid().ToString();
+        var tenantId = Guid.NewGuid().ToString();
+        var resolver = Substitute.For<IUserTenantResolver>();
+        resolver.GetTenantIdAsync(userId, Arg.Any<CancellationToken>()).Returns(tenantId);
+        using var host = CreateHost(b =>
+        {
+            b.Services.AddSettingDefinitionProvider<SettingsDefinitionProvider>();
+            b.Services.AddSingleton<ICurrentTenant>(new CurrentTenant(AsyncLocalCurrentTenantAccessor.Instance));
+            b.Services.AddSingleton(resolver);
+        });
+        await using var scope = host.Services.CreateAsyncScope();
+        var settingManager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
+        await settingManager.SetForTenantAsync(tenantId, "Setting3", "TenantValue", cancellationToken: AbortToken);
+        await settingManager.SetForTenantAsync(tenantId, "Setting5", "TenantSecret", cancellationToken: AbortToken);
+
+        // when
+        var plain = await settingManager.GetForUserAsync(userId, "Setting3", cancellationToken: AbortToken);
+        var secret = await settingManager.GetForUserAsync(userId, "Setting5", cancellationToken: AbortToken);
+        var all = await settingManager.GetAllForUserAsync(userId, cancellationToken: AbortToken);
+
+        // then the user sees the tenant's values, the encrypted one decrypted under the tenant's key
+        plain.Should().Be("TenantValue");
+        secret.Should().Be("TenantSecret");
+        all.Single(x => string.Equals(x.Name, "Setting3", StringComparison.Ordinal))
+            .Provider.Should()
+            .Be(new SettingValueProvider(TenantSettingValueProvider.ProviderName, tenantId));
     }
 
     [Fact]

@@ -47,6 +47,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - To remove every value of a deleted tenant or user, call `DeleteAsync(providerName, providerKey)`.
+- To read or write a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
 - Write through `ISettingManager`, `unit.Settings`, or the EF `ISettingValueRecordRepository` only. A raw SQL write, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
 - Normalize setting names, provider names, and provider keys at your own boundary. Every read and write throws `ArgumentException` for a key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate.
 - Create definitions through `ISettingDefinitionContext.Add(new SettingDefinitionCreateOptions { … })`. The `SettingDefinition` constructor is not public. `Add` returns the definition, so you can then change its `Providers` or `ExtraProperties`.
@@ -82,7 +83,17 @@ Place a custom provider with one of two calls. Both work whether they run before
 
 Do not insert into `SettingManagementProvidersOptions.ValueProviders` from `PostConfigure` by hand. `AddSettingValueProviderBelow` does that, moves a provider already in the chain, and throws `InvalidOperationException` when the settings options are first resolved if `THigher` is not in the chain.
 
-The Tenant level always resolves from the ambient tenant. A read or write for a named user from host scope (no current tenant) therefore resolves the user's fallback against the host's chain, not the user's tenant. To see what a user sees, read inside the user's tenant (`currentTenant.Change(tenantId)`).
+The Tenant level resolves from the ambient tenant. A read or write for a named user from host scope (no current tenant), such as an admin endpoint or a system job, needs the user's tenant instead. To give it, register an `IUserTenantResolver` that maps a user id to the tenant id the user belongs to:
+
+```csharp
+builder.Services.AddSingleton<IUserTenantResolver, MyUserTenantResolver>();
+```
+
+`IUserTenantResolver.GetTenantIdAsync(userId, cancellationToken)` returns the tenant id, or `null` for a user that belongs to no tenant. The manager calls it only when a call names a user (`GetForUserAsync(userId, …)`, `IsTrueForUserAsync`, `GetAllForUserAsync`, `GetVersionedAsync` with `fallback`, `SetForUserAsync`) and no tenant is ambient. The Tenant level then reads that tenant's value. A `null` answer keeps the host's chain. Cache the answer if resolving it requires I/O.
+
+Without a resolver, a host-scope read for a named user falls back through the host's chain, not the user's tenant. To see what the user sees without a resolver, read inside the user's tenant (`currentTenant.Change(tenantId)`). Calls for the current user, and calls inside a tenant, never ask the resolver.
+
+**Verify:** from host scope, `GetAsync(name, SettingValueProviderNames.User, userId)` for a setting only the user's tenant overrides returns that override, and its `Provider` is `SettingValueProvider("Tenant", tenantId)`.
 
 ### Writing values
 
@@ -92,7 +103,7 @@ The Tenant level always resolves from the ambient tenant. A read or write for a 
 - Atomicity holds per provider. When several registered providers share `providerName`, each writes the batch in its own transaction.
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions)`.
 - Clearing a value removes only the row stored under the exact key the provider resolves, not the setting under every key of that provider.
-- When the value written equals what the next provider below supplies, the manager stores nothing, so the setting keeps inheriting. A write for a named user from host scope skips that comparison and stores the value. To clear a user value that equals what the user inherits, write inside the user's tenant.
+- When the value written equals what the next provider below supplies, the manager stores nothing, so the setting keeps inheriting. A write for a named user from host scope compares against the user's tenant chain when an `IUserTenantResolver` is registered. Without one, it skips the comparison and stores the value. To clear such a value without a resolver, write inside the user's tenant.
 - When a concurrent writer inserts or deletes one of the batch's rows during the write, the store reads again and retries, up to three attempts. The last writer wins.
 
 Scoped helpers on `ISettingManager`:
