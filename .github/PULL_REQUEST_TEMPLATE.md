@@ -1,16 +1,16 @@
 <!-- Title: type(scope): the outcome, not the mechanism. Add ! after the scope for a breaking change. -->
 
-<!-- Summary, at most 35 words: what is different now, and what was wrong before. -->
+<!-- Summary, at most 35 words: what is different now, and what was wrong before. A small change with one observable behavior is this summary, the Fixes line, and a one-line Test: delete Why, What changed, and Review focus. -->
 
 Fixes #
 
 ## 🎯 Why
 
-<!-- What was wrong or missing, in the words of whoever hit it: what they did, and the wrong result. -->
+<!-- Delete if the summary already says what was wrong. What was wrong or missing, in the words of whoever hit it: what they did, and the wrong result. -->
 
 ## 🔧 What changed
 
-<!-- One row per behavior a user or caller can observe. Not a file list. -->
+<!-- Delete if the summary already states the one behavior. One row per behavior a user or caller can observe. Not a file list. -->
 
 | Situation | Before | After |
 | --------- | ------ | ----- |
@@ -50,7 +50,7 @@ Fixes #
 
 ## 👀 Review focus
 
-<!-- Questions you want answered, most consequential first, each linked to its line. Then where you are least sure. -->
+<!-- Delete if you have no question and no weak spot. Questions you want answered, most consequential first, each linked to its line. Then where you are least sure. -->
 
 -
 
