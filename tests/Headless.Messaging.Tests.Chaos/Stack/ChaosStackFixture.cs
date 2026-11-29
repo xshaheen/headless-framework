@@ -16,6 +16,14 @@ namespace Tests.Stack;
 /// </summary>
 public abstract class ChaosStackFixture : IAsyncLifetime
 {
+    /// <summary>
+    /// The client pool size of both storage connection strings. The transactional inbox holds one connection for
+    /// each running handler, so a host that runs more handlers at once than its pool holds times out opening the
+    /// connections its own sends and handlers need. The killed-host scenario holds 200 handlers at full size, past the
+    /// drivers' default pool of 100, and a consumer's concurrency is a byte, so twice its maximum leaves the sends room.
+    /// </summary>
+    protected const int StoragePoolSize = 2 * byte.MaxValue;
+
     private const string _BlackholeToxic = "chaos-blackhole";
     private static readonly TimeSpan _StorageRouteTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _StorageRouteProbeInterval = TimeSpan.FromMilliseconds(250);

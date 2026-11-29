@@ -15,7 +15,11 @@ public sealed class PostgreSqlChaosFixture : ChaosStackFixture
 
     public override string Database => "PostgreSQL";
 
-    public override string StorageConnectionString => _postgreSql.ConnectionString;
+    public override string StorageConnectionString =>
+        new NpgsqlConnectionStringBuilder(_postgreSql.ConnectionString)
+        {
+            MaxPoolSize = StoragePoolSize,
+        }.ConnectionString;
 
     public override string ProxiedStorageConnectionString =>
         new NpgsqlConnectionStringBuilder(StorageConnectionString)
