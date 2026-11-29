@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using DotNet.Testcontainers.Builders;
 using Testcontainers.LocalStack;
 using Testcontainers.Xunit;
 using Xunit;
@@ -30,7 +31,11 @@ public class HeadlessLocalStackFixture()
 
     protected override LocalStackBuilder Configure()
     {
-        return base.Configure().WithImage(Image);
+        // Replaces the module's wait, an HTTP health request through the published port: behind another host listener
+        // on that port it never succeeds, and the start would stall before the port check could move the container.
+        return base.Configure()
+            .WithImage(Image)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("Ready."));
     }
 
     /// <inheritdoc />

@@ -217,6 +217,9 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
             StringComparison.OrdinalIgnoreCase
         );
 
+    /// <summary>Gets the started emulator, for tests of its own port check.</summary>
+    internal AzureServiceBusEmulatorContainer Emulator => _RequireEmulator();
+
     private AzureServiceBusEmulatorContainer _RequireEmulator()
     {
         RequireEulaAccepted();
