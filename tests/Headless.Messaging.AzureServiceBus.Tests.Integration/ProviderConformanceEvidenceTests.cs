@@ -184,6 +184,12 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
                 nameof(AzureServiceBusEmulatorBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
             _BindEmulator(
+                TransportConformanceScenario.HeaderBuilderFailureRedelivery,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_redeliver_then_give_up_when_the_header_builder_fails_transiently
+                )
+            ),
+            _BindEmulator(
                 TransportConformanceScenario.BoundedGracefulShutdown,
                 nameof(AzureServiceBusEmulatorConsumerClientHarnessTests.should_shutdown_idle_consumer_within_bound)
             ),
