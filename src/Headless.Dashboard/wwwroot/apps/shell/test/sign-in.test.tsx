@@ -41,8 +41,17 @@ function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
 }
 
 describe('sign-in page', () => {
-  it('offers Sign in with the host in Host mode with a challenge scheme, returning to the page asked for', async () => {
+  it('goes on to the host sign-in by itself on a first visit with no host user, returning to the page asked for', async () => {
     const { assign } = renderSignIn('host', '?returnUrl=%2Fheadless%2Fdiag%2Fruns')
+
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
+    )
+    expect(assign).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers Sign in with the host after a sign-out, returning to the page asked for', async () => {
+    const { assign } = renderSignIn('host', '?state=signed-out&returnUrl=%2Fheadless%2Fdiag%2Fruns')
 
     const link = await screen.findByRole('link', { name: /^Sign in with / })
     expect(link.getAttribute('href')).toBe('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns')
