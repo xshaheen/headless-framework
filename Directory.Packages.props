@@ -224,7 +224,7 @@
     sees this package, so the committed lock files stay unchanged.
   -->
   <ItemGroup Label="Reference trimming" Condition="'$(HeadlessReferenceTrimmer)' == 'true'">
-    <GlobalPackageReference Include="ReferenceTrimmer" Version="3.5.9" />
+    <GlobalPackageReference Include="ReferenceTrimmer" Version="3.5.13" />
   </ItemGroup>
   <ItemGroup Label="Analyzers" Condition="'$(MSBuildProjectExtension)' == '.csproj'">
     <GlobalPackageReference Include="Microsoft.CodeAnalysis.ResxSourceGenerator" Version="5.0.0-1.25277.114">
