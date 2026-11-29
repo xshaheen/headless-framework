@@ -183,9 +183,17 @@ public static class TransportProviderConformance
     /// own copy. The second identity is longer than any broker's subscription name limit and contains characters some
     /// brokers reject, so each provider must map it to a valid, stable name that its replicas share.
     /// </summary>
+    /// <param name="driver">The provider's driver.</param>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    /// <param name="commitAfterObservation">
+    /// Holds every commit until the observation window has passed, standing in for a host too loaded to acknowledge
+    /// quickly. The driver's sessions must then keep an unacknowledged delivery from its competing replica for the
+    /// whole window, so a redelivery floor shorter than the window shows up as a second copy.
+    /// </param>
     public static async Task AssertBusConsumerIdentitiesAsync(
         TransportProviderConformanceDriver driver,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool commitAfterObservation = false
     )
     {
         var logicalName = $"conformance-{Guid.NewGuid():N}";
@@ -194,6 +202,8 @@ public static class TransportProviderConformance
         var longIdentity = $"conformance.{run}-b.".PadRight(120, 'x');
         var shortDeliveries = new DeliveryLog();
         var longDeliveries = new DeliveryLog();
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commitGate = commitAfterObservation ? observed.Task : Task.CompletedTask;
 
         await using var shortFirst = await driver.CreateSessionAsync(
             new TransportConformanceEndpoint(MessageLane.Bus, logicalName, shortIdentity, "replica-1"),
@@ -212,19 +222,27 @@ public static class TransportProviderConformance
             cancellationToken
         );
 
-        await Task.WhenAll(
-            _StartAndCommitAsync(shortFirst, shortDeliveries, cancellationToken),
-            _StartAndCommitAsync(shortSecond, shortDeliveries, cancellationToken),
-            _StartAndCommitAsync(longFirst, longDeliveries, cancellationToken),
-            _StartAndCommitAsync(longSecond, longDeliveries, cancellationToken)
-        );
+        try
+        {
+            await Task.WhenAll(
+                _StartAndCommitAsync(shortFirst, shortDeliveries, cancellationToken, commitGate),
+                _StartAndCommitAsync(shortSecond, shortDeliveries, cancellationToken, commitGate),
+                _StartAndCommitAsync(longFirst, longDeliveries, cancellationToken, commitGate),
+                _StartAndCommitAsync(longSecond, longDeliveries, cancellationToken, commitGate)
+            );
 
-        var result = await shortFirst.PublishAsync(_CreateMessage(MessageLane.Bus, logicalName), cancellationToken);
-        result.Succeeded.Should().BeTrue();
+            var result = await shortFirst.PublishAsync(_CreateMessage(MessageLane.Bus, logicalName), cancellationToken);
+            result.Succeeded.Should().BeTrue();
 
-        await _WaitForCountAsync(shortDeliveries, 1, cancellationToken);
-        await _WaitForCountAsync(longDeliveries, 1, cancellationToken);
-        await shortFirst.TimeProvider.Delay(_NegativeObservationWindow(driver), cancellationToken);
+            await _WaitForCountAsync(shortDeliveries, 1, cancellationToken);
+            await _WaitForCountAsync(longDeliveries, 1, cancellationToken);
+            await shortFirst.TimeProvider.Delay(_NegativeObservationWindow(driver), cancellationToken);
+        }
+        finally
+        {
+            // Released before the sessions dispose, so a held handler never stalls their shutdown drain.
+            observed.TrySetResult();
+        }
 
         shortDeliveries.Should().ContainSingle("replicas of one consumer identity must compete for one copy");
         longDeliveries
@@ -410,13 +428,20 @@ public static class TransportProviderConformance
     private static async Task _StartAndCommitAsync(
         TransportConsumerConformanceSession session,
         DeliveryLog deliveries,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Task? commitGate = null
     )
     {
         await session.StartAsync(
             async delivery =>
             {
                 deliveries.Add(delivery);
+
+                if (commitGate is not null)
+                {
+                    await commitGate;
+                }
+
                 await session.Consumer.CommitAsync(delivery.SettlementValue, CancellationToken.None);
             },
             cancellationToken: cancellationToken

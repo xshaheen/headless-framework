@@ -94,6 +94,16 @@ public sealed class RedisConsumerConformanceTests(RedisMessagingFixture fixture)
             AbortToken
         );
 
+    // A loaded host can take longer to acknowledge than a test claim floor allows; the competing replica must still not
+    // be handed the entry while it is pending on the first.
+    [Fact]
+    public Task should_deliver_one_bus_copy_per_consumer_identity_while_a_replica_has_not_acknowledged() =>
+        TransportProviderConformance.AssertBusConsumerIdentitiesAsync(
+            new RedisProviderConformanceDriver(fixture),
+            AbortToken,
+            commitAfterObservation: true
+        );
+
     [Fact]
     public Task should_deliver_every_bus_message_to_every_every_instance_replica() =>
         TransportProviderConformance.AssertBusEveryInstanceAsync(
