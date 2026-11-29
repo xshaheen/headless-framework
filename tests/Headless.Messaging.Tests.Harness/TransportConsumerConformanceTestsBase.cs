@@ -74,6 +74,7 @@ public sealed class TransportConsumerConformanceSession(
     private Task? _listeningTask;
     private int _stopped;
     private int _disposed;
+    private int _listeningEndObserved;
 
     public string Destination { get; } = destination;
 
@@ -200,6 +201,35 @@ public sealed class TransportConsumerConformanceSession(
         throw new TimeoutException($"The producer did not recover within {window}.", lastFailure);
     }
 
+    /// <summary>
+    /// Waits up to <paramref name="timeout"/> for <see cref="IConsumerClient.ListeningAsync"/> to end while nothing
+    /// stopped it, and reports whether it did. A listener may end by returning or by throwing its fault; a fault seen
+    /// here is the one the test asked for, so the session does not raise it again when it stops.
+    /// </summary>
+    public async Task<bool> WaitForListeningToEndAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var listening =
+            _listeningTask ?? throw new InvalidOperationException("The conformance session has not started.");
+
+        try
+        {
+            await listening.WaitAsync(timeout, TimeProvider, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException) when (!listening.IsCompleted)
+        {
+            return false;
+        }
+#pragma warning disable CA1031 // The listener's own fault is the outcome under test, whatever its type.
+        catch (Exception) when (listening.IsCompleted)
+#pragma warning restore CA1031
+        {
+            // Ended with its fault.
+        }
+
+        Volatile.Write(ref _listeningEndObserved, 1);
+        return true;
+    }
+
     public ValueTask<TransportConsumerConformanceSession> CreateReplacementAsync(
         CancellationToken cancellationToken = default
     )
@@ -261,6 +291,12 @@ public sealed class TransportConsumerConformanceSession(
             catch (OperationCanceledException) when (_listeningCts?.IsCancellationRequested == true)
             {
                 // Expected when this session stops its listener.
+            }
+#pragma warning disable CA1031 // A fault the test already took through WaitForListeningToEndAsync is not a stop failure.
+            catch (Exception) when (_listeningTask.IsCompleted && Volatile.Read(ref _listeningEndObserved) != 0)
+#pragma warning restore CA1031
+            {
+                // Already observed.
             }
             catch (TimeoutException ex)
             {

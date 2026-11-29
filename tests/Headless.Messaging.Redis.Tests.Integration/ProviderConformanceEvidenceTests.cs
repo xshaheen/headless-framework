@@ -100,6 +100,11 @@ public sealed class ProviderConformanceEvidenceTests(RedisMessagingFixture fixtu
                 typeof(RedisBrokerFaultTests),
                 nameof(RedisBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
+            new(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                typeof(RedisBrokerFaultTests),
+                nameof(RedisBrokerFaultTests.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription)
+            ),
             _Bind(
                 TransportConformanceScenario.StaleSettlement,
                 nameof(

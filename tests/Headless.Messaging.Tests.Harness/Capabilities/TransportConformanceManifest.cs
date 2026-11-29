@@ -20,6 +20,7 @@ public enum TransportConformanceScenario
     BrokerInterruptionRecovery,
     ConnectionDropRecovery,
     PublishDuringOutage,
+    ReadFaultEndsListening,
     StaleSettlement,
     HandlerFailureRedelivery,
     BoundedGracefulShutdown,
@@ -267,6 +268,12 @@ public static class TransportConformanceManifest
         _EmulatorGapIssueUrl
     );
 
+    /// <summary>The open issue that tracks a read-fault leaf for every transport besides Redis.</summary>
+    private const string _ReadFaultIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1988";
+
+    private static ConformanceSupport _ReadFaultGap(string behavior) =>
+        ConformanceSupport.Unsupported(behavior, _ReadFaultIssueUrl);
+
     private static ConformanceSupport _NetworkFaultGap(string provider, string issueUrl) =>
         ConformanceSupport.Unsupported($"{provider} has no network-fault leaf yet.", issueUrl);
 
@@ -286,6 +293,12 @@ public static class TransportConformanceManifest
                 .CreateDisabled("NATS")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "Without topology provisioning a deleted JetStream consumer ends listening; with it the client recreates the consumer. No leaf deletes one yet."
+                    )
+                )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -347,6 +360,12 @@ public static class TransportConformanceManifest
                 .CreateDisabled("RabbitMQ")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "A competing client keeps listening when the broker cancels its consumer and reports the cancel as degraded instead; an every-instance client ends listening. No leaf proves either route yet."
+                    )
+                )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -403,6 +422,12 @@ public static class TransportConformanceManifest
                 .CreateDisabled("AWS/LocalStack")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "Every receive failure, a deleted queue included, is reported as broker-unreachable and retried, so listening never ends."
+                    )
+                )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -470,6 +495,12 @@ public static class TransportConformanceManifest
                 .CreateDisabled("Kafka")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "A non-retriable consume error, such as a deleted topic, ends listening. No leaf deletes the topic yet."
+                    )
+                )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -600,6 +631,12 @@ public static class TransportConformanceManifest
                     TransportConformanceScenario.PublishDuringOutage,
                     _NetworkFaultGap("Azure Service Bus", _AzureWorkflowIssueUrl)
                 )
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    _ReadFaultGap(
+                        "The SDK processor retries receive failures itself, so a queue or bus client never ends listening; an every-instance client recreates a deleted subscription."
+                    )
+                )
                 .WithRequestReplyScenarios(
                     ConformanceSupport.Unsupported(
                         "The Azure Service Bus reply channel is not built yet, so the provider rejects request/reply at startup.",
@@ -694,6 +731,12 @@ public static class TransportConformanceManifest
                         "The in-memory broker lives in the host process, so it cannot be unreachable while the host runs."
                     )
                 )
+                .WithScenario(
+                    TransportConformanceScenario.ReadFaultEndsListening,
+                    ConformanceSupport.NotApplicable(
+                        "The in-memory broker has no broker read to fail: its loop ends only on cancellation, disposal, or a closed channel."
+                    )
+                )
                 .WithScenario(TransportConformanceScenario.ConsumerPauseRecovery, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.BrokerInterruptionRecovery,
@@ -719,6 +762,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("Redis")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -998,6 +1042,12 @@ public static class TransportConformanceManifest
             .WithScenario(
                 TransportConformanceScenario.MessageExpiry,
                 ConformanceSupport.NotApplicable("The simulator has no message time-to-live.")
+            )
+            .WithScenario(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                _ReadFaultGap(
+                    "Closing a subscription's channels ends listening by returning; no fast-tier case drives it yet."
+                )
             );
     }
 
@@ -1096,6 +1146,12 @@ public static class TransportConformanceManifest
             .WithScenario(
                 TransportConformanceScenario.PublishDuringOutage,
                 _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorGapIssueUrl)
+            )
+            .WithScenario(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                ConformanceSupport.NotApplicable(
+                    "The emulator runs on the fixed entities Emulator/Config.json declares and cannot delete one at run time; the real-namespace profile owns the cell."
+                )
             )
             .WithRequestReplyScenarios(
                 ConformanceSupport.Unsupported(

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Messaging.Redis;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -16,6 +17,25 @@ public sealed class RedisBrokerFaultTests(RedisMessagingFixture fixture) : Broke
     {
         var destination = $"conformance-{Guid.NewGuid():N}";
         return fixture.CreateSessionAsync(MessageLane.Queue, destination, destination, cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the session's consumer group, the one Redis read fault the client does not retry: a host never creates
+    /// a group it reads (provisioning is a deploy step), so its next XREADGROUP gets NOGROUP and listening ends.
+    /// </summary>
+    protected override async Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var deleted = await connection
+            .GetDatabase()
+            .StreamDeleteConsumerGroupAsync(
+                RedisPhysicalAddress.QueueStream("", session.Destination),
+                RedisPhysicalAddress.ConsumerGroup(MessageLane.Queue, session.Destination)
+            );
+        deleted.Should().BeTrue("the session's consumer group must exist before the test deletes it");
     }
 
     protected override async ValueTask<InterruptibleTransportSession> CreateInterruptibleSessionAsync(
@@ -69,5 +89,11 @@ public sealed class RedisBrokerFaultTests(RedisMessagingFixture fixture) : Broke
     public override Task should_resume_delivery_once_after_broker_restart()
     {
         return base.should_resume_delivery_once_after_broker_restart();
+    }
+
+    [Fact]
+    public override Task should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription()
+    {
+        return base.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription();
     }
 }
