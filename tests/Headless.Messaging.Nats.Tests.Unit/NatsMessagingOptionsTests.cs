@@ -32,13 +32,6 @@ public sealed class NatsMessagingOptionsTests : TestBase
     }
 
     [Fact]
-    public void should_default_stream_provisioning_to_verify()
-    {
-        var options = new NatsMessagingOptions();
-        options.StreamProvisioning.Should().Be(NatsStreamProvisioning.Verify);
-    }
-
-    [Fact]
     public void should_redact_credentials_from_single_server_display_value()
     {
         var options = new NatsMessagingOptions { Servers = "nats://user:password@localhost:4222" };
@@ -217,17 +210,5 @@ public sealed class NatsMessagingOptionsTests : TestBase
         result
             .Errors.Should()
             .ContainSingle(e => e.PropertyName == nameof(NatsMessagingOptions.MaxConsecutiveConsumeFailures));
-    }
-
-    [Fact]
-    public void should_fail_for_undefined_stream_provisioning_when_validator()
-    {
-        var options = new NatsMessagingOptions { StreamProvisioning = (NatsStreamProvisioning)99 };
-        var validator = new NatsMessagingOptionsValidator();
-
-        var result = validator.Validate(options);
-
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(NatsMessagingOptions.StreamProvisioning));
     }
 }

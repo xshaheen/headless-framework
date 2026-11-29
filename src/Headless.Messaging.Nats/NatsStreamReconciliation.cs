@@ -307,14 +307,20 @@ internal static class NatsStreamReconciliation
 
     /// <summary>
     /// Renders the divergences as an operator-facing message: what disagrees, what it costs, and the remedy that
-    /// actually applies. The remedy is split because JetStream cannot converge every field — telling an operator
-    /// to switch to <see cref="NatsStreamProvisioning.Reconcile"/> for a field the server refuses to change sends
-    /// them into a loop of retrying an update that keeps failing.
+    /// actually applies. The remedy is split because JetStream cannot converge every field: telling an operator to run
+    /// <c>resources provision</c> for a field the server refuses to change sends them into a loop of retrying an update
+    /// that keeps failing.
     /// </summary>
+    /// <param name="streamName">The stream that diverges.</param>
+    /// <param name="divergences">What differs.</param>
+    /// <param name="offerProvision">
+    /// Whether to name <c>resources provision</c> as the fix for the reconcilable fields: a check offers it, while
+    /// provisioning itself only reports a divergence it could not write.
+    /// </param>
     public static string ComposeDivergenceMessage(
         string streamName,
         IReadOnlyList<StreamDivergence> divergences,
-        NatsStreamProvisioning mode
+        bool offerProvision
     )
     {
         var reconcilable = divergences.Where(d => !d.IsImmutable).ToList();
@@ -322,12 +328,10 @@ internal static class NatsStreamReconciliation
 
         var message = new StringBuilder();
 
-        message
-            .Append(
-                CultureInfo.InvariantCulture,
-                $"NATS stream '{streamName}' does not match this application's configuration. "
-            )
-            .Append("Startup stopped instead of changing a stream this application may not own.");
+        message.Append(
+            CultureInfo.InvariantCulture,
+            $"NATS stream '{streamName}' does not match this application's configuration."
+        );
 
         if (reconcilable.Count > 0)
         {
@@ -353,20 +357,16 @@ internal static class NatsStreamReconciliation
                     .AppendLine()
                     .AppendLine()
                     .Append("A consumer bound to a subject the stream does not carry receives no messages, and ")
-                    .Append("JetStream reports no error for it — which is why this stops startup rather than ")
-                    .Append("letting the consumer run against a stream that cannot deliver to it.");
+                    .Append("JetStream reports no error for it.");
             }
 
-            if (_ShouldOfferReconcile(mode))
+            if (offerProvision)
             {
                 message
                     .AppendLine()
                     .AppendLine()
-                    .Append(
-                        CultureInfo.InvariantCulture,
-                        $"Set StreamProvisioning = NatsStreamProvisioning.{nameof(NatsStreamProvisioning.Reconcile)} "
-                    )
-                    .Append("to let this application write those values, or align the stream out of band.");
+                    .Append(NatsTopologyErrors.Remedy)
+                    .Append(" It writes those values; or align the stream out of band.");
             }
         }
 
@@ -387,19 +387,12 @@ internal static class NatsStreamReconciliation
             message
                 .AppendLine()
                 .AppendLine()
-                .Append("JetStream refuses these changes on an existing stream, so no StreamProvisioning mode can ")
+                .Append("JetStream refuses these changes on an existing stream, so 'resources provision' cannot ")
                 .Append("converge them. Recreate or migrate the stream to the wanted configuration, or change this ")
                 .Append("application's StreamOptions to match the stream it is given.");
         }
 
         return message.ToString();
-    }
-
-    private static bool _ShouldOfferReconcile(NatsStreamProvisioning mode)
-    {
-        // Already reconciling: the run only reached this message because something else in the set is immutable,
-        // so repeating the mode the operator already selected would read as a no-op instruction.
-        return mode is not NatsStreamProvisioning.Reconcile;
     }
 
     private static string _Render(object? value)

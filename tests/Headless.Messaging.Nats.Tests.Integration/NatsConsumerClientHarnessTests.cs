@@ -41,14 +41,10 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
         var client = new NatsConsumerClient(
             "test-group",
             1,
-            Options.Create(
-                new NatsMessagingOptions
-                {
-                    Servers = fixture.ConnectionString,
-                    StreamProvisioning = NatsStreamProvisioning.Reconcile,
-                }
-            ),
-            _serviceProvider
+            Options.Create(new NatsMessagingOptions { Servers = fixture.ConnectionString }),
+            _serviceProvider,
+            // The suite subscribes without a deploy step, so the client creates its streams and durables itself.
+            provisionsTopology: true
         );
 
         await client.ConnectAsync();
@@ -64,7 +60,7 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
     ///     dot-separated subject (<c>{prefix}.{topic}</c>). The dot keeps the resulting JetStream
     ///     subject a multi-token name (<c>{prefix}.&gt;</c>) so it never overlaps with the
     ///     single-token <c>*</c> wildcard used by neighbouring test fixtures.</item>
-    ///   <item><c>FetchMessageNamesAsync</c> (gated behind <c>StreamProvisioning</c>)
+    ///   <item><c>FetchMessageNamesAsync</c> (on a client that provisions its own topology)
     ///     materialises the stream + subject bindings before <c>SubscribeAsync</c>.</item>
     /// </list>
     /// Without these, <c>ListeningAsync</c> would spin forever in <c>CreateOrUpdateConsumerAsync</c>

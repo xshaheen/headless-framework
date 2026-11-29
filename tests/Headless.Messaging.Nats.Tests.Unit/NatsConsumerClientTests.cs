@@ -134,13 +134,7 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_return_topics_as_collection_from_fetch()
     {
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions
-            {
-                Servers = "nats://localhost:4222",
-                StreamProvisioning = NatsStreamProvisioning.Disabled,
-            }
-        );
+        var options = MsOptions.Options.Create(new NatsMessagingOptions { Servers = "nats://localhost:4222" });
         await using var client = new NatsConsumerClient("test-group", 1, options, _serviceProvider);
         var messageNames = new[] { "topic1", "topic2", "topic3" };
 

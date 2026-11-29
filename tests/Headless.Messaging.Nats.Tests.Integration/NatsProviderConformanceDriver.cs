@@ -11,8 +11,8 @@ namespace Tests;
 /// <summary>Drives the shared transport and request/reply conformance suites against the shared NATS server.</summary>
 /// <param name="fixture">The shared NATS server.</param>
 /// <param name="provisionStreams">
-/// Whether request/reply hosts provision their own streams. When false they run as an operator-managed deployment does:
-/// provisioning is disabled and requests land on the stream <see cref="NatsFixture.EnsureOperatorStreamAsync"/> created.
+/// Whether request/reply hosts own their streams. When false they bind the stream an operator manages, which
+/// <see cref="NatsFixture.EnsureOperatorStreamAsync"/> created, and requests land on it.
 /// </param>
 internal sealed class NatsProviderConformanceDriver(NatsFixture fixture, bool provisionStreams = true)
     : TransportProviderConformanceDriver
@@ -36,14 +36,12 @@ internal sealed class NatsProviderConformanceDriver(NatsFixture fixture, bool pr
 
             if (provisionStreams)
             {
-                // Each request name gets the stream derived from its first segment; Reconcile lets later scenario runs
-                // that reuse a name add their subjects to the stream an earlier run created.
-                options.StreamProvisioning = NatsStreamProvisioning.Reconcile;
+                // Each request name gets the stream derived from its first segment; the host's provision step lets
+                // later scenario runs that reuse a name add their subjects to the stream an earlier run created.
                 options.StreamOptions = config => config.Storage = StreamConfigStorage.Memory;
             }
             else
             {
-                options.StreamProvisioning = NatsStreamProvisioning.Disabled;
                 options.Streams.Bind(NatsFixture.OperatorStreamName, NatsFixture.OperatorStreamSubjects);
             }
         });

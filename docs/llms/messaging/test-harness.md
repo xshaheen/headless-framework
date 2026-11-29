@@ -85,7 +85,7 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 
 ### Replacing the transport
 
-`ReplaceMessagingTransportWithInMemory()` removes exactly what the transport's `setup.Use…()` call registered: its transports, consumer client factory, connection pools, capability declaration, options with their start-time validators, processing servers (such as the NATS stream warm-up), and health checks (such as `messaging-nats`). It keeps the shared infrastructure, then registers what `setup.UseInMemory()` registers. Consumers, contracts, storage, and the rest of the application's registration are unchanged.
+`ReplaceMessagingTransportWithInMemory()` removes exactly what the transport's `setup.Use…()` call registered: its transports, consumer client factory, connection pools, capability declaration, options with their start-time validators, processing servers, and health checks (such as `messaging-nats`). It keeps the shared infrastructure, then registers what `setup.UseInMemory()` registers. Consumers, contracts, storage, and the rest of the application's registration are unchanged.
 
 - A host already on the in-memory transport is left as is, so a second call does nothing.
 - It throws `InvalidOperationException` when `AddHeadlessMessaging` has not run, when `AddMessagingTestHarness()` already ran, or when a transport was added straight to the service collection instead of through its `setup.Use…()` call.

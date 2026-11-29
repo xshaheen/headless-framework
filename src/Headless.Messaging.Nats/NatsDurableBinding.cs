@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using NATS.Client.JetStream;
 using NATS.Client.JetStream.Models;
 
@@ -149,6 +150,59 @@ internal static class NatsDurableBinder
     }
 
     /// <summary>
+    /// Binds the existing durable <paramref name="config"/> names, which <c>resources provision</c> created, without
+    /// writing to the broker.
+    /// </summary>
+    /// <exception cref="ResourceProvisioningException">
+    /// The stream or the durable does not exist, or the durable filters on other subjects than this host consumes.
+    /// </exception>
+    public static async Task<INatsJSConsumer> RequireAsync(
+        INatsJSContext js,
+        string stream,
+        ConsumerConfig config,
+        CancellationToken cancellationToken
+    )
+    {
+        INatsJSConsumer consumer;
+
+        try
+        {
+            consumer = await js.GetConsumerAsync(stream, config.Name!, cancellationToken).ConfigureAwait(false);
+        }
+        // A missing consumer also answers 404, so its error code is checked before the stream's.
+        catch (NatsJSApiException ex) when (_IsNotFound(ex))
+        {
+            throw NatsTopologyErrors.Missing("durable consumer", $"{stream}/{config.Name}", ex);
+        }
+        catch (NatsJSApiException ex) when (NatsStreamProvisioner.IsStreamNotFound(ex))
+        {
+            throw NatsTopologyErrors.Missing("stream", stream, ex);
+        }
+
+        CheckFilters(stream, consumer.Info.Config, config);
+
+        return consumer;
+    }
+
+    /// <summary>Checks that a live durable filters on the subjects <paramref name="wanted"/> names.</summary>
+    /// <exception cref="ResourceProvisioningException">The durable filters on other subjects.</exception>
+    public static void CheckFilters(string stream, ConsumerConfig live, ConsumerConfig wanted)
+    {
+        IReadOnlyList<string> filters =
+            wanted.FilterSubjects is { Count: > 0 } many ? [.. many]
+            : wanted.FilterSubject is { } one ? [one]
+            : [];
+
+        if (!NatsConsumerTopology.LiveFiltersMatch(live, filters))
+        {
+            throw new ResourceProvisioningException(
+                $"NATS JetStream durable consumer '{stream}/{wanted.Name}' filters on other subjects than this host "
+                    + $"consumes ({string.Join(", ", filters)}). {NatsTopologyErrors.Remedy}"
+            );
+        }
+    }
+
+    /// <summary>
     /// Returns the stream sequence a new per-stream Bus durable starts at so it misses nothing the legacy per-subject
     /// durables had not settled, or <see langword="null"/> when none of them exists. A legacy durable with nothing
     /// pending or unacknowledged stopped at the stream's last sequence, read before it so a message stored in between
@@ -237,6 +291,9 @@ internal static class NatsDurableBinder
             return null;
         }
     }
+
+    /// <summary>Whether JetStream reports that a consumer does not exist.</summary>
+    public static bool IsConsumerNotFound(NatsJSApiException ex) => _IsNotFound(ex);
 
     private static bool _IsNotFound(NatsJSApiException ex) => ex.Error.ErrCode == _ConsumerNotFound;
 

@@ -115,7 +115,7 @@ The example uses process-local storage for development. Use PostgreSQL or SQL Se
 | Azure Service Bus | Topics and subscriptions for Bus; queues for Queue | A namespace with the required permissions and session configuration |
 | InMemory | Process-local channels | A restart loses all state |
 | Kafka | Queue-only topics; one Kafka consumer group per message | Configure partitions for the workload |
-| NATS | Lane-qualified subjects, streams, retention, and durables | Grant stream and consumer provisioning permissions |
+| NATS | Lane-qualified subjects, streams, retention, and durables, created by `resources provision` | Run `resources provision` with JetStream stream and consumer create rights; the running host needs them only for runtime subscriptions (see [Runtime create rights](#runtime-create-rights)) |
 | RabbitMQ | Lane-qualified exchanges, routing keys, and queues, created by `resources provision` | Run `resources provision` with `configure` permission on the shared topology; the running host needs it only for its per-process queues (see [Runtime create rights](#runtime-create-rights)) |
 | Redis | Lane-qualified Streams for both lanes | Size Redis memory for `StreamMaxAge` of traffic on streams a consumer group reads, and `EveryInstanceStreamMaxAge` on the rest; `resources provision` creates the consumer groups and the provider trims streams |
 
@@ -123,7 +123,7 @@ A deployment still owns its credentials, resource permissions, retention, and re
 
 ## Runtime create rights
 
-RabbitMQ, Redis Streams, and AWS SNS/SQS provision at deploy time. Azure Service Bus, Kafka, and NATS create their topology at runtime, as each provider file describes, so `resources provision` creates nothing for them and their runtime identity keeps every create right those files list.
+RabbitMQ, Redis Streams, AWS SNS/SQS, and NATS provision at deploy time. Azure Service Bus and Kafka create their topology at runtime, as each provider file describes, so `resources provision` creates nothing for them and their runtime identity keeps every create right those files list.
 
 For a transport that offers its topology as a [provisioned resource](../utilities.md#resource-provisioning), a host start never creates the shared topology. The deployment creates it with `resources provision`, and the running host checks once that it exists (see [Topology check](#topology-check)). A consumer started against a reachable broker that lacks its queue fails when it starts consuming, with a `ResourceProvisioningException` that names `resources provision`. An unreachable broker is retried. Objects that belong to one process, or to a subscription added while the host runs, are still created by the running host:
 
@@ -132,15 +132,16 @@ For a transport that offers its topology as a [provisioned resource](../utilitie
 | RabbitMQ | The Bus and Queue lane exchanges; one durable queue per competing Bus consumer identity and per Queue-lane message the host consumes or registers, with its bindings; the `.dlx` exchanges and `headless_dlq.` queues when dead-lettering is on | An every-instance consumer's exclusive queue and its binding; the request/reply `headless.reply.*` queue; the queue and bindings of an `IRuntimeSubscriber` subscription. The runtime user needs `configure` on `headless.reply.*`, on the server-named every-instance queues, and on the runtime subscriptions' queues, plus `write` on the Bus exchange to bind them |
 | Redis | One consumer group, with its stream, per stream a competing Bus consumer identity reads and per Queue-lane message the host consumes or registers | The groups of an `IRuntimeSubscriber` subscription. Every-instance consumers read without a group and request/reply uses pub/sub, so neither creates a key. The runtime user needs `XGROUP` only for runtime subscriptions |
 | AWS | One SNS topic per Bus message; one SQS queue per competing Bus consumer identity and per Queue-lane message the host consumes or registers; each identity queue's access policy and raw-delivery subscriptions | The topic, identity queue, policy, and subscription of an `IRuntimeSubscriber` subscription. The runtime identity needs the create actions for them (see [AWS permissions](aws.md#aws-permissions)) |
-| Azure Service Bus, Kafka, NATS | Not a provisioned resource | Everything, as described for the provider |
+| NATS | Every owned stream (derived, or declared with `Own`) that a registered message or competing subscription lives on; one durable per competing Bus consumer identity and per Queue-lane message the host consumes. It checks `Bind` streams and removes the per-message Bus durables of older releases | Every-instance core subscriptions; the request/reply inbox; the streams and durable of an `IRuntimeSubscriber` subscription. The runtime user needs no JetStream create right unless the host adds runtime subscriptions |
+| Azure Service Bus, Kafka | Not a provisioned resource | Everything, as described for the provider |
 
 ## Topology check
 
-Each provisioned transport topology is a resource named `topology` of kind `RabbitMQ`, `RedisStreams`, or `AmazonSqs`. Its startup check is `ResourceStartupCheck.GateReadiness` by default ([what a starting host checks](../utilities.md#resource-provisioning)). After the host starts, the `Resources` [warm-up](../utilities.md#warm-up) verifies the registered topology once per transport per host, not once per consumer client.
+Each provisioned transport topology is a resource named `topology` of kind `RabbitMQ`, `RedisStreams`, `AmazonSqs`, or `NatsJetStream`. Its startup check is `ResourceStartupCheck.GateReadiness` by default ([what a starting host checks](../utilities.md#resource-provisioning)). After the host starts, the `Resources` [warm-up](../utilities.md#warm-up) verifies the registered topology once per transport per host, not once per consumer client.
 
 - Until the check passes, the `warmup` readiness check is `Unhealthy` and names the first missing object, such as `RabbitMQ queue 'queue.orders' does not exist. Run 'resources provision' ...`.
 - A failed check is retried with the warm-up back-off, so readiness turns `Healthy` once the deployment runs `resources provision`. Liveness and the host start are not affected.
-- To drop the readiness gate for one broker, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. A missing queue then surfaces only when a consumer starts on it.
+- To drop the readiness gate for one broker, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`, or `"NatsJetStream"` for NATS. A missing queue, stream, or durable then surfaces only when a consumer starts on it.
 
 ## Registration overloads
 

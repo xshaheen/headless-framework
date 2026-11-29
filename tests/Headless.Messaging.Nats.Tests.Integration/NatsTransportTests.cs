@@ -70,8 +70,6 @@ public sealed class NatsTransportTests(NatsFixture fixture) : TransportTestsBase
                         ConnectTimeout = TimeSpan.FromSeconds(10),
                         RequestTimeout = TimeSpan.FromSeconds(30),
                     },
-                // InitializeAsync provisions these streams under its own names, as an operator would.
-                StreamProvisioning = NatsStreamProvisioning.Disabled,
             }
         );
 
@@ -99,8 +97,6 @@ public sealed class NatsTransportTests(NatsFixture fixture) : TransportTestsBase
                         ConnectTimeout = TimeSpan.FromSeconds(10),
                         RequestTimeout = TimeSpan.FromSeconds(30),
                     },
-                // InitializeAsync provisions these streams under its own names, as an operator would.
-                StreamProvisioning = NatsStreamProvisioning.Disabled,
             }
         );
 

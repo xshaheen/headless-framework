@@ -33,6 +33,13 @@ namespace Headless.Messaging;
 /// </remarks>
 public static class SetupMessagingNats
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the NATS JetStream topology (streams and shared durable
+    /// consumers), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in its
+    /// <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "NatsJetStream";
+
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
@@ -141,8 +148,8 @@ public static class SetupMessagingNats
                 static (options, prefix) => options.ApplyHostPrefix(prefix)
             );
 
-            // Validated when first resolved. The stream warm-up, a processing server, depends on it, so the bootstrapper
-            // resolves it before any processor starts and an invalid external subject fails startup before broker I/O.
+            // Validated when first resolved: the transports and consumer clients depend on it, so an invalid external
+            // subject fails before broker I/O.
             services.AddSingleton(sp =>
             {
                 var options = sp.GetRequiredService<IOptions<NatsMessagingOptions>>().Value;
@@ -161,12 +168,27 @@ public static class SetupMessagingNats
                 sp.GetService<IMessageMetadataRegistry>()
             ));
 
-            // Built explicitly so the back-off measures real time rather than a registered TimeProvider.
             services.AddSingleton(sp => new NatsStreamProvisioner(
                 sp.GetRequiredService<IOptions<NatsMessagingOptions>>(),
                 externalSubjects: sp.GetRequiredService<NatsExternalSubjects>()
             ));
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IProcessingServer, NatsStreamWarmup>());
+
+            // The streams and shared durables are a deploy step (resources provision); a host only checks them.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, NatsTopologyProvisioner>(sp =>
+                {
+                    var pool = sp.GetRequiredService<INatsConnectionPool>();
+
+                    return new NatsTopologyProvisioner(
+                        () => new NATS.Client.JetStream.NatsJSContext(pool.GetConnection()),
+                        sp.GetRequiredService<NatsStreamProvisioner>(),
+                        sp.GetRequiredService<IOptions<NatsMessagingOptions>>().Value,
+                        sp.GetRequiredService<NatsExternalSubjects>(),
+                        sp,
+                        sp.GetRequiredService<ILogger<NatsTopologyProvisioner>>()
+                    );
+                })
+            );
             services.AddSingleton<IBusTransport>(sp => new NatsTransport(
                 sp.GetRequiredService<ILogger<NatsTransport>>(),
                 sp.GetRequiredService<INatsConnectionPool>(),

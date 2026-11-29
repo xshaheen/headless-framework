@@ -49,7 +49,13 @@ services.AddSingleton<NATS.Client.Core.INatsConnection>(_ => new NATS.Client.Cor
 setup.UseNats(options => options.UseConnection(sp => sp.GetRequiredService<NATS.Client.Core.INatsConnection>()));
 ```
 
-**Verify:** the `messaging-nats` readiness check reports `Healthy` (it sends a NATS `PING` and fails after 5 seconds without an answer), and the `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes. A diverged stream under `Verify` fails the consumer start or the first publish with the divergent fields.
+Then create the streams and durables as a deploy step, before the new release serves traffic. Its kind is `NatsJetStream` (`SetupMessagingNats.TopologyResourceKind`):
+
+```bash
+dotnet MyApp.dll resources provision -k NatsJetStream
+```
+
+**Verify:** `resources provision` prints the `NatsJetStream` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-nats` reports `Healthy` (it sends a NATS `PING` and fails after 5 seconds without an answer). Until provisioning runs, `warmup` stays `Unhealthy` and names the first missing object, such as `NATS JetStream stream 'headless-queue-orders' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes.
 
 ### Subjects, streams, and durables
 
@@ -61,34 +67,37 @@ setup.UseNats(options => options.UseConnection(sp => sp.GetRequiredService<NATS.
 
 **Declare a stream** in `Streams` when its name, subjects, retention, or limits matter to operators, or when something outside the app manages it:
 
-- `Own(name, s => ...)` declares a stream Headless creates and keeps in shape under `StreamProvisioning`. It takes `Subjects(...)` (wildcards allowed, at least one required), defaults to limits retention, and accepts `Retention(...)`, `MaxAge(...)`, `MaxBytes(...)`, `DuplicateWindow(...)`, and `Configure(config => ...)`. `Configure` runs before `StreamOptions`, and neither may change the name, subjects, or retention. Owned declared streams are created in the background at host start. A failure there logs EventId 16 (`NatsStreamWarmupFailed`) and never fails startup, because the first publish or consumer start ensures the stream again.
-- `Bind(name, subjects)` declares a stream created by the NATS CLI, Terraform, or a Kubernetes operator. Headless never creates, updates, or deletes it, even under `Reconcile`. It fails a publish or consumer start when the stream is missing, lacks the declared subjects, or uses work-queue retention for Bus messages.
+- `Own(name, s => ...)` declares a stream `resources provision` creates and keeps in shape. It takes `Subjects(...)` (wildcards allowed, at least one required), defaults to limits retention, and accepts `Retention(...)`, `MaxAge(...)`, `MaxBytes(...)`, `DuplicateWindow(...)`, and `Configure(config => ...)`. `Configure` runs before `StreamOptions`, and neither may change the name, subjects, or retention. `resources provision` creates every owned declared stream, even one no registered message uses yet.
+- `Bind(name, subjects)` declares a stream created by the NATS CLI, Terraform, or a Kubernetes operator. Headless never creates, updates, or deletes it. `resources provision` and the topology check fail when the stream is missing, lacks the declared subjects, or uses work-queue retention for Bus messages.
 - A declaration is checked when you make it. The name may not contain whitespace, `.`, `*`, `>`, `/`, or `\`, may not start with the reserved `headless-`, and may not repeat another declaration. Subjects may not overlap another declared stream (JetStream refuses overlapping streams) or the reserved `headless.reply.>`, `$JS.>`, `$SYS.>`, or `_INBOX.>`.
 - Keep declared Headless messages on the lane prefixes. A stream that covers `headless.queue.orders.>` carries only the Queue lane.
 - Choose retention for the lane. Work-queue retention refuses a second Bus consumer identity, and interest retention discards a Queue message no consumer exists for yet. Limits retention bounded by an age suits both lanes and is the default for `Own`. On the Bus lane, retention changes storage, not delivery: a Bus consumer starts at messages published after it was created.
 
-**`StreamProvisioning`** decides what a host does about a stream it owns (derived, or declared with `Own`) at consumer start and before the first publish to it:
+**What the topology resource does.** The resource is named `topology`. It covers the streams Headless owns (derived, or declared with `Own`), the streams declared with `Bind`, and one shared durable per competing subscription:
 
-| Value | Behavior |
-| --- | --- |
-| `Verify` (default) | Creates a missing stream. Throws with the divergent fields instead of writing to one that exists |
-| `Reconcile` | Updates fields JetStream accepts in place. Reports divergence on an immutable field, such as storage type, with a recreate-or-migrate remedy |
-| `Disabled` | Neither creates nor modifies |
+- `provision` creates each missing owned stream and updates, in place, the fields JetStream accepts on one that exists. A divergence in an immutable field, such as storage type, fails with a recreate-or-migrate remedy. It then creates or updates each competing subscription's durable and removes the per-message Bus durables of older releases. A stream for every registered message is created, so a publish-only host's messages have somewhere to land before any consumer host starts.
+- `verify` only reads: one stream listing, then one consumer listing per stream that holds a shared durable. It fails when a stream or durable is missing, a stream diverges, or a durable filters on other subjects.
+- `purge` removes the messages of each Queue subject this host consumes from its owned stream, and starts each of this host's Bus durables over at new messages. A Bus stream carries every service's copy, so it is never purged.
+- `delete` deletes only this host's durables. It never deletes a stream, owned or `Bind`, because a stream holds the messages publishers stored for every service that reads it, and a publish-only service leaves no consumer the broker can count. Delete a stream you no longer need with `nats stream rm <name>`.
+- `status` reports each stream's message and consumer counts and each durable's pending and unacknowledged counts.
 
-The comparison covers only fields the provider or your `StreamOptions` callback sets. Extra subjects on a live stream are ignored. A subject this host requires that the stream does not cover is a divergence, because JetStream delivers nothing, with no error, to a filter that matches no subject. A host whose streams are provisioned outside the app should declare them with `Bind`, not set `Disabled`: under `Verify` an undeclared message gets a derived stream, and JetStream refuses one that overlaps another. Keep `Disabled` for a host that must never call JetStream's stream API.
+The stream comparison covers only fields the provider or your `StreamOptions` callback sets. Extra subjects on a live stream are ignored. A subject this host requires that the stream does not cover is a divergence, because JetStream delivers nothing, with no error, to a filter that matches no subject. Declare a stream provisioned outside the app with `Bind`: an undeclared message gets a derived stream, and JetStream refuses one that overlaps another.
+
+**What the running host does:**
+
+- A consumer client binds the durable `resources provision` made and writes nothing. A missing stream or durable fails it with `ResourceProvisioningException` naming `resources provision`, and the subscription is rebuilt on the next transport check (every 30 seconds) once provisioning ran. A durable whose filters differ is refused the same way.
+- The host still creates per-process objects: every-instance consumers' core subscriptions, the request/reply inbox, and the streams and durable of an `IRuntimeSubscriber` subscription, which the deployed topology does not list.
 
 **Age and duplicate window.**
 
-- Every owned stream gets an age limit: its declared `MaxAge`, else `DefaultStreamMaxAge` (7 days). `TimeSpan.Zero` keeps messages without an age limit. Under `Verify` an existing stream with a different age limit fails as divergent, and `Reconcile` updates it.
+- Every owned stream gets an age limit: its declared `MaxAge`, else `DefaultStreamMaxAge` (7 days). `TimeSpan.Zero` keeps messages without an age limit. The topology check fails an existing stream with a different age limit as divergent, and `resources provision` updates it.
 - Every publish carries the Headless message id as `Nats-Msg-Id`, and a stream drops a repeat it still remembers. An owned stream remembers ids for its declared `DuplicateWindow(...)`, else `DefaultDuplicateWindow` (2 minutes, the server default). The default shrinks to fit a shorter age limit. A declared window longer than the age limit fails. An outbox retry after the window stores a second copy, which the consumer's inbox still delivers once. A longer window costs server memory per remembered id.
 
-**Publishing and stream ensure.**
+**Publishing.**
 
-- A publisher ensures each stream once per process, so a publish-only host works before any consumer host starts.
-- A failed ensure fails that publish (a durable publish retries from the outbox), and later publishes to the stream fail with the same error, without a broker request, until a back-off ends. A configuration fault (a diverged stream, a missing or mismatched bound stream, a 4xx API error) backs off 30 seconds, doubling to 5 minutes. Any other fault (a `StreamCreateTimeout`, a meta leader election, a lost connection) backs off 1 second, doubling to 30 seconds.
-- A publish no stream answers (`NatsJSPublishNoResponseException`, or an acknowledgement with `seq=0`) fails and makes the next publish ensure again, which recovers a stream deleted while the host ran. A lost or late acknowledgement can also cause the no-response exception, and its message names both causes.
-- A `StreamCreateTimeout` (default 30 s) that expires during a publish-time ensure fails that publish with `PublisherSentFailedException`. Only your own cancellation propagates as `OperationCanceledException`.
-- On an interest-retained Bus stream with no consumer yet, a publish is discarded. The first ensure that finds no consumer logs one warning per stream (EventId 17, `NatsInterestStreamWithoutConsumer`). Start Bus consumers before publishers, or send a message that must wait for its consumer on the Queue lane.
+- A publisher writes to the subject and creates no stream. A publish no stream answers (`NatsJSPublishNoResponseException`, or an acknowledgement with `seq=0`) fails with a message naming the stream and `resources provision`, and a durable publish retries from the outbox. A lost or late acknowledgement can also cause the no-response exception, and its message names both causes.
+- `StreamCreateTimeout` (default 30 s) bounds each stream create or update that `resources provision` or a runtime subscription makes.
+- On an interest-retained Bus stream with no consumer yet, a publish is discarded. Run `resources provision` for the consuming service before publishers send, or send a message that must wait for its consumer on the Queue lane.
 - To keep environments apart on one NATS server, give each its own `Headless:Prefix` (see [host prefix](transports.md#host-prefix)) or its own NATS account. Only an account separates credentials.
 
 ### Subjects for code outside Headless
@@ -202,7 +211,7 @@ public sealed record RunResult(string TenantId, string RunId);
 
 Configure servers, credentials, stream behavior, and connection settings through `NatsMessagingOptions`:
 
-- **`UseConnection(sp => ...)`** hands Headless a connection the app owns, for example the one `services.AddNatsClient(...)` registers. Publishing, request/reply, stream provisioning, and the `messaging-nats` health check use it. Headless never disposes it. `Servers`, `ConfigureConnection`, and `ConnectionPoolSize` do not apply, and a pool size other than `1` fails validation. Each consumer client still opens its own connection, copied from the supplied connection's options, because a stuck consumer is recovered by replacing its connection and NATS disconnects a slow consumer's whole connection.
+- **`UseConnection(sp => ...)`** hands Headless a connection the app owns, for example the one `services.AddNatsClient(...)` registers. Publishing, request/reply, `resources provision`, and the `messaging-nats` health check use it. Headless never disposes it. `Servers`, `ConfigureConnection`, and `ConnectionPoolSize` do not apply, and a pool size other than `1` fails validation. Each consumer client still opens its own connection, copied from the supplied connection's options, because a stuck consumer is recovered by replacing its connection and NATS disconnects a slow consumer's whole connection.
 - **`ConnectionPoolSize`** (default 1): one connection multiplexes all publishers. Raise it only for throughput.
 - **`MaxConsecutiveConsumeFailures`** (default 10): a run of that many consume-loop failures of any type rebuilds the consumer client. A pull that misses heartbeats for 10 seconds counts as a failure, so a pull silent for about 100 seconds is rebuilt. Only a delivered message resets the run.
 - **Routing affinity.** No native mapping. `RequireRoutingAffinity()` fails startup. A supplied `RoutingAffinityKey` travels as the envelope header, which a consumer tuned `Sequential()` orders by. No subject or stream is chosen from it.
@@ -215,9 +224,9 @@ Configure servers, credentials, stream behavior, and connection settings through
 - **Reject** sends a `NAK` with a jittered redelivery delay: about one second for the first delivery, doubling to 30 seconds. When the core asks for a longer delay, the `NAK` carries that one.
 - **Malformed envelopes** (missing message id or name, unreadable headers) are terminated with `AckTerminate`, logged without payload or headers, and JetStream publishes a `MSG_TERMINATED` advisory. On server 2.10.4 and later the terminate carries the reason (`malformed headless envelope: <exception type>`). A message the core poisons on arrival is terminated the same way with the core's reason code and description. JetStream has no dead-letter queue, so the advisory and the core's poison row are the record.
 - **Pausing** (circuit breaker open) and stopping cancel the pull and drain it: a message already buffered goes back to the stream with a plain `NAK`, so it redelivers at once to another instance, or to this one after a resume.
-- **Connection failures** (`NatsConnectionFailedException`, `NatsJSConnectionException`, or a `NatsException` wrapping `SocketException` or `IOException`) end the listener so the client is rebuilt. JetStream protocol, timeout, and API errors, including a consumer deleted on the server, retry per durable with back-off and bind the durable again.
+- **Connection failures** (`NatsConnectionFailedException`, `NatsJSConnectionException`, or a `NatsException` wrapping `SocketException` or `IOException`) end the listener so the client is rebuilt. JetStream protocol, timeout, and API errors retry per durable with back-off and bind the durable again. A durable deleted on the server is missing, so the listener stops until `resources provision` recreates it, as described above.
 - **Shutdown.** NATS waits for every running handler before it closes the connection, within the remaining `MessagingOptions.ShutdownTimeout`, so a handler that finishes in time gets its ack to the server. Once shutdown starts, no new handler starts, and a delivery still waiting for a slot goes back with a plain `NAK`.
-- **Per-message durables from older releases.** On first bind a Bus identity takes over any `bus-{consumer-identity}-{logical-name}` durables, starts after the earliest point they stopped, and deletes them, logging the takeover. The runtime user needs JetStream consumer info and delete permissions on them. A refused delete is logged on every bind with the `nats consumer rm` command to run.
+- **Per-message durables from older releases.** `resources provision` creates a Bus identity's durable to start after the earliest point its `bus-{consumer-identity}-{logical-name}` durables stopped, then deletes them, logging the takeover. A refused delete is logged with the `nats consumer rm` command to run.
 - **Every-instance consumers** use a core subscription, not a JetStream consumer; see [Every-instance Bus delivery](consumers.md#every-instance-bus-delivery).
 - **Request/reply** uses a core subscription on `headless.reply.{32 hex}`. Keep JetStream streams off `headless.reply.>`; see [Provider support](request-reply.md#provider-support).
 - **Delivery deadline.** JetStream has no per-message TTL that Headless sets. A late message is dropped by the consumer's `DeliverWithin` check.

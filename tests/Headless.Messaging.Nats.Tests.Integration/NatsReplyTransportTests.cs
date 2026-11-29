@@ -179,13 +179,8 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         });
         services.AddHeadlessMessaging(setup =>
         {
-            // Only a host that provisions no streams can publish to a subject nothing captures: any other host creates
-            // the stream before the first publish.
-            setup.UseNats(options =>
-            {
-                options.Servers = fixture.ConnectionString;
-                options.StreamProvisioning = NatsStreamProvisioning.Disabled;
-            });
+            // Nothing ran 'resources provision' for these names, so no stream captures their subjects.
+            setup.UseNats(options => options.Servers = fixture.ConnectionString);
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             setup.AddRequestReply();

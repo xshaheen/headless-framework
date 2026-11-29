@@ -20,9 +20,7 @@ public sealed class NatsTransportTests : TestBase
     private readonly ILogger<NatsTransport> _logger;
     private readonly INatsConnectionPool _pool;
 
-    private readonly NatsStreamProvisioner _provisioner = new(
-        MsOptions.Options.Create(new NatsMessagingOptions { StreamProvisioning = NatsStreamProvisioning.Disabled })
-    );
+    private readonly NatsStreamProvisioner _provisioner = new(MsOptions.Options.Create(new NatsMessagingOptions()));
 
     public NatsTransportTests()
     {
@@ -67,23 +65,17 @@ public sealed class NatsTransportTests : TestBase
     }
 
     [Fact]
-    public async Task should_provision_the_stream_again_on_the_next_publish_when_no_stream_answers_a_publish()
+    public async Task should_name_the_stream_and_the_deploy_step_when_no_stream_answers_a_publish()
     {
-        // given - the stream was provisioned, then deleted while the host runs, so no stream answers the publish
-        var js = _CreateJetStreamWithoutStreams();
-        var provisioner = new NatsStreamProvisioner(
-            MsOptions.Options.Create(new NatsMessagingOptions { StreamProvisioning = NatsStreamProvisioning.Verify })
-        );
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
+        // given - no stream captures the subject, so the server never answers the publish
         var connection = _CreateConnection(_ => throw new NatsNoReplyException());
         _pool.GetConnection().Returns(connection);
-        await using var transport = new NatsTransport(_logger, _pool, provisioner);
+        await using var transport = new NatsTransport(_logger, _pool, _provisioner);
 
         // when
         var result = await transport.SendAsync(_CreateTransportMessage("msg-123", "orders.placed"), AbortToken);
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
 
-        // then - the failed publish dropped the remembered ensure, so the next publish creates the stream again
+        // then - the publish never creates the stream; it names the stream and the deploy step that creates it
         result.Succeeded.Should().BeFalse();
         result
             .Exception.Should()
@@ -92,18 +84,13 @@ public sealed class NatsTransportTests : TestBase
             .BeOfType<NatsJSPublishNoResponseException>();
         result.Exception!.Message.Should().Contain("stream 'headless-bus-orders'");
         result.Exception.Message.Should().Contain("lost or late", "no response can also mean a lost acknowledgement");
-        await js.Received(2).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
+        result.Exception.Message.Should().Contain("resources provision");
     }
 
     [Fact]
-    public async Task should_report_the_stream_as_gone_and_provision_it_again_when_no_stream_acknowledges_a_publish()
+    public async Task should_report_the_stream_as_not_capturing_the_subject_when_no_stream_acknowledges_a_publish()
     {
         // given - the server answers the publish with seq=0, which only happens when no stream captures the subject
-        var js = _CreateJetStreamWithoutStreams();
-        var provisioner = new NatsStreamProvisioner(
-            MsOptions.Options.Create(new NatsMessagingOptions { StreamProvisioning = NatsStreamProvisioning.Verify })
-        );
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
         var connection = _CreateConnection(call =>
             ValueTask.FromResult(
                 new NatsMsg<PubAckResponse>(
@@ -117,11 +104,10 @@ public sealed class NatsTransportTests : TestBase
             )
         );
         _pool.GetConnection().Returns(connection);
-        await using var transport = new NatsTransport(_logger, _pool, provisioner);
+        await using var transport = new NatsTransport(_logger, _pool, _provisioner);
 
         // when
         var result = await transport.SendAsync(_CreateTransportMessage("msg-123", "orders.placed"), AbortToken);
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
 
         // then
         result.Succeeded.Should().BeFalse();
@@ -130,63 +116,8 @@ public sealed class NatsTransportTests : TestBase
             .BeOfType<PublisherSentFailedException>()
             .Which.Message.Should()
             .Contain("seq=0")
-            .And.Contain("stream 'headless-bus-orders' no longer captures the subject");
-        await js.Received(2).CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(StreamConfigRetention.Interest, 0, 1)]
-    [InlineData(StreamConfigRetention.Interest, 1, 0)]
-    [InlineData(StreamConfigRetention.Limits, 0, 0)]
-    public async Task should_warn_once_per_stream_when_publishing_to_an_interest_stream_without_consumers(
-        StreamConfigRetention retention,
-        long consumers,
-        int expectedWarnings
-    )
-    {
-        // given - a bound stream ensured with this retention and consumer count
-        var js = Substitute.For<INatsJSContext>();
-        js.GetStreamAsync("ORDERS", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                var stream = Substitute.For<INatsJSStream>();
-                stream.Info.Returns(
-                    new StreamInfo
-                    {
-                        Config = new StreamConfig
-                        {
-                            Name = "ORDERS",
-                            Subjects = ["headless.bus.orders.>"],
-                            Retention = retention,
-                        },
-                        State = new StreamState { ConsumerCount = consumers },
-                    }
-                );
-                return new ValueTask<INatsJSStream>(stream);
-            });
-        var options = new NatsMessagingOptions();
-        options.Streams.Bind("ORDERS", "headless.bus.orders.>");
-        var provisioner = new NatsStreamProvisioner(MsOptions.Options.Create(options));
-        await provisioner.EnsureForPublishAsync(js, MessageLane.Bus, "orders.placed", false, AbortToken);
-        var logger = Substitute.For<ILogger<NatsTransport>>();
-        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
-        var connection = _CreateConnection(_ => throw new InvalidOperationException("publish failed"));
-        _pool.GetConnection().Returns(connection);
-        await using var transport = new NatsTransport(logger, _pool, provisioner);
-
-        // when
-        await transport.SendAsync(_CreateTransportMessage("msg-1", "orders.placed"), AbortToken);
-        await transport.SendAsync(_CreateTransportMessage("msg-2", "orders.cancelled"), AbortToken);
-
-        // then
-        logger
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(ILogger.Log), StringComparison.Ordinal)
-                && (LogLevel)call.GetArguments()[0]! == LogLevel.Warning
-            )
-            .Should()
-            .Be(expectedWarnings);
+            .And.Contain("stream 'headless-bus-orders' does not capture the subject")
+            .And.Contain("resources provision");
     }
 
     [Fact]
@@ -307,23 +238,6 @@ public sealed class NatsTransportTests : TestBase
             )
             .Returns(publish);
         return connection;
-    }
-
-    private static INatsJSContext _CreateJetStreamWithoutStreams()
-    {
-        var js = Substitute.For<INatsJSContext>();
-        js.GetStreamAsync(Arg.Any<string>(), Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<INatsJSStream>>(_ =>
-                throw new NatsJSApiException(new ApiError { Code = 404, ErrCode = 10059 })
-            );
-        js.CreateStreamAsync(Arg.Any<StreamConfig>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var stream = Substitute.For<INatsJSStream>();
-                stream.Info.Returns(new StreamInfo { Config = call.Arg<StreamConfig>(), State = new StreamState() });
-                return new ValueTask<INatsJSStream>(stream);
-            });
-        return js;
     }
 
     private static TransportMessage _CreateTransportMessage(string messageId, string messageName)

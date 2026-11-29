@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
 using Headless.Threading;
@@ -25,16 +26,24 @@ internal sealed class NatsConsumerClient(
     TimeProvider? timeProvider = null,
     Func<NatsConnection, Task>? connect = null,
     Func<NatsConnection, ValueTask>? disposeConnection = null,
-    ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing
+    ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing,
+    bool provisionsTopology = false
 ) : IConsumerClient
 {
     private readonly Lock _receiveLock = new();
     private readonly NatsMessagingOptions _natsOptions = Argument.IsNotNull(options.Value);
-    private readonly NatsExternalSubjects _externalSubjects = _ResolveExternalSubjects(serviceProvider);
 
     private readonly NatsStreamProvisioner _streamProvisioner = new(
         options,
         externalSubjects: _ResolveExternalSubjects(serviceProvider)
+    );
+
+    private readonly NatsConsumerTopology _topology = new(
+        name,
+        lane,
+        Argument.IsNotNull(options.Value),
+        _ResolveExternalSubjects(serviceProvider),
+        serviceProvider
     );
 
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -57,8 +66,6 @@ internal sealed class NatsConsumerClient(
     // Bounded drain budget on shutdown. Aligned with the default AckWait (30s): a handler still
     // running past this would have its message redelivered by JetStream anyway (at-least-once).
     private static readonly TimeSpan _ShutdownDrainTimeout = TimeSpan.FromSeconds(30);
-
-    private static readonly TimeSpan _DefaultAckWait = TimeSpan.FromSeconds(30);
 
     /// <summary>The transport name malformed-envelope reasons carry.</summary>
     internal const string TransportDisplayName = "NATS";
@@ -172,9 +179,14 @@ internal sealed class NatsConsumerClient(
         // input would otherwise be enumerated twice.
         var names = messageNames.AsIReadOnlyList();
 
-        await _streamProvisioner
-            .EnsureAsync(_jsContext!, lane, names, ResolveShardedMessageNames(names), cancellationToken)
-            .ConfigureAwait(false);
+        // A registered subscription's streams are the deployment's, made by resources provision; only a runtime
+        // subscription, which no deploy step knows, creates its own.
+        if (provisionsTopology)
+        {
+            await _streamProvisioner
+                .EnsureAsync(_jsContext!, lane, names, ResolveShardedMessageNames(names), cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         return [.. names];
     }
@@ -269,7 +281,7 @@ internal sealed class NatsConsumerClient(
     /// <summary>The host isolation prefix this client's subjects and durables carry, or empty for none.</summary>
     internal string HostPrefix => _natsOptions.HostPrefix;
 
-    internal NatsExternalBinding? ExternalBinding(string messageName) => _externalSubjects.Find(lane, messageName);
+    internal NatsExternalBinding? ExternalBinding(string messageName) => _topology.ExternalBinding(messageName);
 
     // Tests build the client without a container; such a client binds no external subject.
     private static NatsExternalSubjects _ResolveExternalSubjects(IServiceProvider serviceProvider) =>
@@ -305,47 +317,13 @@ internal sealed class NatsConsumerClient(
         );
         var tasks = new List<Task>();
         var startupTasks = new List<Task>();
-        var tunedConsumer = _ResolveTunedConsumerConfig();
 
         foreach (var streamGroup in streamGroups)
         {
             var streamName = streamGroup.Key;
             foreach (var binding in ConsumerBindings(streamGroup))
             {
-                var deliverPolicy =
-                    lane == MessageLane.Queue ? ConsumerConfigDeliverPolicy.All : ConsumerConfigDeliverPolicy.New;
-
-                var consumerConfig = new ConsumerConfig(binding.Durable)
-                {
-                    DeliverPolicy = deliverPolicy,
-                    AckWait = _DefaultAckWait,
-                };
-
-                // One filter keeps FilterSubject, which every server release understands; several need 2.10.
-                if (binding.Filters.Count == 1)
-                {
-                    consumerConfig.FilterSubject = binding.Filters[0];
-                }
-                else
-                {
-                    consumerConfig.FilterSubjects = [.. binding.Filters];
-                }
-
-                // The consumer's own Tune settings are the most specific, so they win over the host-wide callback.
-                _natsOptions.ConsumerOptions?.Invoke(consumerConfig);
-                tunedConsumer?.ApplyTo(consumerConfig);
-
-                if (
-                    !string.Equals(consumerConfig.Name, binding.Durable, StringComparison.Ordinal)
-                    || !_FiltersUnchanged(consumerConfig, binding.Filters)
-                    || consumerConfig.DeliverPolicy != deliverPolicy
-                )
-                {
-                    throw new InvalidOperationException(
-                        $"NATS {lane} consumer identity, subject, and delivery policy are provider-owned. "
-                            + "ConsumerOptions may configure acknowledgement, retry, replica, and backoff settings but cannot override lane topology."
-                    );
-                }
+                var consumerConfig = _topology.BuildConsumerConfig(binding);
 
                 var startupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 startupTasks.Add(startupReady.Task);
@@ -424,125 +402,17 @@ internal sealed class NatsConsumerClient(
         }
     }
 
-    // Each durable's name key and filter subject. A derived message filters on its own subject (and its shard wildcard),
-    // named after that logical subject; an external binding filters on its foreign filter, named after the contract
-    // because a filter's '*' and '>' are not allowed in a durable name.
-    internal List<(string DurableKey, string Subject)> ConsumerFilters(IEnumerable<string> messageNames)
-    {
-        var filters = new List<(string DurableKey, string Subject)>();
-        var derived = new List<string>();
+    /// <inheritdoc cref="NatsConsumerTopology.ConsumerFilters" />
+    internal List<(string DurableKey, string Subject)> ConsumerFilters(IEnumerable<string> messageNames) =>
+        _topology.ConsumerFilters(messageNames);
 
-        foreach (var messageName in messageNames)
-        {
-            if (ExternalBinding(messageName) is { } external)
-            {
-                filters.Add((messageName, external.Filter));
-            }
-            else
-            {
-                derived.Add(messageName);
-            }
-        }
+    /// <inheritdoc cref="NatsConsumerTopology.ConsumerBindings" />
+    internal List<NatsDurableBinding> ConsumerBindings(IEnumerable<string> messageNames) =>
+        _topology.ConsumerBindings(messageNames);
 
-        foreach (var logicalSubject in BuildConsumerSubjects(derived, ResolveShardedMessageNames(derived)))
-        {
-            filters.Add((logicalSubject, NatsPhysicalAddress.Subject(_natsOptions.HostPrefix, lane, logicalSubject)));
-        }
-
-        return filters;
-    }
-
-    /// <summary>
-    /// The durables a competing client pulls from on one stream. On the Bus lane that is one durable for the consumer
-    /// identity, filtering on every subject it consumes there, so a single pull loop hands the client the stream's
-    /// messages in stream order whatever their type. On the Queue lane every host that consumes a message shares its
-    /// durable, and hosts consume different messages of one stream, so each subject keeps a durable of its own.
-    /// </summary>
-    internal List<NatsDurableBinding> ConsumerBindings(IEnumerable<string> messageNames)
-    {
-        var filters = ConsumerFilters(messageNames);
-
-        if (lane is MessageLane.Bus)
-        {
-            return
-            [
-                new NatsDurableBinding(
-                    NatsPhysicalAddress.BusDurable(_natsOptions.HostPrefix, name),
-                    NatsDurableBinder.MergeFilters(filters.Select(filter => filter.Subject)),
-                    [
-                        .. filters
-                            .Select(filter =>
-                                NatsPhysicalAddress.LegacyBusDurable(_natsOptions.HostPrefix, name, filter.DurableKey)
-                            )
-                            .Distinct(StringComparer.Ordinal),
-                    ]
-                ),
-            ];
-        }
-
-        return
-        [
-            .. filters.Select(filter => new NatsDurableBinding(
-                NatsPhysicalAddress.QueueDurable(_natsOptions.HostPrefix, filter.DurableKey),
-                [filter.Subject],
-                []
-            )),
-        ];
-    }
-
-    private static bool _FiltersUnchanged(ConsumerConfig config, IReadOnlyList<string> filters) =>
-        filters.Count == 1
-            ? string.Equals(config.FilterSubject, filters[0], StringComparison.Ordinal)
-                && config.FilterSubjects is null or { Count: 0 }
-            : config.FilterSubject is null
-                && config.FilterSubjects is { } subjects
-                && subjects.SequenceEqual(filters, StringComparer.Ordinal);
-
-    private NatsConsumerConfig? _ResolveTunedConsumerConfig()
-    {
-        return serviceProvider.GetService<IConsumerRegistry>()?.ResolveConsumerConfig<NatsConsumerConfig>(name, lane);
-    }
-
-    internal HashSet<string> ResolveShardedMessageNames(IEnumerable<string> messageNames)
-    {
-        // An external binding filters on its own subject, which a shard token never extends.
-        var names = messageNames.Where(name => ExternalBinding(name) is null).ToHashSet(StringComparer.Ordinal);
-
-        var config = _ResolveTunedConsumerConfig();
-        if (config?.IsSharded == true)
-        {
-            return names;
-        }
-
-        // A message whose contract shards its subject publishes to {subject}.{shard}, and NATS delivers nothing to a
-        // filter that matches no shard subject, so a consumer of that message filters on the shard wildcard without
-        // having to repeat the declaration.
-        var sharded = new HashSet<string>(StringComparer.Ordinal);
-        var metadata = serviceProvider.GetService<IMessageMetadataRegistry>();
-        if (metadata is null)
-        {
-            return sharded;
-        }
-
-        foreach (var route in metadata.GetAll())
-        {
-            if (
-                route.Route.Lane == lane
-                && names.Contains(route.Route.MessageName)
-                && route.ProviderConfigs.Values.OfType<IProviderHeaderContributions>().Any(IsSubjectSharded)
-            )
-            {
-                sharded.Add(route.Route.MessageName);
-            }
-        }
-
-        return sharded;
-
-        static bool IsSubjectSharded(IProviderHeaderContributions contributions) =>
-            contributions.HeaderContributions.Any(static header =>
-                string.Equals(header.HeaderName, NatsMessagingHeaders.SubjectShard, StringComparison.Ordinal)
-            );
-    }
+    /// <inheritdoc cref="NatsConsumerTopology.ResolveShardedMessageNames" />
+    internal HashSet<string> ResolveShardedMessageNames(IEnumerable<string> messageNames) =>
+        _topology.ResolveShardedMessageNames(messageNames);
 
     public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default)
     {
@@ -628,17 +498,23 @@ internal sealed class NatsConsumerClient(
         {
             try
             {
-                var consumer = consumerFactory is not null
-                    ? await consumerFactory(streamName, consumerConfig, cancellationToken).ConfigureAwait(false)
+                var consumer =
+                    consumerFactory is not null
+                        ? await consumerFactory(streamName, consumerConfig, cancellationToken).ConfigureAwait(false)
+                    // A registered subscription's durable is the deployment's: bind the one resources provision made.
+                    : provisionsTopology
+                        ? await NatsDurableBinder
+                            .BindAsync(
+                                _jsContext!,
+                                streamName,
+                                consumerConfig,
+                                legacyDurables,
+                                _LogTransportWarning,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
                     : await NatsDurableBinder
-                        .BindAsync(
-                            _jsContext!,
-                            streamName,
-                            consumerConfig,
-                            legacyDurables,
-                            _LogTransportWarning,
-                            cancellationToken
-                        )
+                        .RequireAsync(_jsContext!, streamName, consumerConfig, cancellationToken)
                         .ConfigureAwait(false);
 
                 if (!readyReported)
@@ -714,6 +590,17 @@ internal sealed class NatsConsumerClient(
             {
                 startupReady.TrySetCanceled(cancellationToken);
                 break;
+            }
+            catch (ResourceProvisioningException ex)
+            {
+                // The stream or durable is missing or stale: retrying cannot create it, so the listener stops with the
+                // error naming resources provision, and readiness reports it.
+                startupReady.TrySetException(ex);
+                OnLogCallback?.Invoke(
+                    new LogMessageEventArgs { LogType = MqLogType.ConnectError, Reason = ex.Message }
+                );
+
+                throw;
             }
             catch (BrokerConnectionException)
             {

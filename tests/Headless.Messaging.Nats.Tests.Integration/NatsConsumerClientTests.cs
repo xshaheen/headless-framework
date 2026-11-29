@@ -183,7 +183,6 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Disabled,
                 ConfigureConnection = opts => opts with { SubPendingChannelCapacity = 1 },
             }
         );
@@ -262,7 +261,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             var client = new NatsConsumerClient(
                 $"group-{Guid.NewGuid():N}"[..30],
                 0,
-                _CreateOptions(NatsStreamProvisioning.Disabled),
+                _CreateOptions(),
                 _serviceProvider,
                 kind: ConsumerSubscriptionKind.EveryInstance
             );
@@ -324,7 +323,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var client = new NatsConsumerClient(
             $"group-{Guid.NewGuid():N}"[..30],
             0,
-            _CreateOptions(NatsStreamProvisioning.Disabled),
+            _CreateOptions(),
             _serviceProvider,
             connect: c =>
             {
@@ -538,17 +537,23 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     }
 
     [Fact]
-    public async Task should_create_stream_when_fetch_message_names_async_enabled()
+    public async Task should_create_the_stream_when_a_client_that_provisions_its_topology_fetches_message_names()
     {
         // given
         var streamName = $"autocreate-{Guid.NewGuid():N}"[..25];
         var subject = $"{streamName}.orders";
 
-        var options = _CreateOptions(NatsStreamProvisioning.Reconcile);
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        var options = _CreateOptions();
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
 
-        // when — FetchMessageNamesAsync under NatsStreamProvisioning.Reconcile
+        // when — FetchMessageNamesAsync on a client that provisions its own topology
         var result = await client.FetchMessageNamesAsync([subject], AbortToken);
 
         // then — stream should exist on the NATS server
@@ -574,12 +579,17 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
             }
         );
 
-        await using var client = new NatsConsumerClient("test-group", 0, opts, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            opts,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
 
         // when
@@ -612,7 +622,6 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
                 ConsumerOptions = config =>
                 {
@@ -629,7 +638,14 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
                 },
             }
         );
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider, lane: lane);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            lane: lane,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync([subject], AbortToken);
         await client.SubscribeAsync([subject], AbortToken);
@@ -648,12 +664,17 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
                 ConsumerOptions = config => config.AckWait = TimeSpan.FromSeconds(5),
             }
         );
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync([subject], AbortToken);
         await client.SubscribeAsync([subject], AbortToken);
@@ -674,8 +695,14 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var subject = $"{streamName}.test";
         await _EnsureStreamAsync(streamName, $"{streamName}.>");
 
-        var options = _CreateOptions(NatsStreamProvisioning.Disabled);
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        var options = _CreateMemoryOptions(configureConsumer: null);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync([subject], AbortToken);
         await client.SubscribeAsync([subject], AbortToken);
@@ -747,8 +774,14 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var subject = $"{streamName}.test";
         await _EnsureStreamAsync(streamName, $"{streamName}.>");
 
-        var options = _CreateOptions(NatsStreamProvisioning.Disabled);
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        var options = _CreateMemoryOptions(configureConsumer: null);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
         await client.FetchMessageNamesAsync([subject], AbortToken);
         await client.SubscribeAsync([subject], AbortToken);
@@ -817,36 +850,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     // Stream provisioning modes
 
     [Fact]
-    public async Task should_leave_an_operator_provisioned_stream_unmodified_and_report_it_when_verifying()
-    {
-        // given — a stream provisioned out of band on Memory storage, while the provider wants File
-        var logicalName = $"opprov-{Guid.NewGuid():N}"[..22];
-        var subject = $"{logicalName}.orders";
-        var streamName = NatsPhysicalAddress.Stream("", MessageLane.Bus, logicalName);
-        await fixture.EnsureStreamAsync(
-            streamName,
-            NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{logicalName}.>")
-        );
-
-        var options = _CreateOptions(NatsStreamProvisioning.Verify);
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
-        await client.ConnectAsync(AbortToken);
-
-        // when
-        var act = async () => await client.FetchMessageNamesAsync([subject], AbortToken);
-
-        // then — startup stops, and the operator's storage choice is untouched
-        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
-        thrown.WithMessage($"*{streamName}*");
-        thrown.WithMessage("*Recreate or migrate*");
-
-        var js = new NatsJSContext(await fixture.GetConnectionAsync());
-        var stream = await js.GetStreamAsync(streamName, cancellationToken: AbortToken);
-        stream.Info.Config.Storage.Should().Be(StreamConfigStorage.Memory);
-    }
-
-    [Fact]
-    public async Task should_report_no_divergence_when_verifying_a_stream_this_provider_created()
+    public async Task should_report_no_divergence_when_provisioning_a_stream_this_provider_created()
     {
         // given — the provider creates the stream itself
         var logicalName = $"selfcreate-{Guid.NewGuid():N}"[..24];
@@ -856,8 +860,9 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             var creator = new NatsConsumerClient(
                 "test-group",
                 0,
-                _CreateOptions(NatsStreamProvisioning.Verify),
-                _serviceProvider
+                _CreateOptions(),
+                _serviceProvider,
+                provisionsTopology: true
             )
         )
         {
@@ -865,12 +870,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             await creator.FetchMessageNamesAsync([subject], AbortToken);
         }
 
-        // when — a second startup verifies the same stream
+        // when — a second client provisions the same stream
         await using var verifier = new NatsConsumerClient(
             "test-group",
             0,
-            _CreateOptions(NatsStreamProvisioning.Verify),
-            _serviceProvider
+            _CreateOptions(),
+            _serviceProvider,
+            provisionsTopology: true
         );
         await verifier.ConnectAsync(AbortToken);
         var act = async () => await verifier.FetchMessageNamesAsync([subject], AbortToken);
@@ -880,7 +886,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     }
 
     [Fact]
-    public async Task should_write_a_mutable_divergence_when_reconciling()
+    public async Task should_write_a_mutable_divergence_when_provisioning()
     {
         // given — same storage as the provider wants, but a different retention limit
         var logicalName = $"mutable-{Guid.NewGuid():N}"[..22];
@@ -904,7 +910,6 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config =>
                 {
                     config.Storage = StreamConfigStorage.Memory;
@@ -913,7 +918,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             }
         );
 
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
 
         // when
@@ -925,7 +936,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     }
 
     [Fact]
-    public async Task should_report_an_immutable_divergence_when_reconciling_instead_of_attempting_the_update()
+    public async Task should_report_an_immutable_divergence_when_provisioning_instead_of_attempting_the_update()
     {
         // given — storage differs, which JetStream refuses to change on a live stream
         var logicalName = $"immut-{Guid.NewGuid():N}"[..22];
@@ -936,14 +947,20 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{logicalName}.>")
         );
 
-        var options = _CreateOptions(NatsStreamProvisioning.Reconcile);
-        await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
+        var options = _CreateOptions();
+        await using var client = new NatsConsumerClient(
+            "test-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         await client.ConnectAsync(AbortToken);
 
         // when
         var act = async () => await client.FetchMessageNamesAsync([subject], AbortToken);
 
-        // then — a migration remedy, not a rejected update and not a Reconcile suggestion
+        // then — a migration remedy, not a rejected update and not a provision suggestion
         var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
         thrown.WithMessage("*Recreate or migrate*");
 
@@ -953,14 +970,14 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     }
 
     [Fact]
-    public async Task should_not_create_a_missing_stream_when_provisioning_is_disabled()
+    public async Task should_not_create_a_missing_stream_when_the_client_only_binds()
     {
         // given
         var logicalName = $"nocreate-{Guid.NewGuid():N}"[..22];
         var subject = $"{logicalName}.orders";
         var streamName = NatsPhysicalAddress.Stream("", MessageLane.Bus, logicalName);
 
-        var options = _CreateOptions(NatsStreamProvisioning.Disabled);
+        var options = _CreateOptions();
         await using var client = new NatsConsumerClient("test-group", 0, options, _serviceProvider);
         await client.ConnectAsync(AbortToken);
 
@@ -976,7 +993,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     }
 
     [Fact]
-    public async Task should_admit_a_second_consumer_group_under_verify_because_the_stream_carries_the_key()
+    public async Task should_admit_a_second_consumer_group_because_the_stream_carries_the_key()
     {
         // given — group A creates the shared stream knowing only its own message
         var logicalName = $"twogroup-{Guid.NewGuid():N}"[..22];
@@ -988,8 +1005,9 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             var groupA = new NatsConsumerClient(
                 "group-a",
                 0,
-                _CreateOptions(NatsStreamProvisioning.Verify),
-                _serviceProvider
+                _CreateOptions(),
+                _serviceProvider,
+                provisionsTopology: true
             )
         )
         {
@@ -997,12 +1015,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             await groupA.FetchMessageNamesAsync([subjectA], AbortToken);
         }
 
-        // when — group B, which consumes another message on the same key, verifies the stream
+        // when — group B, which consumes another message on the same key, provisions the stream
         await using var groupB = new NatsConsumerClient(
             "group-b",
             0,
-            _CreateOptions(NatsStreamProvisioning.Verify),
-            _serviceProvider
+            _CreateOptions(),
+            _serviceProvider,
+            provisionsTopology: true
         );
         await groupB.ConnectAsync(AbortToken);
         var act = async () => await groupB.FetchMessageNamesAsync([subjectB], AbortToken);
@@ -1019,10 +1038,11 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
     [Fact]
     public async Task should_publish_from_a_publish_only_host_and_deliver_to_a_later_consumer_on_the_queue_lane()
     {
-        // given — no consumer host has ever started, so no stream exists yet
+        // given — no consumer host has ever started; the deploy step created the stream for the published message
         var logicalName = $"pubonly-{Guid.NewGuid():N}"[..22];
         var subject = $"{logicalName}.placed";
-        var options = _CreateOptions(NatsStreamProvisioning.Verify);
+        var options = _CreateOptions();
+        await _ProvisionAsync(options, MessageLane.Queue, subject);
 
         // when — the publisher sends before any consumer exists, and the work-queue stream holds the message
         var messageId = await _PublishThroughTransportAsync(options, MessageLane.Queue, subject);
@@ -1049,6 +1069,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             stream => stream.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>"))
         );
         var options = Options.Create(natsOptions);
+        await _ProvisionAsync(options, MessageLane.Queue, subject);
         var messageId = await _PublishThroughTransportAsync(options, MessageLane.Queue, subject);
 
         // when
@@ -1072,11 +1093,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var streamName = $"BOUND_{logicalName[6..]}";
         var streamSubject = NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>");
         await fixture.EnsureStreamAsync(streamName, streamSubject, StreamConfigRetention.Workqueue);
-        var natsOptions = new NatsMessagingOptions
-        {
-            Servers = fixture.ConnectionString,
-            StreamProvisioning = NatsStreamProvisioning.Reconcile,
-        };
+        var natsOptions = new NatsMessagingOptions { Servers = fixture.ConnectionString };
         natsOptions.Streams.Bind(streamName, streamSubject);
         var options = Options.Create(natsOptions);
         var messageId = await _PublishThroughTransportAsync(options, MessageLane.Queue, subject);
@@ -1084,7 +1101,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         // when
         var message = await _ConsumeOneAsync(options, MessageLane.Queue, subject, "bound-consumer");
 
-        // then — even Reconcile left the bound stream as the operator made it
+        // then — provisioning left the bound stream as the operator made it
         message.Id.Should().Be(messageId);
         var js = new NatsJSContext(await fixture.GetConnectionAsync());
         var stream = await js.GetStreamAsync(streamName, cancellationToken: AbortToken);
@@ -1105,6 +1122,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         await using var appConnection = new NatsConnection(new NatsOpts { Url = fixture.ConnectionString });
         await appConnection.ConnectAsync();
         var options = Options.Create(new NatsMessagingOptions().UseConnection(_ => appConnection));
+        await _ProvisionAsync(options, MessageLane.Queue, subject);
         var pool = new Headless.Messaging.Nats.NatsConnectionPool(
             NullLogger<Headless.Messaging.Nats.NatsConnectionPool>.Instance,
             options,
@@ -1132,6 +1150,23 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         pool.ServersAddress.Should().Be(BrokerAddressDisplay.FormatMany(fixture.ConnectionString));
         appConnection.ConnectionState.Should().Be(NatsConnectionState.Open);
         await appConnection.PingAsync(AbortToken);
+    }
+
+    // Runs the deploy step for the messages a publish-only host registers: it creates the streams they are stored on.
+    private async Task _ProvisionAsync(IOptions<NatsMessagingOptions> options, MessageLane lane, params string[] names)
+    {
+        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        var provisioner = new NatsTopologyProvisioner(
+            () => js,
+            new NatsStreamProvisioner(options),
+            options.Value,
+            NatsExternalSubjects.Empty,
+            _serviceProvider
+        );
+        await provisioner.ProvisionAsync(
+            new MessagingTopology([], [.. names.Select(name => new TopologyMessage(name, lane))]),
+            AbortToken
+        );
     }
 
     private static async Task<string> _PublishThroughTransportAsync(
@@ -1170,7 +1205,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var streamName = $"progress-{Guid.NewGuid():N}"[..29];
         var subject = $"{streamName}.events";
         var options = _CreateMemoryOptions(config => config.AckWait = TimeSpan.FromSeconds(1));
-        await using var client = new NatsConsumerClient("progress-group", 2, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "progress-group",
+            2,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         var deliveries = 0;
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = async (_, sender) =>
@@ -1220,7 +1261,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var streamName = $"nakdelay-{Guid.NewGuid():N}"[..29];
         var subject = $"{streamName}.events";
         var options = _CreateMemoryOptions(configureConsumer: null);
-        await using var client = new NatsConsumerClient("nak-group", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "nak-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         var rejectedAt = System.Diagnostics.Stopwatch.StartNew();
         var redelivered = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         var deliveries = 0;
@@ -1266,7 +1313,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var options = _CreateMemoryOptions(configureConsumer: null);
         options.Value.CustomHeadersBuilder = static (_, _, _) =>
             [new KeyValuePair<string, string>(MessagingHeaders.MessageId, string.Empty)];
-        await using var client = new NatsConsumerClient("terminate-group", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "terminate-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
         client.OnLogCallback = _ => { };
         var connection = await fixture.GetConnectionAsync();
@@ -1303,7 +1356,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var streamName = $"deadletter-{Guid.NewGuid():N}"[..29];
         var subject = $"{streamName}.events";
         var options = _CreateMemoryOptions(configureConsumer: null);
-        await using var client = new NatsConsumerClient("deadletter-group", 0, options, _serviceProvider);
+        await using var client = new NatsConsumerClient(
+            "deadletter-group",
+            0,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
         client.OnMessageCallback = async (_, sender) =>
             await client.DeadLetterAsync(sender, "SubscriberNotFound", "no consumer", CancellationToken.None);
         client.OnLogCallback = _ => { };
@@ -1354,6 +1413,8 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         );
         var options = Options.Create(natsOptions);
         var derivedName = $"derived-{Guid.NewGuid():N}"[..24];
+
+        await _ProvisionAsync(options, MessageLane.Queue, $"{logicalName}.placed", $"{derivedName}.placed");
 
         // when — the same message is published twice, as an outbox retry would
         var message = _Message($"{logicalName}.placed", MessageLane.Queue);
@@ -1412,7 +1473,6 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             new NatsMessagingOptions
             {
                 Servers = fixture.ConnectionString,
-                StreamProvisioning = NatsStreamProvisioning.Reconcile,
                 StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
                 ConsumerOptions = configureConsumer,
             }
@@ -1427,7 +1487,14 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         string consumerName
     )
     {
-        await using var consumer = new NatsConsumerClient(consumerName, 0, options, _serviceProvider, lane: lane);
+        await using var consumer = new NatsConsumerClient(
+            consumerName,
+            0,
+            options,
+            _serviceProvider,
+            lane: lane,
+            provisionsTopology: true
+        );
         var delivered = new TaskCompletionSource<TransportMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer.OnMessageCallback = async (message, sender) =>
         {
@@ -1482,11 +1549,9 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         }
     }
 
-    private IOptions<NatsMessagingOptions> _CreateOptions(NatsStreamProvisioning streamProvisioning)
+    private IOptions<NatsMessagingOptions> _CreateOptions()
     {
-        return Options.Create(
-            new NatsMessagingOptions { Servers = fixture.ConnectionString, StreamProvisioning = streamProvisioning }
-        );
+        return Options.Create(new NatsMessagingOptions { Servers = fixture.ConnectionString });
     }
 
     private async Task _EnsureStreamAsync(string streamName, string subjectPattern)

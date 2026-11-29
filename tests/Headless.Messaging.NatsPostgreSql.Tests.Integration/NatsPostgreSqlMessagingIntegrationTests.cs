@@ -30,7 +30,6 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
         setup.UseNats(nats =>
         {
             nats.Servers = fixture.NatsConnectionString;
-            nats.StreamProvisioning = NatsStreamProvisioning.Reconcile;
             nats.StreamOptions = static config => config.Storage = StreamConfigStorage.Memory;
         });
     }
