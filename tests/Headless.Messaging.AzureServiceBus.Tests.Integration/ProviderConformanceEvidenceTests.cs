@@ -190,6 +190,59 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
                 )
             ),
             _BindEmulator(
+                TransportConformanceScenario.EmptyBodyDispatch,
+                nameof(AzureServiceBusEmulatorConsumerClientHarnessTests.should_dispatch_empty_message_body)
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.StandardHeaderRoundTrip,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_round_trip_every_standard_header_unchanged
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.HandlerConcurrencyCap,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_never_hand_over_more_deliveries_at_once_than_the_requested_concurrency
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.DeadLetterSingleCopy,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_keep_one_dead_letter_copy_and_settle_the_original_once
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.MessageExpiry,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_not_deliver_a_message_that_expired_before_it_was_consumed
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.BodySizeLimit,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_round_trip_a_body_at_the_size_limit_and_refuse_one_byte_more
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.PerKeyOrdering,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_deliver_the_messages_of_one_key_in_publish_order
+                )
+            ),
+            _BindEmulator(
+                TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
+                nameof(
+                    AzureServiceBusEmulatorConsumerClientHarnessTests.should_dead_letter_missing_required_headers_across_consumer_restart
+                )
+            ),
+            new(
+                TransportConformanceScenario.RawPayloadConsumption,
+                typeof(AzureServiceBusEmulatorRawPayloadTests),
+                nameof(
+                    AzureServiceBusEmulatorRawPayloadTests.should_run_the_handler_once_when_azure_redelivers_a_headerless_message_it_already_handled
+                )
+            ),
+            _BindEmulator(
                 TransportConformanceScenario.BoundedGracefulShutdown,
                 nameof(AzureServiceBusEmulatorConsumerClientHarnessTests.should_shutdown_idle_consumer_within_bound)
             ),

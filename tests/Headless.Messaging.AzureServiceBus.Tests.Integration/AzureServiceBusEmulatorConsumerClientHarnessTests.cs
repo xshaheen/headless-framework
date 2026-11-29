@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Tests.Capabilities;
 
 namespace Tests;
 
@@ -48,6 +49,11 @@ public sealed class AzureServiceBusEmulatorConsumerClientHarnessTests(AzureServi
     {
         return fixture.TakeDeadLetteredMessageIdsAsync(session, cancellationToken);
     }
+
+    // The emulator's message size quota is 256 KB, as on the Standard tier, and the client refuses a larger message at
+    // send. The conformance envelope's headers take 233 bytes of it on a plain Config.json queue, whose names all have
+    // the same length; measured against the emulator.
+    protected override int MaximumBodySize => (256 * 1024) - 233;
 
     protected override string DescribeDeadLetterEvidence(TransportConsumerConformanceSession session)
     {
@@ -112,5 +118,18 @@ public sealed class AzureServiceBusEmulatorConsumerClientHarnessTests(AzureServi
     public override Task should_bound_shutdown_while_handler_is_active()
     {
         return base.should_bound_shutdown_while_handler_is_active();
+    }
+
+    [Fact]
+    public async Task should_dead_letter_missing_required_headers_across_consumer_restart()
+    {
+        RequireSupport(TransportConformanceScenario.MalformedEnvelopeTerminalSettlement);
+
+        await using var session = await fixture.CreateQueueSessionAsync(AbortToken);
+        await AzureServiceBusMalformedEnvelopeConformance.AssertDeadLetteredOnceAcrossRestartAsync(
+            session,
+            fixture.ConnectionString,
+            AbortToken
+        );
     }
 }

@@ -249,19 +249,13 @@ public static class TransportConformanceManifest
     /// <summary>The open issue that tracks the real-namespace cells only the protected Azure workflow can prove.</summary>
     private const string _AzureWorkflowIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1760";
 
-    /// <summary>The open issue that tracks the emulator cells no emulator leaf runs yet.</summary>
-    private const string _EmulatorGapIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1761";
+    /// <summary>The open issue that tracks the emulator's network-fault leaf.</summary>
+    private const string _EmulatorNetworkFaultIssueUrl = "https://github.com/xshaheen/headless-framework/issues/2003";
 
     /// <summary>An Azure Service Bus cell that only the protected, credential-gated workflow can prove.</summary>
     private static readonly ConformanceSupport _AzureWorkflowGap = ConformanceSupport.Unsupported(
         "Needs the protected Azure workflow to execute; no run has proven it yet.",
         _AzureWorkflowIssueUrl
-    );
-
-    /// <summary>An emulator cell the emulator can run once its leaf declares the entity or option the scenario needs.</summary>
-    private static readonly ConformanceSupport _EmulatorGap = ConformanceSupport.Unsupported(
-        "The emulator leaf does not run this scenario yet: it needs an entity in Emulator/Config.json, a session option the fixture does not take, or an emulator copy of the real-namespace leaf test.",
-        _EmulatorGapIssueUrl
     );
 
     /// <summary>The open issue that tracks a read-fault leaf for every transport besides Redis.</summary>
@@ -1068,6 +1062,15 @@ public static class TransportConformanceManifest
             TransportConformanceScenario.HandlerFailureRedelivery,
             TransportConformanceScenario.BoundedGracefulShutdown,
             TransportConformanceScenario.KeySequencing,
+            TransportConformanceScenario.EmptyBodyDispatch,
+            TransportConformanceScenario.StandardHeaderRoundTrip,
+            TransportConformanceScenario.HandlerConcurrencyCap,
+            TransportConformanceScenario.DeadLetterSingleCopy,
+            TransportConformanceScenario.MessageExpiry,
+            TransportConformanceScenario.BodySizeLimit,
+            TransportConformanceScenario.PerKeyOrdering,
+            TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
+            TransportConformanceScenario.RawPayloadConsumption,
         ];
 
         TransportConformanceScenario[] provisioned =
@@ -1105,24 +1108,6 @@ public static class TransportConformanceManifest
             );
         }
 
-        TransportConformanceScenario[] notYetRun =
-        [
-            TransportConformanceScenario.EmptyBodyDispatch,
-            TransportConformanceScenario.StandardHeaderRoundTrip,
-            TransportConformanceScenario.HandlerConcurrencyCap,
-            TransportConformanceScenario.DeadLetterSingleCopy,
-            TransportConformanceScenario.MessageExpiry,
-            TransportConformanceScenario.BodySizeLimit,
-            TransportConformanceScenario.PerKeyOrdering,
-            TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
-            TransportConformanceScenario.RawPayloadConsumption,
-        ];
-
-        foreach (var scenario in notYetRun)
-        {
-            profile = profile.WithScenario(scenario, _EmulatorGap);
-        }
-
         return profile
             .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
             // A Queue route that requires routing affinity has no native key mapping without sessions, and request/reply
@@ -1131,11 +1116,11 @@ public static class TransportConformanceManifest
             .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
             .WithScenario(
                 TransportConformanceScenario.ConnectionDropRecovery,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorGapIssueUrl)
+                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorNetworkFaultIssueUrl)
             )
             .WithScenario(
                 TransportConformanceScenario.PublishDuringOutage,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorGapIssueUrl)
+                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorNetworkFaultIssueUrl)
             )
             .WithScenario(
                 TransportConformanceScenario.ReadFaultEndsListening,
