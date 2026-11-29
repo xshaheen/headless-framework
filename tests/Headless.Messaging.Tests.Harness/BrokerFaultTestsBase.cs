@@ -50,6 +50,20 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
         throw new NotSupportedException($"{GetType().Name} does not supply an interruptible broker.");
     }
 
+    /// <summary>
+    /// Makes every later broker read of <paramref name="session"/> fail with a fault the client cannot recover from
+    /// while it listens. The default declines, which leaves
+    /// <see cref="should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription"/> unrunnable for a provider
+    /// that has not supplied one.
+    /// </summary>
+    protected virtual Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not supply a read fault.");
+    }
+
     public virtual async Task should_resume_delivery_once_after_consumer_pause()
     {
         RequireSupport(TransportConformanceScenario.ConsumerPauseRecovery);
@@ -103,6 +117,34 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
         (await session.RemainsEmptyAsync(session.NoRedeliveryWindow, AbortToken))
             .Should()
             .BeTrue("a restart must not replay the settled pre-restart delivery");
+    }
+
+    /// <summary>
+    /// A read that can no longer receive must end listening rather than retry forever, because the messaging core reads
+    /// an ended listener as a failed subscription and rebuilds it; a client that swallows the fault leaves a
+    /// subscription that looks alive and consumes nothing. The rebuilt subscription must then consume again.
+    /// </summary>
+    public virtual async Task should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription()
+    {
+        RequireSupport(TransportConformanceScenario.ReadFaultEndsListening);
+
+        await using var session = await CreateSessionAsync(AbortToken);
+        await session.StartAsync(cancellationToken: AbortToken);
+
+        await FaultReadsAsync(session, AbortToken);
+
+        (await session.WaitForListeningToEndAsync(TimeSpan.FromSeconds(30), AbortToken))
+            .Should()
+            .BeTrue("a read fault the client cannot recover from must end ListeningAsync");
+
+        await using var rebuilt = await session.CreateReplacementAsync(AbortToken);
+        await rebuilt.StartAsync(cancellationToken: AbortToken);
+
+        var probe = CreateFaultProbe(rebuilt.Destination);
+        (await rebuilt.PublishAsync(probe, AbortToken)).Succeeded.Should().BeTrue();
+        var delivery = await rebuilt.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        delivery.Message.Id.Should().Be(probe.Id);
+        await rebuilt.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
     }
 
     protected virtual TransportMessage CreateFaultProbe(string destination)
