@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Azure.Messaging.ServiceBus;
 using Headless.Messaging;
 
 namespace Tests;
@@ -131,43 +130,12 @@ public sealed class AzureServiceBusConsumerClientHarnessTests(AzureServiceBusFix
     [Fact]
     public async Task should_dead_letter_missing_required_headers_across_consumer_restart()
     {
-        var terminalLogs = 0;
-        var deadLetterLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var session = await fixture.CreateQueueSessionAsync(AbortToken);
-        await session.StartAsync(
-            onLog: log =>
-            {
-                if (log.Reason?.Contains("dead-lettered", StringComparison.Ordinal) == true)
-                {
-                    Interlocked.Increment(ref terminalLogs);
-                    deadLetterLogged.TrySetResult();
-                }
-            },
-            cancellationToken: AbortToken
+        await AzureServiceBusMalformedEnvelopeConformance.AssertDeadLetteredOnceAcrossRestartAsync(
+            session,
+            fixture.ConnectionString,
+            AbortToken
         );
-        await using var client = new ServiceBusClient(fixture.ConnectionString);
-        await using var sender = client.CreateSender(session.Destination);
-
-        await sender.SendMessageAsync(new ServiceBusMessage("valid-body"), AbortToken);
-
-        await deadLetterLogged.Task.Bounded();
-
-        await session.StopAsync(TimeSpan.FromSeconds(2));
-        await using var replacement = await session.CreateReplacementAsync(AbortToken);
-        await replacement.StartAsync(cancellationToken: AbortToken);
-
-        (await replacement.RemainsEmptyAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
-        Volatile.Read(ref terminalLogs).Should().Be(1);
-
-        // The envelope never reached the core, so the dead-letter subqueue is where an operator still finds it.
-        await using var deadLetters = client.CreateReceiver(
-            session.Destination,
-            new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter }
-        );
-        var deadLettered = await deadLetters.ReceiveMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
-        deadLettered.Should().NotBeNull();
-        deadLettered!.DeadLetterReason.Should().Be("MalformedEnvelope");
-        deadLettered.DeadLetterErrorDescription.Should().Be(nameof(InvalidDataException));
     }
 
     [Fact]

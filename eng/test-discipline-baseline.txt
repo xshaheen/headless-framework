@@ -198,7 +198,6 @@ wall-clock 1 tests/Headless.Jobs.Tests.Harness/JobsKeyedSchedulingScenarios.cs
 wall-clock 7 tests/Headless.Messaging.Abstractions.Tests.Unit/ConsumeContextTests.cs
 real-wait 1 tests/Headless.Messaging.Aws.Tests.Integration/AmazonSqsRawPayloadTests.cs
 real-wait 1 tests/Headless.Messaging.Aws.Tests.Unit/AmazonSqsConsumerClientTests.cs
-real-wait 1 tests/Headless.Messaging.AzureServiceBus.Tests.Integration/AzureServiceBusRawPayloadTests.cs
 skip 1 tests/Headless.Messaging.AzureServiceBusPostgreSql.Tests.Integration/AzureServiceBusPostgreSqlMessagingIntegrationTests.cs
 real-wait 3 tests/Headless.Messaging.Dashboard.Tests.Unit/Forwarding/PeerChangeReaderTests.cs
 wall-clock 2 tests/Headless.Messaging.Dashboard.Tests.Unit/Forwarding/PeerChangeReaderTests.cs
