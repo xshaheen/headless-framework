@@ -20,6 +20,8 @@ internal sealed class PeerNetwork
 
     private readonly ConcurrentDictionary<string, bool> _hanging = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, TimeSpan> _delays = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly ConcurrentQueue<(Func<SentCall, bool> Match, TaskCompletionSource<SentCall> Signal)> _waiters =
         new();
 
@@ -33,6 +35,9 @@ internal sealed class PeerNetwork
 
     /// <summary>Makes calls to <paramref name="host"/> never answer: each ends only when the caller cancels it.</summary>
     public void Hang(string host) => _hanging[host] = true;
+
+    /// <summary>Makes calls to <paramref name="host"/> reach it only after <paramref name="delay"/>, as a slow link would.</summary>
+    public void Delay(string host, TimeSpan delay) => _delays[host] = delay;
 
     /// <summary>
     /// Answers calls to <paramref name="host"/> with what <paramref name="answer"/> returns before the node sees them;
@@ -111,6 +116,12 @@ internal sealed class PeerNetwork
             )
             {
                 return answered;
+            }
+
+            if (network._delays.TryGetValue(request.RequestUri!.Host, out var delay))
+            {
+                // real-wait: the caller's wait for a peer is a real-time I/O timeout, so only real time can outlast it.
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             }
 
             if (!network._nodes.TryGetValue(request.RequestUri!.Host, out var server))

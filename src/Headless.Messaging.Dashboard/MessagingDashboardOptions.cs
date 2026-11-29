@@ -39,8 +39,8 @@ public sealed class MessagingDashboardOptions : DashboardModuleOptions
     /// <summary>
     /// Gets or sets how long the module waits for one store in a read that covers several, such as the sidebar
     /// counts. A store that has not answered by then is reported unavailable by name while the others' answers are
-    /// shown. Defaults to 1.5 seconds; keep it below the shell's <c>AggregationTimeout</c> (2 seconds by default),
-    /// so one slow store does not mark the whole module stale.
+    /// shown. Defaults to 1.5 seconds, and must be shorter than the shell's <c>AggregationTimeout</c> (2 seconds by
+    /// default): the host fails to start otherwise, because one slow store would mark the whole module stale.
     /// </summary>
     public TimeSpan StoreTimeout { get; set; } = TimeSpan.FromSeconds(1.5);
 
@@ -55,8 +55,9 @@ public sealed class MessagingDashboardOptions : DashboardModuleOptions
     /// <summary>
     /// Gets or sets the most messages the trace page lists for one correlation id: published messages, received
     /// generations, and scheduled deliveries together, over every store and node, oldest first. Defaults to 500; past it,
-    /// the page shows the count as <c>N+</c> and links the published list searched by the id. Each store and node read is
-    /// bounded by <see cref="StoreTimeout"/>. Between 1 and 10,000.
+    /// the page shows the count as <c>N+</c> and links the published list searched by the id. Each store read is bounded
+    /// by <see cref="StoreTimeout"/>, and each node's answer by the time halfway from <see cref="StoreTimeout"/> to the
+    /// shell's <c>AggregationTimeout</c> (1.75 seconds with the defaults). Between 1 and 10,000.
     /// </summary>
     public int TraceLimit { get; set; } = 500;
 

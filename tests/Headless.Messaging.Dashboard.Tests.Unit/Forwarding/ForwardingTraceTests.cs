@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
@@ -21,9 +22,13 @@ public sealed class ForwardingTraceTests : TestBase
     private const string _CorrelationId = "order-7f3a";
 
     // A trace waits real time for each store and node, and nothing here hangs unless a test says so, so a deadline only
-    // has to outlast a loaded machine. The 1.5-second default bounds a peer's whole answer, its own store read included,
+    // has to outlast a loaded machine. The 1.75-second default bounds a peer's whole answer, its own store read included,
     // and that is a budget a peer misses while other suites hold the CPU.
     private static readonly TimeSpan _Unhurried = TimeSpan.FromSeconds(20);
+
+    // The shell's window runs on the fake clock, so it never closes here; it only has to stay above StoreTimeout, which
+    // the host checks at start, and it sets how long a node waits for a peer's trace.
+    private static readonly TimeSpan _UnhurriedAggregation = TimeSpan.FromSeconds(40);
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
     private readonly PeerNetwork _network = new();
@@ -36,7 +41,7 @@ public sealed class ForwardingTraceTests : TestBase
     }
 
     [Fact]
-    public async Task should_name_node_b_not_answering_when_node_b_hangs_past_the_store_timeout()
+    public async Task should_name_node_b_not_answering_when_node_b_hangs_past_the_peer_wait()
     {
         // given: node B is listed but never answers, and node A waits 200 ms for each store and node
         await using var nodeA = await ForwardingHost.StartAsync(
@@ -57,6 +62,36 @@ public sealed class ForwardingTraceTests : TestBase
         // may be named too; the test below holds node A's rows beside a node out of time without that race.
         trace.Unavailable.Should().Contain("Node node-b is not answering");
         trace.Limited.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_return_node_b_rows_when_node_b_answers_after_the_store_timeout_but_inside_the_shell_window()
+    {
+        // given: node A waits 100 ms for each of its stores, and the shell's window is 20 s, so node A waits about 10 s
+        // for a peer; node B's answer takes at least 500 ms, as a peer whose own store read is slow would
+        await using var nodeB = await _StartPeerAsync("node-b", new StaticDiscovery());
+        await using var nodeA = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discoveryA,
+            _time,
+            _log,
+            AbortToken,
+            static options => options.StoreTimeout = TimeSpan.FromMilliseconds(100),
+            static services =>
+                services.Configure<HeadlessDashboardOptions>(options =>
+                    options.AggregationTimeout = TimeSpan.FromSeconds(20)
+                )
+        );
+        var onB = await _PublishAsync(nodeB, "m-b");
+        _network.Delay("node-b", TimeSpan.FromMilliseconds(500));
+
+        // when
+        var trace = await _TraceAsync(nodeA);
+
+        // then: node B's row is served. Node A's own store gets only 100 ms, so it may be named on a loaded machine.
+        trace.Ids.Should().Contain($"node-b~primary~{onB.StorageId:D}");
+        trace.Unavailable.Should().NotContain("Node node-b is not answering");
     }
 
     [Fact]
@@ -204,8 +239,12 @@ public sealed class ForwardingTraceTests : TestBase
             _time,
             _log,
             AbortToken,
-            static options => options.StoreTimeout = _Unhurried
+            static options => options.StoreTimeout = _Unhurried,
+            _WithUnhurriedAggregation
         );
+
+    private static void _WithUnhurriedAggregation(IServiceCollection services) =>
+        services.Configure<HeadlessDashboardOptions>(options => options.AggregationTimeout = _UnhurriedAggregation);
 
     private async Task<WebApplication> _StartPeerAsync(
         string name,
@@ -221,7 +260,11 @@ public sealed class ForwardingTraceTests : TestBase
             _log,
             AbortToken,
             static options => options.StoreTimeout = _Unhurried,
-            configure
+            services =>
+            {
+                _WithUnhurriedAggregation(services);
+                configure?.Invoke(services);
+            }
         );
         _network.Add(name, app);
 

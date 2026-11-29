@@ -190,6 +190,7 @@ public static class SetupMessagingDashboard
         }
 
         _AddForwarding(services);
+        services.AddStartupValidator<MessagingDashboardTimeoutStartupValidator>();
         services.TryAddSingleton<MessagingMetricsEventListener>();
         services.TryAddSingleton(provider => new MessagingChangePublisher(
             provider.GetRequiredService<MessagingStores>(),
@@ -282,6 +283,7 @@ public static class SetupMessagingDashboard
             provider.GetRequiredService<PeerDirectory>(),
             provider.GetRequiredService<ForwardingClient>(),
             provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value,
+            provider.GetRequiredService<IOptions<HeadlessDashboardOptions>>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetService<MessagingStandaloneMarker>() is not null
         ));

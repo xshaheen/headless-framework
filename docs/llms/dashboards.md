@@ -140,7 +140,7 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `AggregationTimeout` | 2 seconds | How long attention, Overview, id lookup, traces, and related objects wait for each module. A module that has not answered, or that throws, shows as `Stale` while the others' answers are served. Must be positive. |
+| `AggregationTimeout` | 2 seconds | How long attention, Overview, id lookup, traces, and related objects wait for each module. A module that has not answered, or that throws, shows as `Stale` while the others' answers are served. Must be positive. With the Messaging module, it must also exceed that module's [`StoreTimeout`](dashboards/messaging-module.md) (1.5 s by default), or the host fails to start. |
 | `ChangePollInterval` | 2 seconds | How often each node reads every module's changes while the node has a live stream open. Must be positive. |
 | `HeartbeatInterval` | 2 seconds | How often an open stream sends `heartbeat`. The page marks a stream `Stale` after 5 seconds without an event, so it must be under 5 seconds. |
 

@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Net;
+using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
@@ -62,6 +63,61 @@ public sealed class MessagingModuleHostTests : TestBase
         (await start.Should().ThrowAsync<Exception>())
             .Which.Message.Should()
             .Contain("AddHeadlessMessaging");
+    }
+
+    [Theory]
+    [InlineData(2.0, "StoreTimeout (2 s) must be shorter than the dashboard's AggregationTimeout (2 s)")]
+    [InlineData(2.5, "StoreTimeout (2.5 s) must be shorter than the dashboard's AggregationTimeout (2 s)")]
+    public async Task should_fail_at_startup_when_the_store_timeout_is_not_shorter_than_the_aggregation_timeout(
+        double storeSeconds,
+        string expected
+    )
+    {
+        // when: the shell keeps its 2-second window
+        var start = () =>
+            MessagingModuleTestHost.StartAsync(
+                _time,
+                AbortToken,
+                configure: services =>
+                    services.PostConfigure<MessagingDashboardOptions>(options =>
+                        options.StoreTimeout = TimeSpan.FromSeconds(storeSeconds)
+                    )
+            );
+
+        // then
+        (await start.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .Contain(expected);
+    }
+
+    [Fact]
+    public async Task should_start_with_a_long_store_timeout_when_the_aggregation_timeout_is_raised_above_it()
+    {
+        // given
+        await using var app = await MessagingModuleTestHost.StartAsync(
+            _time,
+            AbortToken,
+            configure: static services =>
+            {
+                services.PostConfigure<MessagingDashboardOptions>(static options =>
+                    options.StoreTimeout = TimeSpan.FromSeconds(3)
+                );
+                services.Configure<HeadlessDashboardOptions>(static options =>
+                    options.AggregationTimeout = TimeSpan.FromSeconds(4)
+                );
+            }
+        );
+        using var client = app.GetTestClient();
+
+        // when
+        var counts = await MessagingModuleTestHost.GetJsonAsync(
+            client,
+            "/headless/api/counts?product=messaging",
+            AbortToken
+        );
+
+        // then
+        counts.GetProperty("product").GetString().Should().Be("messaging");
     }
 
     [Fact]
