@@ -86,8 +86,7 @@ public sealed class KafkaConsumerClientTests : TestBase
         await using var client = new KafkaConsumerClient("test-group", 1, options, _serviceProvider);
         client.OnLogCallback = _ => { }; // Set callback to avoid null ref
 
-        // when - FetchMessageNamesAsync will return topics even if admin client fails
-        // The topic names are returned regardless of whether topic creation succeeds
+        // when
         var result = await client.FetchMessageNamesAsync(["topic1", "topic2"], AbortToken);
 
         // then
@@ -114,7 +113,8 @@ public sealed class KafkaConsumerClientTests : TestBase
             1,
             _options,
             serviceProvider,
-            adminClientFactory: _ => adminClient
+            adminClientFactory: _ => adminClient,
+            provisionsTopology: true
         );
 
         // when
@@ -132,7 +132,7 @@ public sealed class KafkaConsumerClientTests : TestBase
     }
 
     [Fact]
-    public async Task should_use_kafka_override_when_fetch_message_names_async_called_via_interface()
+    public async Task should_create_only_the_concrete_topics_of_a_runtime_subscription()
     {
         // given
         var adminClient = Substitute.For<IAdminClient>();
@@ -145,7 +145,8 @@ public sealed class KafkaConsumerClientTests : TestBase
             1,
             _options,
             _serviceProvider,
-            adminClientFactory: _ => adminClient
+            adminClientFactory: _ => adminClient,
+            provisionsTopology: true
         );
 
         // when
@@ -162,6 +163,54 @@ public sealed class KafkaConsumerClientTests : TestBase
                 ),
                 Arg.Any<CreateTopicsOptions>()
             );
+    }
+
+    [Fact]
+    public async Task should_create_no_topic_when_the_deployment_provisions_the_subscription()
+    {
+        // given
+        var adminClient = Substitute.For<IAdminClient>();
+        var adminClients = 0;
+        await using var client = new KafkaConsumerClient(
+            "test-group",
+            1,
+            _options,
+            _serviceProvider,
+            adminClientFactory: _ =>
+            {
+                adminClients++;
+                return adminClient;
+            }
+        );
+
+        // when
+        var result = await client.FetchMessageNamesAsync(["orders.created"], AbortToken);
+
+        // then
+        result.Should().Equal("orders.created");
+        adminClients
+            .Should()
+            .Be(0, "resources provision creates the topic, so starting the consumer opens no admin client");
+    }
+
+    [Fact]
+    public void should_leave_broker_topic_auto_creation_off_unless_main_config_sets_it()
+    {
+        // given
+        var defaults = new KafkaMessagingOptions { Servers = "localhost:9092" };
+        var explicitOn = new KafkaMessagingOptions
+        {
+            Servers = "localhost:9092",
+            MainConfig = { ["allow.auto.create.topics"] = "true" },
+        };
+
+        // when
+        var defaultConfig = KafkaConsumerClient.BuildConfig(defaults, "orders", consumerConfig: null);
+        var explicitConfig = KafkaConsumerClient.BuildConfig(explicitOn, "orders", consumerConfig: null);
+
+        // then
+        defaultConfig.AllowAutoCreateTopics.Should().BeFalse();
+        explicitConfig.AllowAutoCreateTopics.Should().BeTrue();
     }
 
     [Fact]

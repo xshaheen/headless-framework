@@ -222,6 +222,31 @@ public sealed class SetupTests : TestBase
         producers1.Should().BeSameAs(producers2);
     }
 
+    [Fact]
+    public async Task should_offer_the_topics_as_one_kafka_topology_resource_when_use_kafka()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var resources = new List<Headless.Hosting.IResourceProvisioner>();
+        foreach (var source in provider.GetServices<Headless.Hosting.IResourceProvisionerSource>())
+        {
+            resources.AddRange(await source.GetProvisionersAsync(AbortToken));
+        }
+
+        // then — one resource, which gates readiness rather than failing the start
+        provider.GetServices<ITransportTopologyProvisioner>().Should().ContainSingle();
+        var topology = resources.Should().ContainSingle(r => r.Kind == SetupMessagingKafka.TopologyResourceKind).Which;
+        topology.Name.Should().Be("topology");
+        topology.StartupCheck.Should().Be(Headless.Hosting.ResourceStartupCheck.GateReadiness);
+        topology.CanPurge.Should().BeTrue();
+        topology.CanDelete.Should().BeTrue();
+    }
+
     private sealed record KafkaBusContract;
 
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.

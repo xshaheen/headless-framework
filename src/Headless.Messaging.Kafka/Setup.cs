@@ -7,6 +7,7 @@ using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging;
@@ -21,6 +22,13 @@ namespace Headless.Messaging;
 /// </remarks>
 public static class SetupMessagingKafka
 {
+    /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> of the Kafka topology (the topics the registered Queue consumers and
+    /// messages need), which <c>resources provision -k</c> selects and a provisioner that needs the topology selects in
+    /// its <c>DependsOn</c>.
+    /// </summary>
+    public const string TopologyResourceKind = "Kafka";
+
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
@@ -147,6 +155,11 @@ public static class SetupMessagingKafka
             services.AddSingleton<IQueueTransport, KafkaTransport>();
             services.AddSingleton<IConsumerClientFactory, KafkaConsumerClientFactory>();
             services.AddSingleton<IKafkaProducerProvider, KafkaProducerProvider>();
+
+            // The shared topology is the deployment's: resources provision creates it, and the transport only checks it.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<ITransportTopologyProvisioner, KafkaTopologyProvisioner>()
+            );
         }
     }
 }

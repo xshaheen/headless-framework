@@ -9,7 +9,7 @@ packages: Messaging.RabbitMq
 
 ## Headless.Messaging.RabbitMq
 
-Use this transport for a general-purpose broker with routing keys and queue semantics. Its shared topology, like NATS's, is a [provisioned resource](../utilities.md#resource-provisioning): the deployment creates it, and the running host only checks it.
+Use this transport for a general-purpose broker with routing keys and queue semantics. Its shared topology is a [provisioned resource](../utilities.md#resource-provisioning): the deployment creates it, and the running host only checks it.
 
 ### Setup
 
