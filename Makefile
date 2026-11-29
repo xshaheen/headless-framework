@@ -95,6 +95,26 @@ MESSAGING_CHAOS_PROJECT ?= tests/Headless.Messaging.Tests.Chaos/Headless.Messagi
 MESSAGING_CHAOS_RESULTS_DIR ?= $(TEST_RESULTS_DIR)/messaging-chaos
 JOBS_CHAOS_PROJECTS ?= tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
 JOBS_CHAOS_RESULTS_DIR ?= $(TEST_RESULTS_DIR)/jobs-chaos
+# A chaos soak runs for up to 30 min at full sizes with no test finishing meanwhile, so the Test SDK's 10 min hang
+# dump killed healthy full runs (exit 7, every finished test green). The chaos targets swap the SDK's dump options
+# for the same dumps with a hang timeout sized from the soak: HEADLESS_CHAOS_DURATION when set, else the profile's
+# longest default (30 min full, 3 min smoke), plus CHAOS_HANG_MARGIN_MINUTES for setup, recovery, and the verdict.
+# MTP rejects a second --hangdump-timeout, which is why TEST_ARGS cannot override the SDK's. CHAOS_HANGDUMP_TIMEOUT
+# (an MTP duration such as 90m) replaces the computed value.
+CHAOS_HANG_MARGIN_MINUTES ?= 15
+CHAOS_HANGDUMP_TIMEOUT ?=
+CHAOS_HANG_TIMEOUT_SH = hang='$(CHAOS_HANGDUMP_TIMEOUT)'; \
+	if [ -z "$$hang" ]; then \
+		duration="$${HEADLESS_CHAOS_DURATION:-}"; \
+		profile="$$(printf '%s' "$${HEADLESS_CHAOS_PROFILE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"; \
+		case "$$duration" in \
+			'') if [ "$$profile" = full ]; then soak=30; else soak=3; fi ;; \
+			*[!0-9]*) soak="$$(awk -v t="$$duration" 'BEGIN { d = 0; dot = index(t, "."); colon = index(t, ":"); if (dot > 0 && dot < colon) { d = substr(t, 1, dot - 1); t = substr(t, dot + 1) } split(t, p, ":"); m = d * 1440 + p[1] * 60 + p[2]; if (p[3] + 0 > 0) m++; print int(m) }')" ;; \
+			*) soak="$$duration" ;; \
+		esac; \
+		hang="$$((soak + $(CHAOS_HANG_MARGIN_MINUTES)))m"; \
+	fi
+CHAOS_DUMP_ARGS = $(if $(filter false,$(EnableTestDumps)),,-p:EnableTestDumps=false --crashdump --crashdump-type mini --hangdump --hangdump-timeout "$$hang" --hangdump-type mini)
 # The messaging integration tier (messaging-integration.yml): every broker, broker-plus-database, and relational
 # storage integration suite, listed once in scripts/messaging-integration-scope.py. The Azure Service Bus project runs
 # for its emulator profile, which skips unless HEADLESS_ACCEPT_SERVICEBUS_EMULATOR_EULA=Y accepts the emulator's
@@ -150,7 +170,7 @@ AFFECTED_TIMEOUT_ARGS = $(if $(findstring --timeout,$(TEST_ARGS)),,--timeout $(T
 # its whole process tree once no test has progressed for 10 min. The SDK turns them on only in CI, so a local hang,
 # often in an unattended agent run, held its container slot until something outside killed it. Every target that runs
 # dotnet test inherits this; EnableTestDumps=false opts out for a debugger session. CI sets the same value, so the SDK
-# adds the options once.
+# adds the options once. The chaos targets alone pass their own longer hang timeout (CHAOS_HANG_TIMEOUT_SH).
 export EnableTestDumps ?= true
 # Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (9 analyzer
 # packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
@@ -1396,23 +1416,25 @@ test-integration: build ## Run every *.Tests.Integration module (honors TEST_MAX
 # The chaos tier is the one place multi-host delivery guarantees meet real faults, so no other target runs it: the
 # affected targets never select a *.Tests.Chaos project to execute, and the whole-solution targets filter it out.
 .PHONY: test-messaging-chaos
-test-messaging-chaos: ## Run the messaging chaos and soak suite on PostgreSQL and SQL Server (needs Docker; minutes). HEADLESS_CHAOS_PROFILE=full runs the full sizes; HEADLESS_CHAOS_SEED=<n> replays a soak; writes summary.md to MESSAGING_CHAOS_RESULTS_DIR.
+test-messaging-chaos: ## Run the messaging chaos and soak suite on PostgreSQL and SQL Server (needs Docker; minutes). HEADLESS_CHAOS_PROFILE=full runs the full sizes; HEADLESS_CHAOS_SEED=<n> replays a soak; writes summary.md to MESSAGING_CHAOS_RESULTS_DIR. The hang dump fires after the soak plus CHAOS_HANG_MARGIN_MINUTES; CHAOS_HANGDUMP_TIMEOUT overrides it.
 	@mkdir -p "$(MESSAGING_CHAOS_RESULTS_DIR)"
 	@rm -f "$(MESSAGING_CHAOS_RESULTS_DIR)/summary.md"
 	@$(ASSERT_RESTORED); assert_restored "$(MESSAGING_CHAOS_PROJECT)"
-	HEADLESS_CHAOS_SUMMARY_DIR="$(abspath $(MESSAGING_CHAOS_RESULTS_DIR))" $(DOTNET) test --project "$(MESSAGING_CHAOS_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(MESSAGING_CHAOS_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
+	@$(CHAOS_HANG_TIMEOUT_SH); printf '\033[36m[chaos]\033[0m %s (hang dump after %s)\n' "$(MESSAGING_CHAOS_PROJECT)" "$$hang"; \
+		HEADLESS_CHAOS_SUMMARY_DIR="$(abspath $(MESSAGING_CHAOS_RESULTS_DIR))" \
+			$(DOTNET) test --project "$(MESSAGING_CHAOS_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(MESSAGING_CHAOS_RESULTS_DIR)" $(CHAOS_DUMP_ARGS) $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
 
 # The Jobs, Coordination, and DistributedLocks chaos tier: multi-node runs under kills, freezes, partitions, skew, and
 # backend failover, each judged by an oracle over a side-effect log. Like the messaging chaos tier, only this target
 # and the scheduled workflow run it. Every project runs to completion, so one failing suite does not hide the other.
 .PHONY: test-jobs-chaos
-test-jobs-chaos: ## Run the Jobs and lock chaos suite (needs Docker; minutes). HEADLESS_CHAOS_PROFILE=full runs the full sizes; HEADLESS_CHAOS_DURATION=<minutes|hh:mm:ss> sets the soak length; HEADLESS_CHAOS_SEED=<n> replays a run; writes summary.md (and failures.md) to JOBS_CHAOS_RESULTS_DIR.
+test-jobs-chaos: ## Run the Jobs and lock chaos suite (needs Docker; minutes). HEADLESS_CHAOS_PROFILE=full runs the full sizes; HEADLESS_CHAOS_DURATION=<minutes|hh:mm:ss> sets the soak length; HEADLESS_CHAOS_SEED=<n> replays a run; writes summary.md (and failures.md) to JOBS_CHAOS_RESULTS_DIR. The hang dump fires after the soak plus CHAOS_HANG_MARGIN_MINUTES; CHAOS_HANGDUMP_TIMEOUT overrides it.
 	@$(ASSERT_RESTORED); for project in $(JOBS_CHAOS_PROJECTS); do assert_restored "$$project"; done
 	@test -n "$(JOBS_CHAOS_RESULTS_DIR)" || { echo "JOBS_CHAOS_RESULTS_DIR is empty." >&2; exit 2; }; rm -rf "$(JOBS_CHAOS_RESULTS_DIR)"; mkdir -p "$(JOBS_CHAOS_RESULTS_DIR)"
-	@status=0; for project in $(JOBS_CHAOS_PROJECTS); do \
-		printf '\033[36m[chaos]\033[0m %s\n' "$$project"; \
+	@$(CHAOS_HANG_TIMEOUT_SH); status=0; for project in $(JOBS_CHAOS_PROJECTS); do \
+		printf '\033[36m[chaos]\033[0m %s (hang dump after %s)\n' "$$project" "$$hang"; \
 		HEADLESS_CHAOS_SUMMARY_DIR="$(abspath $(JOBS_CHAOS_RESULTS_DIR))" \
-			$(DOTNET) test --project "$$project" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(JOBS_CHAOS_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS) || status=1; \
+			$(DOTNET) test --project "$$project" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(JOBS_CHAOS_RESULTS_DIR)" $(CHAOS_DUMP_ARGS) $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS) || status=1; \
 	done; \
 	exit $$status
 
