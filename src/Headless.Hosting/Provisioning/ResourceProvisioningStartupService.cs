@@ -37,9 +37,10 @@ internal sealed class ResourceProvisioningStartupService(
             throw new InvalidOperationException(refusal);
         }
 
-        var provisioners = await ResourceProvisioningRunner
-            .GetProvisionersAsync(services, cancellationToken)
-            .ConfigureAwait(false);
+        var provisioners = _Select(
+            await ResourceProvisioningRunner.GetProvisionersAsync(services, cancellationToken).ConfigureAwait(false),
+            options.Value.ResourceKinds
+        );
 
         var provision = await ResourceProvisioningRunner
             .RunAsync(provisioners, ResourceOperation.Provision, timeout: null, cancellationToken)
@@ -53,5 +54,28 @@ internal sealed class ResourceProvisioningStartupService(
                 .ConfigureAwait(false);
             ResourceProvisioningRunner.ThrowIfFailed(purged, ResourceOperation.Purge);
         }
+    }
+
+    private static IReadOnlyList<IResourceProvisioner> _Select(
+        IReadOnlyList<IResourceProvisioner> provisioners,
+        List<string> kinds
+    )
+    {
+        if (kinds.Count == 0)
+        {
+            return provisioners;
+        }
+
+        // Filtered after ordering, so the selected resources keep their DependsOn order, as the resources verb does.
+        List<IResourceProvisioner> selected =
+        [
+            .. provisioners.Where(p => kinds.Contains(p.Kind, StringComparer.OrdinalIgnoreCase)),
+        ];
+
+        return selected.Count > 0
+            ? selected
+            : throw new InvalidOperationException(
+                $"No resource provisioner matches DeployStepsOnStartupOptions.ResourceKinds ({string.Join(", ", kinds)})."
+            );
     }
 }

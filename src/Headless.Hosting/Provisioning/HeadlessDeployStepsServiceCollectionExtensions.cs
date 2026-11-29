@@ -97,6 +97,14 @@ public sealed class DeployStepsOnStartupOptions
     public ResourceStartupAction Resources { get; set; } = ResourceStartupAction.Provision;
 
     /// <summary>
+    /// The <see cref="IResourceProvisioner.Kind" /> values the resource step runs, compared case-insensitively, as
+    /// <c>resources provision --kind</c> selects them. Empty, the default, runs every resource. A list that matches no
+    /// registered resource fails the host start, because it is a mistyped kind. Use it for a host that may create only
+    /// some of its resources, such as a test host whose broker topology no deployment provisions.
+    /// </summary>
+    public List<string> ResourceKinds { get; set; } = [];
+
+    /// <summary>
     /// Whether to run every seeder after the resources are provisioned, as the <c>seed</c> verb does. Default:
     /// <see langword="true" />.
     /// </summary>
