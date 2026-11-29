@@ -35,7 +35,7 @@ var app = builder.Build();
 app.MapHeadlessDashboard();
 ```
 
-**Verify:** a signed-in viewer's `GET {base}/api/rate-limiting/catalogue` (by default `/headless/api/rate-limiting/catalogue`) answers `200` and lists every purpose in `AttemptLimiterOptions.Purposes`, and the Platform tab's sidebar shows Rate limits with that count.
+**Verify:** a signed-in viewer's `GET {base}/api/rate-limiting/catalogue` (by default `/headless/api/rate-limiting/catalogue`) answers `200` and lists every purpose the registered `IAttemptPurposeCatalog` serves (by default `AttemptLimiterOptions.Purposes`), and the Platform tab's sidebar shows Rate limits with that count.
 
 | `RateLimitingDashboardOptions` member | Default | Description |
 | --- | --- | --- |
@@ -43,7 +43,37 @@ app.MapHeadlessDashboard();
 
 `AddRateLimiting(Action<RateLimitingDashboardOptions>)`, `AddRateLimiting(Action<RateLimitingDashboardOptions, IServiceProvider>)`, and `AddRateLimiting(IConfiguration)` configure them.
 
-Declare every flow the app limits in `AttemptLimiterOptions.Purposes`. The screen lists only declared purposes, and a lookup or a reset of a declared purpose always uses its declared quota. An app that acquires a purpose with another window counts in another counter, so the screen reads zero for it. A custom `IAttemptLimiter` works only when `AddAttemptLimiter` is also called, because that call registers the `AttemptSubjectFingerprinter` the module derives fingerprints from; under a custom limiter the catalogue leaves the counter store out.
+Declare every flow the app limits in `AttemptLimiterOptions.Purposes`. The screen lists only declared purposes, and a lookup or a reset of a declared purpose always uses its declared quota. An app that acquires a purpose with another window counts in another counter, so the screen reads zero for it.
+
+The module reads the purposes from `IAttemptPurposeCatalog` on every request, and `AddAttemptLimiter` registers one that serves `AttemptLimiterOptions.Purposes` as bound at startup. When a quota changes while the host runs (an operator setting, a feature flag), register your own catalog that returns the quota each acquire passes now, so the screen, the lookup, and the reset follow the counter the app writes:
+
+```csharp
+using Headless.RateLimiting;
+
+builder.Services.AddSingleton<AttemptQuotaSettings>();
+builder.Services.AddSingleton<IAttemptPurposeCatalog, SettingsAttemptPurposeCatalog>();
+
+// Holds the quotas an operator setting changes; the app's sign-in and OTP flows acquire with the same values.
+internal sealed class AttemptQuotaSettings
+{
+    public AttemptQuota SignIn { get; set; } = new(5, TimeSpan.FromMinutes(15));
+
+    public AttemptQuota OtpVerify { get; set; } = new(3, TimeSpan.FromMinutes(10));
+}
+
+internal sealed class SettingsAttemptPurposeCatalog(AttemptQuotaSettings settings) : IAttemptPurposeCatalog
+{
+    // Called on every dashboard request: read a value already in memory, never a store.
+    public IReadOnlyDictionary<string, AttemptQuota> GetPurposes() =>
+        new Dictionary<string, AttemptQuota>(StringComparer.Ordinal)
+        {
+            ["sign-in.password"] = settings.SignIn,
+            ["otp.verify"] = settings.OtpVerify,
+        };
+}
+```
+
+The host refuses to start the module when no `IAttemptPurposeCatalog` is registered. A custom `IAttemptLimiter` works only when `AddAttemptLimiter` is also called, because that call registers the `AttemptSubjectFingerprinter` the module derives fingerprints from; under a custom limiter the catalogue leaves the counter store out.
 
 ## API
 

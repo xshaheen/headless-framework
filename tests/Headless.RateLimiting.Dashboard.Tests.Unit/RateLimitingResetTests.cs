@@ -499,6 +499,44 @@ public sealed class RateLimitingResetTests : TestBase
         _log.Entries.Should().ContainSingle().Which.Failed.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_reset_the_counter_of_the_quota_the_catalog_serves_now()
+    {
+        // given
+        var current = new AttemptQuota(3, TimeSpan.FromMinutes(1));
+        var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
+        await using var app = await RateLimitingHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        );
+        catalog[RateLimitingHost.Purpose] = current;
+        var limiter = app.Services.GetRequiredService<IAttemptLimiter>();
+
+        for (var i = 0; i < 3; i++)
+        {
+            await limiter.AcquireAsync(RateLimitingHost.Purpose, _Subject, current, AbortToken);
+        }
+
+        using var client = RateLimitingHost.Client(app);
+        var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await _ResetAsync(
+            client,
+            cookie,
+            _Id(app, RateLimitingHost.Purpose, _Subject),
+            _Subject,
+            _Reason
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await limiter.PeekAsync(RateLimitingHost.Purpose, _Subject, current, AbortToken)).Count.Should().Be(0);
+        _log.Entries.Should().ContainSingle().Which.Done.Should().Be(1);
+    }
+
     private static string _Id(WebApplication app, string purpose, string subject) =>
         purpose + ":" + app.Services.GetRequiredService<AttemptSubjectFingerprinter>().Compute(purpose, subject);
 

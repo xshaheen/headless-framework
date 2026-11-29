@@ -307,6 +307,48 @@ public sealed class RateLimitingLookupTests : TestBase
         response.StatusCode.Should().BeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
     }
 
+    [Fact]
+    public async Task should_read_the_counter_of_the_quota_the_catalog_serves_now()
+    {
+        // given
+        var current = new AttemptQuota(3, TimeSpan.FromMinutes(1));
+        var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
+        await using var app = await RateLimitingHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        );
+        catalog[RateLimitingHost.Purpose] = current;
+        var limiter = app.Services.GetRequiredService<IAttemptLimiter>();
+
+        for (var i = 0; i < 3; i++)
+        {
+            await limiter.AcquireAsync(RateLimitingHost.Purpose, _Subject, current, AbortToken);
+        }
+
+        using var client = RateLimitingHost.Client(app);
+        var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await RateLimitingHost.PostAsync(
+            client,
+            _Lookup,
+            new { purpose = RateLimitingHost.Purpose, subject = _Subject },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await RateLimitingHost.ReadAsync(response, AbortToken);
+        body.GetProperty("declared").GetBoolean().Should().BeTrue();
+        body.GetProperty("count").GetInt64().Should().Be(3);
+        body.GetProperty("limit").GetInt32().Should().Be(3);
+        body.GetProperty("isLockedOut").GetBoolean().Should().BeTrue();
+        body.GetProperty("quota").GetProperty("windowSeconds").GetInt64().Should().Be(60);
+    }
+
     private static Task<HttpResponseMessage> _PostRawAsync(HttpClient client, string json, string cookie) =>
         RateLimitingHost.PostAsync(
             client,
