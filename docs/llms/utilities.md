@@ -718,6 +718,7 @@ if (builder.Environment.IsDevelopment())
 - `AddDeployStepsOnStartup()` provisions every resource, then runs every seeder, before any other hosted service starts. A failure fails the host start, naming each failed resource or the failed seeder.
 - `o.Resources = ResourceStartupAction.ProvisionAndPurge` also purges each resource's data after provisioning. Outside `DestructiveEnvironments` it fails the host start instead of purging.
 - `o.Resources = ResourceStartupAction.None` keeps the seed step only. `o.Seed = false` keeps the resource step only.
+- `o.ResourceKinds = ["NatsJetStream"]` runs the resource step for those `Kind` values only, compared case-insensitively, as `resources provision --kind` does. The host still verifies every resource as it starts. A list that matches no registered resource fails the host start.
 - The resource step runs before every other hosted service, wherever the call sits. The seed step runs at the call's position.
 - A second call configures the same options again. `TryAddDeployStepsOnStartup(...)` registers the steps only when nothing registered them yet. `HeadlessTestServer` uses it, so an application that registers `ProvisionAndPurge` keeps it under the test server.
 

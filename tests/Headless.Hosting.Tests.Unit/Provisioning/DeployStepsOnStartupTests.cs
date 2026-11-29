@@ -137,6 +137,46 @@ public sealed class DeployStepsOnStartupTests : TestBase
     }
 
     [Fact]
+    public async Task should_provision_only_the_listed_kinds_when_resource_kinds_is_set()
+    {
+        // given
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("Schema", "orders", _log));
+        builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("NatsJetStream", "events", _log));
+        builder.Services.AddDeployStepsOnStartup(o =>
+        {
+            o.ResourceKinds = ["natsjetstream"];
+            o.Seed = false;
+        });
+        using var host = builder.Build();
+
+        // when
+        await host.StartAsync(AbortToken);
+        await host.Services.WaitForWarmupAsync(AbortToken);
+        await host.StopAsync(AbortToken);
+
+        // then: the startup check still verifies every resource
+        _log.Should().Contain("provision events").And.NotContain("provision orders");
+    }
+
+    [Fact]
+    public async Task should_fail_the_host_start_and_touch_no_resource_when_resource_kinds_matches_none()
+    {
+        // given
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("Schema", "orders", _log));
+        builder.Services.AddDeployStepsOnStartup(o => o.ResourceKinds = ["RabbitMQ"]);
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ResourceKinds (RabbitMQ)*");
+        _log.Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_keep_the_registered_steps_when_try_add_runs_after_add()
     {
         // given
