@@ -708,8 +708,21 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         foreach (var (messageName, routingKey) in subscriptions)
         {
             _arrivalNames[routingKey] = messageName;
-            await _channel!
-                .QueueBindAsync(_queueNames[0], _exchangeName, routingKey, cancellationToken: cancellationToken)
+
+            // The queue was declared just above, so a NOT_FOUND here is the shared exchange, which only resources
+            // provision creates: fail naming that step, as a missing shared queue does.
+            await RabbitMqQueueTopology
+                .RequireAsync(
+                    "exchange",
+                    _exchangeName,
+                    () =>
+                        _channel!.QueueBindAsync(
+                            _queueNames[0],
+                            _exchangeName,
+                            routingKey,
+                            cancellationToken: cancellationToken
+                        )
+                )
                 .ConfigureAwait(false);
         }
     }

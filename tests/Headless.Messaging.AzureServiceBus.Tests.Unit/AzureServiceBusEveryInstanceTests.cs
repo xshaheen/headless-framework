@@ -4,6 +4,7 @@ using System.Reflection;
 using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Transport;
@@ -386,6 +387,60 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
 
         // then
         await _admin.DidNotReceiveWithAnyArgs().SubscriptionExistsAsync(default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_fail_naming_resources_provision_when_the_shared_topic_is_missing()
+    {
+        // given: the deployment has not created the shared topic, so Azure refuses the subscription under it
+        _admin
+            .CreateSubscriptionAsync(
+                Arg.Any<CreateSubscriptionOptions>(),
+                Arg.Any<CreateRuleOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                Task.FromException<Response<SubscriptionProperties>>(
+                    new ServiceBusException(
+                        "The messaging entity could not be found.",
+                        ServiceBusFailureReason.MessagingEntityNotFound
+                    )
+                )
+            );
+        await using var factory = _CreateFactory();
+        await using var client = await factory.CreateAsync(_Request(_instanceId), AbortToken);
+
+        // when
+        var subscribe = async () => await client.SubscribeAsync(["PriceChanged"], AbortToken);
+
+        // then: the error names the deploy step, so the core holds readiness and rebuilds the subscription later
+        (await subscribe.Should().ThrowAsync<ResourceProvisioningException>())
+            .Which.Message.Should()
+            .Match($"*topic '{_TopicPath}' does not exist*resources provision*");
+    }
+
+    [Fact]
+    public async Task should_pass_a_failure_other_than_a_missing_topic_through_unchanged()
+    {
+        // given: the namespace refuses the subscription for a reason no deploy step fixes
+        var busy = new ServiceBusException("The service is busy.", ServiceBusFailureReason.ServiceBusy);
+        _admin
+            .CreateSubscriptionAsync(
+                Arg.Any<CreateSubscriptionOptions>(),
+                Arg.Any<CreateRuleOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException<Response<SubscriptionProperties>>(busy));
+        await using var factory = _CreateFactory();
+        await using var client = await factory.CreateAsync(_Request(_instanceId), AbortToken);
+
+        // when
+        var subscribe = async () => await client.SubscribeAsync(["PriceChanged"], AbortToken);
+
+        // then: only a missing topic names resources provision; anything else keeps its own error
+        (await subscribe.Should().ThrowAsync<ServiceBusException>())
+            .Which.Should()
+            .BeSameAs(busy);
     }
 
     [Fact]

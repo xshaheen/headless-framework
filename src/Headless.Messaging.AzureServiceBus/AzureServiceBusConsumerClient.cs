@@ -3,6 +3,7 @@
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.Messaging.AzureServiceBus.Helpers;
 using Headless.Messaging.Transport;
 using Headless.Threading;
@@ -161,23 +162,38 @@ internal sealed class AzureServiceBusConsumerClient(
     {
         try
         {
-            // Created with its first rule instead of the default match-all rule, so the subscription never receives
-            // messages this process does not consume.
-            var created = await AzureServiceBusTopology
-                .EnsureSubscriptionAsync(
-                    _administrationClient!,
-                    _asbOptions,
-                    AzureServiceBusTopology.SubscriptionOptions(
+            bool created;
+            try
+            {
+                // Created with its first rule instead of the default match-all rule, so the subscription never
+                // receives messages this process does not consume.
+                created = await AzureServiceBusTopology
+                    .EnsureSubscriptionAsync(
+                        _administrationClient!,
                         _asbOptions,
-                        _asbOptions.TopicPath,
-                        subscriptionName,
-                        EveryInstanceAutoDeleteOnIdle
-                    ),
-                    ruleNames.Count == 0 ? null : ruleNames[0],
-                    logger,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+                        AzureServiceBusTopology.SubscriptionOptions(
+                            _asbOptions,
+                            _asbOptions.TopicPath,
+                            subscriptionName,
+                            EveryInstanceAutoDeleteOnIdle
+                        ),
+                        ruleNames.Count == 0 ? null : ruleNames[0],
+                        logger,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e) when (AzureServiceBusTopology.IsNotFound(e))
+            {
+                // The subscription is this process's own, so the entity missing is the shared topic it hangs under,
+                // which only resources provision creates.
+                throw new ResourceProvisioningException(
+                    $"Azure Service Bus topic '{_asbOptions.TopicPath}' does not exist, so the every-instance "
+                        + $"subscription '{subscriptionName}' cannot be created on it. "
+                        + AzureServiceBusTopology.ProvisionHint,
+                    e
+                );
+            }
 
             await _SyncRulesAsync(ruleNames, cancellationToken).ConfigureAwait(false);
 

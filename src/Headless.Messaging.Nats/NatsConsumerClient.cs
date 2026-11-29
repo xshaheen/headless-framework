@@ -594,11 +594,9 @@ internal sealed class NatsConsumerClient(
             catch (ResourceProvisioningException ex)
             {
                 // The stream or durable is missing or stale: retrying cannot create it, so the listener stops with the
-                // error naming resources provision, and readiness reports it.
+                // error naming resources provision, and readiness reports it. The server answered, so this is no
+                // connect error: reporting one would count a reachable broker as down.
                 startupReady.TrySetException(ex);
-                OnLogCallback?.Invoke(
-                    new LogMessageEventArgs { LogType = MqLogType.ConnectError, Reason = ex.Message }
-                );
 
                 throw;
             }
