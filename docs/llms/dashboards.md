@@ -178,7 +178,7 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 ### Shell sign-in and sessions
 
 - The shell's session cookie is `__Host-headless-dashboard-` followed by the host's application name, lower-cased with every character that is not an ASCII letter or digit replaced by `-`, so two applications on one host name keep separate sessions. `SessionCookieName` overrides it in host mode. The cookie is `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, and host-only.
-- **Host mode.** A session is issued by `GET {base}/auth/sign-in?returnUrl=`, which challenges `ChallengeScheme` when no host user is signed in, or by `POST {base}/api/auth/session` with the host's own credential. The [Host sessions](#host-sessions) rules apply. A user gets a session when they pass the shell's `ViewPolicy` or any module's view policy.
+- **Host mode.** A session is issued by `GET {base}/auth/sign-in?returnUrl=`, which challenges `ChallengeScheme`, or sends the browser to `SignInUrl`, when no host user is signed in, or by `POST {base}/api/auth/session` with the host's own credential. The [Host sessions](#host-sessions) rules apply. A user gets a session when they pass the shell's `ViewPolicy` or any module's view policy.
 - **Basic and API key.** The shell's sign-in page at `{base}/sign-in` posts the credential once to `api/auth/session`; the browser then holds only the session cookie. The cookie carries a fingerprint of the credential, so changing the password or key ends every session issued under the old one at its next request. A script can still send the credential as an `Authorization` header (`Basic`, or `Bearer` for the key) on every request.
 - **Per-module access, host mode.** Each module's options derive from `DashboardModuleOptions`, whose `ViewPolicy` and `OperatePolicy` override the shell's. An empty module `ViewPolicy` uses the shell's view policy. An empty module `OperatePolicy` uses the module's `ViewPolicy` when set, else the shell's operate policy. A user may operate a module only if they may also view it. The page lists only the modules the session may view, and the server refuses the rest. Basic and API key share one credential that views and operates every module.
 - `GET {base}/api/auth/info` is anonymous and reports the mode and the session. `POST {base}/api/auth/sign-out` deletes the cookie. `HttpContext.SignOutHeadlessDashboardAsync()` deletes it from host code.
@@ -194,7 +194,8 @@ Options validate at startup; invalid host options fail with `OptionsValidationEx
 | --- | --- | --- |
 | `ViewPolicy` | the host's default policy | Host policy a user must pass to get a session and to read from the dashboard. |
 | `OperatePolicy` | `ViewPolicy` | Host policy a session must also pass for operator actions, the dashboard's state-changing requests. |
-| `ChallengeScheme` | none | Host scheme `auth/sign-in` challenges when no host user is signed in, such as OpenID Connect. Without it the dashboard offers no Sign in link, and users get a session through the exchange. |
+| `ChallengeScheme` | none | Host scheme `auth/sign-in` challenges when no host user is signed in, such as OpenID Connect. Without it or `SignInUrl` the dashboard offers no Sign in link, and users get a session through the exchange. |
+| `SignInUrl` | none | Host page `auth/sign-in` sends a browser to when no host user is signed in, for a host whose SPA signs in with a bearer token. A local path from the origin's root, such as `/console/operations`, used as given; startup refuses an absolute or scheme-relative URL, a path without a leading `/`, a fragment, and a value set together with `ChallengeScheme`. See [Sign in from a bearer-token SPA](#sign-in-from-a-bearer-token-spa). |
 | `SessionCookieName` | The shell's is in [Shell sign-in and sessions](#shell-sign-in-and-sessions); a dashboard a host writes uses `__Host-` and its name in lower case, such as `__Host-reports.dashboard` | Set it when two applications on one host name mount the same dashboard. It must be a cookie-name token. |
 | `SessionIdleTimeout` | 30 minutes | A session with no authenticated dashboard request for this long ends. Must not exceed `SessionLifetime`. |
 | `SessionLifetime` | 8 hours | Absolute lifetime from sign-in, whatever the activity. |
@@ -207,7 +208,8 @@ These rules hold for the shell and for a dashboard a host writes.
 
 - Each dashboard keeps its own session cookie: `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, and host-only. In host mode the dashboard API authenticates with that cookie alone. The host's own cookie or bearer token does not open them.
 - A session is issued by `GET {base}/auth/sign-in?returnUrl=` or `POST {base}/api/auth/session`. Both copy the host user's authenticated identities and claims, with their name and role claim types, into the session. A user who fails the view policy, or whom `Revalidate` refuses, gets `403` and no cookie. The host's bearer token is not copied.
-- `auth/sign-in` follows only a local `returnUrl` under the dashboard's base path with no `.` or `..` segment; any other value goes to `{base}/`. It challenges `ChallengeScheme` at most once per sign-in: when the user comes back still not signed in, it answers `401` instead of challenging again.
+- `auth/sign-in` follows only a local `returnUrl` under the dashboard's base path with no `.` or `..` segment; any other value goes to `{base}/`. It challenges `ChallengeScheme`, or sends the browser to `SignInUrl`, at most once per sign-in: when the user comes back still without a host user, it redirects to `returnUrl` if the dashboard session now exists and answers `401` otherwise, instead of sending the user out again.
+- When a session ends on its own (its lifetime, idle timeout, or `Revalidate`), the shell's sign-in page sends the browser through `auth/sign-in` again by itself while `signInAvailable` is `true`, so a host user who is still signed in to the host comes back to the same page. After an explicit sign-out it waits for Sign in.
 - `POST {base}/api/auth/sign-out` deletes the dashboard cookie only. `HttpContext.SignOutHeadlessDashboardAsync(name)` deletes the same cookie from host code.
 - The host user is found through the host's schemes, never the dashboard's. `auth/sign-in` authenticates the schemes `ViewPolicy` lists, when it lists any; otherwise `ChallengeScheme`, then the default authenticate scheme. The exchange authenticates the `ViewPolicy` schemes, then the default authenticate scheme.
 - A session ends at `SessionLifetime` after sign-in, and after `SessionIdleTimeout` with no authenticated dashboard request. A request made after half the idle window has passed renews the cookie. A renewal never moves the cookie's expiry past `SessionLifetime`.
@@ -216,6 +218,26 @@ These rules hold for the shell and for a dashboard a host writes.
 - The session cookie is protected by the host's Data Protection key ring. Every instance serving the dashboard must share that key ring; `Headless.DataProtection.Blobs` persists it to blob storage (see [Headless.DataProtection.Blobs](api.md#headlessdataprotectionblobs)).
 - With `Path=/`, the browser sends the session cookie on every request to the host, not only dashboard requests. It carries the copied claims, so a principal with very many claims can make request headers too large.
 - `GET {base}/api/auth/info` is anonymous. It reports `mode`, `enabled`, `signInAvailable`, and, in host mode, the current session's `authenticated`, `name`, and `canOperate`. It never exposes credentials. A frontend decides whether to show its sign-in page from this call, because the `SameSite=Strict` cookie can be missing from the first page load after an identity-provider redirect.
+
+### Sign in from a bearer-token SPA
+
+A host whose users sign in to a single-page app keeps the access token in the app, so a navigation to the dashboard carries no credential the dashboard can read. Set `SignInUrl` to a page of that app. A signed-out browser that opens the dashboard, or whose session ended, goes to `{SignInUrl}?returnUrl=<local path>`. That page exchanges the token and navigates to `returnUrl` unchanged:
+
+```js
+const returnUrl = new URLSearchParams(location.search).get('returnUrl')
+const response = await fetch('/headless/api/auth/session', {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${accessToken}`, 'X-Requested-With': 'XMLHttpRequest' },
+})
+
+if (response.status === 204 && returnUrl?.startsWith('/headless/')) {
+  location.assign(returnUrl)
+}
+```
+
+`returnUrl` returns through `{base}/auth/sign-in`, which sends the user to the page they first asked for once the session exists, and answers `401` when it does not, so the two pages never loop. Check that `returnUrl` starts with the dashboard's base path before following it, and sign the user in to the app first when they are not. A `403` from the exchange means the user fails the view policy: show that, and do not navigate. The page must be on the dashboard's origin, because the exchange is same-origin. To open the dashboard from a link in the app, exchange first, then navigate to `{base}/`.
+
+**Verify:** with `SignInUrl = "/console/operations"`, an anonymous `GET /headless/auth/sign-in` answers `302` to `/console/operations?returnUrl=…`, and `GET /headless/api/auth/info` reports `signInAvailable: true`.
 
 ### Serving and Content Security Policy
 

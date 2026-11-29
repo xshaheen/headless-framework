@@ -264,19 +264,32 @@ internal static class DashboardAuthEndpoints
                 ?? Results.Redirect(returnUrl);
         }
 
-        // The challenge returns here with the marker. Arriving with it and still no host user means the host's
-        // sign-in did not produce one the dashboard can read, and challenging again would loop.
-        if (challengeScheme is null || context.Request.Query.ContainsKey(_AttemptMarker))
+        // The challenge and the host's sign-in page return here with the marker. Arriving with it and still no host
+        // user, the host's sign-in either issued the session itself (a sign-in page that exchanged a bearer token) or
+        // produced nothing the dashboard can read, and sending the user there again would loop.
+        var markedReturn = $"{signInUrl}?returnUrl={Uri.EscapeDataString(returnUrl)}&{_AttemptMarker}=1";
+
+        if (context.Request.Query.ContainsKey(_AttemptMarker))
         {
-            return Results.Unauthorized();
+            var session = await DashboardHostSession
+                .AuthenticateAsync(context, authenticationName)
+                .ConfigureAwait(false);
+
+            return session.Succeeded ? Results.Redirect(returnUrl) : Results.Unauthorized();
         }
 
-        var properties = new AuthenticationProperties
+        if (challengeScheme is not null)
         {
-            RedirectUri = $"{signInUrl}?returnUrl={Uri.EscapeDataString(returnUrl)}&{_AttemptMarker}=1",
-        };
+            return Results.Challenge(new AuthenticationProperties { RedirectUri = markedReturn }, [challengeScheme]);
+        }
 
-        return Results.Challenge(properties, [challengeScheme]);
+        if (!string.IsNullOrEmpty(auth.Host.SignInUrl))
+        {
+            var separator = auth.Host.SignInUrl.Contains('?', StringComparison.Ordinal) ? '&' : '?';
+            return Results.Redirect($"{auth.Host.SignInUrl}{separator}returnUrl={Uri.EscapeDataString(markedReturn)}");
+        }
+
+        return Results.Unauthorized();
     }
 
     /// <summary>Issues a session to <paramref name="hostUser"/>, or returns the refusal when it may not hold one.</summary>

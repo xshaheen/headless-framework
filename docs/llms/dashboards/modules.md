@@ -238,7 +238,7 @@ A command over a filter runs as an **Operation**, through the module's `IDashboa
 
 ### Operator log
 
-Every command call the shell runs, every Operation confirm, and every chunk writes an `OperatorLogEntry`: time, actor, channel, module, command, action, ids or scope, count, reason, done, skipped, failed, Operation id, and the cursor a chunk started from. A refused call writes none.
+Every command call the shell runs, every Operation confirm, and every chunk writes an `OperatorLogEntry`: time, actor, channel, module, command, action, ids or scope, count, reason, done, skipped, failed, Operation id, and the cursor a chunk started from. A refused call writes none. The actor is the signed-in user's name, else its `NameIdentifier` claim, else its JWT `sub` claim, else `anonymous`, the order the Messaging module records its operator in.
 
 The default sink writes each entry as a structured `ILogger` event in the `Headless.Dashboard.OperatorLog` category. That event is an audit record: it carries the operator's identity (often an email) and the reason they typed, in plain text and not classified for log redaction. A host that must keep personal data out of its log store routes the operator log to its own sink instead.
 

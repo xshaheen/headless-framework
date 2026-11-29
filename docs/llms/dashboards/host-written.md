@@ -56,7 +56,7 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 
 `AddDashboardAuthentication(name, IConfiguration)` and `AddDashboardAuthentication(name, Action<AuthConfig, IServiceProvider>)` take the same name. A blank name throws `ArgumentException`. Each registration adds, once per name, an authentication scheme and an authorization policy named `name` for Basic and API key, and the host-mode session scheme `{name}.Session` with the policies `{name}.View` and `{name}.Operate`. `MapDashboardAuthEndpoints`, `RequireDashboardAuthentication`, and `RequireDashboardOperation` throw `InvalidOperationException` for a name no registration added.
 
-`GET {base}/auth/sign-in` gives a host user who is already signed in a dashboard session at once. Otherwise it challenges `ChallengeScheme` once, and the identity provider returns the user to the dashboard. An application whose SPA signs in with a bearer token has no cookie for the dashboard to read. It exchanges the token once for the dashboard session, then navigates to the dashboard:
+`GET {base}/auth/sign-in` gives a host user who is already signed in a dashboard session at once. Otherwise it challenges `ChallengeScheme` once, and the identity provider returns the user to the dashboard, or it sends the browser to `SignInUrl` once ([Sign in from a bearer-token SPA](../dashboards.md#sign-in-from-a-bearer-token-spa)). An application whose SPA signs in with a bearer token has no cookie for the dashboard to read. It exchanges the token once for the dashboard session, then navigates to the dashboard:
 
 ```js
 const response = await fetch('/reports/api/auth/session', {

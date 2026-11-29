@@ -77,6 +77,7 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
   const mode = state.authMode
   // After an explicit sign-out, nothing signs the operator in again until they choose Sign in.
   const trySilently = mode === 'host' && notice === undefined
+  const hostSignIn = `${state.basePath}/auth/sign-in?returnUrl=${encodeURIComponent(returnUrl)}`
   const [phase, setPhase] = useState<Phase>(trySilently ? { kind: 'checking' } : { kind: 'ready' })
   const [signInAvailable, setSignInAvailable] = useState<boolean | undefined>(undefined)
   const [userName, setUserName] = useState('')
@@ -102,9 +103,18 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
 
     fetchAuthInfo(state.apiBase, fetcher)
       .then((info) => {
-        if (current) {
-          setSignInAvailable(info.signInAvailable)
+        if (!current) {
+          return
         }
+
+        // A session that ended on its own, unlike a sign-out, goes straight back through the host's sign-in, which
+        // returns the operator here signed in. The server answers a second failed return with 401, so this never loops.
+        if (notice === 'session-ended' && info.signInAvailable) {
+          assign(hostSignIn)
+          return
+        }
+
+        setSignInAvailable(info.signInAvailable)
       })
       .catch(() => {
         if (current) {
@@ -185,7 +195,6 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
     }
   }
 
-  const hostSignIn = `${state.basePath}/auth/sign-in?returnUrl=${encodeURIComponent(returnUrl)}`
   const forbidden =
     phase.kind === 'forbidden' ? phase.message : notice === 'forbidden' ? stateText.forbidden : undefined
   const host = typeof location === 'undefined' ? 'the application' : location.host

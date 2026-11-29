@@ -35,6 +35,7 @@ public sealed class DashboardHostSessionTests : TestBase
     private const string _OperatorsPolicy = "Operators";
     private const string _ChallengeScheme = "Idp";
     private const string _HostCookieScheme = "HostCookie";
+    private const string _SignInUrl = "/console/operations";
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 4, 9, 0, 0, TimeSpan.Zero));
 
@@ -176,6 +177,108 @@ public sealed class DashboardHostSessionTests : TestBase
 
         signIn.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         signIn.Headers.Location.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task sends_a_signed_out_user_to_the_sign_in_url_with_a_return_through_the_dashboard_sign_in()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+
+        using var signIn = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs",
+            requestedWith: false
+        );
+
+        signIn.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        _ReturnUrl(signIn, _SignInUrl + "?returnUrl=")
+            .Should()
+            .Be("/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs&attempt=1");
+        _SetCookie(signIn, _CookieName).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task appends_the_return_url_to_a_sign_in_url_that_already_has_a_query()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl + "?tab=ops");
+        using var client = _Client(app);
+
+        using var signIn = await _SendAsync(client, HttpMethod.Get, "/dash/auth/sign-in", requestedWith: false);
+
+        signIn.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        _ReturnUrl(signIn, _SignInUrl + "?tab=ops&returnUrl=")
+            .Should()
+            .Be("/dash/auth/sign-in?returnUrl=%2Fdash%2F&attempt=1");
+    }
+
+    [Fact]
+    public async Task returns_to_the_dashboard_after_the_sign_in_page_exchanged_a_bearer_token_for_a_session()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+        using var first = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs",
+            requestedWith: false
+        );
+        var markedReturn = _ReturnUrl(first, _SignInUrl + "?returnUrl=");
+
+        // The host's page holds the bearer token the navigation could not carry, and exchanges it.
+        var session = await _SignInAsync(client, "viewer");
+        using var back = await _SendAsync(client, HttpMethod.Get, markedReturn, cookie: session, requestedWith: false);
+
+        back.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        back.Headers.Location!.OriginalString.Should().Be("/dash/jobs");
+    }
+
+    [Fact]
+    public async Task answers_401_when_the_sign_in_page_returns_without_a_session()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+
+        using var back = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs&attempt=1",
+            requestedWith: false
+        );
+
+        back.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        back.Headers.Location.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task signs_in_a_host_user_the_default_scheme_reads_without_visiting_the_sign_in_url()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+
+        using var signIn = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/dash/auth/sign-in?returnUrl=%2Fdash%2Fjobs",
+            bearer: "viewer",
+            requestedWith: false
+        );
+
+        signIn.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        signIn.Headers.Location!.OriginalString.Should().Be("/dash/jobs");
+        _SetCookie(signIn, _CookieName).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task reports_sign_in_available_on_auth_info_when_a_sign_in_url_is_set()
+    {
+        await using var app = await _StartAsync(host => host.SignInUrl = _SignInUrl);
+        using var client = _Client(app);
+
+        var info = await _InfoAsync(client, cookie: null);
+
+        info.GetProperty("signInAvailable").GetBoolean().Should().BeTrue();
     }
 
     [Fact]
@@ -568,6 +671,14 @@ public sealed class DashboardHostSessionTests : TestBase
     }
 
     private static string _Cookie(SetCookieHeaderValue setCookie) => $"{setCookie.Name}={setCookie.Value}";
+
+    /// <summary>The <c>returnUrl</c> a redirect to the host's sign-in page carries, decoded.</summary>
+    private static string _ReturnUrl(HttpResponseMessage redirect, string prefix)
+    {
+        var location = redirect.Headers.Location!.OriginalString;
+        location.Should().StartWith(prefix);
+        return Uri.UnescapeDataString(location[prefix.Length..]);
+    }
 
     private static bool _IsDeletion(SetCookieHeaderValue? setCookie)
     {

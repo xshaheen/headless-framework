@@ -160,6 +160,22 @@ describe('sign-in page', () => {
     expect(screen.getByRole('status').textContent).toBe('Your session ended. Sign in again to continue.')
   })
 
+  it('goes back through the host sign-in by itself when the session ended and the host offers one', async () => {
+    const { calls, assign } = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns')
+
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
+    )
+    expect(calls.some((call) => call.url.endsWith('/auth/session'))).toBe(false)
+  })
+
+  it('waits for Sign in when the session ended and the host offers no sign-in', async () => {
+    const { assign } = renderSignIn('host', '?state=session-ended', { signInAvailable: false })
+
+    expect(await screen.findByText(/Your session comes from the application/)).toBeTruthy()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
   it("shows the server's 403 reason when no view policy allows the host user", async () => {
     renderSignIn('host', '', {
       session: 403,

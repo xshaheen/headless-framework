@@ -103,19 +103,26 @@ internal static class CommandAuthorization
     }
 
     /// <summary>
-    /// Returns the operator the request's user is recorded as: the name-identifier claim, else the name, else
-    /// <c>anonymous</c>.
+    /// Returns the operator the request's user is recorded as: the name, else the name-identifier claim, else the JWT
+    /// <c>sub</c> claim, else <c>anonymous</c>. The order matches the Messaging module's, so one user is recorded
+    /// under the same actor by every module.
     /// </summary>
     public static string GetActor(ClaimsPrincipal user)
     {
-        var id = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-
-        if (!string.IsNullOrEmpty(id))
+        if (!string.IsNullOrWhiteSpace(user.Identity?.Name))
         {
-            return id;
+            return user.Identity.Name;
         }
 
-        return string.IsNullOrEmpty(user.Identity?.Name) ? "anonymous" : user.Identity.Name;
+        // A JWT bearer handler that keeps inbound claim names leaves the user id in "sub" with no name-identifier.
+        return _FirstValue(user, ClaimTypes.NameIdentifier) ?? _FirstValue(user, "sub") ?? "anonymous";
+    }
+
+    private static string? _FirstValue(ClaimsPrincipal user, string claimType)
+    {
+        return user.FindFirst(claim =>
+            string.Equals(claim.Type, claimType, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(claim.Value)
+        )?.Value;
     }
 
     // A capability the host has not mapped to a policy falls back to the module's operate policy, so declaring one
