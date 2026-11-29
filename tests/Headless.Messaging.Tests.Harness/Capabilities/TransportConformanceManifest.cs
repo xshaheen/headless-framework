@@ -246,10 +246,6 @@ public static class TransportConformanceManifest
     /// <summary>The open issue that tracks a delivery budget for the brokers that have none, Kafka and Redis.</summary>
     private const string _DeliveryBudgetIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1288";
 
-    /// <summary>The open issue that tracks the emulator dead-lettering two copies of one message.</summary>
-    private const string _EmulatorDeadLetterDuplicateIssueUrl =
-        "https://github.com/xshaheen/headless-framework/issues/1672";
-
     /// <summary>The open issue that tracks the real-namespace cells only the protected Azure workflow can prove.</summary>
     private const string _AzureWorkflowIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1760";
 
@@ -1128,13 +1124,7 @@ public static class TransportConformanceManifest
         }
 
         return profile
-            .WithScenario(
-                TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                ConformanceSupport.Unsupported(
-                    "The emulator intermittently dead-letters two copies of a message whose header builder keeps failing; the cause is not yet known.",
-                    _EmulatorDeadLetterDuplicateIssueUrl
-                )
-            )
+            .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
             // A Queue route that requires routing affinity has no native key mapping without sessions, and request/reply
             // has no reply channel yet; both are refused at bootstrap, before any connection opens.
             .WithScenario(TransportConformanceScenario.StartupRejectionBeforeSideEffects, ConformanceSupport.Supported)
