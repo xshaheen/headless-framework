@@ -67,7 +67,7 @@ Verify that the old queue serves only as a dead-letter queue before draining it.
 
 **What the running host does:**
 
-- Consumer clients make no declare for shared topology and fail with `ResourceProvisioningException` naming `resources provision` when a queue they consume is missing.
+- Consumer clients make no declare for shared topology and fail with `ResourceProvisioningException` naming `resources provision` when a queue they consume is missing. The host keeps running and the transport check rebuilds the subscription once the deployment provisions (see [Topology check](transports.md#topology-check)).
 - A publisher checks the lane exchanges on each new pooled channel, and a Queue-lane queue once per process before its first send.
 - The host still creates per-process objects: an every-instance consumer's exclusive queue, the request/reply queue, and runtime subscriptions' queues. See [Runtime create rights](transports.md#runtime-create-rights) for the permissions they need.
 

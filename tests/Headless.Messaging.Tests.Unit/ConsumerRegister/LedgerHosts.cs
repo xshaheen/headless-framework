@@ -45,11 +45,15 @@ internal static class LedgerHosts
         PipelineProbe probe,
         CancellationToken cancellationToken,
         Action<MessagingSetupBuilder>? configure = null,
-        Action<IServiceCollection>? configureServices = null
+        Action<IServiceCollection>? configureServices = null,
+        Action<ControlledClientFactory>? arrangeClients = null
     )
     {
         var broker = new SimulatedBroker(new SimulationClock());
         var factory = new ControlledClientFactory(broker);
+
+        // Before the host starts, so the clients its start creates are already the arranged ones.
+        arrangeClients?.Invoke(factory);
 
         return SimulationHost.StartAsync(
             setup =>

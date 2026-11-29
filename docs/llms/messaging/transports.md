@@ -125,7 +125,7 @@ A deployment still owns its credentials, resource permissions, retention, and re
 
 RabbitMQ, Redis Streams, AWS SNS/SQS, NATS, Kafka, and Azure Service Bus provision at deploy time, as each provider file describes.
 
-For a transport that offers its topology as a [provisioned resource](../utilities.md#resource-provisioning), a host start never creates the shared topology. The deployment creates it with `resources provision`, and the running host checks once that it exists (see [Topology check](#topology-check)). A consumer started against a reachable broker that lacks its queue fails when it starts consuming, with a `ResourceProvisioningException` that names `resources provision`. An unreachable broker is retried. Objects that belong to one process, or to a subscription added while the host runs, are still created by the running host:
+For a transport that offers its topology as a [provisioned resource](../utilities.md#resource-provisioning), a host start never creates the shared topology. The deployment creates it with `resources provision`, and the running host checks once that it exists (see [Topology check](#topology-check)). A consumer started against a reachable broker that lacks its queue fails when it starts consuming, with a `ResourceProvisioningException` that names `resources provision`. The host still starts: its other subscriptions consume, the missing one logs EventId 4147 `ConsumerTopologyMissing`, and the transport check rebuilds it every 30 seconds until the deployment provisions (see [Topology check](#topology-check)). An unreachable broker is retried. Objects that belong to one process, or to a subscription added while the host runs, are still created by the running host:
 
 | Provider | Created by `resources provision` | Still created by the running host |
 | --- | --- | --- |
@@ -142,6 +142,7 @@ Each provisioned transport topology is a resource named `topology` of kind `Rabb
 
 - Until the check passes, the `warmup` readiness check is `Unhealthy` and names the first missing object, such as `RabbitMQ queue 'queue.orders' does not exist. Run 'resources provision' ...`.
 - A failed check is retried with the warm-up back-off, so readiness turns `Healthy` once the deployment runs `resources provision`. Liveness and the host start are not affected.
+- A host started before `resources provision` keeps running and needs no restart. Its subscriptions whose objects are missing consume nothing and log EventId 4147 `ConsumerTopologyMissing`, while the `warmup` check holds readiness. The transport check after provisioning rebuilds them within 30 seconds, so a subscription can start consuming up to 30 seconds after `warmup` turns `Healthy`. It then consumes what waited on the broker.
 - To drop the readiness gate for one broker, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`, or `"NatsJetStream"` for NATS. A missing queue, stream, or durable then surfaces only when a consumer starts on it.
 
 ## Registration overloads

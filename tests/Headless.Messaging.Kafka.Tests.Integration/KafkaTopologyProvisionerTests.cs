@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Globalization;
 using Confluent.Kafka;
 using Headless.Hosting;
 using Headless.Messaging;
@@ -109,38 +111,29 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     }
 
     [Fact]
-    public async Task should_create_no_topic_and_hold_readiness_when_a_default_host_starts_without_provisioning()
+    public async Task should_create_no_topic_hold_readiness_and_recover_when_a_default_host_starts_before_provisioning()
     {
         // given — default options: broker topic auto-creation stays off for the consumer
         using var log = new ProvisioningFailureLog();
         var (provider, topic) = _Build(log: log);
         await using var _ = provider;
-        var warmup = provider.GetServices<IWarmup>().Should().ContainSingle(w => w.Name == "Resources").Which;
 
-        // when — the consumer starts against a reachable broker without its topic; whether the start or the running
-        // listener reports it depends on when librdkafka learns the topic is missing, so both are accepted
-        var startFailure = await Record.ExceptionAsync(() =>
-            provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken)
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            provider,
+            missing: $"*Kafka topic '{topic}' does not exist. Run '",
+            publishAsync: _ => _ProduceAsync(topic),
+            received: () => provider.GetRequiredService<OrderConsumer>().Received.Task,
+            AbortToken,
+            beforeProvisioningAsync: async cancellationToken =>
+            {
+                // The listener reports the missing topic once librdkafka learns of it, and that leaves the host running.
+                var listenerFailure = await log.Failure.WaitAsync(TimeSpan.FromSeconds(90), cancellationToken);
+                listenerFailure.Message.Should().Contain("does not exist").And.Contain("Run 'resources provision'");
+                (await _TopicExistsAsync(topic)).Should().BeFalse("a default host creates no shared topic at start");
+            },
+            describe: () => "the host logged:" + Environment.NewLine + log.Transcript
         );
-        var listenerFailure = await log.Failure.WaitAsync(TimeSpan.FromSeconds(90), AbortToken);
-
-        // then — the listener fails naming the deploy step, and no topic was created on the way
-        (startFailure ?? listenerFailure)
-            .Should()
-            .BeOfType<ResourceProvisioningException>();
-        listenerFailure.Message.Should().Contain("does not exist").And.Contain("Run 'resources provision'");
-        (await _TopicExistsAsync(topic)).Should().BeFalse("a default host creates no shared topic at start");
-        await FluentActions
-            .Awaiting(() => warmup.WarmUpAsync(AbortToken))
-            .Should()
-            .ThrowAsync<ResourceProvisioningException>()
-            .WithMessage($"*Kafka topic '{topic}' does not exist. Run 'resources provision'*");
-
-        // and when — the deployment creates the topology
-        await provider.ProvisionResourcesAsync(AbortToken);
-
-        // then — readiness opens
-        await warmup.WarmUpAsync(AbortToken);
         await provider.DeleteResourcesAsync(AbortToken);
     }
 
@@ -304,14 +297,21 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         }
     }
 
-    /// <summary>Completes with the first <see cref="ResourceProvisioningException"/> any logger reports.</summary>
+    /// <summary>
+    /// Completes with the first <see cref="ResourceProvisioningException"/> any logger reports, and keeps every line,
+    /// so a recovery that never comes names what the host did instead.
+    /// </summary>
     private sealed class ProvisioningFailureLog : ILoggerProvider, ILogger
     {
         private readonly TaskCompletionSource<ResourceProvisioningException> _failure = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
+        private readonly ConcurrentQueue<string> _lines = new();
+
         public Task<ResourceProvisioningException> Failure => _failure.Task;
+
+        public string Transcript => string.Join(Environment.NewLine, _lines);
 
         public ILogger CreateLogger(string categoryName) => this;
 
@@ -328,6 +328,15 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             Func<TState, Exception?, string> formatter
         )
         {
+            // wall-clock: the transcript's timestamps show how the 30-second transport checks lined up with the failure.
+            var at = DateTimeOffset.UtcNow;
+            _lines.Enqueue(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{at:HH:mm:ss.fff} {logLevel} {eventId.Name}: {formatter(state, exception)} {exception?.Message}"
+                )
+            );
+
             if (exception is ResourceProvisioningException failure)
             {
                 _failure.TrySetResult(failure);

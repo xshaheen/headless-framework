@@ -87,19 +87,30 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
     }
 
     [Fact]
-    public async Task should_create_nothing_at_start_and_fail_bootstrap_naming_resources_provision()
+    public async Task should_create_nothing_hold_readiness_and_recover_when_the_host_starts_before_resources_provision()
     {
-        // given
+        // given — a reachable server without the topology is a deployment step not yet run, not an outage
         var host = _Build();
         await using var _ = host.Provider;
         var js = new NatsJSContext(await fixture.GetConnectionAsync());
 
-        // when
-        var act = () => host.Provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
-
-        // then - a reachable server without the topology is a deployment fault, and the host created nothing
-        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*resources provision*");
-        (await _StreamExistsAsync(js, host.StreamName)).Should().BeFalse();
+        // when, then
+        await StartBeforeProvisioningScenario.RunAsync(
+            host.Provider,
+            missing: $"*stream '{host.StreamName}' does not exist*",
+            publishAsync: async cancellationToken =>
+                await js.PublishAsync(
+                    host.Subject,
+                    """{"Value":"first"}"""u8.ToArray(),
+                    cancellationToken: cancellationToken
+                ),
+            received: () => host.Provider.GetRequiredService<OrderConsumer>().Received.Task,
+            AbortToken,
+            beforeProvisioningAsync: async _ =>
+                (await _StreamExistsAsync(js, host.StreamName))
+                    .Should()
+                    .BeFalse("the running host creates no stream or durable")
+        );
     }
 
     [Fact]
