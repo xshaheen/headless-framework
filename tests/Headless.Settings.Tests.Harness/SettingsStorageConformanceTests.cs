@@ -4,6 +4,8 @@ using System.Data;
 using System.Data.Common;
 using Headless;
 using Headless.Caching;
+using Headless.Context;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Primitives;
@@ -163,6 +165,47 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         // then — the definition reads back equal, so a re-seed finds nothing to update
         stored.ExtraProperties.Should().BeEquivalentTo(record.ExtraProperties);
         stored.HasSameData(record).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_read_a_user_setting_from_host_scope_through_the_users_tenant()
+    {
+        // given a host-scope manager that can tell which tenant the user belongs to, and a value only that tenant holds
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var resolver = Substitute.For<IUserTenantResolver>();
+        resolver.GetTenantIdAsync("user-1", Arg.Any<CancellationToken>()).Returns("t1");
+        using var host = fixture.CreateHost(
+            _Schema,
+            configureServices: services =>
+            {
+                services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
+                // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+                services.AddSingleton(Substitute.For<IDistributedLock>());
+                services.AddSingleton(Substitute.For<ICurrentUser>());
+                services.AddSingleton(resolver);
+            }
+        );
+        await host.StartAsync(AbortToken);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        await manager.SetGlobalAsync(_ThemeSetting, "dark", AbortToken);
+        await manager.SetForTenantAsync("t1", _ThemeSetting, "light", cancellationToken: AbortToken);
+
+        // when
+        var value = await manager.GetForUserAsync("user-1", _ThemeSetting, cancellationToken: AbortToken);
+
+        // then the user sees the tenant's value, not the host's
+        value.Should().Be("light");
+    }
+
+    private const string _ThemeSetting = "App.Theme";
+
+    [UsedImplicitly]
+    private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
+    {
+        public void Define(ISettingDefinitionContext context)
+        {
+            context.Add(new SettingDefinitionCreateOptions { Name = _ThemeSetting });
+        }
     }
 
     [Fact]
