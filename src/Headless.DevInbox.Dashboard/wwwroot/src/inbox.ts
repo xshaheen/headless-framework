@@ -197,10 +197,17 @@ export function useChannelCommands(kind: ChannelKind) {
   return { all, delete: find('delete'), clear: find('clear') }
 }
 
-export const channelNouns: Readonly<Record<ChannelKind, { one: string; many: string; setup: string }>> = {
-  email: { one: 'email', many: 'emails', setup: 'AddHeadlessEmails' },
-  sms: { one: 'SMS', many: 'SMS', setup: 'AddHeadlessSms' },
-  push: { one: 'push', many: 'push notifications', setup: 'AddHeadlessPushNotifications' },
+export const channelNouns: Readonly<
+  Record<ChannelKind, { one: string; oneWithArticle: string; many: string; setup: string }>
+> = {
+  email: { one: 'email', oneWithArticle: 'an email', many: 'emails', setup: 'AddHeadlessEmails' },
+  sms: { one: 'SMS', oneWithArticle: 'an SMS', many: 'SMS', setup: 'AddHeadlessSms' },
+  push: {
+    one: 'push',
+    oneWithArticle: 'a push notification',
+    many: 'push notifications',
+    setup: 'AddHeadlessPushNotifications',
+  },
 }
 
 export function encodingName(encoding: SmsEncoding) {

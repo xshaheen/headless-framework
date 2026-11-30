@@ -290,7 +290,11 @@ function ConfiguredChannel<TRow extends CaptureRow, TDetail extends CaptureRow>(
             newRows={newRows}
             emptyIcon={ReceivedIcon}
             emptyTitle={search ? `No ${nouns.many} match the search` : `No ${nouns.many} captured yet`}
-            emptyState={search ? 'Try other words, or clear the search.' : `Send one from the app.`}
+            emptyState={
+              search
+                ? 'Try other words, or clear the search.'
+                : `Send ${nouns.oneWithArticle} from the app to see it here.`
+            }
             columns={columns}
           />
         )}
