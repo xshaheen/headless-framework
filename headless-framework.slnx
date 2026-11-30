@@ -411,6 +411,8 @@
         <Project Path="tests\Headless.Hashing.Argon2.Tests.Unit\Headless.Hashing.Argon2.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Chaos.Tests.Harness\Headless.Chaos.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.TestHost\Headless.Testing.AspNetCore.Tests.TestHost.csproj" />
+        <Project Path="benchmarks\Headless.Testing.Benchmarks\Headless.Testing.Benchmarks.csproj" />
+        <Project Path="tests\Headless.Testing.AspNetCore.Tests.Integration\Headless.Testing.AspNetCore.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.Unit\Headless.Testing.AspNetCore.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Tests.Unit\Headless.Testing.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Testcontainers.Tests.Integration\Headless.Testing.Testcontainers.Tests.Integration.csproj" />

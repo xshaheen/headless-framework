@@ -229,7 +229,7 @@ On start, the server does these steps in order:
 | Property | Default | Effect |
 | --- | --- | --- |
 | `ConnectionProvider` | `null` | Required for `ResetDatabaseAsync()`. Returns an unopened `DbConnection` to the test database. |
-| `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. |
+| `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. On PostgreSQL, `HeadlessDbAdapter.PostgresDirtyTables` truncates only the tables that hold rows. See [Reset only the tables a test wrote](#reset-only-the-tables-a-test-wrote). |
 | `TablesToPreserve` | empty | Your tables whose rows survive a reset, such as reference data seeded once at startup. A `Table` without a schema matches the name in every schema. |
 | `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Set `false` only for a test that re-runs the startup work that writes them. |
 | `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception, such as a bare `InvalidOperationException`, to the retry set. |
@@ -239,6 +239,30 @@ On start, the server does these steps in order:
 - `ResetDatabaseAsync()` defaults to the running test's cancellation token.
 - It retries `DbException`, `IOException`, `SocketException`, and any exception wrapping one of them up to three times, replacing the reset connection between attempts. Other exceptions fail at once.
 - Respawn's own commands take no cancellation token. On cancellation, the server closes the reset connection and holds the next reset until Respawn unwinds. A cancelled reset on a connection you own leaves that connection closed.
+- On PostgreSQL, `DbAdapter.Postgres` runs one `TRUNCATE ... CASCADE` over every table the reset owns, in one transaction. It does not restart sequences, so identity values keep counting across resets.
+
+#### Reset only the tables a test wrote
+
+`DbAdapter.Postgres` truncates every table on each reset, so a reset costs more as the schema grows, whatever the test wrote. On PostgreSQL, use `HeadlessDbAdapter.PostgresDirtyTables` when most tests write a few tables of a large schema:
+
+```csharp
+App.ConfigureDatabaseReset(options =>
+{
+    options.ConnectionProvider = _ => new NpgsqlConnection(connectionString);
+    options.DbAdapter = HeadlessDbAdapter.PostgresDirtyTables;
+});
+```
+
+- The reset stays one command in one transaction. It locks every table the reset owns in `ACCESS EXCLUSIVE` mode, in the order `DbAdapter.Postgres` truncates them. Then one query checks every table for a row, and one `TRUNCATE ... CASCADE` empties the tables that hold one.
+- The locks are the same as under `DbAdapter.Postgres`. A reset still waits for any open transaction on any table it owns, including a table it does not truncate.
+- The tables it resets are the same, `TablesToPreserve` and the history and host-state tables are kept the same way, and sequences keep counting.
+- One difference: `CASCADE` empties a preserved table whose foreign key references a reset table only when that reset table held rows. `DbAdapter.Postgres` empties such a table on every reset.
+- The check reads with `row_security` off. When a row-level security policy would hide rows from the reset's role, the reset fails with `42501` instead of keeping those rows. Reset as the tables' owner or a superuser.
+- It is PostgreSQL only. On SQL Server and SQLite, keep the Respawn adapter for the engine.
+
+On a local PostgreSQL 18 server with a 150-table schema, `DbAdapter.Postgres` takes about 50 to 58 ms per reset whatever the test wrote. `HeadlessDbAdapter.PostgresDirtyTables` takes about 2.5 ms when no table holds rows, 6.5 ms when 3 do, 36 ms when 30 do, and the same 50 ms when all 150 do. A suite of 1,000 tests that each write 3 tables saves about 50 seconds.
+
+**Verify:** after `ResetDatabaseAsync()`, a table the test wrote is empty, and `SELECT pg_relation_filenode('app.untouched')` returns the same value as before the reset for a table no test wrote.
 
 #### Tables a Reset Preserves
 
@@ -423,25 +447,63 @@ Other types:
 
 A `HeadlessPostgreSqlFixture` subclass can start from a provisioned database instead of an empty one. Use it when every fixture runs the same migrations and seeders: the server builds one template per key, and each fixture's database is a clone of it, which costs about as much as creating an empty database however large the schema is.
 
+Build the template with the host's own deploy steps, so it holds what `resources provision` and `seed` produce: the Headless schema tables, the EF Core migrations registered with `AddDbContextMigrations<TContext>()`, and the seed data. Key it by the migration set, so the template is rebuilt only when a migration changes.
+
 ```csharp
-public sealed class AppPostgreSqlFixture : HeadlessPostgreSqlFixture
+public sealed class TestFixture : HeadlessPostgreSqlFixture
 {
-    // Deterministic builds give the assembly a new ModuleVersionId whenever its code changes, so a new
-    // migration or seeder change builds a new template.
-    protected override string TemplateKey =>
-        typeof(AppDbContext).Assembly.ManifestModule.ModuleVersionId.ToString();
+    // Bump when a seeder's data changes; the migration script covers the schema.
+    private const string _SeedVersion = "1";
+
+    // The full migration script, generated without a database. It changes when a migration is added, removed, or
+    // edited in place, and stays the same across code changes that touch no migration.
+    protected override string TemplateKey
+    {
+        get
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql().Options;
+            using var db = new AppDbContext(options);
+            return _SeedVersion + "\n" + db.GetService<IMigrator>().GenerateScript();
+        }
+    }
 
     protected override async Task ProvisionTemplateAsync(string connectionString, CancellationToken cancellationToken)
     {
-        var options = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connectionString).Options;
-        await using var db = new AppDbContext(options);
-        await db.Database.MigrateAsync(cancellationToken);
-        await AppSeeder.SeedAsync(db, cancellationToken);
+        // The host's deploy steps: provision every resource and run every seeder, then stop.
+        await using var host = new HeadlessTestServer<Program>(
+            configureWebHost: web => web.UseSetting("ConnectionStrings:Default", connectionString)
+        );
+        await host.InitializeAsync();
+    }
+
+    public HeadlessTestServer<Program> App { get; private set; } = null!;
+
+    protected override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync(); // clones the template into this fixture's database
+
+        // The clone already holds the schema and the seed data, so the host only verifies them.
+        App = new HeadlessTestServer<Program>(
+            configureWebHost: web => web.UseSetting("ConnectionStrings:Default", ConnectionString),
+            setupResources: false,
+            seed: false
+        );
+        await App.InitializeAsync();
+    }
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await App.DisposeAsync();
+        await base.DisposeAsyncCore();
     }
 }
 ```
 
 - `TemplateKey` defaults to `null`, which keeps the empty database. Return a key that changes whenever what `ProvisionTemplateAsync` builds changes. A stale key clones a stale schema. The framework version is already part of the template's identity, so a Headless upgrade needs no key change.
+- Key by the migration script, not by the assembly's `ModuleVersionId`. Deterministic builds give the assembly a new `ModuleVersionId` on every code change, so that key rebuilds the template on every edit, and with more than eight edits between runs it evicts the templates of other checkouts on the same server. A key of migration ids alone misses a migration edited in place.
+- `GenerateScript()` needs a provider but no connection. A context whose model needs services the host registers (a tenant accessor, an interceptor) builds the same way your design-time factory builds it for `dotnet ef`; call that factory in `TemplateKey`.
+- Pass `setupResources: false` and `seed: false` to the host that runs on the clone. With the defaults it applies the migrations and runs the seeders again on a database that already holds them. With `false`, the host start runs each resource's startup check instead, so a template built from other migrations fails the start, naming each pending migration. When the host also owns resources outside the database, such as broker topology, keep `setupResources: false` and provision those kinds in `configureTestServices` with `AddDeployStepsOnStartup(o => { o.Resources = ResourceStartupAction.Provision; o.ResourceKinds = [SetupMessagingRabbitMq.TopologyResourceKind]; o.Seed = false; })`.
+- Seeders run only when a host starts, and `ResetDatabaseAsync` empties every table it resets. Add the seeded tables to `TablesToPreserve`, so each test starts with the template's seed data.
 - Build the schema from the `connectionString` argument. `ConnectionString` and `DatabaseName` are not set while `ProvisionTemplateAsync` runs.
 - The clone is a byte-for-byte copy. Do not store anything that must differ per fixture or that names the database.
 - One fixture builds the template, under a server-wide lock, while fixtures in other processes and checkouts wait for it. Every later fixture start skips the build. When the build throws, the template is discarded and the next fixture start builds it again.
@@ -449,7 +511,7 @@ public sealed class AppPostgreSqlFixture : HeadlessPostgreSqlFixture
 - Templates are named `hftpl_` plus a hash of the key. The dead-owner sweep never drops them. A server keeps at most eight: each new build drops the oldest beyond that, so an evicted key costs one rebuild on its next start.
 - `HeadlessSqlServerFixture` has no template option, because SQL Server has no template databases. Its fixtures provision their own database.
 
-**Verify:** the first fixture start runs `ProvisionTemplateAsync` once. Later starts with the same key do not call it, and `SELECT datname FROM pg_database WHERE datistemplate` lists the `hftpl_` template.
+**Verify:** the first fixture start runs `ProvisionTemplateAsync` once. Later starts with the same key do not call it, and `SELECT datname FROM pg_database WHERE datistemplate` lists the `hftpl_` template. The host on the clone starts with `setupResources: false`, which proves the template holds every migration: a pending one fails the start with `ResourceProvisioningException`, naming it.
 
 ### Shared containers
 
