@@ -198,15 +198,25 @@ export function useChannelCommands(kind: ChannelKind) {
 }
 
 export const channelNouns: Readonly<
-  Record<ChannelKind, { one: string; oneWithArticle: string; many: string; setup: string }>
+  Record<ChannelKind, { one: string; many: string; setup: string; emptyHint: string }>
 > = {
-  email: { one: 'email', oneWithArticle: 'an email', many: 'emails', setup: 'AddHeadlessEmails' },
-  sms: { one: 'SMS', oneWithArticle: 'an SMS', many: 'SMS', setup: 'AddHeadlessSms' },
+  email: {
+    one: 'email',
+    many: 'emails',
+    setup: 'AddHeadlessEmails',
+    emptyHint: 'Call IEmailSender.SendAsync on your development sender with a test email to capture it here.',
+  },
+  sms: {
+    one: 'SMS',
+    many: 'SMS',
+    setup: 'AddHeadlessSms',
+    emptyHint: 'Call ISmsSender.SendAsync on your development sender with a test SMS to capture it here.',
+  },
   push: {
     one: 'push',
-    oneWithArticle: 'a push notification',
     many: 'push notifications',
     setup: 'AddHeadlessPushNotifications',
+    emptyHint: 'Send one from the app.',
   },
 }
 
