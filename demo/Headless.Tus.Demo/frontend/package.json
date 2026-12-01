@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.2",
+    "@tanstack/react-query": "^5.108.4",
     "@uppy/core": "^6.3.2",
     "@uppy/dashboard": "^6.0.3",
     "@uppy/react": "^6.1.1",
