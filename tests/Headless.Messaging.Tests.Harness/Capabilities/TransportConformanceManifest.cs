@@ -249,9 +249,6 @@ public static class TransportConformanceManifest
     /// <summary>The open issue that tracks the real-namespace cells only the protected Azure workflow can prove.</summary>
     private const string _AzureWorkflowIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1760";
 
-    /// <summary>The open issue that tracks the emulator's network-fault leaf.</summary>
-    private const string _EmulatorNetworkFaultIssueUrl = "https://github.com/xshaheen/headless-framework/issues/2003";
-
     /// <summary>An Azure Service Bus cell that only the protected, credential-gated workflow can prove.</summary>
     private static readonly ConformanceSupport _AzureWorkflowGap = ConformanceSupport.Unsupported(
         "Needs the protected Azure workflow to execute; no run has proven it yet.",
@@ -1071,6 +1068,8 @@ public static class TransportConformanceManifest
             TransportConformanceScenario.PerKeyOrdering,
             TransportConformanceScenario.MalformedEnvelopeTerminalSettlement,
             TransportConformanceScenario.RawPayloadConsumption,
+            TransportConformanceScenario.ConnectionDropRecovery,
+            TransportConformanceScenario.PublishDuringOutage,
         ];
 
         TransportConformanceScenario[] provisioned =
@@ -1114,14 +1113,6 @@ public static class TransportConformanceManifest
             // has no reply channel yet; both are refused at bootstrap, before any connection opens.
             .WithScenario(TransportConformanceScenario.StartupRejectionBeforeSideEffects, ConformanceSupport.Supported)
             .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
-            .WithScenario(
-                TransportConformanceScenario.ConnectionDropRecovery,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorNetworkFaultIssueUrl)
-            )
-            .WithScenario(
-                TransportConformanceScenario.PublishDuringOutage,
-                _NetworkFaultGap("Azure Service Bus Emulator", _EmulatorNetworkFaultIssueUrl)
-            )
             .WithScenario(
                 TransportConformanceScenario.ReadFaultEndsListening,
                 ConformanceSupport.NotApplicable(

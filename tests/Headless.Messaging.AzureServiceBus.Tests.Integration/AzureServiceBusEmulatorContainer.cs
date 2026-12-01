@@ -69,6 +69,9 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     /// </summary>
     public string ConnectionString { get; private set; } = string.Empty;
 
+    /// <summary>Gets the Docker host port the emulator's AMQP endpoint is published on.</summary>
+    internal int AmqpHostPort => Emulator.GetMappedPublicPort(AmqpPort);
+
     /// <summary>Gets the emulator container, for a check of its published ports.</summary>
     internal IContainer Emulator { get; }
 
@@ -194,14 +197,18 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
 
     private string _BuildConnectionString()
     {
-        return _ConnectionStringFor(
+        return ConnectionStringFor(
             _amqpForwarder?.Address
                 ?? $"{Emulator.Hostname}:{Emulator.GetMappedPublicPort(AmqpPort).ToString(CultureInfo.InvariantCulture)}"
         );
     }
 
-    // The emulator's documented development key; it guards nothing outside this container.
-    private static string _ConnectionStringFor(string address)
+    /// <summary>
+    /// Builds an emulator connection string that reaches AMQP at <paramref name="address"/> (<c>host:port</c>), such as
+    /// a proxy placed in front of the published port. The key is the emulator's documented development key; it guards
+    /// nothing outside this container.
+    /// </summary>
+    internal static string ConnectionStringFor(string address)
     {
         return $"Endpoint=sb://{address};SharedAccessKeyName=RootManageSharedAccessKey;"
             + "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
@@ -286,7 +293,7 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
             RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) },
         };
 
-        await using var client = new ServiceBusClient(_ConnectionStringFor(address), options);
+        await using var client = new ServiceBusClient(ConnectionStringFor(address), options);
         await using var receiver = client.CreateReceiver(identityQueue);
 
         try
