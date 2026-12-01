@@ -183,6 +183,25 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
                 typeof(AzureServiceBusEmulatorBrokerFaultTests),
                 nameof(AzureServiceBusEmulatorBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
+            new(
+                TransportConformanceScenario.ConnectionDropRecovery,
+                typeof(AzureServiceBusEmulatorNetworkFaultTests),
+                nameof(
+                    AzureServiceBusEmulatorNetworkFaultTests.should_stop_consuming_while_the_proxy_is_cut_and_resume_once_after
+                )
+            ),
+            new(
+                TransportConformanceScenario.ConnectionDropRecovery,
+                typeof(AzureServiceBusEmulatorNetworkFaultTests),
+                nameof(
+                    AzureServiceBusEmulatorNetworkFaultTests.should_resume_delivery_once_after_the_connection_is_dropped
+                )
+            ),
+            new(
+                TransportConformanceScenario.PublishDuringOutage,
+                typeof(AzureServiceBusEmulatorNetworkFaultTests),
+                nameof(AzureServiceBusEmulatorNetworkFaultTests.should_keep_consuming_after_publishes_during_an_outage)
+            ),
             _BindEmulator(
                 TransportConformanceScenario.HeaderBuilderFailureRedelivery,
                 nameof(

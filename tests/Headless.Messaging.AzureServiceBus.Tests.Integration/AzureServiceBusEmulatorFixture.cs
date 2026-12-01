@@ -134,6 +134,31 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
         );
     }
 
+    /// <summary>Gets the Docker host port the emulator's AMQP endpoint is published on, for a proxy to forward to.</summary>
+    public int AmqpHostPort => _RequireEmulator().AmqpHostPort;
+
+    /// <summary>
+    /// Opens a session on a queue no other session of this run has used, whose producer and consumer reach the emulator's
+    /// AMQP endpoint at <paramref name="amqpAddress"/> (<c>host:port</c>) instead of its published port.
+    /// </summary>
+    public ValueTask<TransportConsumerConformanceSession> CreateQueueSessionAsync(
+        string amqpAddress,
+        CancellationToken cancellationToken
+    )
+    {
+        _RequireEmulator();
+
+        return AzureServiceBusFixture.CreateSessionAsync(
+            AzureServiceBusEmulatorContainer.ConnectionStringFor(amqpAddress),
+            MessageLane.Queue,
+            _TakeQueue(),
+            $"group-{Guid.NewGuid():N}",
+            AzureServiceBusMessagingOptions.DefaultTopicPath,
+            disposeEntity: null,
+            cancellationToken
+        );
+    }
+
     /// <summary>
     /// Takes every message the dead-letter subqueue of the session's queue holds and returns their message ids.
     /// </summary>
