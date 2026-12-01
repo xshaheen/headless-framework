@@ -369,10 +369,10 @@
             }
           },
           {
-            "Name": "emulator-queue-ttl-1s",
+            "Name": "emulator-queue-ttl-5s",
             "Properties": {
               "DeadLetteringOnMessageExpiration": false,
-              "DefaultMessageTimeToLive": "PT1S",
+              "DefaultMessageTimeToLive": "PT5S",
               "DuplicateDetectionHistoryTimeWindow": "PT20S",
               "ForwardDeadLetteredMessagesTo": "",
               "ForwardTo": "",

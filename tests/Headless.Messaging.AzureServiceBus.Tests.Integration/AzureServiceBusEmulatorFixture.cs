@@ -44,10 +44,14 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     private const int _DeliveryLimitQueueMaxDeliveryCount = 3;
     private const string _DeliveryLimitQueueName = "emulator-queue-delivery-limit-3";
 
-    // Config.json declares one queue whose messages expire after this long, for the one scenario that waits it out. The
-    // provider sets no time-to-live of its own on a message, so the queue's default decides.
-    private static readonly TimeSpan _TimeToLiveQueueTimeToLive = TimeSpan.FromSeconds(1);
-    private const string _TimeToLiveQueueName = "emulator-queue-ttl-1s";
+    /// <summary>
+    /// How long the one <c>Config.json</c> queue for the expiry scenario keeps a message. The conformance message carries
+    /// no delivery deadline, so the queue's default time-to-live decides, and Service Bus also caps a message's own
+    /// time-to-live at it. It therefore applies to the scenario's fresh message too: it must cover the consumer opening
+    /// its receive link, which the processor does on its first receive, after the consumer reports ready.
+    /// </summary>
+    public static readonly TimeSpan TimeToLiveQueueTimeToLive = TimeSpan.FromSeconds(5);
+    private const string _TimeToLiveQueueName = "emulator-queue-ttl-5s";
 
     // Config.json declares one session-enabled queue, the only Service Bus entity that orders the messages of one key.
     private const string _SessionQueueName = "emulator-queue-sessions";
@@ -312,7 +316,7 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
                 ref _deliveryLimitQueueTaken,
                 _DeliveryLimitQueueName
             ),
-            (null, { } timeToLive, false) when timeToLive == _TimeToLiveQueueTimeToLive => _TakeOnce(
+            (null, { } timeToLive, false) when timeToLive == TimeToLiveQueueTimeToLive => _TakeOnce(
                 ref _timeToLiveQueueTaken,
                 _TimeToLiveQueueName
             ),

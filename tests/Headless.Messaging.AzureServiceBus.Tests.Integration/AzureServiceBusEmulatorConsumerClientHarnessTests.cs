@@ -55,6 +55,11 @@ public sealed class AzureServiceBusEmulatorConsumerClientHarnessTests(AzureServi
     // the same length; measured against the emulator.
     protected override int MaximumBodySize => (256 * 1024) - 233;
 
+    // The processor opens its receive link only on its first receive, after the consumer reports ready, and the queue's
+    // default time-to-live also caps the fresh message. One second left no room for that link to open on a loaded CI
+    // runner, so the fresh message expired before it was delivered.
+    protected override TimeSpan MessageTimeToLive => AzureServiceBusEmulatorFixture.TimeToLiveQueueTimeToLive;
+
     protected override string DescribeDeadLetterEvidence(TransportConsumerConformanceSession session)
     {
         return AzureServiceBusDeliveryJournal.Describe(session.Destination);

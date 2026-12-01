@@ -617,6 +617,13 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     protected virtual int MaximumBodySize =>
         throw new NotSupportedException($"{GetType().Name} does not declare a maximum body size.");
 
+    /// <summary>
+    /// The destination time-to-live the expiry scenario asks for. The destination expires the scenario's fresh message
+    /// after it as well, so a leaf whose consumer can take longer than one second to get its first message overrides it
+    /// with a time-to-live that covers that.
+    /// </summary>
+    protected virtual TimeSpan MessageTimeToLive => TimeSpan.FromSeconds(1);
+
     public virtual async Task should_match_production_runtime_capabilities()
     {
         var services = new ServiceCollection();
@@ -1309,7 +1316,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     {
         RequireSupport(TransportConformanceScenario.MessageExpiry);
 
-        var timeToLive = TimeSpan.FromSeconds(1);
+        var timeToLive = MessageTimeToLive;
         await using var session = await CreateSessionAsync(
             new TransportConformanceSessionOptions { TimeToLive = timeToLive },
             AbortToken
@@ -1320,6 +1327,8 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.TimeProvider.Delay(timeToLive * 3, AbortToken);
 
         await session.StartAsync(cancellationToken: AbortToken);
+        // The destination's time-to-live covers the fresh message too, so the consumer must take it within
+        // MessageTimeToLive of this publish, or it expires and the receive below times out.
         var fresh = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), "fresh"u8.ToArray());
         (await session.PublishAsync(fresh, AbortToken)).Succeeded.Should().BeTrue();
 
