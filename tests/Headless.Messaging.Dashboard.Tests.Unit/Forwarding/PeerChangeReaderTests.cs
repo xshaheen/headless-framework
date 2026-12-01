@@ -373,14 +373,20 @@ public sealed class PeerChangeReaderTests : TestBase
         }
     }
 
-    // Moves the shared clock in small steps, as real time would pass, until the task completes or 15 s of real time pass.
+    // Moves the shared clock in small steps, as real time would pass, until the task completes or 60 s of real time pass.
+    // The clock holds still while a call to a peer is out: that call takes real time, and a loaded machine can take
+    // longer to serve it than the steps that would pass meanwhile, so app time would race past what the reader saw.
     private async Task _AdvanceUntilAsync(Task awaited)
     {
-        var limit = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        var limit = DateTime.UtcNow + TimeSpan.FromSeconds(60);
 
         while (!awaited.IsCompleted && DateTime.UtcNow < limit)
         {
-            _time.Advance(_Step);
+            if (_network.InFlight == 0)
+            {
+                _time.Advance(_Step);
+            }
+
             await Task.Delay(10, AbortToken);
         }
 

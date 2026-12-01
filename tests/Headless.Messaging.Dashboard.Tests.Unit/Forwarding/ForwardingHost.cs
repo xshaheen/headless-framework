@@ -23,6 +23,13 @@ internal static class ForwardingHost
     private static readonly Uri _TestServerAddress = new("http://localhost/");
 
     /// <summary>
+    /// How long a node's forwarded read, lookup, and ping wait for a peer here. The wait is real time, and a loaded
+    /// machine can take longer than the product's 3 seconds to serve an in-process peer, which reads as a peer that did
+    /// not answer. No test relies on that wait running out: a test of a silent peer hangs it or fails it at once.
+    /// </summary>
+    public static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>
     /// Signs <paramref name="request"/> as a node holding <paramref name="key"/> (default <see cref="Key"/>) would, at
     /// <paramref name="time"/>'s now. Call it after the hop, actor, access headers and the body are set.
     /// </summary>
@@ -64,6 +71,7 @@ internal static class ForwardingHost
                 services.PostConfigure<MessagingDashboardOptions>(module =>
                 {
                     module.Forwarding.Key = Key;
+                    module.Forwarding.ReadTimeout = ReadTimeout;
                     options?.Invoke(module);
                 });
                 services

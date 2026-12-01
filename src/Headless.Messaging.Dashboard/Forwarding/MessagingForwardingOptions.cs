@@ -83,6 +83,13 @@ public sealed class MessagingForwardingOptions
     /// </summary>
     public int MaxResponseBytes { get; set; } = DefaultMaxResponseBytes;
 
+    /// <summary>
+    /// Gets or sets how long a read, a lookup, or a ping waits for a peer: 3 seconds. Internal, so no deployment tunes
+    /// it; this package's tests lengthen it, because a real-time wait that a loaded test machine outruns reads as a
+    /// peer that did not answer.
+    /// </summary>
+    internal TimeSpan ReadTimeout { get; set; } = TimeSpan.FromSeconds(3);
+
     /// <summary>Gets a value indicating whether forwarding is on: a key or a policy is set.</summary>
     public bool IsEnabled => !string.IsNullOrEmpty(Key) || !string.IsNullOrEmpty(Policy);
 }
