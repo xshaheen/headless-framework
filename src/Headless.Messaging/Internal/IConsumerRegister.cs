@@ -112,6 +112,11 @@ internal sealed partial class ConsumerRegister(
     // Set when a subscription's replacement failed to start: it has no handle to carry the failure, so the register
     // holds it until the next pass recreates the missing subscription.
     private volatile bool _needsPartialRestart;
+
+    // Counts the restarts in flight that an unhealthy register asked for. A rebuild retires the degraded handles before
+    // their replacements start, so for that window no handle carries the failure; without this the register would read
+    // healthy until each replacement started or failed again.
+    private int _healthRestarts;
     private int _pendingTopologyRefresh;
 
     private MethodMatcherCache _selector = null!;
@@ -126,7 +131,7 @@ internal sealed partial class ConsumerRegister(
 
     public bool IsHealthy()
     {
-        if (_needsFullRestart || _needsPartialRestart)
+        if (_needsFullRestart || _needsPartialRestart || Volatile.Read(ref _healthRestarts) > 0)
         {
             return false;
         }
@@ -242,9 +247,30 @@ internal sealed partial class ConsumerRegister(
             return;
         }
 
-        if (!IsHealthy() || force)
+        var restoringHealth = !IsHealthy();
+
+        if (restoringHealth || force)
         {
-            await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Counted before the gate: the degraded handles still report the failure while this restart waits.
+            if (restoringHealth)
+            {
+                Interlocked.Increment(ref _healthRestarts);
+            }
+
+            try
+            {
+                await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (restoringHealth)
+                {
+                    Interlocked.Decrement(ref _healthRestarts);
+                }
+
+                throw;
+            }
+
             try
             {
                 // Rebuilding single subscriptions needs a running generation to keep. Before one runs, or once a
@@ -262,6 +288,11 @@ internal sealed partial class ConsumerRegister(
             }
             finally
             {
+                if (restoringHealth)
+                {
+                    Interlocked.Decrement(ref _healthRestarts);
+                }
+
                 try
                 {
                     _restartGate.Release();

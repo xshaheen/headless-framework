@@ -23,6 +23,26 @@ public sealed class MissingTopologyTests : TestBase
     // The transport check runs every 30 seconds; a little more than one interval covers the next check.
     private static readonly TimeSpan _PastTransportCheck = TimeSpan.FromSeconds(31);
 
+    // The transport check rebuilds the order subscription inside the register's restart gate, and the rebuilt client
+    // turning healthy raises no broker event, so waiting on broker events can miss it. Holding the rebuild's first
+    // client creation shows the rebuild began; applying a topology change then waits for the gate it holds, and itself
+    // rebuilds nothing degraded, so it cannot heal the subscription in the transport check's place.
+    private static async Task _RunTransportCheckAsync(SimulationHost host)
+    {
+        // A client that reports the missing topology while the host reads its names never subscribes on the broker, so
+        // the order subscription is read from the clients the register asked for.
+        var refund = host.RefundSubscription();
+        var order = host.ClientFactory()
+            .Subscriptions.Should()
+            .ContainSingle(name => !string.Equals(name, refund, StringComparison.Ordinal))
+            .Subject;
+        var rebuild = host.ClientFactory().Hold(order, skip: 0);
+        await host.RunForAsync(_PastTransportCheck, AbortToken);
+        await host.WithinBoundAsync(rebuild.Entered, AbortToken);
+        rebuild.Release();
+        await host.WithinBoundAsync(host.Register().OnTopologyChangedAsync(AbortToken).AsTask(), AbortToken);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -52,9 +72,8 @@ public sealed class MissingTopologyTests : TestBase
 
         // and when: the deployment provisions the topology, and the next transport check runs
         topology.Provision();
-        await host.RunForAsync(_PastTransportCheck, AbortToken);
-        await host.WaitUntilAsync(() => host.Register().IsHealthy(), AbortToken);
-        await host.WithinBoundAsync(host.Register().OnTopologyChangedAsync(AbortToken).AsTask(), AbortToken);
+        await _RunTransportCheckAsync(host);
+        host.Register().IsHealthy().Should().BeTrue();
 
         // then: the rebuilt subscription consumes on the host that started before provisioning
         await host.EnqueueAsync("order-1", AbortToken);
@@ -99,9 +118,8 @@ public sealed class MissingTopologyTests : TestBase
 
         // and when: the deployment provisions the topology, and the next transport check runs
         topology.Provision();
-        await host.RunForAsync(_PastTransportCheck, AbortToken);
-        await host.WaitUntilAsync(() => host.Register().IsHealthy(), AbortToken);
-        await host.WithinBoundAsync(host.Register().OnTopologyChangedAsync(AbortToken).AsTask(), AbortToken);
+        await _RunTransportCheckAsync(host);
+        host.Register().IsHealthy().Should().BeTrue();
 
         // then: the rebuilt subscription takes its lease again and consumes
         await host.EnqueueAsync("order-1", AbortToken);

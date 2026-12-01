@@ -142,6 +142,21 @@ internal sealed class ControlledClientFactory(SimulatedBroker broker) : IConsume
         Volatile.Write(ref _wrap, wrap);
     }
 
+    /// <summary>
+    /// Gets every subscription the register asked a client for, including one whose client never subscribed on the
+    /// broker.
+    /// </summary>
+    public IReadOnlyList<string> Subscriptions
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _created.Keys];
+            }
+        }
+    }
+
     /// <summary>Gets how many clients <paramref name="subscription"/> asked for, its probe clients included.</summary>
     public int CreatedFor(string subscription)
     {
