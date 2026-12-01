@@ -110,6 +110,49 @@ public sealed class ClientRestartTests : TestBase
     }
 
     [Fact]
+    public async Task should_stay_unhealthy_until_the_replacement_of_a_degraded_subscription_has_started()
+    {
+        // given: the restart of a degraded subscription retired its client and is creating the replacement
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
+        var order = host.OrderSubscription();
+        _OnlyClient(host, order).CloseChannel();
+        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
+        await host.WithinBoundAsync(hold.Entered, AbortToken);
+
+        // then: with no handle left to carry the failure, the register still reads unhealthy
+        host.Register().IsHealthy().Should().BeFalse();
+
+        // and when: the replacement starts, the register is healthy again
+        hold.Release();
+        await host.WithinBoundAsync(restart, AbortToken);
+        host.Register().IsHealthy().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_turn_healthy_again_after_a_restart_canceled_while_waiting_behind_another()
+    {
+        // given: one restart holds the gate while it creates a degraded subscription's replacement
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
+        var order = host.OrderSubscription();
+        _OnlyClient(host, order).CloseChannel();
+        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
+        await host.WithinBoundAsync(hold.Entered, AbortToken);
+
+        // when: a second restart gives up while it waits for the gate
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        var waiting = async () => await host.Register().ReStartAsync(cancellationToken: canceled.Token);
+        await waiting.Should().ThrowAsync<OperationCanceledException>();
+
+        // then: the canceled restart leaves no mark, so the register is healthy once the first one finishes
+        hold.Release();
+        await host.WithinBoundAsync(restart, AbortToken);
+        host.Register().IsHealthy().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_apply_a_topology_change_requested_during_a_subscription_restart_once_it_finishes()
     {
         // given: the restart of a degraded subscription is creating its replacement client
