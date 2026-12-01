@@ -138,6 +138,10 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     private int _count;
     private int _maxSize;
 
+    // Set once disposal starts. A publish that rented its channel before the host stopped still returns it afterwards,
+    // and by then the slot semaphore is disposed: that return must dispose the channel and end quietly, not throw.
+    private int _disposed;
+
     public ConnectionChannelPool(
         ILogger<ConnectionChannelPool> logger,
         IOptions<MessagingOptions> messagingAccessorOptionsAccessor,
@@ -245,7 +249,25 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         }
         finally
         {
+            _ReleaseSlot();
+        }
+    }
+
+    private void _ReleaseSlot()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
             _poolSemaphore.Release();
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+        {
+            // Disposal ran between the check above and the release. No rent can wait on the slot any more, and the
+            // channel was already disposed because the pool's size dropped to zero.
         }
     }
 
@@ -386,6 +408,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public void Dispose()
     {
+        Volatile.Write(ref _disposed, 1);
         _maxSize = 0;
 
         while (_pool.TryDequeue(out var channel))
@@ -400,6 +423,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public async ValueTask DisposeAsync()
     {
+        Volatile.Write(ref _disposed, 1);
         _maxSize = 0;
 
         while (_pool.TryDequeue(out var channel))

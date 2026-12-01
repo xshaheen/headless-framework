@@ -584,6 +584,40 @@ public sealed class ConnectionChannelPoolTests : TestBase
         channel.Received(1).Dispose();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_dispose_a_channel_returned_after_the_pool_was_disposed_without_throwing(
+        bool disposeAsynchronously
+    )
+    {
+        // given - a publish rented a channel, then the host stopped and disposed the pool while the publish ran
+        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var sut = (IConnectionChannelPool)pool;
+        var channel = Substitute.For<IChannel>();
+        channel.IsOpen.Returns(true);
+        pool.Return(channel);
+        var rented = await sut.Rent(AbortToken);
+
+        if (disposeAsynchronously)
+        {
+            await pool.DisposeAsync();
+        }
+        else
+        {
+            pool.Dispose();
+        }
+
+        // when - the publish returns its channel
+        var returned = true;
+        var act = () => returned = sut.Return(rented);
+
+        // then - the caller sees no disposal error, and the channel is closed instead of pooled
+        act.Should().NotThrow();
+        returned.Should().BeFalse();
+        rented.Received(1).Dispose();
+    }
+
     [Fact]
     public void should_not_enqueue_closed_channel_on_return()
     {
