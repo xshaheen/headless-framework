@@ -342,11 +342,13 @@ public sealed class MessagingHistoryApiTests : TestBase
                 ),
         ];
 
+    // Each store's read is bounded in real time. No test here waits for that bound: the outbox either answers or
+    // throws, so a short one only fails the primary's read when a loaded machine serves it slowly.
     private static MessagingStores _Stores(IDataStorage primary, IDataStorage outbox) =>
         new(
             "node-a",
             [new("primary", primary, HoldsReceived: true), new(_Outbox, outbox, HoldsReceived: false)],
-            TimeSpan.FromMilliseconds(200)
+            TimeSpan.FromSeconds(20)
         );
 
     private static IDataStorage _FailingOutbox()

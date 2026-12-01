@@ -56,7 +56,7 @@ public sealed class ForwardingPingTests : TestBase
         items[1].GetProperty("node").GetString().Should().Be("node-c");
         items[1].GetProperty("outcome").GetString().Should().Be("timeout");
         items[1].TryGetProperty("latencyMs", out _).Should().BeFalse();
-        items[1].GetProperty("reason").GetString().Should().Be("Node node-c did not answer within 3 s");
+        items[1].GetProperty("reason").GetString().Should().Be("Node node-c did not answer within 20 s");
         _network
             .Calls.Where(static call => call.Uri.AbsolutePath.EndsWith("/peer/ping", StringComparison.Ordinal))
             .Should()

@@ -665,7 +665,7 @@ internal sealed class MessagingForwarding(
         var body = JsonSerializer.SerializeToUtf8Bytes(new PeerResolveBody(query), JsonOptions);
 
         // A POST waits as long as a write by default; a lookup waits only as long as a read does.
-        using var deadline = new CancellationTokenSource(ForwardingClient.ReadTimeout);
+        using var deadline = new CancellationTokenSource(client.ReadTimeout);
         ForwardResponse response;
 
         try

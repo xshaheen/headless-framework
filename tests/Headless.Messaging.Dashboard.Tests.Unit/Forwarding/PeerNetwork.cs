@@ -25,7 +25,14 @@ internal sealed class PeerNetwork
     private readonly ConcurrentQueue<(Func<SentCall, bool> Match, TaskCompletionSource<SentCall> Signal)> _waiters =
         new();
 
+#pragma warning disable IDE0032 // False positive: Interlocked takes the field by reference, which a property cannot give.
+    private int _inFlight;
+#pragma warning restore IDE0032
+
     public IReadOnlyList<SentCall> Calls => [.. _calls];
+
+    /// <summary>Gets how many calls have been sent and not yet answered or failed.</summary>
+    public int InFlight => Volatile.Read(ref _inFlight);
 
     /// <summary>Makes <paramref name="app"/> answer calls to <c>https://{host}</c> and <c>http://{host}</c>.</summary>
     public void Add(string host, WebApplication app) => _nodes[host] = app.GetTestServer();
@@ -80,6 +87,23 @@ internal sealed class PeerNetwork
     private sealed class Handler(PeerNetwork network, string caller) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref network._inFlight);
+
+            try
+            {
+                return await _SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref network._inFlight);
+            }
+        }
+
+        private async Task<HttpResponseMessage> _SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken
         )

@@ -25,11 +25,11 @@ internal sealed class ForwardingClient(
     ILogger<ForwardingClient> logger
 )
 {
-    /// <summary>How long a read waits for a peer.</summary>
-    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(3);
-
     /// <summary>How long a command or an Operation chunk waits for a peer.</summary>
     internal static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a read waits for a peer.</summary>
+    public TimeSpan ReadTimeout => options.Forwarding.ReadTimeout;
 
     /// <summary>
     /// Sends <paramref name="method"/> <paramref name="path"/>, relative to the peer's Messaging API, to
