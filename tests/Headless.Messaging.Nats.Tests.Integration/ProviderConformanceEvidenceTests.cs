@@ -100,6 +100,11 @@ public sealed class ProviderConformanceEvidenceTests(NatsFixture fixture) : Test
                 typeof(NatsBrokerFaultTests),
                 nameof(NatsBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
+            new(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                typeof(NatsBrokerFaultTests),
+                nameof(NatsBrokerFaultTests.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription)
+            ),
             _Bind(
                 TransportConformanceScenario.StaleSettlement,
                 nameof(NatsConsumerClientTests.should_not_settle_another_delivery_when_a_settled_value_is_used_again)

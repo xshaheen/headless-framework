@@ -280,12 +280,10 @@ public static class TransportConformanceManifest
                 .CreateDisabled("NATS")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.ReadFaultEndsListening,
-                    _ReadFaultGap(
-                        "Without topology provisioning a deleted JetStream consumer ends listening; with it the client recreates the consumer. No leaf deletes one yet."
-                    )
-                )
+                // Proven on a client that binds the deployed durable, as every registered subscription's does. A runtime
+                // subscription's client provisions its own topology and recreates a deleted durable instead, so it keeps
+                // listening: that is recovery, not a read fault.
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -485,7 +483,7 @@ public static class TransportConformanceManifest
                 .WithScenario(
                     TransportConformanceScenario.ReadFaultEndsListening,
                     _ReadFaultGap(
-                        "A non-retriable consume error, such as a deleted topic, ends listening. No leaf deletes the topic yet."
+                        "A topic deleted mid-listen does not reliably end listening: librdkafka sometimes only drops the partition and keeps consuming, and a consumer subscribing to the recreated topic can still fail with UnknownTopicOrPart."
                     )
                 )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)

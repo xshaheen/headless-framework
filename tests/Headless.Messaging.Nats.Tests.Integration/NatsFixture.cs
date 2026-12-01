@@ -191,6 +191,29 @@ public sealed class NatsFixture : HeadlessNatsFixture
         );
     }
 
+    /// <summary>
+    /// Opens a queue session whose client only binds its stream and durable, as a registered subscription's client does,
+    /// after creating them the way <c>resources provision</c> would. Its replacement provisions again before it binds, as
+    /// a deploy that restores a deleted durable does.
+    /// </summary>
+    public ValueTask<TransportConsumerConformanceSession> CreateBindingConformanceSessionAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        return _CreateConformanceSessionAsync(
+            ConnectionString,
+            StreamConfigStorage.Memory,
+            MessageLane.Queue,
+            streamName: null,
+            destination: null,
+            group: null,
+            createReplacement: true,
+            failEnvelopeBuild: false,
+            cancellationToken,
+            provisionsTopology: false
+        );
+    }
+
     public ValueTask<TransportConsumerConformanceSession> CreateBusSessionAsync(
         string streamName,
         string destination,
@@ -362,13 +385,34 @@ public sealed class NatsFixture : HeadlessNatsFixture
         bool failEnvelopeBuild,
         CancellationToken cancellationToken,
         ConsumerClientRequest? request = null,
-        TransportConformanceSessionOptions? sessionOptions = null
+        TransportConformanceSessionOptions? sessionOptions = null,
+        bool provisionsTopology = true
     )
     {
         sessionOptions ??= new TransportConformanceSessionOptions();
         streamName ??= $"conf-{Guid.NewGuid():N}"[..29];
         destination ??= $"{streamName}.probe";
         group ??= $"group-{Guid.NewGuid():N}"[..30];
+
+        if (!provisionsTopology)
+        {
+            // The deploy step: a provisioning client creates the stream and binds the durable once it is ready, and the
+            // durable outlives the client.
+            await using var deploy = await _CreateConformanceSessionAsync(
+                connectionString,
+                storage,
+                lane,
+                streamName,
+                destination,
+                group,
+                createReplacement: false,
+                failEnvelopeBuild,
+                cancellationToken,
+                request,
+                sessionOptions
+            );
+            await deploy.StartAsync(cancellationToken: cancellationToken);
+        }
 
         var services = new ServiceCollection().BuildServiceProvider();
         var natsOptions = new NatsMessagingOptions
@@ -444,8 +488,9 @@ public sealed class NatsFixture : HeadlessNatsFixture
                     options,
                     services,
                     lane: _ToMessageLane(lane),
-                    // A session stands in for a deployed host and its topology at once, so the client creates it.
-                    provisionsTopology: true
+                    // A session stands in for a deployed host and its topology at once, so the client creates it, unless
+                    // the session provisioned the topology first and binds it as a registered subscription does.
+                    provisionsTopology: provisionsTopology
                 );
 #pragma warning restore CA2000
                 consumer = client;
@@ -456,7 +501,7 @@ public sealed class NatsFixture : HeadlessNatsFixture
                 consumer = await new NatsConsumerClientFactory(options, services).CreateAsync(
                     request with
                     {
-                        ProvisionsTopology = true,
+                        ProvisionsTopology = provisionsTopology,
                     },
                     cancellationToken
                 );
@@ -487,7 +532,8 @@ public sealed class NatsFixture : HeadlessNatsFixture
                             createReplacement: false,
                             failEnvelopeBuild,
                             replacementToken,
-                            sessionOptions: sessionOptions
+                            sessionOptions: sessionOptions,
+                            provisionsTopology: provisionsTopology
                         )
                     : null
             );
