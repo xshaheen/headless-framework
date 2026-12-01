@@ -139,6 +139,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "An outbox row written while the broker is down is delivered once the broker returns."
         ),
+        _Bound(
+            "MSG-PUB-11",
+            GuaranteeArea.Publish,
+            realSystem: true,
+            "A durable publish retried with its message id after the store lost the reply to a committed write runs a durable consumer's handler once."
+        ),
         // Dispatch and retry
         _Bound(
             "MSG-RETRY-01",
