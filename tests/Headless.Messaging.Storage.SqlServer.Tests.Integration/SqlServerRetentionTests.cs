@@ -78,6 +78,9 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
                 FROM seed;
                 UPDATE STATISTICS {{_table}} WITH FULLSCAN;
                 """,
+                // The seed and its full-scan statistics take seconds alone but pass the 30-second default while the rest
+                // of the module's tests load the same server; the test checks the cleanup plan, not how long seeding takes.
+                commandTimeout: 300,
                 cancellationToken: AbortToken
             )
         );
