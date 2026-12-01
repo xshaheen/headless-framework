@@ -163,6 +163,27 @@ public sealed class OrderEvents(IBus bus)
 
 `IBus` and `IQueue` are singletons that never look for a unit of work, so any singleton or hosted service can take them directly. A custom `IBus` or `IQueue` implementation or test double returns a `PublishReceipt`.
 
+## When a publish throws
+
+A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`.
+
+- **The exception does not tell you whether the row was written.** The database can commit the insert and then lose the reply. That publish throws the same exception type as a write that never reached the database, and its message is still delivered.
+- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message.
+- **The outbox stores a retry as a second row.** It does not deduplicate on the message id, so a retry after a lost reply sends the message twice.
+- **The consumer's inbox runs the handler once.** For a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, the second copy is admitted as a duplicate of the first, and the handler does not run again. This holds while the first copy's inbox row is retained: `InboxRetention`, 30 days by default (see [Tune](consumers.md#tune)).
+- **Make these handlers idempotent by business key.** The handler can run twice for a runtime subscription, an every-instance Bus consumer, in-memory storage after a restart, a retry that arrives after the inbox row expired, and a retry with a different message id.
+- **An enlisted publish fails with its unit.** `unit.Outbox` writes inside your transaction, so the exception comes from your own commit, and your writes share its unknown outcome. Retry the unit only when its writes are safe to repeat, and keep the message id.
+
+```csharp
+var options = new QueueOptions { MessageId = $"order-placed:{message.OrderId}" };
+
+// A DbException does not say whether the row was written. Retrying with the same id is safe:
+// the consumer's inbox admits the second copy as a duplicate.
+await queue.EnqueueAsync(message, options, cancellationToken);
+```
+
+**Verify:** in an integration test, route the storage's connection through a proxy that drops the database's reply to the insert, retry the publish with the same `MessageId`, and assert that the consumer's handler ran once. The Published view of the dashboard shows both rows under one message id.
+
 ## Envelope, headers, and correlation
 
 Every message carries framework headers: message id, message name, contract version, type, sent time, lane, root correlation id, optional causation id, and optional tenant id.
