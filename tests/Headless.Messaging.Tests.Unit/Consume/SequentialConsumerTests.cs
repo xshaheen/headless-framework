@@ -108,24 +108,42 @@ public sealed class SequentialConsumerTests : TestBase
         // given
         var probe = new PipelineProbe { Behavior = _HoldUntilReleased };
         await using var host = await PipelineHosts.StartAsync(probe, AbortToken, _Sequential(concurrency: 1));
-        var grace =
-            host.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>().Value.RetryPolicy.InitialDispatchGrace;
+        var policy =
+            host.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>().Value.RetryPolicy;
+        var grace = policy.InitialDispatchGrace;
+        var quarterGrace = grace / 4;
+        var renewal = policy.ResolveLeaseRenewalInterval();
+        var keeperTick = quarterGrace < renewal ? quarterGrace : renewal;
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WithinBoundAsync(probe.WhenAttemptsAsync("a-1", 1), AbortToken);
+        var beforeWait = host.Clock.WaitMark;
         await _EnqueueAsync(host, "a-2", key: "a");
         await host.WaitForCallsAsync(StorageOperation.AdmitReceivedMessage, 2, AbortToken);
+
+        // and: the keeper of the waiting row has armed its first pass. Its loop starts on a thread of its own, so a
+        // clock that moved before then would push every pass later and let the grace run out before the first hold.
+        await host.WhenWaitArmedAsync(beforeWait, due => due == keeperTick, AbortToken);
         var admittedAt = host.Clock.GetUtcNow();
 
-        // when: the waiting row's pickup is put off before its dispatch grace runs out
-        while (host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch) == 0)
+        // when: time runs pass by pass past its dispatch grace and several graces further, with a pickup on each pass
+        while (host.Clock.GetUtcNow() - admittedAt < grace * 5)
         {
-            (host.Clock.GetUtcNow() - admittedAt).Should().BeLessThan(grace, "the row must be held before pickup");
-            await host.RunRetryPickupAsync(PipelineHosts.PollInterval, AbortToken);
-        }
+            var mark = host.Clock.WaitMark;
+            host.Advance(keeperTick);
 
-        // and: time runs several graces further
-        await host.RunForAsync(grace * 4, AbortToken);
+            // A pass arms the next one only once its hold is written, so the pickup this advance fired never meets a
+            // hold in flight.
+            await host.WhenWaitArmedAsync(mark, due => due == keeperTick, AbortToken);
+            await host.WhenRetryPickupParkedAsync(AbortToken);
+
+            if (host.Clock.GetUtcNow() - admittedAt >= grace)
+            {
+                host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch)
+                    .Should()
+                    .BePositive("the row must be held before its dispatch grace runs out");
+            }
+        }
 
         // then: no host can claim the row, and it has not run
         host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().BeGreaterThan(1);
