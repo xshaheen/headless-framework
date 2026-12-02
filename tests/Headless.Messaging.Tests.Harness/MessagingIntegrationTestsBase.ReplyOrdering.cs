@@ -175,6 +175,12 @@ public abstract partial class MessagingIntegrationTestsBase
     /// The SQL that holds a received row and asks whether another session waits on it, in the dialect of the leaf's
     /// messaging database. The pair projects run PostgreSQL or SQL Server.
     /// </summary>
+    /// <remarks>
+    /// The PostgreSQL probe reads <c>pg_locks</c>, not <c>pg_stat_activity</c>: the probe runs inside the holding
+    /// transaction, and PostgreSQL freezes <c>pg_stat_activity</c> at its first read in a transaction, so a write
+    /// from a pooled connection opened after that read would never show as waiting. <c>pg_locks</c> is read live on
+    /// every call.
+    /// </remarks>
     private sealed record ReplyOrderingDialect(Func<string, string> LockRowSql, string CountBlockedSql)
     {
         public static ReplyOrderingDialect Of(DbConnection connection) =>
@@ -182,7 +188,7 @@ public abstract partial class MessagingIntegrationTestsBase
             {
                 "NpgsqlConnection" => new(
                     table => $"SELECT 1 FROM {table} WHERE \"id\" = @id FOR UPDATE",
-                    "SELECT COUNT(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                    "SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
                 ),
                 "SqlConnection" => new(
                     table => $"SELECT 1 FROM {table} WITH (UPDLOCK, ROWLOCK, HOLDLOCK) WHERE [Id] = @id",
