@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Globalization;
+using Headless;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -210,7 +211,19 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                 // are the ones nodes are claiming and starting right now.
                 var frontier = ledger.StartCount;
                 var id = ids[random.Next(Math.Max(0, frontier - 16), Math.Min(ids.Length, frontier + 48))];
-                var row = await store.GetTimeJobByIdAsync(id, ct);
+                TimeJobEntity? row;
+
+                try
+                {
+                    row = await store.GetTimeJobByIdAsync(id, ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && _IsSqlServerDeadlock(ex))
+                {
+                    // Under SQL Server's default pessimistic READ COMMITTED (READ_COMMITTED_SNAPSHOT off), a read
+                    // racing sixteen concurrent claimers can be chosen as deadlock victim (1205). Move on to the next
+                    // frontier row just as UpdateAsync turns a write deadlock into a non-succeeded result.
+                    continue;
+                }
 
                 if (row is null)
                 {
@@ -244,17 +257,24 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
         for (var poll = 0; poll < polls; poll++)
         {
-            await using var connection = fixture.CreateConnection();
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = fixture.Sql(
-                $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Status\" IN ('Idle', 'Queued', 'InProgress')"
-            );
-            unfinished = Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
-
-            if (unfinished == 0)
+            try
             {
-                return 0;
+                await using var connection = fixture.CreateConnection();
+                await connection.OpenAsync(ct);
+                await using var command = connection.CreateCommand();
+                command.CommandText = fixture.Sql(
+                    $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Status\" IN ('Idle', 'Queued', 'InProgress')"
+                );
+                unfinished = Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+
+                if (unfinished == 0)
+                {
+                    return 0;
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && _IsSqlServerDeadlock(ex))
+            {
+                // A SQL Server reader deadlock (1205) on the progress poll is transient; try again on the next tick.
             }
 
             // real-wait: the nodes run the rows on the database clock; the store is the only thing that shows they finished
@@ -263,6 +283,10 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
         return unfinished;
     }
+
+    private static bool _IsSqlServerDeadlock(Exception exception) =>
+        RelationalFaults.FindDatabaseException(exception) is { } dbException
+        && RelationalFaults.GetSqlServerErrorNumbers(dbException).Contains(SqlErrorCodes.SqlServer.DeadlockVictim);
 
     private static async Task<IReadOnlyList<ClaimFinalRow>> _ReadFinalsAsync(
         IHost host,

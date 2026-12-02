@@ -46,9 +46,21 @@ env:
 
 jobs:
   chaos:
-    name: "Jobs chaos · multi-node and lock suites"
+    name: "Jobs chaos · ${{ matrix.label }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: jobs
+            label: "multi-node suite"
+            project: tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj
+            timeout_minutes: 240
+          - key: distributed-locks
+            label: "distributed-lock suite"
+            project: tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
+            timeout_minutes: 120
     permissions:
       contents: read
       packages: read
@@ -73,13 +85,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      - name: "Restore the chaos projects"
+      - name: "Restore the chaos project"
         env:
           GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          make restore-project PROJECT=tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj
-          make restore-project PROJECT=tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
+          make restore-project PROJECT="${{ matrix.project }}"
 
       - name: "Run the chaos suite"
         env:
@@ -87,7 +98,7 @@ jobs:
           HEADLESS_CHAOS_PROFILE: ${{ inputs.chaos_profile || 'full' }}
           HEADLESS_CHAOS_DURATION: ${{ inputs.duration }}
           HEADLESS_CHAOS_SEED: ${{ inputs.seed }}
-        run: make test-jobs-chaos
+        run: make test-jobs-chaos JOBS_CHAOS_PROJECTS="${{ matrix.project }}"
 
       - name: "Publish the chaos summary"
         if: always()
@@ -104,7 +115,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: jobs-chaos
+          name: jobs-chaos-${{ matrix.key }}
           path: |
             artifacts/test-results/jobs-chaos/**/*.trx
             artifacts/test-results/jobs-chaos/**/*.md
