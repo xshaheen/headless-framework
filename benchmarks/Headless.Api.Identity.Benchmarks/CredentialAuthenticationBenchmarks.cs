@@ -11,9 +11,9 @@ namespace Headless.Api.Identity.Benchmarks;
 
 /// <summary>
 /// One authenticated request through the real Basic or API-key handler, ASP.NET Core Identity's real sign-in manager,
-/// password hasher, and claims factory, over an in-memory user store. The store does no I/O, so the figures are the
-/// CPU floor of a request: a database-backed store adds its round trips on top of every uncached request, and a cached
-/// hit makes none. The first cached call fills the entry during warmup, so the cached rows measure hits.
+/// password hasher, and claims factory, over in-memory credential and version stores. The figures measure the CPU
+/// floor. Production adds the shared version read when caching is enabled, and the credential-store round trips on a
+/// miss or when caching is off. The first cached call fills the entry during warmup.
 /// </summary>
 [MemoryDiagnoser]
 public class CredentialAuthenticationBenchmarks
@@ -33,7 +33,7 @@ public class CredentialAuthenticationBenchmarks
     public bool Cached { get; set; }
 
     [GlobalSetup]
-    public void Setup()
+    public async Task Setup()
     {
         var user = new BenchUser { Id = "user-1", UserName = _UserName };
         user.NormalizedUserName = user.UserName.ToUpperInvariant();
@@ -42,6 +42,8 @@ public class CredentialAuthenticationBenchmarks
 
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddDistributedMemoryCache();
+        services.AddCredentialCacheInvalidation("benchmark:identity:credential-version");
         services.AddSingleton<IUserStore<BenchUser>>(_ => new InMemoryUserStore(user, ["admin", "auditor"]));
         services.AddIdentityCore<BenchUser>().AddSignInManager();
         TimeSpan? cacheDuration = Cached ? TimeSpan.FromMinutes(5) : null;
@@ -56,6 +58,7 @@ public class CredentialAuthenticationBenchmarks
         services.AddSingleton(user);
 
         _provider = services.BuildServiceProvider();
+        await _provider.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync();
         _basicHeader = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_UserName}:{_Password}"));
     }
 
