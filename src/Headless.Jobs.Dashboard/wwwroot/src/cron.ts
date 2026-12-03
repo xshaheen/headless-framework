@@ -62,6 +62,10 @@ export interface JobFunction {
   cronJobs: string[]
 }
 
+export const schedulerStates = ['Running', 'Stopped', 'Unknown'] as const
+
+export type SchedulerState = (typeof schedulerStates)[number]
+
 /** A live node and the functions its run filter claims; `null` when it published none. */
 export interface JobNode {
   identity: string
@@ -80,6 +84,10 @@ export interface JobNode {
   /** The serving node's last scheduler exception; always `null` on a peer, which keeps its own. */
   lastHostException: string | null
   lastHostExceptionAt: string | null
+  /** Whether this node's scheduler loop is running, stopped, or unknown. */
+  schedulerState: SchedulerState
+  /** Why `schedulerState` is `Unknown`; absent when known. */
+  schedulerStateReason?: string | null
 }
 
 export const cronJobsTopic = 'jobs.cron-job'
@@ -98,6 +106,19 @@ const nodeTones: Readonly<Record<string, DashboardStateRole>> = {
 
 export function nodeStatusMark(node: Pick<JobNode, 'state'>): { tone: DashboardStateRole; label: string } {
   return { tone: nodeTones[node.state] ?? 'off', label: node.state }
+}
+
+const schedulerTones: Readonly<Record<SchedulerState, DashboardStateRole>> = {
+  Running: 'ok',
+  Stopped: 'off',
+  Unknown: 'off',
+}
+
+export function schedulerStatusMark(node: Pick<JobNode, 'schedulerState'>): {
+  tone: DashboardStateRole
+  label: string
+} {
+  return { tone: schedulerTones[node.schedulerState] ?? 'off', label: node.schedulerState }
 }
 
 /**

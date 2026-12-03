@@ -12,6 +12,7 @@ internal static class JobsViews
 
     /// <summary>A cron job definition.</summary>
     public const string CronJobKind = "cron-job";
+    public const string NodeKind = "node";
 
     /// <summary>A registered function, identified by its name.</summary>
     public const string FunctionKind = "function";
@@ -418,6 +419,13 @@ internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);
 /// on that node.
 /// </param>
 /// <param name="LastHostExceptionAt">When <paramref name="LastHostException"/> was reported.</param>
+/// <param name="SchedulerState">
+/// Whether this node's scheduler loop is <c>Running</c>, <c>Stopped</c>, or <c>Unknown</c> when a peer cannot be
+/// reached or forwarding is off.
+/// </param>
+/// <param name="SchedulerStateReason">
+/// Why <paramref name="SchedulerState"/> is <c>Unknown</c>; <see langword="null"/> when the state is known.
+/// </param>
 internal sealed record JobsNodeView(
     string Identity,
     string State,
@@ -429,10 +437,15 @@ internal sealed record JobsNodeView(
     bool RunningCapped,
     DateTimeOffset? LastHeartbeatAt,
     string? LastHostException,
-    DateTimeOffset? LastHostExceptionAt
+    DateTimeOffset? LastHostExceptionAt,
+    string SchedulerState,
+    string? SchedulerStateReason
 );
 
 internal sealed record JobsNodeList(IReadOnlyList<JobsNodeView> Items);
+
+/// <summary>The scheduler running state a peer reports over <c>/peer/scheduler</c>.</summary>
+internal sealed record JobsPeerSchedulerState(bool IsRunning);
 
 /// <summary>
 /// Runs per status for each local day of a range in one zone, by execution time, as of <paramref name="AsOf"/>.
@@ -474,6 +487,7 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsFunctionView))]
 [JsonSerializable(typeof(JobsFunctionList))]
 [JsonSerializable(typeof(JobsNodeList))]
+[JsonSerializable(typeof(JobsPeerSchedulerState))]
 [JsonSerializable(typeof(JobsDailySeries))]
 [JsonSerializable(typeof(JobsCreated))]
 [JsonSerializable(typeof(JobsTimeJobBody))]

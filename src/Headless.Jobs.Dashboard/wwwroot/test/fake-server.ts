@@ -63,6 +63,8 @@ export function node(overrides: Partial<JobNode> = {}): JobNode {
     lastHeartbeatAt: '2026-11-05T09:59:50Z',
     lastHostException: null,
     lastHostExceptionAt: null,
+    schedulerState: 'Running',
+    schedulerStateReason: null,
     ...overrides,
   }
 }
@@ -132,6 +134,26 @@ export const commands: CommandDefinition[] = [
     confirmation: 'none',
     requiresReason: false,
     supportsFilter: false,
+  },
+  {
+    ...base,
+    id: 'jobs.stop-scheduler',
+    label: 'Stop scheduler',
+    objectKind: 'node',
+    confirmation: 'confirm',
+    requiresReason: true,
+    supportsFilter: false,
+    inverseCommandId: 'jobs.start-scheduler',
+  },
+  {
+    ...base,
+    id: 'jobs.start-scheduler',
+    label: 'Start scheduler',
+    objectKind: 'node',
+    confirmation: 'confirm',
+    requiresReason: true,
+    supportsFilter: false,
+    inverseCommandId: 'jobs.stop-scheduler',
   },
   {
     ...base,
@@ -387,7 +409,7 @@ export function server({
     }
 
     if (request.method === 'GET' && request.path === 'jobs/nodes') {
-      return { items: nodes }
+      return { items: [...nodes] }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/series/daily') {
@@ -457,6 +479,37 @@ export function server({
 
     if (request.path === 'jobs/commands/allowed') {
       const ids = [query.id ?? []].flat()
+
+      if (query.kind === 'node') {
+        return {
+          objects: ids.map((id) => {
+            const target = nodes.find((candidate) => candidate.identity === id)
+
+            return {
+              kind: 'node',
+              id,
+              commands: commands
+                .filter((command) => command.objectKind === 'node')
+                .map((command) => {
+                  let reason: string | undefined
+
+                  if (!target) {
+                    reason = 'Node is not live.'
+                  } else if (target.schedulerState === 'Unknown') {
+                    reason = target.schedulerStateReason ?? 'Scheduler state is unknown.'
+                  } else if (command.id === 'jobs.stop-scheduler' && target.schedulerState === 'Stopped') {
+                    reason = 'Scheduler is already stopped.'
+                  } else if (command.id === 'jobs.start-scheduler' && target.schedulerState === 'Running') {
+                    reason = 'Scheduler is already running.'
+                  }
+
+                  return { id: command.id, allowed: !reason, disabledReason: reason }
+                }),
+            }
+          }),
+        }
+      }
+
       const all: (Run | CronJob)[] = [...runs, ...cronJobs]
 
       return {
