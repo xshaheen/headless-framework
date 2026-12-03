@@ -40,7 +40,7 @@ public sealed class SetupCoordinationDiscoveryTests
             .Should()
             .Be("https://node-1.internal:5001");
         discovery.Should().BeOfType<CoordinationNodeDiscoveryProvider>();
-        currentNode.Name.Should().Be("node-1@1");
+        currentNode.Name.Should().Be("node-1");
     }
 
     [Fact]

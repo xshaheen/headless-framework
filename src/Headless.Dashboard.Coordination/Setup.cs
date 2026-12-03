@@ -88,7 +88,7 @@ public static class SetupCoordinationDiscovery
             );
 
         services.TryAddSingleton(provider => new CurrentNodeIdentity(
-            provider.GetService<INodeMembership>()?.Identity?.ToString()
+            provider.GetService<INodeMembership>()?.Identity?.NodeId.Value
         ));
         services.TryAddSingleton<INodeDiscoveryProvider, CoordinationNodeDiscoveryProvider>();
 

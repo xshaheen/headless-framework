@@ -3,12 +3,13 @@
 using Headless.Coordination;
 using Headless.Dashboard;
 using Headless.Dashboard.Coordination;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Tests;
 
-public sealed class CoordinationNodeDiscoveryProviderTests
+public sealed class CoordinationNodeDiscoveryProviderTests : TestBase
 {
     private static readonly DateTimeOffset _Now = new(2026, 4, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -45,17 +46,17 @@ public sealed class CoordinationNodeDiscoveryProviderTests
             Options.Create(new CoordinationDiscoveryOptions { AdvertisedAddress = "https://local.internal:5001" })
         );
 
-        var nodes = await provider.GetNodesAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
 
         nodes.Should().HaveCount(2);
-        nodes[0].Id.Should().Be("node-a@2");
-        nodes[0].Name.Should().Be("node-a@2");
+        nodes[0].Id.Should().Be("node-a");
+        nodes[0].Name.Should().Be("node-a");
         nodes[0].Address.Should().Be("https://node-a.internal");
         nodes[0].Port.Should().Be(5001);
         nodes[0].Tags.Should().Be("worker");
 
-        nodes[1].Id.Should().Be("node-b@1");
-        nodes[1].Name.Should().Be("node-b@1");
+        nodes[1].Id.Should().Be("node-b");
+        nodes[1].Name.Should().Be("node-b");
         nodes[1].Address.Should().Be("https://node-b.internal:5001/sub");
         nodes[1].Port.Should().Be(0);
         nodes[1].Tags.Should().BeEmpty();
@@ -81,12 +82,12 @@ public sealed class CoordinationNodeDiscoveryProviderTests
         var provider = new CoordinationNodeDiscoveryProvider(
             membership,
             Options.Create(new CoordinationDiscoveryOptions { AdvertisedAddress = "https://node-a.internal:5001" }),
-            new CurrentNodeIdentity("node-a@1")
+            new CurrentNodeIdentity("node-a")
         );
 
-        var nodes = await provider.GetNodesAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
 
-        nodes.Should().ContainSingle(n => n.Name == "node-b@1");
+        nodes.Should().ContainSingle(n => n.Name == "node-b");
     }
 
     [Fact]
@@ -123,16 +124,44 @@ public sealed class CoordinationNodeDiscoveryProviderTests
             )
         );
 
-        var found = await provider.GetNodeAsync("node-a@3", cancellationToken: TestContext.Current.CancellationToken);
-        var missing = await provider.GetNodeAsync(
-            "node-missing@1",
-            cancellationToken: TestContext.Current.CancellationToken
-        );
+        var found = await provider.GetNodeAsync("node-a", cancellationToken: AbortToken);
+        var missing = await provider.GetNodeAsync("node-missing", cancellationToken: AbortToken);
 
         found.Should().NotBeNull();
         found!.Address.Should().Be("http://node-a.internal");
         found.Port.Should().Be(8080);
         missing.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_name_a_peer_by_node_id_so_the_name_survives_a_restart()
+    {
+        var local = new NodeIdentity(new NodeId("node-local"), new NodeIncarnation(5));
+        var localBeforeRestart = new NodeIdentity(new NodeId("node-local"), new NodeIncarnation(4));
+        var peerAfterRestart = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(9));
+
+        var membership = Substitute.For<INodeMembership>();
+        membership.Identity.Returns(local);
+        membership
+            .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
+            .Returns(
+                ValueTask.FromResult<IReadOnlyList<NodeLivenessSnapshot>>([
+                    _Snapshot(local, NodeLivenessState.Alive, "https://local.internal:5001"),
+                    _Snapshot(localBeforeRestart, NodeLivenessState.Alive, "https://local-old.internal:5001"),
+                    _Snapshot(peerAfterRestart, NodeLivenessState.Alive, "https://node-a.internal:5001"),
+                ])
+            );
+
+        var provider = new CoordinationNodeDiscoveryProvider(
+            membership,
+            Options.Create(new CoordinationDiscoveryOptions { AdvertisedAddress = "https://local.internal:5001" })
+        );
+
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+        var found = await provider.GetNodeAsync("node-a", cancellationToken: AbortToken);
+
+        nodes.Should().ContainSingle().Which.Name.Should().Be("node-a");
+        found.Should().NotBeNull();
     }
 
     private static NodeLivenessSnapshot _Snapshot(

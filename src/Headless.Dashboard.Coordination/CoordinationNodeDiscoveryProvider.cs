@@ -18,7 +18,7 @@ internal sealed class CoordinationNodeDiscoveryProvider(
     {
         var snapshots = await membership.GetLivenessSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var endpointKey = options.Value.EndpointKey;
-        var localIdentity = membership.Identity;
+        var localNodeId = membership.Identity?.NodeId.Value;
         var localName = currentNodeIdentity?.Name;
         var nodes = new List<Node>();
 
@@ -29,14 +29,15 @@ internal sealed class CoordinationNodeDiscoveryProvider(
                 continue;
             }
 
-            if (localIdentity is not null && snapshot.Identity == localIdentity)
-            {
-                continue;
-            }
+            // A peer is named by its node id, not its node@incarnation identity: the incarnation changes on every
+            // restart, and Messaging embeds the node name in each object id, so an id copied before a restart must
+            // still name the same node. Two live incarnations of one node id are one node with two addresses.
+            var nodeName = snapshot.Identity.NodeId.Value;
 
-            var nodeName = snapshot.Identity.ToString();
-
-            if (localName is not null && string.Equals(nodeName, localName, StringComparison.Ordinal))
+            if (
+                string.Equals(nodeName, localNodeId, StringComparison.Ordinal)
+                || string.Equals(nodeName, localName, StringComparison.Ordinal)
+            )
             {
                 continue;
             }

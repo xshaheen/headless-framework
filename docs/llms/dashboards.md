@@ -133,7 +133,7 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 | `SetTraceLinkTemplate(template)` | none | A link to the host's tracing tool with `{traceId}`. An object that carries a W3C trace id then offers `Open in tracing tool`. A template without `{traceId}` fails validation. |
 | `ConfigureContentSecurityPolicy(configure)` | | Adds sources to the document's policy; see [Serving and Content Security Policy](#serving-and-content-security-policy). |
 | `Contributions(configure)` / `Contributions(IConfiguration)` | | Disables or reorders module contributions by id. |
-| `ConfigureForwarding(configure)` | | Configures cross-node forwarding. Pair with a discovery package: `Headless.Dashboard.Consul` (`UseConsulDiscovery`), `Headless.Dashboard.K8s` (`UseK8sDiscovery`), or `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery`, which publishes `AdvertisedAddress` into `CoordinationOptions.Endpoints["headless.dashboard"]` and reads live members from `INodeMembership`). |
+| `ConfigureForwarding(configure)` | | Configures cross-node forwarding. Pair with a discovery package: `Headless.Dashboard.Consul` (`UseConsulDiscovery`), `Headless.Dashboard.K8s` (`UseK8sDiscovery`), or `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery`, which publishes `AdvertisedAddress` into `CoordinationOptions.Endpoints["headless.dashboard"]` and reads live members from `INodeMembership`; each peer is named by its Coordination node id, the host name unless `HostIdentityOptions.HostName` overrides it, so the name stays the same across restarts). |
 | `AddModule<TModule, TOptions>(id)` | | Adds a module. Module packages call it from their own `Add{Module}` extension. |
 | `Services` | | The host's `IServiceCollection`, for a module package's registrations. |
 

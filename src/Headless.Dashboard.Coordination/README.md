@@ -19,7 +19,7 @@ builder.Services.AddHeadlessDashboard(dashboard =>
 {
     dashboard.ConfigureForwarding(forwarding =>
     {
-        forwarding.SharedSecret = builder.Configuration["Dashboard:Forwarding:SharedSecret"]!;
+        forwarding.Key = builder.Configuration["Dashboard:Forwarding:Key"]!;
     });
 
     dashboard.UseCoordinationDiscovery(options =>
