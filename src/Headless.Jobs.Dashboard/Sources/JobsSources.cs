@@ -115,8 +115,8 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
     /// <summary>
     /// The share of runs that succeeded, the failed runs, and the runs that started late, each over the last 24 hours
     /// and compared with the 24 hours before. The share is left out when no run finished in the last 24 hours, so an
-    /// idle system does not read as 0 % succeeded, and compares with nothing, saying so, when no run finished in the 24
-    /// hours before.
+    /// idle system does not read as 0 % succeeded, and compares with no value when no run finished in the 24 hours
+    /// before.
     /// </summary>
     public async Task<IReadOnlyList<DashboardFigure>> GetOverviewAsync(CancellationToken cancellationToken)
     {
@@ -124,7 +124,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
             .GetOverviewFiguresAsync(_timeProvider.GetUtcNow().UtcDateTime, cancellationToken)
             .ConfigureAwait(false);
         var (current, previous) = (figures.Current, figures.Previous);
-        const string comparison = "previous 24 h";
+        var period = TimeSpan.FromHours(24);
         var result = new List<DashboardFigure>(3);
 
         if (current.SucceededShare is { } succeeded)
@@ -136,14 +136,14 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                     Label = "Runs that succeeded, last 24 h",
                     Value = Math.Round(succeeded * 100, 1, MidpointRounding.AwayFromZero),
                     Unit = "%",
-                    Comparison = previous.SucceededShare is { } share
-                        ? new DashboardFigureComparison
-                        {
-                            Label = comparison,
-                            Value = Math.Round(share * 100, 1, MidpointRounding.AwayFromZero),
-                            HigherIsBetter = true,
-                        }
-                        : new DashboardFigureComparison { Label = "no runs finished in the " + comparison },
+                    Comparison = new DashboardFigureComparison
+                    {
+                        Period = period,
+                        Value = previous.SucceededShare is { } share
+                            ? Math.Round(share * 100, 1, MidpointRounding.AwayFromZero)
+                            : null,
+                        HigherIsBetter = true,
+                    },
                 }
             );
         }
@@ -154,7 +154,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                 Id = _moduleId + ".overview.failed",
                 Label = "Failed runs, last 24 h",
                 Value = current.Failed,
-                Comparison = new DashboardFigureComparison { Label = comparison, Value = previous.Failed },
+                Comparison = new DashboardFigureComparison { Period = period, Value = previous.Failed },
             }
         );
         result.Add(
@@ -163,7 +163,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                 Id = _moduleId + ".overview.late",
                 Label = "Runs that started late, last 24 h",
                 Value = current.Late,
-                Comparison = new DashboardFigureComparison { Label = comparison, Value = previous.Late },
+                Comparison = new DashboardFigureComparison { Period = period, Value = previous.Late },
             }
         );
 

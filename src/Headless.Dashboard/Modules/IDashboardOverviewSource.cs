@@ -122,18 +122,28 @@ public sealed record DashboardFigure
     public DashboardFigureComparison? Comparison { get; init; }
 }
 
-/// <summary>The value an Overview figure compares against, such as the same hour yesterday.</summary>
-/// <remarks>This record grows by <see langword="init"/> members.</remarks>
+/// <summary>
+/// The value an Overview figure compares against: the figure over the period just before its own. It carries data
+/// only, never words, so the dashboard writes the change and the period in the reader's locale.
+/// </summary>
+/// <remarks>
+/// The dashboard shows the change as a ratio for a count (<c>+15%</c>) and as a point change for a share, a figure
+/// whose <see cref="DashboardFigure.Unit"/> is <c>%</c> (<c>-1.1 pt</c>). This record grows by
+/// <see langword="init"/> members.
+/// </remarks>
 [PublicAPI]
 public sealed record DashboardFigureComparison
 {
-    /// <summary>Gets the comparison's label, such as <c>yesterday</c>.</summary>
-    public required string Label { get; init; }
+    /// <summary>
+    /// Gets the length of the earlier period, which ends where the figure's own period starts: 24 hours for a figure
+    /// over the last 24 hours compared with the 24 before. Served as <c>periodMilliseconds</c>.
+    /// </summary>
+    public required TimeSpan Period { get; init; }
 
     /// <summary>
     /// Gets the value compared against, or <see langword="null"/> when the earlier period has no value to compare,
-    /// such as a success share over a period with no finished runs. The shell then shows <see cref="Label"/> alone, so
-    /// it states why: <c>no runs finished in the previous 24 h</c>.
+    /// such as a success share over a period with no finished runs. The dashboard then says there is nothing to
+    /// compare, instead of reading the gap as zero.
     /// </summary>
     public double? Value { get; init; }
 

@@ -126,7 +126,7 @@ internal static class AggregationEndpoints
                     answer.Module.Id,
                     answer.Module.DisplayName,
                     Stale: false,
-                    [.. overview.Figures.Take(_MaxFigures)],
+                    [.. overview.Figures.Take(_MaxFigures).Select(FigureResponse.From)],
                     overview.Tracks,
                     _Unavailable(overview.UnavailableSources)
                 )
@@ -697,10 +697,42 @@ internal static class AggregationEndpoints
         string Id,
         string DisplayName,
         bool Stale,
-        IReadOnlyList<DashboardFigure> Items,
+        IReadOnlyList<FigureResponse> Items,
         IReadOnlyList<DashboardScheduleTrack> Tracks,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Unavailable
     );
+
+    /// <summary>One Overview figure as the shell reads it.</summary>
+    private sealed record FigureResponse(
+        string Id,
+        string Label,
+        double Value,
+        string? Unit,
+        FigureComparisonResponse? Comparison
+    )
+    {
+        public static FigureResponse From(DashboardFigure figure) =>
+            new(
+                figure.Id,
+                figure.Label,
+                figure.Value,
+                figure.Unit,
+                figure.Comparison is { } comparison
+                    ? new FigureComparisonResponse(
+                        // Whole milliseconds, as every dashboard duration travels, so the shell reads a number.
+                        (long)comparison.Period.TotalMilliseconds,
+                        comparison.Value,
+                        comparison.HigherIsBetter
+                    )
+                    : null
+            );
+    }
+
+    /// <summary>
+    /// A figure's comparison as data: the earlier period's length and its value (<see langword="null"/> when it has none), so the
+    /// shell words the change and the period in the reader's locale.
+    /// </summary>
+    private sealed record FigureComparisonResponse(long PeriodMilliseconds, double? Value, bool HigherIsBetter);
 
     private sealed record AttentionItemResponse(
         string Id,
