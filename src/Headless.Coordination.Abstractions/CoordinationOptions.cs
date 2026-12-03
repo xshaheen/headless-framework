@@ -54,6 +54,12 @@ public sealed class CoordinationOptions
     public Dictionary<string, string> Metadata { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Gets named service endpoints written to the node descriptor during <see cref="INodeMembership.RegisterAsync"/>,
+    /// keyed by endpoint name (for example, <c>headless.dashboard</c>).
+    /// </summary>
+    public Dictionary<string, string> Endpoints { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Gets or sets how often the heartbeat background service calls <see cref="INodeMembership.HeartbeatAsync"/>.
     /// Must be positive and less than <see cref="SuspicionThreshold"/>.
     /// </summary>

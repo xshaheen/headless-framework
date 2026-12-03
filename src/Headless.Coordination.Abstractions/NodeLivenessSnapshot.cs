@@ -23,4 +23,11 @@ public sealed record NodeLivenessSnapshot(
     string? Role,
     IReadOnlyDictionary<string, string> Metadata,
     DateTimeOffset LastHeartbeatAt
-);
+)
+{
+    /// <summary>
+    /// Gets named service endpoints registered by the node at join time, keyed by endpoint name.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Endpoints { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+}
