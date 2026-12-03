@@ -622,6 +622,41 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await second.Membership.IsAliveAsync(secondIdentity, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_round_trip_endpoints_in_liveness_snapshot()
+    {
+        var cluster = _Cluster();
+        await using var node = await fixture.CreateNodeAsync(
+            cluster,
+            "node-endpoints",
+            MembershipLostBehavior.StopMembershipOnly,
+            schema: null,
+            configure: options =>
+            {
+                options.Endpoints["headless.dashboard"] = "https://node-endpoints.internal:5001";
+                options.Endpoints["grpc"] = "https://node-endpoints.internal:5002";
+            },
+            AbortToken
+        );
+
+        var identity = await node.Membership.RegisterAsync(AbortToken);
+        var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
+
+        var entry = snapshot.Should().ContainSingle(x => x.Identity == identity).Subject;
+        entry.Endpoints.Should().ContainKey("headless.dashboard");
+        entry.Endpoints["headless.dashboard"].Should().Be("https://node-endpoints.internal:5001");
+        entry.Endpoints.Should().ContainKey("grpc");
+        entry.Endpoints["grpc"].Should().Be("https://node-endpoints.internal:5002");
+
+        // Heartbeat must preserve endpoints.
+        (await node.Membership.HeartbeatAsync(AbortToken))
+            .Should()
+            .BeTrue();
+        var afterBeat = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
+        var entryAfterBeat = afterBeat.Should().ContainSingle(x => x.Identity == identity).Subject;
+        entryAfterBeat.Endpoints["headless.dashboard"].Should().Be("https://node-endpoints.internal:5001");
+    }
+
     private static string _Cluster()
     {
         return "conformance-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);

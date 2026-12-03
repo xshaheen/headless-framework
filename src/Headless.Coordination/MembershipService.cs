@@ -96,6 +96,7 @@ internal sealed class MembershipService(
         {
             Identity = identity,
             HostName = Environment.MachineName,
+            Endpoints = options.Endpoints,
             Role = options.Role,
             Metadata = options.Metadata,
         };

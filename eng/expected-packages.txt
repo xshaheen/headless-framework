@@ -137,6 +137,7 @@ Headless.Messaging.AzureServiceBus
 Headless.Messaging.Bus.Abstractions
 Headless.Messaging.Dashboard
 Headless.Dashboard.Consul
+Headless.Dashboard.Coordination
 Headless.Dashboard.K8s
 Headless.Messaging.InMemory
 Headless.Messaging.Kafka

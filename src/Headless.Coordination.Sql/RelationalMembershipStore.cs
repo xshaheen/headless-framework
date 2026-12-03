@@ -205,7 +205,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
         _readLivenessSql = dialect.Render(
             new SqlClockedStatement(
                 $"""
-                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}
+                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}, d.{t.Endpoints}
                 FROM {t.Liveness} l
                 {currentGeneration}
                 LEFT JOIN {t.Descriptor} d
@@ -621,8 +621,14 @@ internal sealed class RelationalMembershipStore : IMembershipStore
             : _Deserialize(reader.GetString(3));
 
         var lastBeat = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false);
+        var endpoints = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false)
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : _Deserialize(reader.GetString(6));
 
-        return new NodeLivenessSnapshot(identity, _State(reader.GetValue(4)), role, metadata, lastBeat);
+        return new NodeLivenessSnapshot(identity, _State(reader.GetValue(4)), role, metadata, lastBeat)
+        {
+            Endpoints = endpoints,
+        };
     }
 
     private string _Serialize(IReadOnlyDictionary<string, string> value)

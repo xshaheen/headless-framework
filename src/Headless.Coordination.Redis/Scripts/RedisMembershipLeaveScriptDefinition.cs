@@ -32,11 +32,13 @@ internal sealed class RedisMembershipLeaveScriptDefinition : RedisScriptDefiniti
             local payload = cjson.decode(existing)
             local role = payload['role'] or @role
             local metadata = payload['metadata'] or @metadata
+            local endpoints = payload['endpoints'] or @endpoints
 
             redis.call('hset', @knownKey, @member, cjson.encode({
               last_beat_ms = lastBeatMs,
               role = role,
-              metadata = metadata
+              metadata = metadata,
+              endpoints = endpoints
             }))
             redis.call('zrem', @liveKey, @member)
             return 1
@@ -53,6 +55,7 @@ internal readonly record struct LeaveParams(
     string member,
     long hardMs,
     string role,
-    string metadata
+    string metadata,
+    string endpoints
 );
 #pragma warning restore IDE1006
