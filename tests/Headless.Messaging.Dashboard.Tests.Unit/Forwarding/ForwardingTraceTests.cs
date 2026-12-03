@@ -51,7 +51,7 @@ public sealed class ForwardingTraceTests : TestBase
             _time,
             _log,
             AbortToken,
-            options => options.StoreTimeout = TimeSpan.FromMilliseconds(200)
+            moduleOptions: options => options.StoreTimeout = TimeSpan.FromMilliseconds(200)
         );
         _network.Hang("node-b");
 
@@ -77,11 +77,11 @@ public sealed class ForwardingTraceTests : TestBase
             _time,
             _log,
             AbortToken,
-            static options => options.StoreTimeout = TimeSpan.FromMilliseconds(100),
-            static services =>
+            configure: static services =>
                 services.Configure<HeadlessDashboardOptions>(options =>
                     options.AggregationTimeout = TimeSpan.FromSeconds(20)
-                )
+                ),
+            moduleOptions: static options => options.StoreTimeout = TimeSpan.FromMilliseconds(100)
         );
         var onB = await _PublishAsync(nodeB, "m-b");
         _network.Delay("node-b", TimeSpan.FromMilliseconds(500));
@@ -239,8 +239,8 @@ public sealed class ForwardingTraceTests : TestBase
             _time,
             _log,
             AbortToken,
-            static options => options.StoreTimeout = _Unhurried,
-            _WithUnhurriedAggregation
+            configure: _WithUnhurriedAggregation,
+            moduleOptions: static options => options.StoreTimeout = _Unhurried
         );
 
     private static void _WithUnhurriedAggregation(IServiceCollection services) =>
@@ -259,12 +259,12 @@ public sealed class ForwardingTraceTests : TestBase
             _time,
             _log,
             AbortToken,
-            static options => options.StoreTimeout = _Unhurried,
-            services =>
+            configure: services =>
             {
                 _WithUnhurriedAggregation(services);
                 configure?.Invoke(services);
-            }
+            },
+            moduleOptions: static options => options.StoreTimeout = _Unhurried
         );
         _network.Add(name, app);
 

@@ -174,11 +174,14 @@ A node whose stores another node cannot read, such as a service with its own dat
 ```csharp
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => { host.ViewPolicy = "ops.view"; host.OperatePolicy = "ops.operate"; })
+    .ConfigureForwarding(forwarding =>
+    {
+        forwarding.Key = builder.Configuration["Dashboard:ForwardingKey"]; // 32+ characters, from a secret store
+        forwarding.ForwardedAccess = DashboardForwardedAccess.Operate; // default View: forwarded calls only read
+    })
     .AddMessaging(messaging =>
     {
         messaging.NodeName = "orders-api";
-        messaging.Forwarding.Key = builder.Configuration["Dashboard:ForwardingKey"]; // 32+ characters, from a secret store
-        messaging.ForwardedAccess = MessagingForwardedAccess.Operate; // default View: forwarded calls only read
     }));
 ```
 
@@ -245,17 +248,16 @@ A node on a build that sends the raw key and a node that signs cannot talk to ea
 ```csharp
 using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
-using Headless.Messaging.Dashboard.K8s;
+using Headless.Dashboard.K8s;
 
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => { host.ViewPolicy = "ops.view"; host.OperatePolicy = "ops.operate"; })
-    .AddMessagingStandalone(
-        messaging =>
-        {
-            messaging.NodeName = "ops-dashboard";
-            messaging.Forwarding.Key = builder.Configuration["Dashboard:ForwardingKey"];
-        },
-        k8s => k8s.Scheme = "https")); // Headless.Messaging.Dashboard.K8s
+    .ConfigureForwarding(forwarding => forwarding.Key = builder.Configuration["Dashboard:ForwardingKey"])
+    .UseK8sDiscovery(k8s => k8s.Scheme = "https") // Headless.Dashboard.K8s
+    .AddMessagingStandalone(messaging =>
+    {
+        messaging.NodeName = "ops-dashboard";
+    }));
 ```
 
 **Verify:** without forwarding or a discovery provider the host fails to start, naming the missing piece. Once it starts, `GET {base}/api/messaging/nodes` lists the discovered nodes; with none reachable, a read without `?node=` answers `503`.

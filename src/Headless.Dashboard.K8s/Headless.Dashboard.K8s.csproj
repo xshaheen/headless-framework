@@ -1,0 +1,12 @@
+﻿<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Kubernetes node discovery integration for the Headless dashboard.</Description>
+    <PackageTags>headless;dashboard;kubernetes;discovery;dotnet</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="KubernetesClient" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Dashboard\Headless.Dashboard.csproj" />
+  </ItemGroup>
+</Project>

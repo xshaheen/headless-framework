@@ -62,8 +62,8 @@ internal sealed class MessagingModuleApi(
         routes.MapGet("/published", _ListPublishedAsync);
         routes.MapGet("/received", _ListReceivedAsync);
         // A search reads and changes nothing; it is a POST so the text it searches for stays out of URLs and logs.
-        routes.MapPost("/published/search", _SearchPublishedAsync).WithMetadata(MessagingReadEndpoint.Instance);
-        routes.MapPost("/received/search", _SearchReceivedAsync).WithMetadata(MessagingReadEndpoint.Instance);
+        routes.MapPost("/published/search", _SearchPublishedAsync).WithMetadata(DashboardReadEndpoint.Instance);
+        routes.MapPost("/received/search", _SearchReceivedAsync).WithMetadata(DashboardReadEndpoint.Instance);
         routes.MapGet("/messages/{kind}/{id}", _GetMessageAsync);
         routes.MapGet("/received/generations", _ListGenerationsAsync);
         routes.MapGet("/scheduled", _ListScheduledAsync);
@@ -963,7 +963,7 @@ internal sealed class MessagingModuleApi(
         }
 
         var directory = forwarding?.IsEnabled == true ? forwarding.Directory : null;
-        IReadOnlyList<MessagingPeer> peers;
+        IReadOnlyList<DiscoveredPeer> peers;
 
         if (string.IsNullOrEmpty(request.Node))
         {
@@ -1002,6 +1002,7 @@ internal sealed class MessagingModuleApi(
                 : await NodePing
                     .PingAsync(
                         forwarding!.Client,
+                        forwarding.NodeName,
                         peers,
                         _services.GetService<TimeProvider>() ?? TimeProvider.System,
                         cancellationToken

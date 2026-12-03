@@ -132,7 +132,7 @@ public sealed class ForwardingSearchOperationTests : TestBase
             _time,
             _logB,
             AbortToken,
-            options => options.ForwardedAccess = MessagingForwardedAccess.Operate,
+            options => options.ForwardedAccess = DashboardForwardedAccess.Operate,
             services => services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
         );
         _network.Add("node-b", app);

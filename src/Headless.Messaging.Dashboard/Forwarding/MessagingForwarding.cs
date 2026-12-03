@@ -51,20 +51,39 @@ internal sealed class MessagingForwarding(
 
     public ForwardingClient Client => client;
 
+    public string NodeName => options.NodeName;
+
     /// <summary>Gets a value indicating whether this host reads no store and serves every node through forwarding.</summary>
     public bool IsStandalone => standalone;
 
     public bool IsEnabled => directory.IsEnabled;
 
     /// <summary>Returns whether the request reached this node from another node.</summary>
-    public static bool IsForwarded(ClaimsPrincipal? user) =>
-        user?.HasClaim(static claim =>
-            string.Equals(claim.Type, ForwardingProtocol.AdmittedClaim, StringComparison.Ordinal)
-        ) == true;
+    public static bool IsForwarded(ClaimsPrincipal? user) => DashboardForwarding.IsForwarded(user);
 
     /// <summary>Returns whether a forwarded call may only read here.</summary>
-    public static bool IsViewOnly(ClaimsPrincipal? user) =>
-        IsForwarded(user) && !user!.HasClaim(ForwardingProtocol.AccessClaim, ForwardingProtocol.AccessOperate);
+    public static bool IsViewOnly(ClaimsPrincipal? user) => DashboardForwarding.IsViewOnly(user);
+
+    private Task<ForwardResponse> _SendAsync(
+        DiscoveredPeer peer,
+        HttpMethod method,
+        string path,
+        ClaimsPrincipal? user,
+        bool operate,
+        byte[]? json,
+        CancellationToken cancellationToken
+    ) =>
+        client.SendAsync(
+            peer,
+            MessagingDashboardOptions.ModuleId,
+            options.NodeName,
+            method,
+            path,
+            user,
+            operate,
+            json,
+            cancellationToken
+        );
 
     /// <summary>Returns the node an object id names, or null when the id names none.</summary>
     public static string? NodeOf(string kind, string id)
@@ -84,7 +103,7 @@ internal sealed class MessagingForwarding(
     }
 
     /// <summary>Returns the peer a request should go to, or null when this node serves it.</summary>
-    public async Task<MessagingPeer?> PeerForAsync(
+    public async Task<DiscoveredPeer?> PeerForAsync(
         string? node,
         ClaimsPrincipal? user,
         CancellationToken cancellationToken
@@ -99,7 +118,7 @@ internal sealed class MessagingForwarding(
     }
 
     /// <summary>The node a dashboard-only host opens on: the first one discovery lists.</summary>
-    public async Task<MessagingPeer?> DefaultPeerAsync(CancellationToken cancellationToken)
+    public async Task<DiscoveredPeer?> DefaultPeerAsync(CancellationToken cancellationToken)
     {
         var peers = await directory.GetPeersAsync(cancellationToken).ConfigureAwait(false);
 
@@ -121,7 +140,7 @@ internal sealed class MessagingForwarding(
             return await local(request, cancellationToken).ConfigureAwait(false);
         }
 
-        var groups = new Dictionary<string, (MessagingPeer? Peer, List<string> Ids)>(StringComparer.Ordinal);
+        var groups = new Dictionary<string, (DiscoveredPeer? Peer, List<string> Ids)>(StringComparer.Ordinal);
 
         foreach (var id in request.Ids)
         {
@@ -204,7 +223,7 @@ internal sealed class MessagingForwarding(
         }
 
         var localTargets = new List<ObjectRef>();
-        var remote = new Dictionary<string, (MessagingPeer Peer, List<ObjectRef> Targets)>(StringComparer.Ordinal);
+        var remote = new Dictionary<string, (DiscoveredPeer Peer, List<ObjectRef> Targets)>(StringComparer.Ordinal);
 
         foreach (var target in request.Targets)
         {
@@ -246,7 +265,7 @@ internal sealed class MessagingForwarding(
     }
 
     /// <summary>Returns the peer an Operation's filter names, or null when this node runs it.</summary>
-    public async Task<MessagingPeer?> PeerOfFilterAsync(
+    public async Task<DiscoveredPeer?> PeerOfFilterAsync(
         JsonElement filter,
         ClaimsPrincipal user,
         CancellationToken cancellationToken
@@ -269,15 +288,14 @@ internal sealed class MessagingForwarding(
     }
 
     public async Task<DashboardOperationScope> PrepareOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         DashboardOperationScopeRequest request,
         CancellationToken cancellationToken
     )
     {
         // The peer applies its own row limit and sample size, so only the filter crosses.
         var body = JsonSerializer.SerializeToUtf8Bytes(new PeerScopeBody(request.Filter), JsonOptions);
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Post,
                 "/peer/operations/" + Uri.EscapeDataString(request.CommandId) + "/scope",
@@ -308,7 +326,7 @@ internal sealed class MessagingForwarding(
     }
 
     public async Task<DashboardOperationChunk> RunChunkOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         DashboardOperationChunkRequest request,
         CancellationToken cancellationToken
     )
@@ -319,8 +337,7 @@ internal sealed class MessagingForwarding(
             new PeerChunkBody(request.HighWaterMark, request.Cursor, request.Arguments, request.Reason),
             JsonOptions
         );
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Post,
                 "/peer/operations/" + Uri.EscapeDataString(request.CommandId) + "/chunk",
@@ -415,7 +432,7 @@ internal sealed class MessagingForwarding(
             return local;
         }
 
-        IReadOnlyList<MessagingPeer> peers = MessagingObjectId.TryParse(query, out var objectId)
+        IReadOnlyList<DiscoveredPeer> peers = MessagingObjectId.TryParse(query, out var objectId)
             ? await directory.FindAsync(objectId.Node, cancellationToken).ConfigureAwait(false) is { } owner
                 ? [owner]
                 : []
@@ -474,13 +491,12 @@ internal sealed class MessagingForwarding(
     }
 
     public async Task<DashboardPayload?> GetPayloadAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         ObjectRef target,
         CancellationToken cancellationToken
     )
     {
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Get,
                 "/peer/payload?kind=" + Uri.EscapeDataString(target.Kind) + "&id=" + Uri.EscapeDataString(target.Id),
@@ -504,14 +520,13 @@ internal sealed class MessagingForwarding(
     /// <paramref name="consumer"/>'s waiting count there; <see langword="null"/> when the peer did not answer.
     /// </summary>
     public async Task<PeerIntakeHold?> GetIntakeHoldAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         string resource,
         string consumer,
         CancellationToken cancellationToken
     )
     {
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Get,
                 "/peer/sequential?resource="
@@ -537,15 +552,22 @@ internal sealed class MessagingForwarding(
             return null;
         }
 
-        var response = await client
-            .SendAsync(peer, HttpMethod.Get, path, user: null, operate: false, json: null, cancellationToken)
+        var response = await _SendAsync(
+                peer,
+                HttpMethod.Get,
+                path,
+                user: null,
+                operate: false,
+                json: null,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         return response.IsSuccess ? JsonSerializer.Deserialize<T>(response.Body, JsonOptions) : null;
     }
 
     private async Task<IReadOnlyList<DashboardObject>> _ResolveOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         string query,
         CancellationToken cancellationToken
     )
@@ -608,7 +630,7 @@ internal sealed class MessagingForwarding(
         storeTimeout + ((aggregationTimeout - storeTimeout) / 2);
 
     private async Task<MessagingTracePart> _TraceOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         byte[] body,
         CancellationToken cancellationToken
     )
@@ -620,8 +642,15 @@ internal sealed class MessagingForwarding(
 
         try
         {
-            response = await client
-                .SendAsync(peer, HttpMethod.Post, "/peer/trace", user: null, operate: false, body, deadline.Token)
+            response = await _SendAsync(
+                    peer,
+                    HttpMethod.Post,
+                    "/peer/trace",
+                    user: null,
+                    operate: false,
+                    body,
+                    deadline.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -650,7 +679,7 @@ internal sealed class MessagingForwarding(
         };
     }
 
-    private ResolveEntry _NewResolveEntry(MessagingPeer peer, string query, DateTimeOffset now)
+    private ResolveEntry _NewResolveEntry(DiscoveredPeer peer, string query, DateTimeOffset now)
     {
         return new ResolveEntry(
             new Lazy<Task<IReadOnlyList<DashboardObject>?>>(() => _AskResolveAsync(peer, query)),
@@ -660,7 +689,7 @@ internal sealed class MessagingForwarding(
 
     // Sent without the operator: the peer's matches do not depend on who asks, so every lookup can share them. The text
     // travels in a POST body so it never sits in a URL or a request log on the peer or a proxy between the nodes.
-    private async Task<IReadOnlyList<DashboardObject>?> _AskResolveAsync(MessagingPeer peer, string query)
+    private async Task<IReadOnlyList<DashboardObject>?> _AskResolveAsync(DiscoveredPeer peer, string query)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(new PeerResolveBody(query), JsonOptions);
 
@@ -670,8 +699,15 @@ internal sealed class MessagingForwarding(
 
         try
         {
-            response = await client
-                .SendAsync(peer, HttpMethod.Post, "/peer/resolve", user: null, operate: false, body, deadline.Token)
+            response = await _SendAsync(
+                    peer,
+                    HttpMethod.Post,
+                    "/peer/resolve",
+                    user: null,
+                    operate: false,
+                    body,
+                    deadline.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -696,7 +732,7 @@ internal sealed class MessagingForwarding(
     }
 
     private async Task<DashboardAttentionAnswer?> _PeerAttentionAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         CancellationToken cancellationToken
     )
     {
@@ -707,8 +743,7 @@ internal sealed class MessagingForwarding(
             return cached.Answer;
         }
 
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Get,
                 "/peer/attention",
@@ -759,7 +794,7 @@ internal sealed class MessagingForwarding(
     }
 
     private async Task<DashboardCommandResult> _RunOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         DashboardCommandRequest request,
         List<string> ids,
         CancellationToken cancellationToken
@@ -770,8 +805,7 @@ internal sealed class MessagingForwarding(
             new PeerCommandBody(ids, request.Arguments, request.Reason, Confirmed: true, TypedCount: ids.Count),
             JsonOptions
         );
-        var response = await client
-            .SendAsync(
+        var response = await _SendAsync(
                 peer,
                 HttpMethod.Post,
                 "/commands/" + Uri.EscapeDataString(request.CommandId),
@@ -836,7 +870,7 @@ internal sealed class MessagingForwarding(
     }
 
     private async Task<IReadOnlyList<DashboardCommandAvailability>> _AllowedOnPeerAsync(
-        MessagingPeer peer,
+        DiscoveredPeer peer,
         List<ObjectRef> targets,
         ClaimsPrincipal user,
         CancellationToken cancellationToken
@@ -853,8 +887,15 @@ internal sealed class MessagingForwarding(
 
             // The shell overrides each answer with this node's own refusal for a user who may not operate, so the
             // peer is asked as an operator: it answers what its rows and its own ceiling allow.
-            var response = await client
-                .SendAsync(peer, HttpMethod.Get, query, user, operate: true, json: null, cancellationToken)
+            var response = await _SendAsync(
+                    peer,
+                    HttpMethod.Get,
+                    query,
+                    user,
+                    operate: true,
+                    json: null,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             var peerAnswers = response.IsSuccess
@@ -888,7 +929,7 @@ internal sealed class MessagingForwarding(
         return answers;
     }
 
-    private static T _Read<T>(MessagingPeer peer, ForwardResponse response)
+    private static T _Read<T>(DiscoveredPeer peer, ForwardResponse response)
         where T : class
     {
         if (response.IsSuccess && JsonSerializer.Deserialize<T>(response.Body, JsonOptions) is { } value)

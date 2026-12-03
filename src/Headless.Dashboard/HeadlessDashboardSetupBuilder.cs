@@ -37,6 +37,8 @@ public sealed partial class HeadlessDashboardSetupBuilder
     private readonly List<Action<DashboardContentSecurityPolicy>> _contentSecurityPolicyActions = [];
     private readonly List<Action<ContributionOverrides>> _contributionActions = [];
     private readonly List<IConfiguration> _contributionSections = [];
+    private readonly List<Action<DashboardForwardingOptions>> _forwardingActions = [];
+    private readonly List<IConfiguration> _forwardingSections = [];
     private string _basePath = HeadlessDashboardOptions.DefaultBasePath;
     private string? _traceLinkTemplate;
 
@@ -231,6 +233,36 @@ public sealed partial class HeadlessDashboardSetupBuilder
     }
 
     /// <summary>
+    /// Configures how this node calls other discovered nodes and admits their forwarded calls.
+    /// </summary>
+    /// <param name="configure">Sets the forwarding key or policy, clock skew, access ceiling, and response limit.</param>
+    /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessDashboardSetupBuilder ConfigureForwarding(Action<DashboardForwardingOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        _forwardingActions.Add(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds node-to-node forwarding settings from configuration, usually the <c>Headless:Dashboard:Forwarding</c> section.
+    /// </summary>
+    /// <param name="configuration">The configuration section.</param>
+    /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessDashboardSetupBuilder ConfigureForwarding(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        _forwardingSections.Add(configuration);
+
+        return this;
+    }
+
+    /// <summary>
     /// Adds a module to the dashboard. Module packages call this from their own <c>Add{Module}</c> extension; a host
     /// calls that extension instead.
     /// </summary>
@@ -327,6 +359,16 @@ public sealed partial class HeadlessDashboardSetupBuilder
         foreach (var configure in _contributionActions)
         {
             configure(options.Contributions);
+        }
+
+        foreach (var section in _forwardingSections)
+        {
+            section.Bind(options.Forwarding);
+        }
+
+        foreach (var configure in _forwardingActions)
+        {
+            configure(options.Forwarding);
         }
     }
 

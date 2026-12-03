@@ -619,7 +619,7 @@ internal sealed record MessagingNodeView(
     bool IsLocal,
     IReadOnlyList<string> Stores,
     string? State = null,
-    IReadOnlyList<MessagingPeerInstance>? Instances = null
+    IReadOnlyList<DiscoveredPeerInstance>? Instances = null
 );
 
 internal sealed record MessagingNodeList(IReadOnlyList<MessagingNodeView> Items)

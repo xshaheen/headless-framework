@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Text;
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -220,7 +221,7 @@ public sealed class ForwardingPingTests : TestBase
         // given: node B lets forwarded calls operate, and its discovery lists node C
         _discoveryB.Set(ForwardingHost.Entry("node-c", "https://node-c"));
         await using var nodeB = await _StartBAsync(static options =>
-            options.ForwardedAccess = MessagingForwardedAccess.Operate
+            options.ForwardedAccess = DashboardForwardedAccess.Operate
         );
         using var clientB = MessagingCommandHost.Client(nodeB);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_Ping, UriKind.Relative))
@@ -296,7 +297,7 @@ public sealed class ForwardingPingTests : TestBase
         named.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
-    private async Task<WebApplication> _StartBAsync(Action<MessagingDashboardOptions>? options = null)
+    private async Task<WebApplication> _StartBAsync(Action<DashboardForwardingOptions>? options = null)
     {
         var app = await ForwardingHost.StartAsync("node-b", _network, _discoveryB, _time, _logB, AbortToken, options);
         _network.Add("node-b", app);

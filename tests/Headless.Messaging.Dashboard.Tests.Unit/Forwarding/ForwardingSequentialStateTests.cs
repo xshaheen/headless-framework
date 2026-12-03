@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Dashboard;
 using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;

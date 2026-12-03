@@ -41,8 +41,8 @@
     <ProjectReference Include="..\..\src\Headless.Encryption.PostgreSql\Headless.Encryption.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Encryption.SqlServer\Headless.Encryption.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Dashboard\Headless.Messaging.Dashboard.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Messaging.Dashboard.Consul\Headless.Messaging.Dashboard.Consul.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Messaging.Dashboard.K8s\Headless.Messaging.Dashboard.K8s.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Dashboard.Consul\Headless.Dashboard.Consul.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Dashboard.K8s\Headless.Dashboard.K8s.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.InMemory\Headless.Messaging.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Kafka\Headless.Messaging.Kafka.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Nats\Headless.Messaging.Nats.csproj" />
