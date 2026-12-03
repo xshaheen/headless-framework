@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Text;
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -21,8 +22,8 @@ public sealed class ForwardingSignatureTests : TestBase
     private const string _Chunk = _Api + "/peer/operations/messaging.re-execute/chunk";
     private const string _ChunkBody = """{"token":"not-a-token","reason":"incident 42"}""";
 
-    private static readonly string _NewKey = new('n', MessagingForwardingOptions.MinimumKeyLength);
-    private static readonly string _WrongKey = new('w', MessagingForwardingOptions.MinimumKeyLength);
+    private static readonly string _NewKey = new('n', DashboardForwardingOptions.MinimumKeyLength);
+    private static readonly string _WrongKey = new('w', DashboardForwardingOptions.MinimumKeyLength);
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
     private readonly PeerNetwork _network = new();
@@ -76,8 +77,8 @@ public sealed class ForwardingSignatureTests : TestBase
         // given
         await using var nodeB = await _StartBAsync(options =>
         {
-            options.Forwarding.Key = _NewKey;
-            options.Forwarding.PreviousKey = ForwardingHost.Key;
+            options.Key = _NewKey;
+            options.PreviousKey = ForwardingHost.Key;
         });
         using var client = MessagingCommandHost.Client(nodeB);
         using var signedWithPrevious = _Read();
@@ -312,13 +313,13 @@ public sealed class ForwardingSignatureTests : TestBase
         // given
         await using var nodeB = await _StartBAsync(options =>
         {
-            options.Forwarding.Key = _KeyNamed(keyB);
-            options.Forwarding.PreviousKey = _KeyNamed(previousKeyB);
+            options.Key = _KeyNamed(keyB);
+            options.PreviousKey = _KeyNamed(previousKeyB);
         });
         await using var nodeA = await _StartAAsync(options =>
         {
-            options.Forwarding.Key = _KeyNamed(keyA);
-            options.Forwarding.PreviousKey = _KeyNamed(previousKeyA);
+            options.Key = _KeyNamed(keyA);
+            options.PreviousKey = _KeyNamed(previousKeyA);
         });
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -339,7 +340,7 @@ public sealed class ForwardingSignatureTests : TestBase
     public async Task should_show_node_b_as_key_rejected_when_node_a_signs_with_a_key_node_b_does_not_hold()
     {
         // given: node B finished the rotation and dropped the previous key, node A still signs with it
-        await using var nodeB = await _StartBAsync(options => options.Forwarding.Key = _NewKey);
+        await using var nodeB = await _StartBAsync(options => options.Key = _NewKey);
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -365,8 +366,8 @@ public sealed class ForwardingSignatureTests : TestBase
             _ => null,
         };
 
-    private static void _Operate(MessagingDashboardOptions options) =>
-        options.ForwardedAccess = MessagingForwardedAccess.Operate;
+    private static void _Operate(DashboardForwardingOptions options) =>
+        options.ForwardedAccess = DashboardForwardedAccess.Operate;
 
     private static HttpRequestMessage _Read()
     {
@@ -449,7 +450,7 @@ public sealed class ForwardingSignatureTests : TestBase
         }
     }
 
-    private async Task<WebApplication> _StartBAsync(Action<MessagingDashboardOptions>? options = null)
+    private async Task<WebApplication> _StartBAsync(Action<DashboardForwardingOptions>? options = null)
     {
         var app = await ForwardingHost.StartAsync("node-b", _network, _discoveryB, _time, _logB, AbortToken, options);
         _network.Add("node-b", app);
@@ -457,6 +458,6 @@ public sealed class ForwardingSignatureTests : TestBase
         return app;
     }
 
-    private Task<WebApplication> _StartAAsync(Action<MessagingDashboardOptions>? options = null) =>
+    private Task<WebApplication> _StartAAsync(Action<DashboardForwardingOptions>? options = null) =>
         ForwardingHost.StartAsync("node-a", _network, _discoveryA, _time, _logA, AbortToken, options);
 }

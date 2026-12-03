@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Dashboard;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -21,7 +22,8 @@ internal static class NodePing
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task<IReadOnlyList<MessagingPingAnswer>> PingAsync(
         ForwardingClient client,
-        IReadOnlyList<MessagingPeer> peers,
+        string fromNode,
+        IReadOnlyList<DiscoveredPeer> peers,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -29,7 +31,9 @@ internal static class NodePing
         Func<Task<MessagingPingAnswer>>[] operations =
         [
             .. peers.Select(peer =>
-                (Func<Task<MessagingPingAnswer>>)(() => _PingOneAsync(client, peer, timeProvider, cancellationToken))
+                (Func<Task<MessagingPingAnswer>>)(
+                    () => _PingOneAsync(client, fromNode, peer, timeProvider, cancellationToken)
+                )
             ),
         ];
 
@@ -38,7 +42,8 @@ internal static class NodePing
 
     private static async Task<MessagingPingAnswer> _PingOneAsync(
         ForwardingClient client,
-        MessagingPeer peer,
+        string fromNode,
+        DiscoveredPeer peer,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -53,7 +58,17 @@ internal static class NodePing
         try
         {
             response = await client
-                .SendAsync(peer, HttpMethod.Get, "/peer/ping", user: null, operate: false, json: null, timeout.Token)
+                .SendAsync(
+                    peer,
+                    MessagingDashboardOptions.ModuleId,
+                    fromNode,
+                    HttpMethod.Get,
+                    "/peer/ping",
+                    user: null,
+                    operate: false,
+                    json: null,
+                    timeout.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

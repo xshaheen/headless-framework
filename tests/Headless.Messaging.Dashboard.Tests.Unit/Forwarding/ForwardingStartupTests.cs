@@ -38,7 +38,10 @@ public sealed class ForwardingStartupTests : TestBase
         var start = () =>
             _StartBareAsync(
                 dashboard =>
-                    dashboard.WithNoAuth().AddMessaging(options => options.Forwarding.Key = ForwardingHost.Key),
+                    dashboard
+                        .WithNoAuth()
+                        .ConfigureForwarding(options => options.Key = ForwardingHost.Key)
+                        .AddMessaging(),
                 services =>
                     services.AddHeadlessMessaging(setup =>
                     {
@@ -64,7 +67,7 @@ public sealed class ForwardingStartupTests : TestBase
                 _time,
                 _log,
                 AbortToken,
-                options => options.Forwarding.Key = _ShortKey
+                options => options.Key = _ShortKey
             );
 
         // then
@@ -93,10 +96,8 @@ public sealed class ForwardingStartupTests : TestBase
                 _time,
                 _log,
                 AbortToken,
-                options =>
+                forwarding =>
                 {
-                    var forwarding = options.Forwarding;
-
                     switch (configuration)
                     {
                         case "short-previous":
@@ -148,8 +149,8 @@ public sealed class ForwardingStartupTests : TestBase
                 AbortToken,
                 options =>
                 {
-                    options.Forwarding.Key = null;
-                    options.Forwarding.Policy = policy;
+                    options.Key = null;
+                    options.Policy = policy;
                 }
             );
 
@@ -172,8 +173,8 @@ public sealed class ForwardingStartupTests : TestBase
             AbortToken,
             options =>
             {
-                options.Forwarding.Key = null;
-                options.Forwarding.Policy = PeerIdentityHandler.PolicyName;
+                options.Key = null;
+                options.Policy = PeerIdentityHandler.PolicyName;
             },
             PeerIdentityHandler.AddTo
         );
@@ -247,7 +248,7 @@ public sealed class ForwardingStartupTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         var detail = (await MessagingCommandHost.ReadAsync(response, AbortToken)).GetProperty("detail").GetString();
-        detail.Should().Be("No Messaging node reachable. Service discovery lists no other Messaging node.");
+        detail.Should().Be("No Messaging node reachable. Service discovery lists no other node.");
         _network.Calls.Should().BeEmpty();
     }
 
@@ -258,8 +259,8 @@ public sealed class ForwardingStartupTests : TestBase
         var start = () =>
             _StartStandaloneAsync(options =>
             {
-                options.Forwarding.Key = null;
-                options.Forwarding.Policy = null;
+                options.Key = null;
+                options.Policy = null;
             });
 
         // then
@@ -268,7 +269,7 @@ public sealed class ForwardingStartupTests : TestBase
             .Contain("needs forwarding");
     }
 
-    private Task<WebApplication> _StartStandaloneAsync(Action<MessagingDashboardOptions>? configure = null) =>
+    private Task<WebApplication> _StartStandaloneAsync(Action<DashboardForwardingOptions>? configure = null) =>
         _StartBareAsync(
             dashboard =>
                 dashboard
@@ -277,11 +278,14 @@ public sealed class ForwardingStartupTests : TestBase
                         host.ViewPolicy = "MessagingViewers";
                         host.OperatePolicy = "MessagingOperators";
                     })
+                    .ConfigureForwarding(forwarding =>
+                    {
+                        forwarding.Key = ForwardingHost.Key;
+                        configure?.Invoke(forwarding);
+                    })
                     .AddMessagingStandalone(options =>
                     {
                         options.NodeName = "dashboard";
-                        options.Forwarding.Key = ForwardingHost.Key;
-                        configure?.Invoke(options);
                     }),
             services =>
             {

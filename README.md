@@ -448,8 +448,8 @@ Distributed message bus with a transactional outbox, retries, delayed delivery, 
 | [Headless.Messaging](src/Headless.Messaging/README.md) | Runtime engine: outbox, retries, delayed delivery, consumer orchestration |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | Compile-time registration and typed dispatch for `[BusConsumer]` and `[QueueConsumer]` classes |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | The Messaging module of the dashboard: messages of every outbox, failures, and commands |
-| [Headless.Messaging.Dashboard.Consul](src/Headless.Messaging.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the Messaging module |
-| [Headless.Messaging.Dashboard.K8s](src/Headless.Messaging.Dashboard.K8s/README.md) | Kubernetes node auto-discovery for the Messaging module |
+| [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the dashboard |
+| [Headless.Dashboard.K8s](src/Headless.Dashboard.K8s/README.md) | Kubernetes node auto-discovery for the dashboard |
 | [Headless.Messaging.Testing](src/Headless.Messaging.Testing/README.md) | In-process test harness for asserting on published/consumed/faulted messages |
 
 **Transports:**

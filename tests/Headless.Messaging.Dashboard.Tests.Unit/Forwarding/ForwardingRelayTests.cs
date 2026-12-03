@@ -161,7 +161,15 @@ public sealed class ForwardingRelayTests : TestBase
         var peer = await forwarding.Directory.FindAsync("node-b", AbortToken);
 
         // when
-        var relay = () => forwarding.Client.RelayAsync(peer!, path, new ClaimsPrincipal(), AbortToken);
+        var relay = () =>
+            forwarding.Client.RelayAsync(
+                peer!,
+                MessagingDashboardOptions.ModuleId,
+                forwarding.NodeName,
+                path,
+                new ClaimsPrincipal(),
+                AbortToken
+            );
 
         // then
         await relay.Should().ThrowAsync<InvalidOperationException>();
@@ -252,10 +260,10 @@ public sealed class ForwardingRelayTests : TestBase
             configure: services =>
             {
                 services.AddSingleton<INodeDiscoveryProvider>(_discovery);
-                services.PostConfigure<MessagingDashboardOptions>(module =>
+                services.PostConfigure<HeadlessDashboardOptions>(dashboard =>
                 {
-                    module.Forwarding.Key = ForwardingHost.Key;
-                    module.Forwarding.AllowInsecurePeers = true;
+                    dashboard.Forwarding.Key = ForwardingHost.Key;
+                    dashboard.Forwarding.AllowInsecurePeers = true;
                 });
             }
         );
@@ -323,7 +331,7 @@ public sealed class ForwardingRelayTests : TestBase
             _ =>
                 _Json(
                     HttpStatusCode.OK,
-                    "\"" + new string('x', MessagingForwardingOptions.DefaultMaxResponseBytes) + "\""
+                    "\"" + new string('x', DashboardForwardingOptions.DefaultMaxResponseBytes) + "\""
                 )
         );
         await using var nodeA = await _StartAAsync();
@@ -350,7 +358,7 @@ public sealed class ForwardingRelayTests : TestBase
     {
         // given: a 1024-byte answer
         _network.Answer("node-b", _ => _Json(HttpStatusCode.OK, "\"" + new string('x', 1022) + "\""));
-        await using var nodeA = await _StartAAsync(options => options.Forwarding.MaxResponseBytes = cap);
+        await using var nodeA = await _StartAAsync(options => options.MaxResponseBytes = cap);
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
 
@@ -372,14 +380,14 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_refuse_to_start_when_the_response_cap_is_not_positive(int cap)
     {
         // when
-        var start = () => _StartAAsync(options => options.Forwarding.MaxResponseBytes = cap);
+        var start = () => _StartAAsync(options => options.MaxResponseBytes = cap);
 
         // then
         var failure = await start.Should().ThrowAsync<Exception>();
         failure.Which.ToString().Should().Contain("Forwarding.MaxResponseBytes must be greater than 0.");
     }
 
-    private Task<WebApplication> _StartAAsync(Action<MessagingDashboardOptions>? options = null) =>
+    private Task<WebApplication> _StartAAsync(Action<DashboardForwardingOptions>? options = null) =>
         ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options);
 
     private static HttpResponseMessage _Json(HttpStatusCode status, string json)

@@ -79,8 +79,8 @@ public sealed class ForwardingCommandTests : TestBase
         // given
         await using var nodeB = await _StartBAsync(options =>
         {
-            options.Forwarding.Key = new string('x', MessagingForwardingOptions.MinimumKeyLength);
-            options.ForwardedAccess = MessagingForwardedAccess.Operate;
+            options.Key = new string('x', DashboardForwardingOptions.MinimumKeyLength);
+            options.ForwardedAccess = DashboardForwardedAccess.Operate;
         });
         await using var nodeA = await _StartAAsync();
         var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
@@ -302,7 +302,7 @@ public sealed class ForwardingCommandTests : TestBase
         // given
         _discoveryA.Set(ForwardingHost.Entry("node-b", "http://node-b"));
         await using var nodeB = await _StartBAsync(_Operate);
-        await using var nodeA = await _StartAAsync(options => options.Forwarding.AllowInsecurePeers = true);
+        await using var nodeA = await _StartAAsync(options => options.AllowInsecurePeers = true);
         var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
         var row = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
         using var client = MessagingCommandHost.Client(nodeA);
@@ -406,14 +406,14 @@ public sealed class ForwardingCommandTests : TestBase
     // One character past the longest correlation id a store holds.
     private const string _TooLongId = _FiftyChars + _FiftyChars + _FiftyChars + _FiftyChars + "x";
 
-    private static void _Operate(MessagingDashboardOptions options) =>
-        options.ForwardedAccess = MessagingForwardedAccess.Operate;
+    private static void _Operate(DashboardForwardingOptions options) =>
+        options.ForwardedAccess = DashboardForwardedAccess.Operate;
 
-    private static void _PolicyMode(MessagingDashboardOptions options)
+    private static void _PolicyMode(DashboardForwardingOptions options)
     {
-        options.Forwarding.Key = null;
-        options.Forwarding.Policy = PeerIdentityHandler.PolicyName;
-        options.ForwardedAccess = MessagingForwardedAccess.Operate;
+        options.Key = null;
+        options.Policy = PeerIdentityHandler.PolicyName;
+        options.ForwardedAccess = DashboardForwardedAccess.Operate;
     }
 
     private static void _PresentIdentity(IServiceCollection services, string name)
@@ -423,7 +423,7 @@ public sealed class ForwardingCommandTests : TestBase
     }
 
     private async Task<WebApplication> _StartBAsync(
-        Action<MessagingDashboardOptions>? options = null,
+        Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null
     )
     {
@@ -443,7 +443,7 @@ public sealed class ForwardingCommandTests : TestBase
     }
 
     private Task<WebApplication> _StartAAsync(
-        Action<MessagingDashboardOptions>? options = null,
+        Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null
     ) => ForwardingHost.StartAsync("node-a", _network, _discoveryA, _time, _logA, AbortToken, options, configure);
 

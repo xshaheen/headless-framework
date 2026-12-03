@@ -1,0 +1,15 @@
+﻿<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Consul node discovery integration for the Headless dashboard.</Description>
+    <PackageTags>headless;dashboard;consul;discovery;dotnet</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Dashboard.Consul.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Consul" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Dashboard\Headless.Dashboard.csproj" />
+  </ItemGroup>
+</Project>

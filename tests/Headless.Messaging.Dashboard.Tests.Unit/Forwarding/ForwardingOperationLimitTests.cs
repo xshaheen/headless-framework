@@ -540,7 +540,7 @@ public sealed class ForwardingOperationLimitTests : TestBase
             _time,
             _logB,
             AbortToken,
-            options => options.ForwardedAccess = MessagingForwardedAccess.Operate,
+            options => options.ForwardedAccess = DashboardForwardedAccess.Operate,
             configure
         );
         _network.Add("node-b", app);

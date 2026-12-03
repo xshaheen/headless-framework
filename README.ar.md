@@ -487,8 +487,8 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Messaging](src/Headless.Messaging/README.md) | الـ runtime engine: outbox، وretries، وdelayed delivery، وorchestration للـ consumers |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | تسجيل وtyped dispatch وقت الـ compile للـ classes المعلّمة بـ `[BusConsumer]` و `[QueueConsumer]` |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | الـ Messaging module في الـ dashboard: الـ messages من كل outbox والـ failures والـ commands |
-| [Headless.Messaging.Dashboard.Consul](src/Headless.Messaging.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
-| [Headless.Messaging.Dashboard.K8s](src/Headless.Messaging.Dashboard.K8s/README.md) | اكتشاف الـ nodes أوتوماتيك جوه Kubernetes |
+| [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
+| [Headless.Dashboard.K8s](src/Headless.Dashboard.K8s/README.md) | اكتشاف الـ nodes أوتوماتيك جوه Kubernetes |
 | [Headless.Messaging.Testing](src/Headless.Messaging.Testing/README.md) | Test harness جوه الـ process للتحقق من الـ published والـ consumed والـ faulted messages |
 
 **الـ Transports:**

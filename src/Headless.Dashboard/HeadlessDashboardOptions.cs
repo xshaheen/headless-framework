@@ -60,6 +60,12 @@ public sealed class HeadlessDashboardOptions
     /// </summary>
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Gets or sets how this node calls the other nodes service discovery lists, and how it admits their calls.
+    /// Forwarding is off until a key or a policy is set.
+    /// </summary>
+    public DashboardForwardingOptions Forwarding { get; set; } = new();
+
     /// <summary>The authentication mode the builder chose, so validation can refuse settings that mode cannot honor.</summary>
     internal AuthMode AuthMode { get; set; }
 }
@@ -101,5 +107,6 @@ internal sealed class HeadlessDashboardOptionsValidator : AbstractValidator<Head
 
         RuleFor(x => x.ContentSecurityPolicy).NotNull();
         RuleFor(x => x.Contributions).NotNull();
+        RuleFor(x => x.Forwarding).NotNull().SetValidator(new DashboardForwardingOptionsValidator());
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
@@ -311,7 +312,7 @@ public sealed class ForwardingResolveTests : TestBase
             {
                 if (operate)
                 {
-                    options.ForwardedAccess = MessagingForwardedAccess.Operate;
+                    options.ForwardedAccess = DashboardForwardedAccess.Operate;
                 }
             }
         );

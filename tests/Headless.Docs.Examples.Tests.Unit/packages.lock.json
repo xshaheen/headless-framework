@@ -832,6 +832,20 @@
           "Headless.Hosting": "[1.0.0, )"
         }
       },
+      "headless.dashboard.consul": {
+        "type": "Project",
+        "dependencies": {
+          "Consul": "[1.8.0, )",
+          "Headless.Dashboard": "[1.0.0, )"
+        }
+      },
+      "headless.dashboard.k8s": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Dashboard": "[1.0.0, )",
+          "KubernetesClient": "[21.0.41, )"
+        }
+      },
       "headless.devinbox.dashboard": {
         "type": "Project",
         "dependencies": {
@@ -1259,22 +1273,6 @@
           "FluentValidation": "[12.2.0, )",
           "Headless.Dashboard": "[1.0.0, )",
           "Headless.Messaging": "[1.0.0, )"
-        }
-      },
-      "headless.messaging.dashboard.consul": {
-        "type": "Project",
-        "dependencies": {
-          "Consul": "[1.8.0, )",
-          "Headless.Messaging": "[1.0.0, )",
-          "Headless.Messaging.Dashboard": "[1.0.0, )"
-        }
-      },
-      "headless.messaging.dashboard.k8s": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Messaging": "[1.0.0, )",
-          "Headless.Messaging.Dashboard": "[1.0.0, )",
-          "KubernetesClient": "[21.0.41, )"
         }
       },
       "headless.messaging.inmemory": {

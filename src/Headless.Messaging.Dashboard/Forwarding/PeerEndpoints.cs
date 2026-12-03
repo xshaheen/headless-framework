@@ -47,9 +47,9 @@ internal static class PeerEndpoints
         // A POST only so the looked-up text and the correlation id stay out of the URL; both read, so a view-only node
         // admits them.
         peer.MapPost("/resolve", Task<IResult> (HttpContext context) => _ResolveAsync(context, module))
-            .WithMetadata(MessagingReadEndpoint.Instance);
+            .WithMetadata(DashboardReadEndpoint.Instance);
         peer.MapPost("/trace", Task<IResult> (HttpContext context) => _TraceAsync(context, module))
-            .WithMetadata(MessagingReadEndpoint.Instance);
+            .WithMetadata(DashboardReadEndpoint.Instance);
         peer.MapGet(
             "/payload",
             (HttpContext context, string? kind, string? id) => _PayloadAsync(context, module, kind, id)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 
 namespace Tests.Forwarding;

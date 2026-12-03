@@ -109,6 +109,7 @@ public static class SetupDashboard
             services.Configure<HeadlessDashboardOptions, HeadlessDashboardOptionsValidator>(setup.ApplyTo);
 
             services.TryAddSingleton<DashboardModuleCatalog>();
+            DashboardForwardingSetup.AddForwarding(services);
             DashboardAggregationSetup.AddAggregation(services);
             DashboardCommandsSetup.AddCommands(services);
             DashboardStreamingSetup.AddStreaming(services);

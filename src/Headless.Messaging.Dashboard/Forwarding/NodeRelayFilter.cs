@@ -101,7 +101,7 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
             : null;
     }
 
-    private async Task<IResult> _RelayAsync(HttpContext http, MessagingPeer peer)
+    private async Task<IResult> _RelayAsync(HttpContext http, DiscoveredPeer peer)
     {
         var prefix = dashboard.Value.BasePath.TrimEnd('/') + "/api/" + MessagingDashboardOptions.ModuleId;
         var path = http.Request.Path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase, out var rest)
@@ -124,7 +124,14 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
 
         var response = HttpMethods.IsGet(http.Request.Method)
             ? await forwarding
-                .Client.RelayAsync(peer, escaped + query.ToUriComponent(), http.User, http.RequestAborted)
+                .Client.RelayAsync(
+                    peer,
+                    MessagingDashboardOptions.ModuleId,
+                    forwarding.NodeName,
+                    escaped + query.ToUriComponent(),
+                    http.User,
+                    http.RequestAborted
+                )
                 .ConfigureAwait(false)
             : await _RelayBodyAsync(http, peer, escaped + query.ToUriComponent()).ConfigureAwait(false);
 
@@ -154,7 +161,7 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
     /// Relays a read that carries its arguments in a body, a search, with that body; <see langword="null"/> when the
     /// body is larger than a search's.
     /// </summary>
-    private async Task<ForwardResponse?> _RelayBodyAsync(HttpContext http, MessagingPeer peer, string path)
+    private async Task<ForwardResponse?> _RelayBodyAsync(HttpContext http, DiscoveredPeer peer, string path)
     {
         await using var buffer = new MemoryStream();
         var chunk = new byte[4096];
@@ -173,6 +180,8 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
         return await forwarding
             .Client.RelayAsync(
                 peer,
+                MessagingDashboardOptions.ModuleId,
+                forwarding.NodeName,
                 new HttpMethod(http.Request.Method),
                 path,
                 buffer.ToArray(),

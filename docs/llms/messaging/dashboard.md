@@ -1,6 +1,6 @@
 ---
 domain: Messaging
-packages: Messaging.Dashboard, Messaging.Dashboard.Consul, Messaging.Dashboard.K8s
+packages: Messaging.Dashboard, Dashboard.Consul, Dashboard.K8s
 ---
 
 # Messaging dashboard
@@ -47,7 +47,7 @@ app.MapHeadlessDashboard();
 - **Embedded front end.** The package embeds the module's views and serves them through the shell at `{shell base}/messaging`. It needs no separate deployment.
 - **Authentication comes from the shell.** The module has none of its own. The shell's mode (`WithHostAuthentication`, `WithBasicAuth`, `WithApiKey`, or `WithNoAuth`) covers it. In host mode, `MessagingDashboardOptions.ViewPolicy` and `OperatePolicy` narrow who may read the module and who may run its commands. Empty policies inherit the shell's.
 - **Every store.** The module reads the primary store, named `primary`, and every [additional outbox](storage.md#additional-outboxes) by its `AddOutbox(name)` name. A read across several stores names a store that does not answer within `StoreTimeout` instead of failing.
-- **Other nodes.** With [forwarding](../dashboards/messaging-module.md#forwarding-to-other-nodes) and a discovery provider, each read and command can name another node, which serves its own rows. [Headless.Messaging.Dashboard.Consul](#headlessmessagingdashboardconsul) and [Headless.Messaging.Dashboard.K8s](#headlessmessagingdashboardk8s) supply discovery. `AddMessagingStandalone(...)` adds the module to a dashboard-only host with no stores of its own; see [Dashboard-only host](../dashboards/messaging-module.md#dashboard-only-host).
+- **Other nodes.** With [forwarding](../dashboards/messaging-module.md#forwarding-to-other-nodes) and a discovery provider, each read and command can name another node, which serves its own rows. [Headless.Dashboard.Consul](#headlessmessagingdashboardconsul) and [Headless.Dashboard.K8s](#headlessmessagingdashboardk8s) supply discovery. `AddMessagingStandalone(...)` adds the module to a dashboard-only host with no stores of its own; see [Dashboard-only host](../dashboards/messaging-module.md#dashboard-only-host).
 - **Live changes.** Each node reads its stores' changed rows on a poll and publishes them over the shell's live stream, so open views update without reloading.
 - **Real-time throughput** reports `null`, not `0`, for every second the node did not measure, such as the seconds before it started.
 - **Commands** re-send, re-execute, and delete message records through the [operator APIs](operations.md#operator-apis), so in host mode they need the operate policy. A command records its operator from the shell's signed-in user: the name, then the `NameIdentifier` or `sub` claim.
@@ -59,31 +59,31 @@ app.MapHeadlessDashboard();
 
 To move from the removed `MapHeadlessMessagingDashboard`, follow [Migrate from MapHeadlessMessagingDashboard](../dashboards/messaging-module.md#migrate-from-mapheadlessmessagingdashboard).
 
-## Headless.Messaging.Dashboard.Consul
+## Headless.Dashboard.Consul
 
 Consul node discovery for the Messaging module. Each node registers itself in Consul, and the module lists every catalog service tagged `messaging` as a node it can [forward](../dashboards/messaging-module.md#forwarding-to-other-nodes) to.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Messaging.Dashboard.Consul
+dotnet add package Headless.Dashboard.Consul
 ```
 
 ```csharp
-services.AddHeadlessMessaging(setup =>
-{
-    // ... transport + storage registration ...
-    setup.UseConsulDiscovery(options =>
+using Headless.Dashboard;
+
+services.AddHeadlessDashboard(dashboard => dashboard
+    .WithHostAuthentication()
+    .UseConsulDiscovery(options =>
     {
         options.DiscoveryServerHostName = "consul";
         options.CurrentNodeHostName = "orders-api";
         options.CurrentNodePort = 8080;
         options.NodeName = "orders-api";
-    });
-});
+    }));
 ```
 
-`UseConsulDiscovery(...)` is an extension on `MessagingSetupBuilder` in the `Headless.Messaging.Dashboard.Consul` namespace.
+`UseConsulDiscovery(...)` is an extension on `HeadlessDashboardSetupBuilder` in the `Headless.Dashboard.Consul` namespace.
 
 **Verify:** the service named by `NodeName` appears in the Consul catalog with a passing TCP check, and the Messaging module lists it as a node. A failed registration is only logged, so check the Consul catalog, not the host start.
 
@@ -106,22 +106,22 @@ services.AddHeadlessMessaging(setup =>
 - Consul addresses nodes by service name alone, with no namespace. Forwarding resolves a node by name through Consul on each call, with no cache, and never forwards to this node's own `NodeName`.
 - A discovery failure is logged and returns no nodes. Caller cancellation propagates.
 
-## Headless.Messaging.Dashboard.K8s
+## Headless.Dashboard.K8s
 
 Kubernetes Service discovery for the Messaging module, restricted to one namespace.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Messaging.Dashboard.K8s
+dotnet add package Headless.Dashboard.K8s
 ```
 
 ```csharp
-services.AddHeadlessMessaging(setup =>
-{
-    // ... transport + storage registration ...
-    setup.UseK8sDiscovery();
-});
+using Headless.Dashboard;
+
+services.AddHeadlessDashboard(dashboard => dashboard
+    .WithHostAuthentication()
+    .UseK8sDiscovery());
 ```
 
 Grant the pod's service account RBAC permission to read Services in the configured namespace.

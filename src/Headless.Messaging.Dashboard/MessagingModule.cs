@@ -29,7 +29,7 @@ namespace Headless.Messaging.Dashboard;
 /// every node discovery lists, each item labelled with its node, and a node's live changes are relayed while a stream
 /// watches its topics. A node that does not answer is named by its state; this node's own data never stands in for
 /// it. A call another node forwarded is always served here, at the lower of the serving node's decision and
-/// <see cref="MessagingDashboardOptions.ForwardedAccess"/>.
+/// <see cref="DashboardForwardingOptions.ForwardedAccess"/>.
 /// </para>
 /// </remarks>
 internal sealed class MessagingModule
@@ -85,10 +85,6 @@ internal sealed class MessagingModule
         _forwarding = forwarding;
         _peerChanges = peerChanges;
     }
-
-    public string PeerAuthenticationScheme => ForwardingProtocol.Scheme;
-
-    public string PeerPolicy => ForwardingProtocol.Scheme;
 
     internal string NodeName => _options.NodeName;
 
