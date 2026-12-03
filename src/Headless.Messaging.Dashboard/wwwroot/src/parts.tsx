@@ -948,10 +948,20 @@ export interface MessagingCircuit {
 
 /** The consumers the node registers, as its host manifest describes them; they change only with a deploy. */
 export function useConsumers() {
-  const { api } = useDashboard()
   const { node } = useNode()
 
+  return useNodeConsumers(node, true)
+}
+
+/**
+ * The consumers one node registers, read on that node: empty `node` is the local one. It shares the consumer view's
+ * cache, so opening a node the views already read asks nothing again.
+ */
+export function useNodeConsumers(node: string, isEnabled: boolean) {
+  const { api } = useDashboard()
+
   return useQuery({
+    enabled: isEnabled,
     queryKey: ['messaging', 'consumers', node],
     queryFn: async () =>
       (

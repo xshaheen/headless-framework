@@ -17,12 +17,20 @@ import {
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { NodeIcon, PingIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
-import { useSearchParams } from '@headless/dashboard-sdk/router'
+import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import type { DashboardStateRole } from '@headless/dashboard-sdk'
 import { useState } from 'react'
 import { nodeMark, useMessagingCommands, viewOnlyReason } from '../messages.ts'
-import { CellText, StaleNotice, useNode, type MessagingNode, type MessagingNodeInstance } from '../parts.tsx'
+import {
+  CellText,
+  StaleNotice,
+  useNode,
+  useNodeConsumers,
+  type MessagingConsumer,
+  type MessagingNode,
+  type MessagingNodeInstance,
+} from '../parts.tsx'
 
 /** A node's row id is its name, which the server's node commands take as their id. */
 type NodeRow = MessagingNode & { id: string }
@@ -433,7 +441,64 @@ function NodePanel({
             </GridField>
           </FieldGrid>
         ))}
+        <EveryInstanceSubscriptions node={node} forwarding={forwarding} />
       </div>
     </DetailPanel>
+  )
+}
+
+/** Whether a consumer is an every-instance subscription the node itself runs, rather than one it only registers. */
+function runsEveryInstance(consumer: MessagingConsumer) {
+  return consumer.delivery === 'every-instance' && consumer.runState === 'runs-here'
+}
+
+/**
+ * The every-instance subscriptions a node runs. Each host opens its own, so the consumer list cannot say which hosts
+ * receive an every-instance message; this reads the open node's own manifest, on that node.
+ */
+function EveryInstanceSubscriptions({ node, forwarding }: { node: NodeRow; forwarding: boolean }) {
+  const canRead = node.isLocal || forwarding
+  const consumers = useNodeConsumers(node.isLocal ? '' : node.name, canRead)
+  const label = 'Every-instance subscriptions'
+
+  if (!canRead) {
+    return (
+      <FieldGrid label={label}>
+        <GridField label="Subscriptions" span={2}>
+          Forwarding is not configured, so only this node's subscriptions can be read
+        </GridField>
+      </FieldGrid>
+    )
+  }
+
+  return (
+    <QueryState query={consumers} label={`Loading ${node.name}'s subscriptions`} rows={2} shape="fields">
+      {(items) => {
+        const running = items.filter(runsEveryInstance)
+
+        return (
+          <FieldGrid label={label} columns={2}>
+            {running.length === 0 ? (
+              <GridField label="Subscriptions" span={2}>
+                This node runs no every-instance subscription
+              </GridField>
+            ) : (
+              running.map((consumer) => (
+                <GridField key={`${consumer.lane}~${consumer.identity}`} label={consumer.lane} span={2}>
+                  {/* The link names the open node itself, not the node the session reads, so it opens on this one. */}
+                  <Link
+                    to={`/messaging/consumers?open=${encodeURIComponent(consumer.identity)}&node=${encodeURIComponent(node.name)}`}
+                  >
+                    <Mono>{consumer.identity}</Mono>
+                  </Link>
+                  {' · '}
+                  {consumer.messages.map((message) => message.name).join(', ')}
+                </GridField>
+              ))
+            )}
+          </FieldGrid>
+        )
+      }}
+    </QueryState>
   )
 }
