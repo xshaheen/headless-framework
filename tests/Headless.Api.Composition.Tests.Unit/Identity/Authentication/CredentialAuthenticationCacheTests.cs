@@ -271,6 +271,19 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_reuse_current_credentials_after_invalidation_when_the_cache_was_full()
+    {
+        await using var host = _BuildProvider(_Duration, maxEntries: 1);
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(AbortToken);
+
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task should_keep_the_current_cache_entry_when_an_older_lookup_finishes_after_it()
     {
         await using var host = _BuildProvider(_Duration);
@@ -291,6 +304,33 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
             await invalidator.InvalidateAsync(AbortToken);
             (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
             return _user;
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_the_current_cache_when_an_older_version_read_completes_late()
+    {
+        var versionStore = Substitute.For<IDistributedCache>();
+        var oldVersion = Guid.NewGuid().ToByteArray();
+        var currentVersion = Guid.NewGuid().ToByteArray();
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+        versionStore
+            .GetAsync(_VersionKey, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => Task.FromResult<byte[]?>(oldVersion),
+                _ => FinishPreviousReadAsync(),
+                _ => Task.FromResult<byte[]?>(currentVersion)
+            );
+
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        await _apiKeyStore.Received(3).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+
+        async Task<byte[]?> FinishPreviousReadAsync()
+        {
+            (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+            return oldVersion;
         }
     }
 
