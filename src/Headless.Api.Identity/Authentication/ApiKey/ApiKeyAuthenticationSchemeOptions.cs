@@ -52,14 +52,16 @@ public sealed class ApiKeyAuthenticationSchemeOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// While an entry lives, a request with the same key skips the key-store lookup, the sign-in and lockout checks,
+    /// With a matching shared version, a request with the same key skips the key-store lookup, the sign-in and lockout checks,
     /// and the claims and role queries, and gets its own copy of the principal the first request built. The entry
     /// expires a fixed time after the request that created it; hits do not extend it.
     /// </para>
     /// <para>
-    /// <strong>Trade-off:</strong> a revoked or deactivated key keeps authenticating until its entry expires, and so
-    /// does a user who has since been locked out or disabled, or whose roles or claims changed. Pick a lifetime the
-    /// application can accept for that delay.
+    /// Register <see cref="CredentialCacheRegistrationExtensions.AddCredentialCacheInvalidation"/> to enable caching.
+    /// Each request reads the shared version. When the version is missing or unreadable, the request runs the full check.
+    /// After a key revocation, sign-in eligibility, role, or claim change commits, call
+    /// <see cref="CredentialCacheInvalidator.InvalidateAsync"/>. Without a successful invalidation, cached entries
+    /// can remain usable until expiry.
     /// </para>
     /// <para>
     /// Only successful authentications are cached: an unknown or rejected key always runs the full check. The cache is

@@ -15,6 +15,27 @@ Register it with `services.AddHeadlessDbContext<TDbContext, TUser, TRole, TKey, 
 
 Use this package only when the application uses the Headless save pipeline. An Identity-only project uses `Microsoft.AspNetCore.Identity.EntityFrameworkCore` directly.
 
+For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity).
+
+## Invalidate cached credentials
+
+1. Register an `IDistributedCache` backed by a shared store that exposes each completed write immediately to every authentication host. Use a direct read path to that store. A local cache layer, a backplane, or a stale replica can return an older version.
+2. Call `builder.Services.AddCredentialCacheInvalidation("my-app:identity:credential-version")` on every host and use the same reserved key within the deployment.
+3. Set `CredentialCacheDuration` on each Basic or API-key scheme that should cache successful authentications. Call `InvalidateAsync` to initialize the version. Choose a provider that keeps the version without expiry for one-time initialization. With a provider that sets an expiry, publish a fresh version before it expires. The Headless BCL adapter defaults to one day through `DefaultAbsoluteExpiration`. If the provider expires or evicts the version, call `InvalidateAsync` to restore cache hits.
+4. After committing a password change, API-key revocation, or change to sign-in eligibility, roles, or claims, resolve `CredentialCacheInvalidator` from DI and await `InvalidateAsync` before reporting success.
+
+```csharp
+await credentialCacheInvalidator.InvalidateAsync(cancellationToken);
+```
+
+The call replaces the shared version. The next request on each host sees the new version and runs the full authentication check, which must also read current credential state. Cached entries for both schemes become unusable across the deployment. A request that already read the previous version can finish.
+
+Each attempt with a credential adds one shared-store read when caching is configured and the store is registered. With no invalidator, no store, or a missing or unreadable version, the handler runs the full authentication check and skips the local cache. A failed invalidation write propagates to the caller. Retry the write before reporting revocation complete. Until a write succeeds, a host that can still read the previous version can accept a cached credential up to its configured lifetime.
+
+Enable credential caching only when the same scheme and credential resolve to the same identity across request contexts. Leave it off when the credential lookup or principal depends on the current tenant.
+
+**Verify:** Warm the credential on two hosts. Revoke the key or change the password, commit the change, and await `InvalidateAsync`. Send the old credential to a protected endpoint on each host and confirm both requests return 401.
+
 ## Agent Rules
 
 - Register with `services.AddHeadlessDbContext<TDbContext, TUser, TRole, TKey, TUserClaim, TUserRole, TUserLogin, TRoleClaim, TUserToken>()`, or the form that adds `TUserPasskey`, or the pooled `services.AddHeadlessDbContextPool<…>()` with the same type parameters. No `AddHeadlessIdentity(...)` or `UseEntityFramework<...>()` API exists.
