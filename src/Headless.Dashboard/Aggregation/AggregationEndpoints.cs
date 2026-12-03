@@ -729,7 +729,7 @@ internal static class AggregationEndpoints
     }
 
     /// <summary>
-    /// A figure's comparison as data: the earlier period's length and its value (<c>null</c> when it has none), so the
+    /// A figure's comparison as data: the earlier period's length and its value (<see langword="null"/> when it has none), so the
     /// shell words the change and the period in the reader's locale.
     /// </summary>
     private sealed record FigureComparisonResponse(long PeriodMilliseconds, double? Value, bool HigherIsBetter);
