@@ -84,8 +84,8 @@ describe('jobs dashboard', () => {
         const chip = await within(strip).findByText(change, { exact: false })
         expect(chip.closest('bdi')?.textContent).toBe(change)
       }
-      // The server's unit is isolated inside its figure too.
-      expect(within(strip).getByText('%', { selector: 'bdi' })).toBeTruthy()
+      // The value and the server's unit share one isolate, so the unit cannot jump to the number's other side.
+      expect(within(strip).getByText('98.2 %', { selector: 'bdi' })).toBeTruthy()
     } finally {
       document.documentElement.dir = ''
     }

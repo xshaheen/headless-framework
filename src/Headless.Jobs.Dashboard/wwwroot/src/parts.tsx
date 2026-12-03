@@ -283,17 +283,12 @@ export function JobsStats() {
     'jobs.overview.late': ScheduledIcon,
   }
 
-  // The unit is the server's text inside the figure, so it keeps its place beside the number in a right-to-left page.
+  // The number and the server's unit share one isolate: in a right-to-left page a unit isolated alone still lands on
+  // the number's other side (`% 57.1`).
   function figureValue(figure: Figure) {
     const value = format.number(figure.value, { maximumFractionDigits: 1 })
 
-    return figure.unit ? (
-      <>
-        {value} <bdi>{figure.unit}</bdi>
-      </>
-    ) : (
-      value
-    )
+    return figure.unit ? <bdi>{`${value} ${figure.unit}`}</bdi> : value
   }
 
   function trend(figure: Figure) {
