@@ -422,9 +422,7 @@ internal sealed class JobsModuleApi(
     {
         if (node.IsLocal)
         {
-            var state = _scheduler.IsRunning ? JobsForwarding.RunningState : JobsForwarding.StoppedState;
-
-            return Task.FromResult<(string, string?)>((state, null));
+            return Task.FromResult(JobsForwarding.LocalState(_scheduler));
         }
 
         if (_forwarding is null)

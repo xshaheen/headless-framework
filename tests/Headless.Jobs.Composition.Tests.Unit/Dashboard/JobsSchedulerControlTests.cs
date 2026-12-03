@@ -4,16 +4,17 @@ using System.Net;
 using Headless.Coordination;
 using Headless.Dashboard;
 using Headless.Jobs;
+using Headless.Jobs.Temps;
+using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
-using Tests.Dashboard;
 
 namespace Tests.Dashboard;
 
-public sealed class JobsSchedulerControlTests
+public sealed class JobsSchedulerControlTests : TestBase
 {
     private const string _ForwardingSecret = "test-forwarding-secret-at-least-32-bytes-long!";
 
@@ -27,15 +28,15 @@ public sealed class JobsSchedulerControlTests
         await using var app = await JobsDashboardHttpHost.StartAsync(
             time,
             log,
-            TestContext.Current.CancellationToken,
+            AbortToken,
             configure: services => services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
-        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", TestContext.Current.CancellationToken);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
 
         // Initial state is Running.
-        var nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(client, cookie, AbortToken);
         var local = nodes.Single();
         local.GetProperty("isLocal").GetBoolean().Should().BeTrue();
         local.GetProperty("schedulerState").GetString().Should().Be("Running");
@@ -48,13 +49,10 @@ public sealed class JobsSchedulerControlTests
             client,
             $"{JobsDashboardHttpHost.Commands}/allowed?kind=node&id={Uri.EscapeDataString(identity)}",
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         allowedRunning.StatusCode.Should().Be(HttpStatusCode.OK);
-        var allowedRunningJson = await JobsDashboardHttpHost.ReadAsync(
-            allowedRunning,
-            TestContext.Current.CancellationToken
-        );
+        var allowedRunningJson = await JobsDashboardHttpHost.ReadAsync(allowedRunning, AbortToken);
         var runningCommands = allowedRunningJson
             .GetProperty("objects")[0]
             .GetProperty("commands")
@@ -88,7 +86,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         stopResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         scheduler.IsRunning.Should().BeFalse();
@@ -96,7 +94,7 @@ public sealed class JobsSchedulerControlTests
         log.Entries.Should().ContainSingle(e => e.CommandId == "jobs.stop-scheduler");
 
         // Now GET /nodes shows Stopped.
-        nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        nodes = await _GetNodesAsync(client, cookie, AbortToken);
         nodes.Single().GetProperty("schedulerState").GetString().Should().Be("Stopped");
 
         // Stopping again refuses with 409 Conflict.
@@ -110,7 +108,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         secondStop.StatusCode.Should().Be(HttpStatusCode.Conflict);
 
@@ -125,7 +123,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         startResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         scheduler.IsRunning.Should().BeTrue();
@@ -133,7 +131,7 @@ public sealed class JobsSchedulerControlTests
         log.Entries.Should().Contain(e => e.CommandId == "jobs.start-scheduler");
 
         // Now GET /nodes shows Running again.
-        nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        nodes = await _GetNodesAsync(client, cookie, AbortToken);
         nodes.Single().GetProperty("schedulerState").GetString().Should().Be("Running");
     }
 
@@ -146,7 +144,7 @@ public sealed class JobsSchedulerControlTests
         await using var app = await JobsDashboardHttpHost.StartAsync(
             time,
             log,
-            TestContext.Current.CancellationToken,
+            AbortToken,
             addJobs: false,
             configure: services =>
                 services.AddHeadlessJobs(jobs =>
@@ -156,9 +154,9 @@ public sealed class JobsSchedulerControlTests
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
-        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", TestContext.Current.CancellationToken);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
 
-        var nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(client, cookie, AbortToken);
         var local = nodes.Single();
         local.GetProperty("schedulerState").GetString().Should().Be("Stopped");
 
@@ -174,12 +172,105 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         startResponse.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        nodes = await _GetNodesAsync(client, cookie, AbortToken);
         nodes.Single().GetProperty("schedulerState").GetString().Should().Be("Running");
+    }
+
+    [Fact]
+    public async Task host_without_scheduler_shows_unknown_and_refuses_start_and_stop()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var log = new RecordingOperatorLog();
+
+        await using var app = await JobsDashboardHttpHost.StartAsync(
+            time,
+            log,
+            AbortToken,
+            configure: services =>
+                services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(new NoOpJobsHostScheduler()))
+        );
+
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        var local = (await _GetNodesAsync(client, cookie, AbortToken)).Single();
+        local.GetProperty("schedulerState").GetString().Should().Be("Unknown");
+        local.GetProperty("schedulerStateReason").GetString().Should().Be("This node does not run the job scheduler.");
+
+        var identity = local.GetProperty("identity").GetString()!;
+
+        foreach (var command in new[] { "jobs.start-scheduler", "jobs.stop-scheduler" })
+        {
+            using var response = await JobsDashboardHttpHost.PostAsync(
+                client,
+                $"{JobsDashboardHttpHost.Commands}/{command}",
+                new
+                {
+                    ids = new[] { identity },
+                    reason = "no scheduler here",
+                    confirmed = true,
+                },
+                cookie,
+                AbortToken
+            );
+            response.StatusCode.Should().Be(HttpStatusCode.Conflict, because: command);
+        }
+
+        log.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task peer_without_scheduler_shows_unknown_with_its_reason()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var idA = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(1));
+        var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
+
+        await using var appB = await _StartForwardingNodeAsync(
+            time,
+            new RecordingOperatorLog(),
+            new NoOpJobsHostScheduler(),
+            _CreateMembership(idB, [idA, idB]),
+            discovery: new StaticDiscoveryProvider([]),
+            peerHandler: null,
+            AbortToken
+        );
+
+        await using var appA = await _StartForwardingNodeAsync(
+            time,
+            new RecordingOperatorLog(),
+            new FakeHostScheduler(isRunning: true),
+            _CreateMembership(idA, [idA, idB]),
+            discovery: new StaticDiscoveryProvider([
+                new Node
+                {
+                    Id = "node-b",
+                    Name = "node-b",
+                    Address = "https://node-b.local",
+                    Port = 443,
+                    Tags = string.Empty,
+                },
+            ]),
+            peerHandler: appB.GetTestServer().CreateHandler(),
+            AbortToken
+        );
+
+        using var clientA = JobsDashboardHttpHost.Client(appA);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
+
+        var peerRow = (await _GetNodesAsync(clientA, cookieA, AbortToken)).Single(n =>
+            string.Equals(n.GetProperty("identity").GetString(), idB.ToString(), StringComparison.Ordinal)
+        );
+        peerRow.GetProperty("schedulerState").GetString().Should().Be("Unknown");
+        peerRow
+            .GetProperty("schedulerStateReason")
+            .GetString()
+            .Should()
+            .Be("This node does not run the job scheduler.");
     }
 
     [Fact]
@@ -192,18 +283,14 @@ public sealed class JobsSchedulerControlTests
         await using var app = await JobsDashboardHttpHost.StartAsync(
             time,
             log,
-            TestContext.Current.CancellationToken,
+            AbortToken,
             configure: services => services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
-        var viewerCookie = await JobsDashboardHttpHost.SignInAsync(
-            client,
-            "viewer",
-            TestContext.Current.CancellationToken
-        );
+        var viewerCookie = await JobsDashboardHttpHost.SignInAsync(client, "viewer", AbortToken);
 
-        var nodes = await _GetNodesAsync(client, viewerCookie, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(client, viewerCookie, AbortToken);
         var identity = nodes.Single().GetProperty("identity").GetString()!;
 
         using var viewerStop = await JobsDashboardHttpHost.PostAsync(
@@ -216,7 +303,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             viewerCookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         viewerStop.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         scheduler.IsRunning.Should().BeTrue();
@@ -227,7 +314,7 @@ public sealed class JobsSchedulerControlTests
             client,
             $"{JobsDashboardHttpHost.Api}/peer/scheduler",
             viewerCookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         peerDirect.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
@@ -245,7 +332,7 @@ public sealed class JobsSchedulerControlTests
         await using var app = await JobsDashboardHttpHost.StartAsync(
             time,
             log,
-            TestContext.Current.CancellationToken,
+            AbortToken,
             configure: services =>
             {
                 services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler));
@@ -254,9 +341,9 @@ public sealed class JobsSchedulerControlTests
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
-        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", TestContext.Current.CancellationToken);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
 
-        var nodes = await _GetNodesAsync(client, cookie, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(client, cookie, AbortToken);
         nodes.Should().HaveCount(2);
 
         var local = nodes.Single(n => n.GetProperty("isLocal").GetBoolean());
@@ -277,7 +364,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookie,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         peerStop.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
@@ -303,7 +390,7 @@ public sealed class JobsSchedulerControlTests
             membershipB,
             discovery: new StaticDiscoveryProvider([]),
             peerHandler: null,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
 
         var peerDiscovery = new StaticDiscoveryProvider([
@@ -324,14 +411,14 @@ public sealed class JobsSchedulerControlTests
             membershipA,
             discovery: peerDiscovery,
             peerHandler: appB.GetTestServer().CreateHandler(),
-            TestContext.Current.CancellationToken
+            AbortToken
         );
 
         using var clientA = JobsDashboardHttpHost.Client(appA);
-        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", TestContext.Current.CancellationToken);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
 
         // Node A reads both local and peer scheduler states.
-        var nodes = await _GetNodesAsync(clientA, cookieA, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(clientA, cookieA, AbortToken);
         var peerRow = nodes.Single(n =>
             string.Equals(n.GetProperty("identity").GetString(), idB.ToString(), StringComparison.Ordinal)
         );
@@ -351,7 +438,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookieA,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         stopPeer.StatusCode.Should().Be(HttpStatusCode.OK);
         schedulerA.IsRunning.Should().BeTrue();
@@ -360,7 +447,7 @@ public sealed class JobsSchedulerControlTests
         logB.Entries.Should().ContainSingle(e => e.CommandId == "jobs.stop-scheduler");
 
         // Node A now sees node B as Stopped.
-        nodes = await _GetNodesAsync(clientA, cookieA, TestContext.Current.CancellationToken);
+        nodes = await _GetNodesAsync(clientA, cookieA, AbortToken);
         peerRow = nodes.Single(n =>
             string.Equals(n.GetProperty("identity").GetString(), idB.ToString(), StringComparison.Ordinal)
         );
@@ -377,7 +464,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookieA,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         startPeer.StatusCode.Should().Be(HttpStatusCode.OK);
         schedulerB.IsRunning.Should().BeTrue();
@@ -412,13 +499,13 @@ public sealed class JobsSchedulerControlTests
             membershipA,
             discovery: peerDiscovery,
             peerHandler: failingHandler,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
 
         using var clientA = JobsDashboardHttpHost.Client(appA);
-        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", TestContext.Current.CancellationToken);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
 
-        var nodes = await _GetNodesAsync(clientA, cookieA, TestContext.Current.CancellationToken);
+        var nodes = await _GetNodesAsync(clientA, cookieA, AbortToken);
         var peerRow = nodes.Single(n =>
             string.Equals(n.GetProperty("identity").GetString(), idB.ToString(), StringComparison.Ordinal)
         );
@@ -435,7 +522,7 @@ public sealed class JobsSchedulerControlTests
                 confirmed = true,
             },
             cookieA,
-            TestContext.Current.CancellationToken
+            AbortToken
         );
         stopPeer.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }

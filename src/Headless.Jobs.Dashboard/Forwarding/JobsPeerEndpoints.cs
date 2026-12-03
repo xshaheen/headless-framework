@@ -34,7 +34,7 @@ internal static class JobsPeerEndpoints
                 }
 
                 return TypedResults.Json(
-                    new JobsPeerSchedulerState(scheduler.IsRunning),
+                    new JobsPeerSchedulerState(scheduler.IsRunning, JobsForwarding.RunsScheduler(scheduler)),
                     JobsDashboardJsonContext.Default.JobsPeerSchedulerState
                 );
             }

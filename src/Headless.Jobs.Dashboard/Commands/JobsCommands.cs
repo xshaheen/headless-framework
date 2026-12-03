@@ -1258,6 +1258,11 @@ internal sealed class JobsCommands(
 
         if (node.IsLocal)
         {
+            if (!JobsForwarding.RunsScheduler(_scheduler))
+            {
+                return (JobsForwarding.SchedulerNotHostedReason, JobsForwarding.SchedulerNotHostedReason);
+            }
+
             return _scheduler.IsRunning
                 ? (null, "Scheduler is already running.")
                 : ("Scheduler is already stopped.", null);
@@ -1326,6 +1331,11 @@ internal sealed class JobsCommands(
         CancellationToken cancellationToken
     )
     {
+        if (!JobsForwarding.RunsScheduler(_scheduler))
+        {
+            return (_Skipped(id, JobsForwarding.SchedulerNotHostedReason), true);
+        }
+
         if (stop)
         {
             if (!_scheduler.IsRunning)

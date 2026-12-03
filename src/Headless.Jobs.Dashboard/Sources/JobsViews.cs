@@ -444,8 +444,11 @@ internal sealed record JobsNodeView(
 
 internal sealed record JobsNodeList(IReadOnlyList<JobsNodeView> Items);
 
-/// <summary>The scheduler running state a peer reports over <c>/peer/scheduler</c>.</summary>
-internal sealed record JobsPeerSchedulerState(bool IsRunning);
+/// <summary>
+/// The scheduler state a peer reports over <c>/peer/scheduler</c>. <see cref="RunsScheduler"/> is false on a host
+/// registered without background services, whose scheduler can be neither stopped nor started.
+/// </summary>
+internal sealed record JobsPeerSchedulerState(bool IsRunning, bool RunsScheduler);
 
 /// <summary>
 /// Runs per status for each local day of a range in one zone, by execution time, as of <paramref name="AsOf"/>.

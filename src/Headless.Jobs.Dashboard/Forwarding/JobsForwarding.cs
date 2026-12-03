@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Claims;
 using Headless.Dashboard;
+using Headless.Jobs.Temps;
 
 namespace Headless.Jobs;
 
@@ -25,6 +26,7 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
     public const string ForwardingDisabledReason = "Node forwarding is not configured.";
     public const string PeerNotDiscoveredReason = "Peer is not listed by node discovery.";
     public const string ForwardedHopReason = "Forwarded calls do not hop again.";
+    public const string SchedulerNotHostedReason = "This node does not run the job scheduler.";
 
     private static readonly JsonSerializerOptions _JsonOptions = CommandEndpoints.JsonOptions;
 
@@ -42,6 +44,24 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
         var at = identity.IndexOf('@', StringComparison.Ordinal);
 
         return at >= 0 ? identity[..at] : identity;
+    }
+
+    /// <summary>Returns whether this host runs the scheduler loop at all.</summary>
+    /// <remarks>
+    /// A host registered without background services gets a no-op scheduler: it reports not running and its start does
+    /// nothing, so showing it as stopped would offer a start that cannot work.
+    /// </remarks>
+    public static bool RunsScheduler(IJobsHostScheduler scheduler) => scheduler is not NoOpJobsHostScheduler;
+
+    /// <summary>Returns this host's own scheduler state and, when it is unknown, the reason.</summary>
+    public static (string State, string? Reason) LocalState(IJobsHostScheduler scheduler)
+    {
+        if (!RunsScheduler(scheduler))
+        {
+            return (UnknownState, SchedulerNotHostedReason);
+        }
+
+        return (scheduler.IsRunning ? RunningState : StoppedState, null);
     }
 
     /// <summary>Reads a peer's scheduler state over the signed peer endpoint.</summary>
@@ -101,6 +121,11 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
         if (payload is null)
         {
             return (UnknownState, PeerState.NotAnswering.Describe(peer.Name));
+        }
+
+        if (!payload.RunsScheduler)
+        {
+            return (UnknownState, SchedulerNotHostedReason);
         }
 
         return (payload.IsRunning ? RunningState : StoppedState, null);
