@@ -482,8 +482,9 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.ReadFaultEndsListening,
-                    _ReadFaultGap(
-                        "A topic deleted mid-listen does not reliably end listening: librdkafka sometimes only drops the partition and keeps consuming, and a consumer subscribing to the recreated topic can still fail with UnknownTopicOrPart."
+                    ConformanceSupport.Unsupported(
+                        "A topic deleted mid-listen ends listening, but a rebuilt subscription on the topic created again under the same name often receives nothing.",
+                        "https://github.com/xshaheen/headless-framework/issues/2035"
                     )
                 )
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)

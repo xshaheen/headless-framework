@@ -60,6 +60,11 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
     // The first failure of a background handler to settle its record, rethrown by the poll loop.
     private ExceptionDispatchInfo? _handlerFailure;
+
+    // The missing-topic fault librdkafka reported for a topic this client subscribed by name, rethrown by the poll loop.
+    // A topic deleted while the client listens raises no ConsumeException: librdkafka keeps the partition assigned and
+    // reports the loss only through the error handler, so without this the listener would idle forever.
+    private Exception? _topicFault;
     private bool _hasPartitionAssignment;
 
     // volatile is required: Connect performs double-checked locking on this field. Without volatile a reader could
@@ -257,6 +262,13 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             // A background handler left its record unsettled. Failing the listener, as an inline handler's throw
             // does, makes the consumer register rebuild the client, which reads again from the last committed offset.
             Volatile.Read(ref _handlerFailure)?.Throw();
+
+            // A subscribed topic was deleted: fail the listener as a missing topic at subscribe time does, so the
+            // consumer register rebuilds the subscription once the deployment restores the topic.
+            if (Volatile.Read(ref _topicFault) is { } topicFault)
+            {
+                throw topicFault;
+            }
 
             ConsumeResult<string, byte[]>? consumerResult;
 
@@ -1069,12 +1081,45 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
     private void _ConsumerClientOnConsumeError(IConsumer<string, byte[]> consumer, Error e)
     {
+        ConsumerError(e);
+    }
+
+    /// <summary>
+    /// Handles an error librdkafka reports outside <c>Consume</c>'s results. A topic this client subscribed by name that
+    /// the broker no longer knows ends listening on the next poll; a topic a pattern matched may come and go, so its
+    /// loss does not.
+    /// </summary>
+    internal void ConsumerError(Error e)
+    {
+        if (e.Code is ErrorCode.UnknownTopicOrPart && _SubscribedTopicOf(e.Reason) is { } topic)
+        {
+            Interlocked.CompareExchange(
+                ref _topicFault,
+                KafkaTopics.MissingTopic($"'{topic}' subscribed by group '{_groupId}'", e.Reason),
+                comparand: null
+            );
+        }
+
         var logArgs = new LogMessageEventArgs
         {
             LogType = MqLogType.ServerConnError,
             Reason = $"An error occurred during connect kafka --> {e.Reason}",
         };
         _Log(logArgs);
+    }
+
+    // librdkafka names the partition first in a partition error's reason: "<topic> [<partition>]: <message>". Only a
+    // topic subscribed by name counts; the integration read-fault test fails if librdkafka changes that format.
+    private string? _SubscribedTopicOf(string reason)
+    {
+        var end = reason.IndexOf(" [", StringComparison.Ordinal);
+        if (end <= 0)
+        {
+            return null;
+        }
+
+        var topic = reason[..end];
+        return _arrivalNames.ContainsKey(topic) ? topic : null;
     }
 
     // A broker error can arrive before the core attaches its log callback (topic creation runs first), so it goes to
