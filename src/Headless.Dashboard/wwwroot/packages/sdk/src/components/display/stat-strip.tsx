@@ -14,7 +14,7 @@ export interface StatCardProps {
   value: ReactNode
   /** The state role whose dot leads the label. */
   tone?: DashboardStateRole
-  /** A line the server serves with the value, such as `all tenants` or `−1.1 pt vs previous 24 h`; nothing otherwise. */
+  /** A line the server serves with the value, such as `all tenants` or `vs previous 24 hr`; nothing otherwise. */
   caption?: ReactNode
   /** The list the value counts, filtered to it; the whole card links there. */
   to?: To

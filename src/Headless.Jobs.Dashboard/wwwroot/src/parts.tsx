@@ -27,6 +27,7 @@ import {
   type HistoryItem,
   type TimelineEvent,
   Timestamp,
+  TrendChip,
 } from '@headless/dashboard-sdk/components'
 import { DashboardApiError, useDashboardObject, type CappedCount } from '@headless/dashboard-sdk/data'
 import {
@@ -229,7 +230,14 @@ interface Figure {
   label: string
   value: number
   unit?: string | null
-  comparison?: { label: string; value?: number | null } | null
+  comparison?: FigureComparison | null
+}
+
+/** What a figure compares against: the value over the period just before its own, served as data, never words. */
+interface FigureComparison {
+  periodMilliseconds: number
+  value?: number | null
+  higherIsBetter?: boolean
 }
 
 const OVERVIEW_STALE_MS = 60_000
@@ -275,10 +283,49 @@ export function JobsStats() {
     'jobs.overview.late': ScheduledIcon,
   }
 
+  // The unit is the server's text inside the figure, so it keeps its place beside the number in a right-to-left page.
   function figureValue(figure: Figure) {
     const value = format.number(figure.value, { maximumFractionDigits: 1 })
 
-    return figure.unit ? `${value} ${figure.unit}` : value
+    return figure.unit ? (
+      <>
+        {value} <bdi>{figure.unit}</bdi>
+      </>
+    ) : (
+      value
+    )
+  }
+
+  function trend(figure: Figure) {
+    const previous = figure.comparison?.value
+
+    if (figure.comparison == null || previous == null) {
+      return undefined
+    }
+
+    const goodDirection = figure.comparison.higherIsBetter ? 'up' : 'down'
+    const delta = figure.value - previous
+    const signed = (amount: number) => format.number(amount, { signDisplay: 'exceptZero', maximumFractionDigits: 1 })
+
+    // A share moves in percentage points: a ratio of two percentages reads as a much bigger swing than it is.
+    if (figure.unit === '%') {
+      return (
+        <TrendChip value={delta} goodDirection={goodDirection}>
+          {signed(delta)} pt
+        </TrendChip>
+      )
+    }
+
+    // A count from zero has no ratio, so it shows the change in runs instead of an infinite percentage.
+    if (previous === 0 && delta !== 0) {
+      return (
+        <TrendChip value={delta} goodDirection={goodDirection}>
+          {signed(delta)}
+        </TrendChip>
+      )
+    }
+
+    return <TrendChip value={previous === 0 ? 0 : delta / previous} goodDirection={goodDirection} />
   }
 
   function caption(figure: Figure) {
@@ -288,16 +335,9 @@ export function JobsStats() {
       return undefined
     }
 
-    if (compared.value == null) {
-      return compared.label
-    }
+    const period = format.duration(compared.periodMilliseconds)
 
-    const delta = figure.value - compared.value
-    const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±'
-    // A share moves in percentage points; a count moves in runs.
-    const unit = figure.unit === '%' ? ' pt' : ''
-
-    return `${sign}${format.number(Math.abs(delta), { maximumFractionDigits: 1 })}${unit} vs ${compared.label}`
+    return compared.value == null ? `Nothing to compare in the previous ${period}` : `vs previous ${period}`
   }
 
   return (
@@ -322,6 +362,7 @@ export function JobsStats() {
           label={figureMeta[figure.id]?.label ?? figure.label}
           tone={figureMeta[figure.id]?.tone}
           value={figureValue(figure)}
+          trend={trend(figure)}
           caption={caption(figure)}
           icon={icons[figure.id]}
         />

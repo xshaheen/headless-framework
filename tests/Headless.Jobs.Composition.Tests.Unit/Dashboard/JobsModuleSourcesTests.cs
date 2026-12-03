@@ -110,6 +110,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         var failed = figures[1];
         failed.Value.Should().Be(1);
         failed.Comparison!.Value.Should().Be(1);
+        failed.Comparison.Period.Should().Be(TimeSpan.FromHours(24));
         failed.Comparison.HigherIsBetter.Should().BeFalse();
     }
 
@@ -130,7 +131,7 @@ public sealed class JobsModuleSourcesTests : TestBase
         share.Value.Should().Be(0);
         share.Comparison.Should().NotBeNull("every figure carries its comparison");
         share.Comparison!.Value.Should().BeNull();
-        share.Comparison.Label.Should().Be("no runs finished in the previous 24 h");
+        share.Comparison.Period.Should().Be(TimeSpan.FromHours(24));
     }
 
     [Fact]

@@ -456,6 +456,51 @@ public sealed class AggregationEndpointTests : TestBase
     }
 
     [Fact]
+    public async Task should_serve_a_figures_comparison_as_data_with_its_period_in_milliseconds()
+    {
+        _diagA.Overview = _ =>
+            Task.FromResult<IReadOnlyList<DashboardFigure>>([
+                new DashboardFigure
+                {
+                    Id = "failed",
+                    Label = "Failed runs, last 24 h",
+                    Value = 23,
+                    Comparison = new DashboardFigureComparison { Period = TimeSpan.FromHours(24), Value = 20 },
+                },
+                new DashboardFigure
+                {
+                    Id = "share",
+                    Label = "Runs that succeeded, last 24 h",
+                    Value = 98.2,
+                    Unit = "%",
+                    Comparison = new DashboardFigureComparison
+                    {
+                        Period = TimeSpan.FromHours(24),
+                        HigherIsBetter = true,
+                    },
+                },
+            ]);
+
+        await using var app = await _StartAsync(withDiagB: false);
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync("/dash/api/overview", AbortToken);
+
+        var figures = (await _ReadAsync(response)).GetProperty("modules")[0].GetProperty("items");
+        var failed = figures[0].GetProperty("comparison");
+        failed.GetProperty("periodMilliseconds").GetInt64().Should().Be(86_400_000);
+        failed.GetProperty("value").GetDouble().Should().Be(20);
+        failed.GetProperty("higherIsBetter").GetBoolean().Should().BeFalse();
+        failed.TryGetProperty("label", out _).Should().BeFalse("the server serves no words for the comparison");
+        var share = figures[1].GetProperty("comparison");
+        share
+            .GetProperty("value")
+            .ValueKind.Should()
+            .Be(JsonValueKind.Null, "an earlier period with no value is a gap");
+        share.GetProperty("higherIsBetter").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_send_each_modules_schedule_tracks_beside_its_overview_figures()
     {
         var at = new DateTimeOffset(2026, 11, 5, 12, 30, 0, TimeSpan.Zero);
