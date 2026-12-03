@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
@@ -1432,6 +1433,104 @@ public sealed class KafkaConsumerClientTests : TestBase
                 // Best-effort cleanup only.
             }
 #pragma warning restore ERP022
+        }
+    }
+
+    [Fact]
+    public async Task should_end_listening_when_a_topic_subscribed_by_name_is_deleted()
+    {
+        // given
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        using var gate = new IdlePollGate();
+        consumer.Consume(Arg.Any<TimeSpan>()).Returns(_ => gate.Idle());
+
+        await using var client = new KafkaConsumerClient(
+            "test-group",
+            1,
+            _options,
+            _serviceProvider,
+            consumerFactory: _ => consumer
+        );
+        client.OnLogCallback = _ => { };
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
+        var listeningTask = Task.Run(
+            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
+            AbortToken
+        );
+
+        // when: librdkafka reports the deleted topic through the error handler, not as a ConsumeException
+        client.ConsumerError(
+            new Error(ErrorCode.UnknownTopicOrPart, "orders.created [0]: topic does not exist (Broker: Unknown topic)")
+        );
+        gate.Grant();
+
+        // then
+        var act = () => listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        (await act.Should().ThrowAsync<ResourceProvisioningException>())
+            .Which.Message.Should()
+            .Contain("'orders.created'")
+            .And.Contain("resources provision");
+    }
+
+    [Fact]
+    public async Task should_keep_listening_when_a_topic_matched_only_by_pattern_is_deleted()
+    {
+        // given
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        using var gate = new IdlePollGate();
+        var polls = 0;
+        var thirdPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer
+            .Consume(Arg.Any<TimeSpan>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref polls) == 3)
+                {
+                    thirdPoll.TrySetResult();
+                }
+
+                return gate.Idle();
+            });
+
+        await using var client = new KafkaConsumerClient(
+            "test-group",
+            1,
+            _options,
+            _serviceProvider,
+            consumerFactory: _ => consumer
+        );
+        client.OnLogCallback = _ => { };
+        await client.SubscribeAsync(["orders.created", "^payments\\..*"], AbortToken);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
+        var listeningTask = Task.Run(
+            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
+            AbortToken
+        );
+
+        try
+        {
+            // when: a topic the pattern matched goes away, which a pattern subscription expects
+            client.ConsumerError(
+                new Error(
+                    ErrorCode.UnknownTopicOrPart,
+                    "payments.old [0]: topic does not exist (Broker: Unknown topic)"
+                )
+            );
+            gate.Grant(2);
+            await thirdPoll.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+            // then: the loop passed its fault check twice after the error and kept polling
+            listeningTask.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         }
     }
 
