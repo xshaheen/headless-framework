@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Checks;
+using Headless.Context;
 using Headless.Hosting;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
@@ -142,6 +143,9 @@ public static class SetupMessagingRedis
                 )
             );
             services.AddSingleton<IRedisStreamManager, RedisStreamManager>();
+            // Consumer names carry the host name, so processes on one machine read a group apart once each sets its
+            // own HostIdentityOptions.HostName. TryAdd inside, so the host's own call keeps its options.
+            services.AddHeadlessHostIdentity();
             services.AddSingleton<IConsumerClientFactory, RedisConsumerClientFactory>();
             services.AddSingleton<RedisBusTransport>();
             services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<RedisBusTransport>());
