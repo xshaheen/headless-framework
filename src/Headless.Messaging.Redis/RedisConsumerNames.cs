@@ -5,16 +5,19 @@ using System.Globalization;
 namespace Headless.Messaging.Redis;
 
 /// <summary>
-/// Hands out the consumer names a process reads a consumer group under: <c>{group}:{machine}:{slot}</c>, with the lowest
-/// slot no live client of that group holds.
+/// Hands out the consumer names a process reads a consumer group under: <c>{group}:{host}:{slot}</c>, with the lowest
+/// slot no live client of that group holds. The host part is the framework's host name
+/// (<c>IHostIdentityAccessor.HostName</c>), which can contain <c>/</c> (<c>namespace/pod</c>); Redis treats a consumer
+/// name as an opaque string and nothing parses it back.
 /// </summary>
 /// <remarks>
 /// A name must outlive the process for the startup read of the consumer's own pending entries to find anything: a
-/// process restarted on the same machine reads its group under the names it used before and resumes the entries it
+/// process restarted under the same host name reads its group under the names it used before and resumes the entries it
 /// left pending at once, instead of waiting for another consumer to claim them. A name must also be unique among the
-/// live clients of one process, so the clients a subscription runs in parallel each take their own slot.
+/// live clients of one process, so the clients a subscription runs in parallel each take their own slot. The slots are
+/// tracked in this process only, so two processes that report the same host name still share names.
 /// </remarks>
-internal sealed class RedisConsumerNames(string machineName)
+internal sealed class RedisConsumerNames(string hostName)
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, HashSet<int>> _taken = new(StringComparer.Ordinal);
@@ -41,7 +44,7 @@ internal sealed class RedisConsumerNames(string machineName)
             slots.Add(slot);
 
             return new RedisConsumerNameLease(
-                string.Create(CultureInfo.InvariantCulture, $"{consumerGroup}:{machineName}:{slot}"),
+                string.Create(CultureInfo.InvariantCulture, $"{consumerGroup}:{hostName}:{slot}"),
                 () => _Release(consumerGroup, slot)
             );
         }

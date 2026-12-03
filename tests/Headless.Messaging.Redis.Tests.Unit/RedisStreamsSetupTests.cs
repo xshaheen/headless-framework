@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
@@ -32,6 +33,23 @@ public sealed class RedisStreamsSetupTests : TestBase
         provider.GetService<IConsumerClientFactory>().Should().BeOfType<RedisConsumerClientFactory>();
         provider.GetService<IRedisStreamManager>().Should().NotBeNull();
         provider.GetService<IRedisConnectionPool>().Should().NotBeNull();
+        provider.GetService<IHostIdentityAccessor>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_the_host_identity_the_app_registered_before_messaging()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessHostIdentity(options => options.HostName = "orders-worker-1");
+        services.AddHeadlessMessaging(opt => opt.UseRedis("localhost:6379"));
+
+        // when
+        await using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetRequiredService<IHostIdentityAccessor>().HostName.Should().Be("orders-worker-1");
     }
 
     [Fact]
