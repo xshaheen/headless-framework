@@ -273,7 +273,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
     public async Task should_report_the_limiter_unavailable_without_the_store_text_when_the_counter_store_fails()
     {
         // given - a store whose own message names the server, as a Redis connection failure does
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         var failure = new InvalidOperationException("It was not possible to connect to redis-prod-01:6379");
         store
             .IncrementAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
@@ -297,7 +297,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         // given
         var limiter = _CreateLimiter();
         var attempt = await limiter.AcquireAsync(_Purpose, _Subject, _FivePerMinute, AbortToken);
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .RemoveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<bool>>(_ => throw new TimeoutException("redis timed out"));
@@ -318,7 +318,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         // given
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
-        var store = Substitute.For<ICache>();
+        var store = Substitute.For<IRemoteCache>();
         store
             .IncrementAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<long>>(call => throw new OperationCanceledException(call.Arg<CancellationToken>()));

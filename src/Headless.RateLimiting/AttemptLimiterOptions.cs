@@ -27,7 +27,9 @@ public sealed class AttemptLimiterOptions
     /// <summary>
     /// The named cache instance (<c>setup.AddNamed(name, ...)</c>) that holds the counters, or <see langword="null"/>
     /// for the default <c>ICache</c>. Use a store that does not evict and survives restarts: a lost counter reopens
-    /// its budget. The host refuses to start when no cache is registered under this name.
+    /// its budget. The host refuses to start when no cache is registered under this name, or when the selected cache
+    /// is neither an <c>IRemoteCache</c> nor an <c>IInMemoryCache</c> (a hybrid). On a hybrid host whose remote tier is
+    /// a named instance, set this to that instance.
     /// </summary>
     public string? CacheName { get; set; }
 
