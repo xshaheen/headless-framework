@@ -16,8 +16,10 @@ namespace Headless.Jobs;
 /// </summary>
 internal sealed class JobsModuleApi(
     IJobsDashboardReader reader,
+    IJobsHostScheduler scheduler,
     JobsDashboardEventNotifier notifier,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    JobsForwarding? forwarding = null
 )
 {
     /// <summary>The most runs one list call returns.</summary>
@@ -38,8 +40,10 @@ internal sealed class JobsModuleApi(
     private const int _DefaultFires = 5;
 
     private readonly IJobsDashboardReader _reader = Argument.IsNotNull(reader);
+    private readonly IJobsHostScheduler _scheduler = Argument.IsNotNull(scheduler);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly JobsDashboardEventNotifier _notifier = Argument.IsNotNull(notifier);
+    private readonly JobsForwarding? _forwarding = forwarding;
 
     public void Map(DashboardModuleEndpoints endpoints)
     {
@@ -56,6 +60,7 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/functions", _ListFunctionsAsync);
         routes.MapGet("/nodes", _ListNodesAsync);
         routes.MapGet("/series/daily", _DailySeriesAsync);
+        JobsPeerEndpoints.Map(routes, _scheduler);
     }
 
     private Task<Results<JsonHttpResult<JobsRunList>, ValidationProblem>> _ListRunsAsync(
@@ -362,19 +367,29 @@ internal sealed class JobsModuleApi(
         );
     }
 
-    private async Task<JsonHttpResult<JobsNodeList>> _ListNodesAsync(CancellationToken cancellationToken)
+    private async Task<JsonHttpResult<JobsNodeList>> _ListNodesAsync(
+        HttpContext context,
+        CancellationToken cancellationToken
+    )
     {
         var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
         var running = await _reader.CountRunningByOwnerAsync(cancellationToken).ConfigureAwait(false);
         var hostException = _notifier.LastHostException;
+        var localNodeId = _LocalNodeId(nodes);
 
-        return TypedResults.Json(
-            new JobsNodeList([
-                .. nodes.Select(node =>
+        var items = await Task.WhenAll(
+                nodes.Select(async node =>
                 {
                     var count = running.GetValueOrDefault(node.Owner);
                     // Only this host's exception is known here; a peer keeps its own in its own process.
                     var exception = node.IsLocal ? hostException : null;
+                    var (schedulerState, schedulerStateReason) = await _GetSchedulerStateAsync(
+                            node,
+                            localNodeId,
+                            context.User,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
 
                     return new JobsNodeView(
                         node.Identity,
@@ -387,12 +402,44 @@ internal sealed class JobsModuleApi(
                         count.Capped,
                         node.LastHeartbeatAt,
                         exception?.Message,
-                        exception?.At
+                        exception?.At,
+                        schedulerState,
+                        schedulerStateReason
                     );
-                }),
-            ]),
-            JobsDashboardJsonContext.Default.JobsNodeList
-        );
+                })
+            )
+            .ConfigureAwait(false);
+
+        return TypedResults.Json(new JobsNodeList(items), JobsDashboardJsonContext.Default.JobsNodeList);
+    }
+
+    private Task<(string State, string? Reason)> _GetSchedulerStateAsync(
+        JobsDashboardNode node,
+        string localNodeId,
+        System.Security.Claims.ClaimsPrincipal? user,
+        CancellationToken cancellationToken
+    )
+    {
+        if (node.IsLocal)
+        {
+            return Task.FromResult(JobsForwarding.LocalState(_scheduler));
+        }
+
+        if (_forwarding is null)
+        {
+            return Task.FromResult<(string, string?)>(
+                (JobsForwarding.UnknownState, JobsForwarding.ForwardingDisabledReason)
+            );
+        }
+
+        return _forwarding.GetPeerSchedulerStateAsync(node.Identity, localNodeId, user, cancellationToken);
+    }
+
+    private static string _LocalNodeId(IReadOnlyList<JobsDashboardNode> nodes)
+    {
+        var local = nodes.FirstOrDefault(static node => node.IsLocal);
+
+        return local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
     }
 
     private DateTime _Now() => _timeProvider.GetUtcNow().UtcDateTime;

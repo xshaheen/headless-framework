@@ -571,6 +571,8 @@ export function useJobsCommands() {
     edit: find('edit'),
     duplicate: find('duplicate'),
     forceDelete: find('force-delete'),
+    stopScheduler: find('stop-scheduler'),
+    startScheduler: find('start-scheduler'),
   }
 }
 

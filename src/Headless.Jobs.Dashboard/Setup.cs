@@ -106,14 +106,23 @@ public static class SetupJobsDashboard
             )
         );
 
-        services.TryAddSingleton(provider => new JobsModule(
-            _Reader(provider),
-            _Writer(provider),
-            provider.GetRequiredService<JobsChangePublisher>(),
-            provider.GetRequiredService<JobsDashboardEventNotifier>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value
-        ));
+        services.TryAddSingleton(provider =>
+        {
+            var directory = provider.GetService<PeerDirectory>();
+            var client = provider.GetService<ForwardingClient>();
+            var forwarding = directory is not null && client is not null ? new JobsForwarding(directory, client) : null;
+
+            return new JobsModule(
+                _Reader(provider),
+                _Writer(provider),
+                provider.GetRequiredService<IJobsHostScheduler>(),
+                provider.GetRequiredService<JobsChangePublisher>(),
+                provider.GetRequiredService<JobsDashboardEventNotifier>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value,
+                forwarding
+            );
+        });
 
         return dashboard.AddModule<JobsModule, JobsDashboardOptions>(JobsDashboardOptions.ModuleId);
     }

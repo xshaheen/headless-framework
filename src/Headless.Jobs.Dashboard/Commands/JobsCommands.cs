@@ -20,8 +20,10 @@ internal sealed class JobsCommands(
     string moduleId,
     IJobsDashboardReader reader,
     IJobsDashboardWriter writer,
+    IJobsHostScheduler scheduler,
     JobsChangePublisher publisher,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    JobsForwarding? forwarding = null
 )
 {
     public const string ExpressionArgument = "expression";
@@ -45,8 +47,10 @@ internal sealed class JobsCommands(
     private readonly string _moduleId = Argument.IsNotNullOrWhiteSpace(moduleId);
     private readonly IJobsDashboardReader _reader = Argument.IsNotNull(reader);
     private readonly IJobsDashboardWriter _writer = Argument.IsNotNull(writer);
+    private readonly IJobsHostScheduler _scheduler = Argument.IsNotNull(scheduler);
     private readonly JobsChangePublisher _publisher = Argument.IsNotNull(publisher);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
+    private readonly JobsForwarding? _forwarding = forwarding;
 
     public string RequeueId => _moduleId + ".requeue";
 
@@ -69,6 +73,10 @@ internal sealed class JobsCommands(
     public string ForceDeleteId => _moduleId + ".force-delete";
 
     public string DeleteCronId => _moduleId + ".delete-cron";
+
+    public string StopSchedulerId => _moduleId + ".stop-scheduler";
+
+    public string StartSchedulerId => _moduleId + ".start-scheduler";
 
     public IReadOnlyList<DashboardCommand> Commands =>
         field ??= [
@@ -216,13 +224,32 @@ internal sealed class JobsCommands(
                 Confirmation = DashboardConfirmation.Confirm,
                 RequiresReason = true,
             },
+            new()
+            {
+                Id = StopSchedulerId,
+                Label = "Stop scheduler",
+                ObjectKind = JobsViews.NodeKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                InverseCommandId = StartSchedulerId,
+            },
+            new()
+            {
+                Id = StartSchedulerId,
+                Label = "Start scheduler",
+                ObjectKind = JobsViews.NodeKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                InverseCommandId = StopSchedulerId,
+            },
         ];
 
     public async Task<IReadOnlyList<DashboardCommandAvailability>> GetAllowedAsync(
-        IReadOnlyList<ObjectRef> targets,
+        DashboardAllowedCommandsRequest request,
         CancellationToken cancellationToken
     )
     {
+        var targets = request.Targets;
         var answers = new List<DashboardCommandAvailability>(targets.Count * 6);
 
         foreach (var target in targets)
@@ -251,6 +278,13 @@ internal sealed class JobsCommands(
                 answers.Add(_Answer(target, ResumeId, resume));
                 answers.Add(_Answer(target, EditCronId, edit));
                 answers.Add(_Answer(target, DeleteCronId, delete));
+            }
+            else if (string.Equals(target.Kind, JobsViews.NodeKind, StringComparison.Ordinal))
+            {
+                var (stop, start) = await _NodeRefusalsAsync(target.Id, request.User, cancellationToken)
+                    .ConfigureAwait(false);
+                answers.Add(_Answer(target, StopSchedulerId, stop));
+                answers.Add(_Answer(target, StartSchedulerId, start));
             }
         }
 
@@ -467,6 +501,10 @@ internal sealed class JobsCommands(
                 _OnRunAsync(id, (run, token) => _ForceDeleteAsync(run, id, token), cancellationToken),
             [RunNowId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _RunNowAsync(cronJob, id, token), cancellationToken),
+            [StopSchedulerId] = (request, id, cancellationToken) =>
+                _ControlSchedulerAsync(request, id, stop: true, cancellationToken),
+            [StartSchedulerId] = (request, id, cancellationToken) =>
+                _ControlSchedulerAsync(request, id, stop: false, cancellationToken),
             [PauseId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _PauseAsync(cronJob, id, token), cancellationToken),
             [ResumeId] = (_, id, cancellationToken) =>
@@ -1203,6 +1241,122 @@ internal sealed class JobsCommands(
             : null;
 
     private static DashboardRowResult _Done(string id) => new() { Id = id, Outcome = DashboardRowOutcome.Done };
+
+    private async Task<(string? Stop, string? Start)> _NodeRefusalsAsync(
+        string nodeIdentity,
+        System.Security.Claims.ClaimsPrincipal? user,
+        CancellationToken cancellationToken
+    )
+    {
+        var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
+        var node = nodes.FirstOrDefault(n => string.Equals(n.Identity, nodeIdentity, StringComparison.Ordinal));
+
+        if (node is null)
+        {
+            return ("Node is not live.", "Node is not live.");
+        }
+
+        if (node.IsLocal)
+        {
+            if (!JobsForwarding.RunsScheduler(_scheduler))
+            {
+                return (JobsForwarding.SchedulerNotHostedReason, JobsForwarding.SchedulerNotHostedReason);
+            }
+
+            return _scheduler.IsRunning
+                ? (null, "Scheduler is already running.")
+                : ("Scheduler is already stopped.", null);
+        }
+
+        if (_forwarding is null)
+        {
+            return (JobsForwarding.ForwardingDisabledReason, JobsForwarding.ForwardingDisabledReason);
+        }
+
+        var local = nodes.FirstOrDefault(static n => n.IsLocal);
+        var localNodeId = local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
+        var (state, reason) = await _forwarding
+            .GetPeerSchedulerStateAsync(node.Identity, localNodeId, user, cancellationToken)
+            .ConfigureAwait(false);
+
+        return state switch
+        {
+            JobsForwarding.RunningState => (null, "Scheduler is already running."),
+            JobsForwarding.StoppedState => ("Scheduler is already stopped.", null),
+            _ => (reason ?? "Scheduler state is unknown.", reason ?? "Scheduler state is unknown."),
+        };
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _ControlSchedulerAsync(
+        DashboardCommandRequest request,
+        string id,
+        bool stop,
+        CancellationToken cancellationToken
+    )
+    {
+        if (JobsForwarding.IsForwarded(request.User))
+        {
+            return await _ApplyLocalSchedulerAsync(id, stop, cancellationToken).ConfigureAwait(false);
+        }
+
+        var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
+        var target = nodes.FirstOrDefault(n => string.Equals(n.Identity, id, StringComparison.Ordinal));
+
+        if (target is null)
+        {
+            return (_Skipped(id, "Node is not live."), true);
+        }
+
+        if (target.IsLocal)
+        {
+            return await _ApplyLocalSchedulerAsync(id, stop, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_forwarding is null)
+        {
+            return (_Failed(id, JobsForwarding.ForwardingDisabledReason), true);
+        }
+
+        var local = nodes.FirstOrDefault(static n => n.IsLocal);
+        var localNodeId = local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
+
+        return await _forwarding
+            .ExecuteOnPeerAsync(target.Identity, localNodeId, request, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _ApplyLocalSchedulerAsync(
+        string id,
+        bool stop,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!JobsForwarding.RunsScheduler(_scheduler))
+        {
+            return (_Skipped(id, JobsForwarding.SchedulerNotHostedReason), true);
+        }
+
+        if (stop)
+        {
+            if (!_scheduler.IsRunning)
+            {
+                return (_Skipped(id, "Scheduler is already stopped."), true);
+            }
+
+            await _scheduler.StopAsync(cancellationToken).ConfigureAwait(false);
+
+            return (_Done(id), false);
+        }
+
+        if (_scheduler.IsRunning)
+        {
+            return (_Skipped(id, "Scheduler is already running."), true);
+        }
+
+        await _scheduler.StartAsync(cancellationToken).ConfigureAwait(false);
+
+        return (_Done(id), false);
+    }
 
     private static DashboardRowResult _Skipped(string id, string reason) =>
         new()
