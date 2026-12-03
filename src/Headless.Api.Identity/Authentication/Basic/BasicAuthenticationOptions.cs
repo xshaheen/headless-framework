@@ -23,7 +23,7 @@ public sealed class BasicAuthenticationOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// While an entry lives, a request with the same user name and password skips the user lookup, the password hash
+    /// With a matching shared version, a request with the same user name and password skips the user lookup, the password hash
     /// check (PBKDF2, tens of milliseconds of CPU per request), the sign-in and lockout checks, and the claims and role
     /// queries, and gets its own copy of the principal the first request built. It also skips the reset of the user's
     /// failed-attempt count that a successful password check makes, so failed attempts from elsewhere add up toward
@@ -31,9 +31,11 @@ public sealed class BasicAuthenticationOptions
     /// that created it; hits do not extend it.
     /// </para>
     /// <para>
-    /// <strong>Trade-off:</strong> the old password keeps authenticating until its entry expires after it changes, and
-    /// so does a user who has since been locked out or disabled, or whose roles or claims changed. Pick a lifetime the
-    /// application can accept for that delay.
+    /// Register <see cref="CredentialCacheRegistrationExtensions.AddCredentialCacheInvalidation"/> to enable caching.
+    /// Each request reads the shared version. When the version is missing or unreadable, the request runs the full check.
+    /// After a password, sign-in eligibility, role, or claim change commits, call
+    /// <see cref="CredentialCacheInvalidator.InvalidateAsync"/>. Without a successful invalidation, cached entries
+    /// can remain usable until expiry.
     /// </para>
     /// <para>
     /// Only successful authentications are cached: a rejected user name and password always runs the full check, so

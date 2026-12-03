@@ -953,8 +953,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 ### Design constraints
 
 - Basic authentication validates the password through `SignInManager.CheckPasswordSignInAsync(..., lockoutOnFailure: true)`, so Identity lockout policies apply to failed Basic credentials.
-- **Credential cache.** `BasicAuthenticationOptions.CredentialCacheDuration` and `ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration` default to `null` (off), and every request runs the full check: the user or key lookup, the Basic password hash (PBKDF2, about 35 ms of CPU per request), the sign-in and lockout checks, and the claims and role queries. Set a lifetime per scheme (above zero, at most one hour) to answer a repeated credential from an in-process cache with no store call.
-  - The cost is revocation delay. Until its entry expires, a revoked or deactivated key, an old password, and a user who was locked out, disabled, or had roles or claims changed keep authenticating with the principal the first request built.
+- **Credential cache.** `BasicAuthenticationOptions.CredentialCacheDuration` and `ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration` default to `null` (off). With a positive lifetime of at most one hour, the handler reads a version from a shared store on every attempt with a credential. A matching local entry skips the credential lookup, the Basic password hash, the sign-in and lockout checks, and the claims and role queries. [Set up credential cache invalidation](identity.md#invalidate-cached-credentials).
   - A Basic cache hit skips the reset of the user's failed-attempt count, so failures from elsewhere add up toward lockout until the next full check.
   - Only successes are cached. A failed credential always runs the full check, so it still counts toward lockout.
   - Entries expire a fixed time after the request that created them. Hits do not extend them. Each scheme holds at most `CredentialCacheMaxEntries` (default 1000) in a private cache, not the application's `IMemoryCache`. The cache never holds the secret and empties on restart. Each request gets its own copy of the cached principal, so claims a request changes do not reach the next cache hit. Expiry follows the registered `TimeProvider`.
@@ -983,7 +982,7 @@ builder.Services
 
 **Verify:** a request with a valid `Authorization: Basic` header reaches an endpoint that requires the `Basic` scheme, and the same endpoint answers 401 to a wrong password. An invalid `CredentialCacheDuration` fails host start.
 
-To skip the store and the password hash for a client that repeats the same credential, opt a scheme into the credential cache. A revoked credential keeps working until its entry expires, so keep the lifetime short:
+To skip the full credential check for repeated requests, [configure a shared version store](identity.md#invalidate-cached-credentials) and set the lifetime on each scheme you want to cache.
 
 ```csharp
 builder.Services
