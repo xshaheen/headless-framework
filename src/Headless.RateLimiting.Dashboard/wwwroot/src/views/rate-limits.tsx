@@ -374,8 +374,7 @@ export default function RateLimitsView() {
               <p>Rotating SubjectKey or changing a window starts every counter over.</p>
               <p>
                 A look-up and a reset use the declared quota, so an app that acquires a purpose with another window
-                reads zero here. Through a hybrid cache a look-up can read a stale local copy; point the limiter at the
-                remote cache before you rely on these counts.
+                reads zero here.
               </p>
             </Callout>
           </>
