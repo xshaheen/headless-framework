@@ -6,7 +6,7 @@ using Headless.Testing.Tests;
 
 namespace Tests;
 
-public sealed class ConsulProcessingNodeServerTests : TestBase
+public sealed class ConsulNodeRegistrationServiceTests : TestBase
 {
     [Fact]
     public async Task should_register_current_node_with_stopping_token_when_started()
