@@ -47,7 +47,7 @@ builder.Services.AddHeadlessSms(setup =>
 - Handle `SmsFailureKind.Unknown` and a `default` branch whenever you `switch` on `SmsFailureKind`. The enum can gain members in a minor version.
 - Twilio and AWS SNS do not support bulk sends. Resolving `IBulkSmsSender` for them fails, so loop `SendAsync` instead. For a bulk-capable named sender, resolve `[FromKeyedServices("name")] IBulkSmsSender`.
 - HTTP providers never retry a send automatically, because a retried POST can deliver the message twice. Pass `configureResilience` to opt back in only when the provider deduplicates by an idempotency key.
-- Use the exact option names. Twilio: `Sid`, `AuthToken`, and `PhoneNumber` (not `AccountSid` or `From`; there is no `MessagingServiceSid`). Infobip: `BasePath` and `Sender` (not `BaseUrl` or `SenderName`). Vodafone: `AccountId`, `Password`, and `SecureHash` (not OAuth client credentials).
+- Use the exact option names. Twilio: `Sid`, `AuthToken` (or `ApiKeySid` + `ApiKeySecret`), and `From` or `MessagingServiceSid` (not `AccountSid` or `PhoneNumber`). Infobip: `BasePath` and `Sender` (not `BaseUrl` or `SenderName`). Vodafone: `AccountId`, `Password`, and `SecureHash` (not OAuth client credentials).
 - Call SMS only through `ISmsSender`. Do not call a provider SDK, such as the Twilio REST client or AWS SNS, from application code.
 
 ---
@@ -113,7 +113,7 @@ Each HTTP provider's client is named `Headless:{Provider}Sms` for the default se
 
 | Provider | Region | Credentials | Bulk | Price cap | `FailureKind` beyond `Transient` and `Unknown` |
 | --- | --- | --- | --- | --- | --- |
-| Twilio | Global | `Sid`, `AuthToken` | No | `MaxPrice` | None |
+| Twilio | Global | `Sid` + `AuthToken` or `ApiKeySid`/`ApiKeySecret` | No | No | `AuthFailure`, `InvalidRecipient`, `RateLimited`, `Transient` (5xx and pre-send faults) |
 | AWS SNS | Global | AWS credential chain | No | `MaxPrice` | `AuthFailure`, `RateLimited`, `InvalidRecipient` (opted out) |
 | Infobip | Global | `ApiKey`, account `BasePath` | Yes, per-recipient results | No | `InvalidRecipient` (undeliverable, expired, rejected) |
 | Cequens | MENA | `ApiKey`, `UserName` (token fetched for you) | Yes | No | `AuthFailure` |
@@ -543,29 +543,47 @@ builder.Services.AddHeadlessSms(setup => setup.UseTwilio(builder.Configuration.G
     "Twilio": {
       "Sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "AuthToken": "your-auth-token",
-      "PhoneNumber": "+12025551234"
+      "From": "+12025551234",
+      "MessagingServiceSid": null,
+      "StatusCallbackUrl": "https://api.example.com/webhooks/twilio/status",
+      "StatusCallbackMessageIdQueryParameter": "send",
+      "ValidityPeriod": "00:05:00",
+      "SmartEncoded": true,
+      "ContentRetention": "Discard",
+      "AddressRetention": "Obfuscate"
     }
   }
 }
 ```
 
-**Verify:** a missing `Sid` or `AuthToken`, or a `PhoneNumber` that is not a valid international number, fails the start with `OptionsValidationException`. Send one message and assert `response.Success`.
+**Verify:** a missing `Sid`, missing credentials (`AuthToken` or `ApiKeySid` + `ApiKeySecret`), an options object with neither `From` nor `MessagingServiceSid`, an invalid `From`, `MessagingServiceSid`, `ApiKeySid`, `ValidityPeriod`, or a non-HTTPS `StatusCallbackUrl` fails the start with `OptionsValidationException`. Send one message and assert `response.Success`.
 
 ### Configuration
 
 | Option | Required | Notes |
 | --- | --- | --- |
 | `Sid` | Yes | Twilio Account SID (`AC...`). |
-| `AuthToken` | Yes | Twilio auth token. |
-| `PhoneNumber` | Yes | E.164 sender number, such as `+12025551234`. |
-| `MaxPrice` | No | Maximum USD price per message. Twilio rejects a send that would cost more. At least 0. |
-| `Region` | No | Twilio region for data residency, such as `au1` or `ie1`. |
-| `Edge` | No | Twilio edge location, such as `sydney` or `dublin`. |
+| `AuthToken` | Conditional | Twilio auth token. Required unless `ApiKeySid` and `ApiKeySecret` are set. Also required by `ITwilioWebhookValidator` to verify `X-Twilio-Signature`. |
+| `ApiKeySid` | Conditional | Twilio API Key SID (`SK` followed by 32 hex digits). Takes precedence over `AuthToken` for REST authentication when set; requires `ApiKeySecret`. |
+| `ApiKeySecret` | Conditional | Secret paired with `ApiKeySid`. |
+| `From` | Conditional | E.164 sender number (such as `+12025551234`) or alphanumeric sender ID (1–11 ASCII letters, digits, and internal spaces, containing at least one letter). Required when `MessagingServiceSid` is not set; omitted when `MessagingServiceSid` is set. |
+| `MessagingServiceSid` | Conditional | Twilio Messaging Service SID (`MG` followed by 32 hex digits). Takes precedence over `From` when set. |
+| `Region` | No | Twilio region for data residency, such as `au1` or `ie1`. Must be non-empty when set. |
+| `Edge` | No | Twilio edge location, such as `sydney` or `dublin`. Must be non-empty when set. |
+| `StatusCallbackUrl` | No | Absolute `https://` URL (no user info or fragment) Twilio posts delivery status callbacks to. |
+| `StatusCallbackMessageIdQueryParameter` | No | Query parameter name appended to `StatusCallbackUrl` with `SendSingleSmsRequest.MessageId` when both are non-empty. Requires `StatusCallbackUrl`. |
+| `ValidityPeriod` | No | Maximum time Twilio keeps the message queued before dropping it (whole seconds between `00:00:01` and `10:00:00` / 36,000 s). |
+| `SmartEncoded` | No | Replaces Unicode lookalikes with GSM-7 equivalents to avoid unintended UCS-2 splitting. |
+| `ShortenUrls` | No | Enables Twilio Messaging Services link shortening. Requires `MessagingServiceSid` when `true`. |
+| `ContentRetention` | No | `TwilioContentRetention` (`Retain` or `Discard`). Omitted when `null`. `Discard` requires Twilio Message Redaction on the account. |
+| `AddressRetention` | No | `TwilioAddressRetention` (`Retain` or `Obfuscate`). Omitted when `null`. `Obfuscate` requires Twilio Message Redaction on the account. |
 
 ### Design and runtime behavior
 
 - **Cancellation.** The sender does not pass your token to the Twilio send call. A token already cancelled throws before the call. Cancelling during the call does not stop it.
 - **Success.** `ProviderMessageId` is the Twilio message SID.
+- **Failure classification and PII safety.** Every failure returns a code-only `FailureError` (`twilio:{code}`, `twilio:http-{status}`, `twilio:connection`, or `twilio:unknown`) and logs only that code and `FailureKind`, never Twilio's error text or HTML error bodies that can echo the destination number. Status `401`, `403`, or codes `20003`, `20005`, `20008` return `AuthFailure`; documented invalid, unreachable, unpermitted-region, landline, or opted-out recipient codes (`21211`, `21214`, `21408`, `21610`, `21612`, `21614`, `30006`) return `InvalidRecipient`; status `429` or code `20429` returns `RateLimited`; HTTP `5xx` responses (including non-JSON edge responses captured before SDK parsing) and pre-send connection errors return `Transient`; other failures return `Unknown`.
+- **Webhook verification.** `UseTwilio` registers `ITwilioWebhookValidator` (unkeyed for the default sender, keyed for each named instance). Pass the incoming request's raw query string, form parameters, and `X-Twilio-Signature` header (`TwilioWebhookValidator.SignatureHeaderName`) to `Validate(...)`. Verification reconstructs the signed URL from the configured `StatusCallbackUrl` plus the raw query string so reverse proxies and path prefixes do not break signatures.
 - **Client.** The default sender registers `ITwilioRestClient` only if none is registered yet, so a client you register first wins. A named sender builds its own keyed client from its own options.
 
 ---

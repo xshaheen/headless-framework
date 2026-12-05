@@ -154,12 +154,23 @@ public static class SetupTwilio
 
         if (name is null)
         {
+            services.TryAddSingleton<TwilioResponseStatusCapture>();
+            httpClientBuilder.AddHttpMessageHandler(static sp => new TwilioResponseStatusHandler(
+                sp.GetRequiredService<TwilioResponseStatusCapture>()
+            ));
+
             services.TryAddSingleton<ITwilioRestClient>(static sp =>
                 _CreateTwilioClient(sp, HttpClientName, optionsName: null)
             );
 
+            services.TryAddSingleton<ITwilioWebhookValidator>(static sp => new TwilioWebhookValidator(
+                sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
+                optionsName: null
+            ));
+
             services.AddSingleton<ISmsSender>(static sp => new TwilioSmsSender(
                 sp.GetRequiredService<ITwilioRestClient>(),
+                sp.GetRequiredService<TwilioResponseStatusCapture>(),
                 sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
                 optionsName: null,
                 sp.GetRequiredService<ILogger<TwilioSmsSender>>()
@@ -168,13 +179,24 @@ public static class SetupTwilio
             return;
         }
 
+        services.AddKeyedSingleton<TwilioResponseStatusCapture>(name);
+        httpClientBuilder.AddHttpMessageHandler(sp => new TwilioResponseStatusHandler(
+            sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name)
+        ));
+
         services.AddKeyedSingleton<ITwilioRestClient>(name, (sp, _) => _CreateTwilioClient(sp, httpClientName, name));
+
+        services.AddKeyedSingleton<ITwilioWebhookValidator>(
+            name,
+            (sp, _) => new TwilioWebhookValidator(sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(), name)
+        );
 
         services.AddKeyedSingleton<ISmsSender>(
             name,
             (sp, _) =>
                 new TwilioSmsSender(
                     sp.GetRequiredKeyedService<ITwilioRestClient>(name),
+                    sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name),
                     sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
                     name,
                     sp.GetRequiredService<ILogger<TwilioSmsSender>>()
@@ -190,10 +212,11 @@ public static class SetupTwilio
     {
         var options = serviceProvider.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>().Get(optionsName);
         var httpClient = serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(httpClientName);
+        var useApiKey = !string.IsNullOrEmpty(options.ApiKeySid);
 
         return new TwilioRestClient(
-            username: options.Sid,
-            password: options.AuthToken,
+            username: useApiKey ? options.ApiKeySid : options.Sid,
+            password: useApiKey ? options.ApiKeySecret : options.AuthToken,
             accountSid: options.Sid,
             region: options.Region,
             httpClient: new global::Twilio.Http.SystemNetHttpClient(httpClient),

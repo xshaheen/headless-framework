@@ -20,7 +20,7 @@ public sealed class TwilioNamedSetupTests
                 {
                     ["Sid"] = sid,
                     ["AuthToken"] = "token",
-                    ["PhoneNumber"] = "+15551234567",
+                    ["From"] = "+15551234567",
                 }
             )
             .Build();

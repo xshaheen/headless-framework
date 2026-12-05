@@ -23,10 +23,13 @@ public static class SmsFailureKinds
     /// <see cref="SmsFailureKind.Transient"/> is reserved for failures that happened before the request left this
     /// process, so a retry cannot send the message twice: a connection that could not be opened (an
     /// <see cref="HttpRequestException"/> whose <see cref="HttpRequestException.HttpRequestError"/> is a connection,
-    /// name-resolution, or TLS-handshake error, or a <see cref="SocketException"/> for a refused or unreachable host),
-    /// and the resilience pipeline's open-circuit and rate-limiter rejections, which refuse before sending. A timeout,
-    /// a reset, or any other I/O fault can happen after the provider accepted the message, so it is
-    /// <see cref="SmsFailureKind.Unknown"/>: the message may have been delivered, and a blind retry can deliver it twice.
+    /// name-resolution, or TLS-handshake error, or a <see cref="SocketException"/> for a refused, unreachable, or
+    /// temporarily unresolvable host), and the resilience pipeline's open-circuit and rate-limiter rejections, which
+    /// refuse before sending. The exception's <see cref="Exception.InnerException"/> chain is walked so provider SDK
+    /// wrappers (such as <c>ApiConnectionException</c>) surface the underlying pre-send fault. A timeout, a reset, or
+    /// any other I/O fault can happen after the provider accepted the message, so it is
+    /// <see cref="SmsFailureKind.Unknown"/>: the message may have been delivered, and a blind retry can deliver it
+    /// twice.
     /// </remarks>
     /// <param name="exception">The caught exception.</param>
     /// <returns>The classified <see cref="SmsFailureKind"/>.</returns>
@@ -35,23 +38,35 @@ public static class SmsFailureKinds
     {
         Argument.IsNotNull(exception);
 
-        return exception switch
+        for (var current = exception; current is not null; current = current.InnerException)
         {
-            BrokenCircuitException or RateLimiterRejectedException => SmsFailureKind.Transient,
-            HttpRequestException
+            if (_IsPreSendTransient(current))
             {
-                HttpRequestError: HttpRequestError.ConnectionError
-                    or HttpRequestError.NameResolutionError
-                    or HttpRequestError.SecureConnectionError,
-            } => SmsFailureKind.Transient,
-            SocketException
-            {
-                SocketErrorCode: SocketError.ConnectionRefused
-                    or SocketError.HostNotFound
-                    or SocketError.HostUnreachable
-                    or SocketError.NetworkUnreachable,
-            } => SmsFailureKind.Transient,
-            _ => SmsFailureKind.Unknown,
-        };
+                return SmsFailureKind.Transient;
+            }
+        }
+
+        return SmsFailureKind.Unknown;
+    }
+
+    private static bool _IsPreSendTransient(Exception exception)
+    {
+        return exception
+            is BrokenCircuitException
+                or RateLimiterRejectedException
+                or HttpRequestException
+                {
+                    HttpRequestError: HttpRequestError.ConnectionError
+                        or HttpRequestError.NameResolutionError
+                        or HttpRequestError.SecureConnectionError,
+                }
+                or SocketException
+                {
+                    SocketErrorCode: SocketError.ConnectionRefused
+                        or SocketError.HostNotFound
+                        or SocketError.HostUnreachable
+                        or SocketError.NetworkUnreachable
+                        or SocketError.TryAgain,
+                };
     }
 }
