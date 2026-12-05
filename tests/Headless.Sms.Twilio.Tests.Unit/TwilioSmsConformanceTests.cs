@@ -45,11 +45,17 @@ public sealed class TwilioSmsConformanceTests : SmsSenderConformanceTests
             {
                 Sid = "AC0000000000000000000000000000000",
                 AuthToken = "token",
-                PhoneNumber = "+15551234567",
+                From = "+15551234567",
             }
         );
 
-        return new TwilioSmsSender(client, options, optionsName: null, NullLogger<TwilioSmsSender>.Instance);
+        return new TwilioSmsSender(
+            client,
+            new TwilioResponseStatusCapture(),
+            options,
+            optionsName: null,
+            NullLogger<TwilioSmsSender>.Instance
+        );
     }
 
     [Fact]

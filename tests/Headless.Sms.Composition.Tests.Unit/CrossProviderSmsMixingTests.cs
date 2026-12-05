@@ -95,7 +95,7 @@ public sealed class CrossProviderSmsMixingTests : TestBase
                         _Config(
                             ("Sid", "AC0000000000000000000000000000000"),
                             ("AuthToken", "token"),
-                            ("PhoneNumber", "+15551234567")
+                            ("From", "+15551234567")
                         )
                     )
             );

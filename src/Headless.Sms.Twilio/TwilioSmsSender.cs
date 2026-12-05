@@ -1,28 +1,58 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.Sockets;
 using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Polly.CircuitBreaker;
+using Polly.RateLimiting;
 using Twilio.Clients;
+using Twilio.Exceptions;
 using Twilio.Rest.Api.V2010.Account;
 using Twilio.Types;
 
 namespace Headless.Sms.Twilio;
 
 /// <summary>
-/// SMS sender implementation using Twilio API.
+/// SMS sender implementation using Twilio's Messages API.
 /// </summary>
 /// <remarks>
-/// Accepts <see cref="ITwilioRestClient"/> for testability and multi-tenant support.
-/// Register the client via DI or use <see cref="TwilioRestClient"/> directly.
+/// <para>
+/// Turns every provider and transport failure into a code-only <see cref="SendSingleSmsResponse"/> and log entry:
+/// Twilio's error messages can quote the destination phone number, and edge HTML error pages can echo request data,
+/// so no raw provider error text leaves this sender.
+/// </para>
+/// <para>
+/// Accepts <see cref="ITwilioRestClient"/> for testability. Register a custom client via DI before
+/// <c>AddHeadlessSms</c> or let <c>UseTwilio</c> build one from <see cref="TwilioSmsOptions"/>.
+/// </para>
 /// </remarks>
 internal sealed class TwilioSmsSender(
     ITwilioRestClient client,
+    TwilioResponseStatusCapture statusCapture,
     IOptionsMonitor<TwilioSmsOptions> optionsMonitor,
     string? optionsName,
     ILogger<TwilioSmsSender> logger
 ) : ISmsSender
 {
+    private const int _TooManyRequestsError = 20429;
+
+    private static readonly FrozenSet<int> _AuthErrors = FrozenSet.ToFrozenSet([
+        20003, // Permission Denied / Authentication Error.
+        20005, // Account not active.
+        20008, // Resource not accessible with Test Account Credentials.
+    ]);
+
+    private static readonly FrozenSet<int> _InvalidRecipientErrors = FrozenSet.ToFrozenSet([
+        21211, // Invalid 'To' phone number.
+        21214, // 'To' phone number cannot be reached.
+        21408, // Permission to send an SMS has not been enabled for the region indicated by the 'To' number.
+        21610, // Attempt to send to unsubscribed recipient (STOP / opted out).
+        21612, // The 'To' phone number is not currently reachable via SMS.
+        21614, // 'To' number is not a valid mobile number.
+        30006, // Landline or unreachable carrier.
+    ]);
+
     // Snapshot for this instance's options name — never CurrentValue, which binds the default options and
     // would bleed configuration across keyed instances.
     private readonly TwilioSmsOptions _options = optionsMonitor.Get(optionsName);
@@ -36,43 +66,189 @@ internal sealed class TwilioSmsSender(
         Argument.IsNotNull(request.Destination);
         Argument.IsNotEmpty(request.Text);
 
+        // The Twilio SDK does not accept a CancellationToken on its send path, and abandoning a request already
+        // in flight would misreport a send that may have been delivered. Honor cancellation up to dispatch only.
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var createOptions = _BuildCreateOptions(request, _options);
+        using var status = statusCapture.Begin();
+
+        MessageResource response;
+
         try
         {
-            // The Twilio SDK (7.x) does not accept a CancellationToken on its send path, so cancellation can
-            // only be honored up to the point of dispatch.
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var response = await MessageResource
-                .CreateAsync(
-                    to: new PhoneNumber(request.Destination.ToString(hasPlusPrefix: true)),
-                    from: new PhoneNumber(_options.PhoneNumber),
-                    body: request.Text,
-                    maxPrice: _options.MaxPrice,
-                    client: client
-                )
-                .ConfigureAwait(false);
-
-            if (!response.ErrorCode.HasValue)
-            {
-                return SendSingleSmsResponse.Succeeded(response.Sid);
-            }
-
-            logger.LogFailedToSendSms(destinationCount: 1, response.ErrorCode);
-
-            return SendSingleSmsResponse.Failed(
-                response.ErrorMessage
-                    ?? $"Twilio error code {response.ErrorCode.Value.ToString(CultureInfo.InvariantCulture)}"
-            );
+            response = await MessageResource.CreateAsync(createOptions, client).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception e)
+#pragma warning disable CA1031 // ISmsSender reports every provider and transport failure as a result, never throws.
+        catch (Exception exception)
+#pragma warning restore CA1031
         {
-            logger.LogSmsSendException(e, destinationCount: 1);
+            var (error, kind) = Classify(exception, status.Status);
+            logger.LogFailedToSendSms(destinationCount: 1, error, kind);
 
-            return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
+            return SendSingleSmsResponse.Failed(error, kind);
         }
+
+        if (response.ErrorCode is { } errorCode)
+        {
+            var error = _CodeError(errorCode);
+            var kind = _ClassifyApiFailure(status: 0, errorCode);
+            logger.LogFailedToSendSms(destinationCount: 1, error, kind);
+
+            return SendSingleSmsResponse.Failed(error, kind);
+        }
+
+        return SendSingleSmsResponse.Succeeded(response.Sid);
     }
+
+    /// <summary>
+    /// Classifies a failed Twilio send from the exception type, Twilio error code, and HTTP status — never from
+    /// provider message text. <paramref name="capturedStatus"/> supplies the transport HTTP status when the SDK's
+    /// exception carries none (for example an HTML 502 from Twilio's edge).
+    /// </summary>
+    internal static (string Error, SmsFailureKind Kind) Classify(Exception exception, int capturedStatus)
+    {
+        int code;
+        int status;
+
+        if (exception is ApiException api)
+        {
+            code = api.Code;
+            status = api.Status;
+        }
+        else if (exception is ApiStandardException standard)
+        {
+            code = standard.Code;
+            status = standard.Status;
+        }
+        else if (
+            exception
+            is ApiConnectionException
+                or HttpRequestException
+                or SocketException
+                or BrokenCircuitException
+                or RateLimiterRejectedException
+                or TimeoutException
+                or TaskCanceledException
+        )
+        {
+            return ("twilio:connection", SmsFailureKinds.FromException(exception));
+        }
+        else if (capturedStatus != 0)
+        {
+            return (_HttpStatusError(capturedStatus), _ClassifyApiFailure(capturedStatus, code: 0));
+        }
+        else
+        {
+            return ("twilio:unknown", SmsFailureKinds.FromException(exception));
+        }
+
+        if (status == 0)
+        {
+            status = capturedStatus;
+        }
+
+        var error =
+            code != 0 ? _CodeError(code)
+            : status != 0 ? _HttpStatusError(status)
+            : "twilio:unknown";
+
+        return (error, _ClassifyApiFailure(status, code));
+    }
+
+    private static SmsFailureKind _ClassifyApiFailure(int status, int code)
+    {
+        return status switch
+        {
+            401 => SmsFailureKind.AuthFailure,
+            _ when _AuthErrors.Contains(code) => SmsFailureKind.AuthFailure,
+            _ when _InvalidRecipientErrors.Contains(code) => SmsFailureKind.InvalidRecipient,
+            429 => SmsFailureKind.RateLimited,
+            _ when code == _TooManyRequestsError => SmsFailureKind.RateLimited,
+            >= 500 and < 600 => SmsFailureKind.Transient,
+            403 => SmsFailureKind.AuthFailure,
+            _ => SmsFailureKind.Unknown,
+        };
+    }
+
+    private static CreateMessageOptions _BuildCreateOptions(SendSingleSmsRequest request, TwilioSmsOptions options)
+    {
+        var createOptions = new CreateMessageOptions(new PhoneNumber(request.Destination.ToString(hasPlusPrefix: true)))
+        {
+            Body = request.Text,
+            StatusCallback = _BuildStatusCallbackUri(
+                options.StatusCallbackUrl,
+                options.StatusCallbackMessageIdQueryParameter,
+                request.MessageId
+            ),
+            ContentRetention = _MapContentRetention(options.ContentRetention),
+            AddressRetention = _MapAddressRetention(options.AddressRetention),
+            ValidityPeriod = options.ValidityPeriod is { } validity ? (int)validity.TotalSeconds : null,
+            SmartEncoded = options.SmartEncoded,
+            ShortenUrls = options.ShortenUrls,
+        };
+
+        if (!string.IsNullOrEmpty(options.MessagingServiceSid))
+        {
+            createOptions.MessagingServiceSid = options.MessagingServiceSid;
+        }
+        else if (!string.IsNullOrEmpty(options.From))
+        {
+            createOptions.From = new PhoneNumber(options.From);
+        }
+
+        return createOptions;
+    }
+
+    private static Uri? _BuildStatusCallbackUri(string? url, string? messageIdQueryParameter, string? messageId)
+    {
+        if (string.IsNullOrEmpty(url))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrEmpty(messageIdQueryParameter) || string.IsNullOrEmpty(messageId))
+        {
+            return new Uri(url, UriKind.Absolute);
+        }
+
+        var separator =
+            !url.Contains('?', StringComparison.Ordinal) ? "?"
+            : url.EndsWith('?') || url.EndsWith('&') ? string.Empty
+            : "&";
+
+        var encodedName = Uri.EscapeDataString(messageIdQueryParameter);
+        var encodedValue = Uri.EscapeDataString(messageId);
+
+        return new Uri($"{url}{separator}{encodedName}={encodedValue}", UriKind.Absolute);
+    }
+
+    private static MessageResource.ContentRetentionEnum? _MapContentRetention(TwilioContentRetention? retention)
+    {
+        return retention switch
+        {
+            TwilioContentRetention.Retain => MessageResource.ContentRetentionEnum.Retain,
+            TwilioContentRetention.Discard => MessageResource.ContentRetentionEnum.Discard,
+            _ => null,
+        };
+    }
+
+    private static MessageResource.AddressRetentionEnum? _MapAddressRetention(TwilioAddressRetention? retention)
+    {
+        return retention switch
+        {
+            TwilioAddressRetention.Retain => MessageResource.AddressRetentionEnum.Retain,
+            TwilioAddressRetention.Obfuscate => MessageResource.AddressRetentionEnum.Obfuscate,
+            _ => null,
+        };
+    }
+
+    private static string _CodeError(int code) => $"twilio:{code.ToString(CultureInfo.InvariantCulture)}";
+
+    private static string _HttpStatusError(int status) =>
+        $"twilio:http-{status.ToString(CultureInfo.InvariantCulture)}";
 }
