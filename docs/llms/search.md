@@ -27,6 +27,13 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 var people = await db.People
     .WhereArabicSearchMatches(p => p.NameSearch, term)
     .ToListAsync(ct);
+
+// Typo-tolerant matching and relevance ranking (pair with WithWordSimilarityThreshold on the connection string):
+var ranked = await db.People
+    .WhereArabicSearchMatches(p => p.NameSearch, term, ArabicSearchMatchMode.WordSimilarity)
+    .OrderByArabicSearchRank(p => p.NameSearch, term)
+    .ThenBy(p => p.Id)
+    .ToListAsync(ct);
 ```
 
 `HasArabicSearchKey` maps `NameSearch` to `GENERATED ALWAYS AS ("headless".ar_norm_v1("Name")) STORED` with a GIN `gin_trgm_ops` index. `HasHeadlessArabicSearch` declares the `pg_trgm` extension. The next scaffolded migration creates all three. `Name` keeps the original text for display. The application never writes `NameSearch`.
@@ -151,7 +158,8 @@ Deploy the function with `dotnet MyApp.dll resources provision` (or `deploy`). A
 - The function is `IMMUTABLE STRICT PARALLEL SAFE`, so PostgreSQL accepts it in a generated column and an index. It ignores the database locale and collation.
 - `resources provision` creates the function through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts) and records step `ArabicSearch/1` in `headless_schema_history`. A host start only verifies the history and fails fast when the step is missing. The step creates the function only when it is missing, and never replaces an existing one.
 - `resources purge` and `resources delete` report this feature as `Unsupported`, because dropping the function would cascade into the application's key columns.
-- Create the database with a UTF-8 aware locale: a libc `*.UTF-8` locale such as `en_US.UTF-8` (the official Docker image's default), an ICU locale, or the builtin `C.UTF-8`. `pg_trgm` takes word characters from `LC_CTYPE`. Under libc `LC_CTYPE = 'C'`, no Arabic letter is a word character: `show_trgm` returns nothing, `similarity` and `%` never match, and `LIKE` stays correct but the trigram index cannot narrow it, so every query rechecks every row. Check with `SELECT show_trgm('محمد')`, which must not be empty.
+- Create the database with a UTF-8 aware locale: a libc `*.UTF-8` locale such as `en_US.UTF-8` (the official Docker image's default), an ICU locale, or the builtin `C.UTF-8`. `pg_trgm` takes word characters from `LC_CTYPE`. Under libc `LC_CTYPE = 'C'`, no Arabic letter is a word character: `show_trgm` returns nothing, `similarity` and `%` never match, and `LIKE` stays correct but the trigram index cannot narrow it, so every query rechecks every row. Call `PostgreSqlArabicSearch.EnsureReadyAsync(connectionString)` or register the opt-in readiness health check `builder.Services.AddHealthChecks().AddPostgreSqlArabicSearch()` (default name `search-postgresql`) to verify both the search function and Arabic trigram generation on live probes.
+- For `ArabicSearchMatchMode.WordSimilarity`, wrap the connection string with `PostgreSqlArabicSearch.WithWordSimilarityThreshold(connectionString)` (default `0.5`; PostgreSQL's built-in default `0.6` misses common single-character Arabic typos such as `ابرهيم` against `ابراهيم`, which scores `0.5`). It injects `-c pg_trgm.word_similarity_threshold=0.5` into Npgsql startup `Options` so pooled connections keep the default across `DISCARD ALL`, while preserving any operator-supplied `pg_trgm.word_similarity_threshold` already in `Options`.
 - Without EF Core, query with the function in SQL: `WHERE name_search LIKE '%' || headless.ar_norm_v1(@term) || '%'`, against a column declared `GENERATED ALWAYS AS (headless.ar_norm_v1(name)) STORED` with a GIN `gin_trgm_ops` index. Guard an empty term yourself, as `WhereArabicSearchMatches` does.
 - The key columns, their indexes, and the `pg_trgm` extension belong to the application's own migrations. `CREATE EXTENSION pg_trgm` needs a role allowed to create it. Managed PostgreSQL services list `pg_trgm` among their trusted extensions.
 
@@ -178,14 +186,17 @@ dotnet add package Headless.Search.PostgreSql.EntityFramework
 | `modelBuilder.HasHeadlessArabicSearch(version, schema = "headless")` | Maps `ArabicSearchFunctions.Key` to `"schema".ar_norm_v{n}`, declares `pg_trgm`, and fixes the version and schema for the model's keys. |
 | `entity.HasArabicSearchKey(p => p.Source, p => p.Key, sourceColumn = null)` | A stored generated key column computed from the source column, with a GIN `gin_trgm_ops` index. |
 | `entity.HasArabicSearchKey(p => p.Source, "KeyProperty", sourceColumn = null)` | The same, as a shadow `string` property. Query it with `EF.Property<string>(entity, "KeyProperty")`. |
-| `query.WhereArabicSearchMatches(p => p.Key, term)` | Keeps the rows whose stored key contains the term's key, computed by the mapped function. A term with an empty key, `null` included, matches no rows. |
+| `query.WhereArabicSearchMatches(p => p.Key, term, mode = ArabicSearchMatchMode.Substring)` | Keeps rows matching the term's normalized key: `Substring` uses `LIKE`, `WordSimilarity` uses `LIKE` or `pg_trgm` `<%`. A term with an empty key, `null` included, matches no rows. |
+| `query.OrderByArabicSearchRank(p => p.Key, term)` | Orders descending by `COALESCE(word_similarity(ar_norm_v{n}(@term), key), 0.0)`, putting exact matches ahead of typos and nullable keys last. |
+| `orderedQuery.ThenByArabicSearchRank(p => p.Key, term)` | Secondary descending ordering by `COALESCE(word_similarity(ar_norm_v{n}(@term), key), 0.0)`. |
 | `ArabicSearchFunctions.Key(term)` | Translates to the mapped function in a query. Throws `InvalidOperationException` when called outside one. |
 | `migrationBuilder.SetArabicSearchKeyExpression(table, column, sourceColumn, version, schema = null, functionSchema = "headless")` | Rebuilds a key with another version's function through `SET EXPRESSION`. |
 
-`WhereArabicSearchMatches` is in namespace `System.Linq`, holder `HeadlessArabicSearchQueryableExtensions`.
+`WhereArabicSearchMatches`, `OrderByArabicSearchRank`, and `ThenByArabicSearchRank` are in namespace `System.Linq`, holder `HeadlessArabicSearchQueryableExtensions`.
 
 ### Design and runtime behavior
 
 - `HasArabicSearchKey` writes `HasComputedColumnSql(..., stored: true)` and an index with `HasMethod("gin")` and `HasOperators("gin_trgm_ops")`.
 - `resources provision` applies EF Core migrations (`AddDbContextMigrations<TContext>()`) after every schema step, whatever the registration order, so a migration that adds a key column finds the function. A script-based deploy applies the exported Headless schema script before the EF Core migration script or bundle.
-- `WhereArabicSearchMatches` sends the term as a parameter and emits `key LIKE '%' || COALESCE(headless.ar_norm_v1(@term), '') || '%' ESCAPE '' AND length(headless.ar_norm_v1(@term))::int > 0`. The GIN trigram index serves the `LIKE`. The second condition excludes an empty or `null` key.
+- `WhereArabicSearchMatches` sends the term as a parameter and emits `key LIKE '%' || COALESCE(headless.ar_norm_v1(@term), '') || '%' ESCAPE '' AND length(headless.ar_norm_v1(@term))::int > 0` in `Substring` mode, or `(key LIKE ... OR headless.ar_norm_v1(@term) <% key) AND length(...) > 0` in `WordSimilarity` mode. The GIN `gin_trgm_ops` index serves both arms via a `Bitmap Index Scan`. The length condition excludes an empty or `null` key.
+- `OrderByArabicSearchRank` and `ThenByArabicSearchRank` coalesce `word_similarity` to `0.0` so rows with a `NULL` key never float above matches under PostgreSQL's default `DESC NULLS FIRST`.
