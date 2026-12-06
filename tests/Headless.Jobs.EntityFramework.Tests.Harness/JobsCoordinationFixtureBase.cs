@@ -910,7 +910,86 @@ public static partial class JobsCoordinationFixtureExtensions
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
+        await using var command = _CreateCronOccurrenceInsert(
+            fixture,
+            connection,
+            id,
+            cronJobId,
+            status,
+            ownerId,
+            onNodeDeath,
+            lockedUntil,
+            executionTime,
+            skippedReason,
+            disposition,
+            rawStatus,
+            createdAtOffsetSeconds
+        );
+
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Inserts many idle, unowned CronJobOccurrence rows of one cron job over one connection and one transaction, each
+    /// row exactly as <see cref="SeedCronOccurrenceAsync" /> writes it. For a test whose subject is one call over many
+    /// rows, where a connection and a commit per row would only add setup time. The rows share the transaction, so on
+    /// a store whose clock expression reads the transaction's start they also share <c>CreatedAt</c> and
+    /// <c>UpdatedAt</c>.
+    /// </summary>
+    public static async Task SeedIdleCronOccurrencesAsync(
+        this IJobsCoordinationFixture fixture,
+        Guid cronJobId,
+        NodeDeathPolicy onNodeDeath,
+        IReadOnlyList<(Guid Id, DateTime ExecutionTime)> occurrences,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        foreach (var (id, executionTime) in occurrences)
+        {
+            await using var command = _CreateCronOccurrenceInsert(
+                fixture,
+                connection,
+                id,
+                cronJobId,
+                (int)JobStatus.Idle,
+                ownerId: null,
+                onNodeDeath,
+                lockedUntil: null,
+                executionTime,
+                skippedReason: null,
+                CronOccurrenceDisposition.Accounted,
+                rawStatus: null,
+                createdAtOffsetSeconds: null
+            );
+            command.Transaction = transaction;
+
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static DbCommand _CreateCronOccurrenceInsert(
+        IJobsCoordinationFixture fixture,
+        DbConnection connection,
+        Guid id,
+        Guid cronJobId,
+        int status,
+        string? ownerId,
+        NodeDeathPolicy onNodeDeath,
+        DateTime? lockedUntil,
+        DateTime executionTime,
+        string? skippedReason,
+        CronOccurrenceDisposition disposition,
+        string? rawStatus,
+        int? createdAtOffsetSeconds
+    )
+    {
+        var command = connection.CreateCommand();
         var createdAtSql = createdAtOffsetSeconds is { } offset
             ? fixture.UtcNowOffsetSqlExpression(offset)
             : fixture.UtcNowSqlExpression;
@@ -933,7 +1012,7 @@ public static partial class JobsCoordinationFixtureExtensions
         AddParameter(command, "@skippedReason", (object?)skippedReason ?? DBNull.Value);
         AddParameter(command, "@disposition", disposition.ToString());
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return command;
     }
 
     /// <summary>Reads back a CronJobOccurrence's raw status string and typed disposition for assertions.</summary>

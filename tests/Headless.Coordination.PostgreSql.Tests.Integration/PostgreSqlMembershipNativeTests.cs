@@ -132,12 +132,12 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
     public async Task should_prune_both_descriptor_and_liveness_rows_after_retention_window()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         await node.Membership.RegisterAsync(AbortToken);
 
         // Age past the prune window, then trigger exactly one liveness read so the read-path prune runs a single pass.
         // real-wait: PostgreSQL clock_timestamp() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
@@ -264,7 +264,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
     public async Task should_return_null_without_pruning_for_retention_expired_targeted_read()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -272,7 +272,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         // prune the row. The snapshot path produces absence by deleting; the targeted path must produce the same
         // absence by classification (returning null) without writing.
         // real-wait: PostgreSQL clock_timestamp() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
 

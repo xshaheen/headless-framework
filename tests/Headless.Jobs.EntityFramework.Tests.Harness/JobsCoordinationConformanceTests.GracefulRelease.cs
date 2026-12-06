@@ -449,12 +449,18 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         };
     }
 
+    // The job is written straight to the store, which wakes no scheduler: a first poll that ran before the write leaves
+    // the job to the fallback sweep, so a short sweep period keeps the wait for its first run short either way.
     private IHost _BuildGracefulStopHost(string nodeId) =>
         Fixture.BuildHost(
             nodeId,
             configureJobs: jobs =>
                 jobs.AddModule<GracefulStopJobsModule>()
-                    .ConfigureScheduler(scheduler => scheduler.ShutdownTimeout = TimeSpan.FromSeconds(2)),
+                    .ConfigureScheduler(scheduler =>
+                    {
+                        scheduler.ShutdownTimeout = TimeSpan.FromSeconds(2);
+                        scheduler.FallbackIntervalChecker = TimeSpan.FromSeconds(1);
+                    }),
             runBackgroundServices: true
         );
 }
