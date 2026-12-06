@@ -1,8 +1,8 @@
-using System.Diagnostics;
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tests.Helpers;
@@ -136,18 +136,13 @@ public static class ReceiveMiddlewareOutcomeConformance
         ConformanceReceiveConsumer.LastConsumedId.Should().Be(messageId);
 
         var storage = provider.GetRequiredService<IDataStorage>();
-        var sw = Stopwatch.StartNew();
-        StatisticsView stats;
-        do
-        {
-            stats = await storage.GetMonitoringApi().GetStatisticsAsync(cancellationToken);
-            if (stats.ReceivedSucceeded >= 1)
-            {
-                break;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
-        } while (sw.Elapsed < TimeSpan.FromSeconds(5));
+        var stats = await Eventually.UntilAsync(
+            async ct => await storage.GetMonitoringApi().GetStatisticsAsync(ct),
+            static s => s.ReceivedSucceeded >= 1,
+            timeout: TimeSpan.FromSeconds(5),
+            interval: TimeSpan.FromMilliseconds(50),
+            cancellationToken: cancellationToken
+        );
 
         stats.ReceivedSucceeded.Should().Be(1);
     }
