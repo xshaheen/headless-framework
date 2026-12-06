@@ -504,8 +504,8 @@ public sealed class EfTestInterceptorsTests : TestBase
         nullFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
         nonPositiveMaxFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
         negativeSkipMatches.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
-        unknownCommandFaultPoint.Should().Throw<ArgumentException>().WithParameterName("faultPoint");
-        unknownSaveFaultPoint.Should().Throw<ArgumentException>().WithParameterName("faultPoint");
+        unknownCommandFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
+        unknownSaveFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
     }
 
     private static async Task<SqliteConnection> _OpenSqliteAsync()
