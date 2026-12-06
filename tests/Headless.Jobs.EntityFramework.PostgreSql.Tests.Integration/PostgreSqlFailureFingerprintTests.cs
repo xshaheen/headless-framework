@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the failure-fingerprint conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlFailureFingerprintTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsFailureFingerprintConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

@@ -170,6 +170,10 @@ public sealed class SqliteIdempotencyFixture
     }
 }
 
-/// <summary>The differential oracle, the longest suite here, on a database file of its own.</summary>
+/// <summary>The differential oracle's edge-key check, the longest test here, on a database file of its own.</summary>
 [CollectionDefinition]
 public sealed class SqliteIdempotencyOracleCollection : ICollectionFixture<SqliteIdempotencyFixture>;
+
+/// <summary>The oracle's ordinary-key check, as long as its edge-key check, on a database file of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteIdempotencyOrdinaryKeyOracleCollection : ICollectionFixture<SqliteIdempotencyFixture>;

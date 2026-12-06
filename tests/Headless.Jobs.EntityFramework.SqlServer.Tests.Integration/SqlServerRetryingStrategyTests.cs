@@ -22,6 +22,12 @@ public sealed class SqlServerRetryingStrategyFixture
 [CollectionDefinition]
 public sealed class SqlServerRetryingClaimsCollection : ICollectionFixture<SqlServerRetryingStrategyFixture>;
 
+/// <summary>
+/// The recovery, requeue, clock, and schedule-position suites on the retrying fixture, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class SqlServerRetryingRecoveryCollection : ICollectionFixture<SqlServerRetryingStrategyFixture>;
+
 [Collection<SqlServerRetryingStrategyFixture>]
 public sealed class SqlServerRetryingConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
@@ -38,15 +44,15 @@ public sealed class SqlServerRetryingChainConformanceTests(SqlServerRetryingStra
 public sealed class SqlServerRetryingClaimRetryConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerClaimRetryConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingClaimsCollection>]
+[Collection<SqlServerRetryingRecoveryCollection>]
 public sealed class SqlServerRetryingDatabaseClockConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerDatabaseClockConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingClaimsCollection>]
+[Collection<SqlServerRetryingRecoveryCollection>]
 public sealed class SqlServerRetryingRecoveryTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerRecoveryTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingClaimsCollection>]
+[Collection<SqlServerRetryingRecoveryCollection>]
 public sealed class SqlServerRetryingRequeueTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerRequeueTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
@@ -54,6 +60,6 @@ public sealed class SqlServerRetryingRequeueTests(SqlServerRetryingStrategyFixtu
 public sealed class SqlServerRetryingGenericCronClaimTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerGenericCronClaimTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingRecoveryCollection>]
 public sealed class SqlServerRetryingSchedulePositionTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerSchedulePositionTestsBase<SqlServerRetryingStrategyFixture>(fixture);

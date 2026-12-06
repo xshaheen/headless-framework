@@ -10,7 +10,7 @@ using NpgsqlTypes;
 namespace Tests;
 
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class PostgreSqlMembershipFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<PostgreSqlMembershipFixture>,
@@ -102,3 +102,7 @@ public sealed class PostgreSqlMembershipFixture
         return new StoredMembership(generations, liveness, descriptors);
     }
 }
+
+/// <summary>The differential oracle, the longest test here, on a database of its own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlMembershipOracleCollection : ICollectionFixture<PostgreSqlMembershipFixture>;

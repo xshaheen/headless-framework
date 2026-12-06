@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the time-job peek conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerPeekTests(SqlServerJobsCoordinationFixture fixture)
     : JobsPeekConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerMembershipFixture>]
+[Collection<SqlServerMembershipOracleCollection>]
 public sealed class SqlServerMembershipOracleTests(SqlServerMembershipFixture fixture)
     : MembershipOracleTests<SqlServerMembershipFixture>(fixture);

@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<PostgreSqlMembershipFixture>]
+[Collection<PostgreSqlMembershipOracleCollection>]
 public sealed class PostgreSqlMembershipOracleTests(PostgreSqlMembershipFixture fixture)
     : MembershipOracleTests<PostgreSqlMembershipFixture>(fixture);

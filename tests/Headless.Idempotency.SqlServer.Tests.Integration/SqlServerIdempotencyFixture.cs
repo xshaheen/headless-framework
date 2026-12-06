@@ -237,6 +237,10 @@ public abstract class SqlServerIdempotencyFixtureBase : HeadlessSqlServerFixture
     }
 }
 
-/// <summary>The differential oracle, the longest suite here, on a database of its own.</summary>
+/// <summary>The differential oracle's edge-key check, the longest test here, on a database of its own.</summary>
 [CollectionDefinition]
 public sealed class SqlServerIdempotencyOracleCollection : ICollectionFixture<SqlServerIdempotencyFixture>;
+
+/// <summary>The oracle's ordinary-key check, as long as its edge-key check, on a database of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerIdempotencyOrdinaryKeyOracleCollection : ICollectionFixture<SqlServerIdempotencyFixture>;

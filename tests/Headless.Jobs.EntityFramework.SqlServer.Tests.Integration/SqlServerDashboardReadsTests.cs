@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the dashboard-reads conformance suite against SqlServer.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerDashboardReadsTests(SqlServerJobsCoordinationFixture fixture)
     : JobsDashboardReadsConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

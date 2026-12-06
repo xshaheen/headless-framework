@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerIdempotentEnqueueTests(SqlServerJobsCoordinationFixture fixture)
     : JobsIdempotentEnqueueConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the dashboard-reads conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlDashboardReadsTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsDashboardReadsConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

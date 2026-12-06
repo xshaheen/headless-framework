@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the cron schedule-position advance conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsSchedulingCollection>]
+[Collection<SqlServerJobsKeyedCollection>]
 public sealed class SqlServerSchedulePositionTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerSchedulePositionTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

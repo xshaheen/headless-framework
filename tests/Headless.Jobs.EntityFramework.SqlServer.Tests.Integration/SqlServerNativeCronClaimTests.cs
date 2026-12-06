@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerJobsClaimsCollection>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerNativeCronClaimTests(SqlServerJobsCoordinationFixture fixture)
     : JobsNativeCronClaimConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

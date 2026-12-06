@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsClaimsCollection>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlNativeCronClaimTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsNativeCronClaimConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

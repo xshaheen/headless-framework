@@ -18,7 +18,7 @@ namespace Tests;
 /// cancels one consumer, the next check rebuilds only that consumer's subscription, and a consumer the circuit breaker
 /// paused is not rebuilt at all. The other consumer keeps the broker consumer it started with throughout.
 /// </summary>
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqCancelRecoveryCollection>]
 public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture) : TestBase
 {
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(20);

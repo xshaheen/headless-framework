@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the RunOnly claim-filter conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlRunOnlyTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsRunOnlyConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

@@ -182,6 +182,16 @@ public class SqlServerJobsCoordinationFixture
 [CollectionDefinition]
 public sealed class SqlServerJobsClaimsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
 
-/// <summary>The scheduling, chain, and keyed suites, on a database of their own.</summary>
+/// <summary>The scheduling and chain suites, on a database of their own.</summary>
 [CollectionDefinition]
 public sealed class SqlServerJobsSchedulingCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>The keyed-scheduling, schedule-position, seed, and claim-index suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsKeyedCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>
+/// The dashboard read suites and the short suites that even out the collections' run time, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsReadsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;

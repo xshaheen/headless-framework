@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqliteMembershipFixture
     : ICollectionFixture<SqliteMembershipFixture>,
         ICoordinationOracleFixture,
@@ -131,3 +131,7 @@ public sealed class SqliteMembershipFixture
         return connection;
     }
 }
+
+/// <summary>The differential oracle, the longest test here, on a database file of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteMembershipOracleCollection : ICollectionFixture<SqliteMembershipFixture>;

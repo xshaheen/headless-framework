@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the Jobs tenant-propagation conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerTenancyTests(SqlServerJobsCoordinationFixture fixture)
     : JobsTenancyConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

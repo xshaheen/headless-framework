@@ -7,7 +7,7 @@ using Npgsql;
 namespace Tests;
 
 /// <summary>Runs the cron schedule-position advance conformance suite against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsSchedulingCollection>]
+[Collection<PostgreSqlJobsKeyedCollection>]
 public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlSchedulePositionTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

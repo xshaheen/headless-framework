@@ -238,6 +238,10 @@ public sealed class SqliteFencingFixture
     }
 }
 
-/// <summary>The differential oracle, the longest suite here, on database files of its own.</summary>
+/// <summary>The differential oracle's edge-key check, the longest test here, on database files of its own.</summary>
 [CollectionDefinition]
 public sealed class SqliteFencingOracleCollection : ICollectionFixture<SqliteFencingFixture>;
+
+/// <summary>The oracle's ordinary-key check, as long as its edge-key check, on database files of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteFencingOrdinaryKeyOracleCollection : ICollectionFixture<SqliteFencingFixture>;
