@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 using Headless.Context;
@@ -144,6 +145,7 @@ public static class TusEndpointRouteBuilderExtensions
         var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
         var binding = endpoints.ServiceProvider.GetRequiredService<TusUploadBinding>();
         var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
+        var metrics = endpoints.ServiceProvider.GetRequiredService<TusMetrics>();
 
         var conventionBuilder = endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
 
@@ -151,18 +153,56 @@ public static class TusEndpointRouteBuilderExtensions
         {
             if (builder.RequestDelegate is { } next)
             {
-                builder.RequestDelegate = context => _HandleRequestAsync(context, next, endpoint, binding, tenantScope);
+                builder.RequestDelegate = context =>
+                    _HandleRequestAsync(context, next, endpoint, binding, tenantScope, metrics);
             }
         });
 
         return conventionBuilder;
     }
 
+    /// <summary>Serves the request and, when a listener takes it, records how long it took.</summary>
+    private static async Task _HandleRequestAsync(
+        HttpContext context,
+        RequestDelegate next,
+        TusEndpointRegistration endpoint,
+        TusUploadBinding binding,
+        TusTenantScope tenantScope,
+        TusMetrics metrics
+    )
+    {
+        if (!metrics.RecordsRequestDuration)
+        {
+            await _HandleRequestCoreAsync(context, next, endpoint, binding, tenantScope).ConfigureAwait(false);
+
+            return;
+        }
+
+        var started = Stopwatch.GetTimestamp();
+        var failed = true;
+
+        try
+        {
+            await _HandleRequestCoreAsync(context, next, endpoint, binding, tenantScope).ConfigureAwait(false);
+            failed = false;
+        }
+        finally
+        {
+            // An exception that escapes becomes a 500 further out, whatever status the response held so far.
+            metrics.RequestCompleted(
+                endpoint.Name,
+                context.Request.Method,
+                failed ? StatusCodes.Status500InternalServerError : context.Response.StatusCode,
+                Stopwatch.GetElapsedTime(started)
+            );
+        }
+    }
+
     /// <summary>
     /// Resolves the request's caller once and names the caller's tenant to the store for the whole request, so the
     /// stamp an upload carries and the location it is stored under come from the same read of the tenant.
     /// </summary>
-    private static async Task _HandleRequestAsync(
+    private static async Task _HandleRequestCoreAsync(
         HttpContext context,
         RequestDelegate next,
         TusEndpointRegistration endpoint,

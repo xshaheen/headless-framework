@@ -22,6 +22,7 @@ internal sealed class TusConfigurationFactory(
     TusUploadAuthorizer authorizer,
     TusContentCheck contentCheck,
     TusUploadFinishing finishing,
+    TusMetrics metrics,
     ITusFileLockProvider? fileLockProvider = null
 )
 {
@@ -33,7 +34,7 @@ internal sealed class TusConfigurationFactory(
 
         var caller = await TusUploadBinding.GetCallerAsync(context, endpoint).ConfigureAwait(false);
 
-        var stampedStore = new TusStampedStore(store, caller);
+        var stampedStore = new TusStampedStore(store, caller, bytes => metrics.BytesReceived(endpoint.Name, bytes));
 
         var configuration = new DefaultTusConfiguration
         {
@@ -47,19 +48,40 @@ internal sealed class TusConfigurationFactory(
         {
             OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, endpoint, caller),
             OnBeforeDeleteAsync = authorizer.AuthorizeDeleteAsync,
-            OnFileCompleteAsync = complete => finishing.FinishAsync(complete.FileId, endpoint, complete.HttpContext),
-            OnBeforeCreateAsync = create =>
+            OnDeleteCompleteAsync = _ =>
+            {
+                metrics.UploadsRemoved(TusUploadRemovalReason.ClientDeleted);
+
+                return Task.CompletedTask;
+            },
+            OnCreateCompleteAsync = _ =>
+            {
+                metrics.UploadCreated(endpoint.Name);
+
+                return Task.CompletedTask;
+            },
+            OnFileCompleteAsync = complete =>
+            {
+                // Counted before the finish handlers: the upload is finished whether or not a handler fails.
+                metrics.UploadFinished(endpoint.Name);
+
+                return finishing.FinishAsync(complete.FileId, endpoint, complete.HttpContext);
+            },
+            OnBeforeCreateAsync = async create =>
+            {
                 // Authorization has already refused a creating request that has no owner.
-                TusCreateValidation.ValidateAsync(
-                    create,
-                    endpoint,
-                    endpointOptions,
-                    TusUploadStamp.RequireOwner(caller)
-                ),
+                await TusCreateValidation
+                    .ValidateAsync(create, endpoint, endpointOptions, TusUploadStamp.RequireOwner(caller))
+                    .ConfigureAwait(false);
+
+                _CountRefusal(create, endpoint);
+            },
             OnBeforeWriteAsync = async write =>
             {
                 if (await _ExceedsMaxSizeAsync(write, endpointOptions.MaxSize).ConfigureAwait(false))
                 {
+                    _CountRefusal(write, endpoint);
+
                     return;
                 }
 
@@ -76,6 +98,8 @@ internal sealed class TusConfigurationFactory(
                         )
                     )
                     .ConfigureAwait(false);
+
+                _CountRefusal(write, endpoint);
             },
         };
 
@@ -87,6 +111,22 @@ internal sealed class TusConfigurationFactory(
             : lockProvider;
 
         return configuration;
+    }
+
+    private void _CountRefusal(BeforeCreateContext context, TusEndpointRegistration endpoint)
+    {
+        if (context.HasFailed)
+        {
+            metrics.UploadRefused(endpoint.Name, TusMetrics.StageCreate);
+        }
+    }
+
+    private void _CountRefusal(BeforeWriteContext context, TusEndpointRegistration endpoint)
+    {
+        if (context.HasFailed)
+        {
+            metrics.UploadRefused(endpoint.Name, TusMetrics.StageWrite);
+        }
     }
 
     /// <summary>

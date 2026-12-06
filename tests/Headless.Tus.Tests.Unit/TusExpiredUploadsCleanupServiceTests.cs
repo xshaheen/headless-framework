@@ -45,6 +45,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         ITusExpiredUploadsCleanupGate? gate = null,
         bool enabled = true,
         ILogger<TusExpiredUploadsCleanupService>? logger = null,
+        TusMetrics? metrics = null,
         params TusEndpointRegistration[] endpoints
     )
     {
@@ -64,6 +65,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             Options.Create(new TusExpiredUploadsCleanupOptions { Interval = _Interval, Enabled = enabled }),
             timeProvider,
             lifecycle,
+            metrics ?? TusTestMetrics.Create(),
             logger ?? NullLogger<TusExpiredUploadsCleanupService>.Instance,
             gate
         );
@@ -91,6 +93,84 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
 
         // then - the call that names no upload is never made, so nothing is removed unobserved
         await store.DidNotReceive().RemoveExpiredFilesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_count_what_a_pass_removed_and_time_the_pass()
+    {
+        // given - a store that removes two expired uploads on the first pass
+        var store = Substitute.For<ILifecycleTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store
+            .RemoveExpiredUploadsAsync(
+                Arg.Any<Func<TusExpiredUpload, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(2)
+            .AndDoes(_ => firstPass.TrySetResult());
+        var metrics = TusTestMetrics.Create(out var meterFactory);
+        using var capture = new TusMeterCapture(meterFactory);
+        using var service = _CreateService(store, new FakeTimeProvider(), metrics: metrics);
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await Eventually.UntilAsync(
+            () => capture.Of(TusMetrics.CleanupDurationName).Count == 1,
+            cancellationToken: AbortToken
+        );
+        await service.StopAsync(AbortToken);
+
+        // then
+        var removed = capture.Of(TusMetrics.UploadsRemovedName).Should().ContainSingle().Subject;
+        removed.Value.Should().Be(2);
+        removed.Tag(TusMetrics.TagReason).Should().Be(TusMetrics.ReasonExpired);
+        capture
+            .Of(TusMetrics.CleanupDurationName)
+            .Single()
+            .Tag(TusMetrics.TagResult)
+            .Should()
+            .Be(TusMetrics.ResultSuccess);
+    }
+
+    [Fact]
+    public async Task should_time_a_failed_pass_as_a_failure()
+    {
+        // given
+        var store = Substitute.For<ILifecycleTusStore>();
+        var firstPass = new TaskCompletionSource();
+        store
+            .RemoveExpiredUploadsAsync(
+                Arg.Any<Func<TusExpiredUpload, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<int>(_ =>
+            {
+                firstPass.TrySetResult();
+
+                throw new InvalidOperationException("The store is down.");
+            });
+        var metrics = TusTestMetrics.Create(out var meterFactory);
+        using var capture = new TusMeterCapture(meterFactory);
+        using var service = _CreateService(store, new FakeTimeProvider(), metrics: metrics);
+
+        // when
+        await service.StartAsync(AbortToken);
+        await firstPass.Task.Bounded();
+        await Eventually.UntilAsync(
+            () => capture.Of(TusMetrics.CleanupDurationName).Count == 1,
+            cancellationToken: AbortToken
+        );
+        await service.StopAsync(AbortToken);
+
+        // then
+        capture.Of(TusMetrics.UploadsRemovedName).Should().BeEmpty();
+        capture
+            .Of(TusMetrics.CleanupDurationName)
+            .Single()
+            .Tag(TusMetrics.TagResult)
+            .Should()
+            .Be(TusMetrics.ResultFailure);
     }
 
     [Theory]

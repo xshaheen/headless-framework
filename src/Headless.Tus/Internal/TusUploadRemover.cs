@@ -17,6 +17,7 @@ namespace Headless.Tus.Internal;
 internal sealed partial class TusUploadRemover(
     ITusStore store,
     TusUploadLifecycle lifecycle,
+    TusMetrics metrics,
     ILogger<TusUploadRemover> logger
 )
 {
@@ -43,6 +44,8 @@ internal sealed partial class TusUploadRemover(
             }
 
             await terminationStore.DeleteFileAsync(fileId, CancellationToken.None).ConfigureAwait(false);
+
+            metrics.UploadsRemoved(TusUploadRemovalReason.Refused);
         }
         catch (Exception exception)
         {

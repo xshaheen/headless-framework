@@ -23,7 +23,8 @@ namespace Headless.Tus.Internal;
 /// <param name="caller">
 /// The stamp an upload created by this request gets, or <see langword="null"/> when the request has no owner.
 /// </param>
-internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller)
+/// <param name="bytesStored">Told how many bytes each append stored, for the endpoint's metrics.</param>
+internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller, Action<long>? bytesStored = null)
     : ITusStore,
         ITusPipelineStore,
         ITusCreationStore,
@@ -49,16 +50,18 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller)
         return inner.GetUploadOffsetAsync(fileId, cancellationToken);
     }
 
-    public Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
+    public async Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
     {
-        return inner.AppendDataAsync(fileId, stream, cancellationToken);
+        return _Stored(await inner.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false));
     }
 
     public async Task<long> AppendDataAsync(string fileId, PipeReader pipeReader, CancellationToken cancellationToken)
     {
         if (inner is ITusPipelineStore pipelineStore)
         {
-            return await pipelineStore.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
+            return _Stored(
+                await pipelineStore.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false)
+            );
         }
 
         // The pipe stays open: tusdotnet owns the request's reader and completes it itself.
@@ -66,7 +69,7 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller)
 
         await using (stream.ConfigureAwait(false))
         {
-            return await inner.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
+            return _Stored(await inner.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -210,5 +213,12 @@ internal sealed class TusStampedStore(ITusStore inner, TusUploadStamp? caller)
             ?? throw new NotSupportedException(
                 $"The upload store {inner.GetType().Name} does not implement {typeof(TCapability).Name}."
             );
+    }
+
+    private long _Stored(long bytes)
+    {
+        bytesStored?.Invoke(bytes);
+
+        return bytes;
     }
 }
