@@ -8,6 +8,7 @@ using Headless.Hosting.Schema;
 using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Primitives;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -284,7 +285,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var currentTenant = new TestCurrentTenant("tenant-a");
+        var currentTenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = fixture.CreateHost(
             _Schema,
             configureServices: services => services.AddSingleton<ICurrentTenant>(currentTenant)
@@ -324,7 +325,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     public async Task should_refuse_padded_raw_scope_keys_before_writing_any_enlisted_rows()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = fixture.CreateHost(
             _Schema,
             configureServices: services => services.AddSingleton<ICurrentTenant>(tenant)
@@ -552,7 +553,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given a role's group read with its version, then one permission prohibited by someone else
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -582,7 +583,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -625,7 +626,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -655,7 +656,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // given two forms read the same empty group; each grants a different permission, a pair of writes that touch
         // no common row
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -677,7 +678,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     public async Task should_preserve_an_unchanged_version_and_accept_an_absent_set_cleared_version()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var tenant = new TestCurrentTenant("tenant-a");
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
         using var host = _CreateTenantHost(tenant);
         await host.StartAsync(AbortToken);
         var store = _CreateStore(host, tenant);
@@ -831,31 +832,6 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
                 storage,
                 HeadlessStorageNaming.ForProvider(Database.ProviderName)
             );
-        }
-    }
-
-    private sealed class TestCurrentTenant(string? tenantId) : ICurrentTenant
-    {
-        public bool IsAvailable => Id is not null;
-
-        public string? Id { get; private set; } = tenantId;
-
-        public string? Name => null;
-
-        public IDisposable Change(string? id, string? name = null)
-        {
-            var previousId = Id;
-            Id = id;
-
-            return new RestoreAction(() => Id = previousId);
-        }
-    }
-
-    private sealed class RestoreAction(Action action) : IDisposable
-    {
-        public void Dispose()
-        {
-            action();
         }
     }
 }
