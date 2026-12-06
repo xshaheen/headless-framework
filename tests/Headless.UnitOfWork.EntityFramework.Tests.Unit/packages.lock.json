@@ -569,6 +569,7 @@
           "Headless.Testing": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Sqlite": "[10.0.15, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.15, )",
           "NSubstitute": "[6.2.0, )"
         }
