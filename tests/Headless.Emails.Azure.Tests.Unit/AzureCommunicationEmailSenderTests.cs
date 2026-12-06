@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.Sockets;
 using Azure;
 using Azure.Communication.Email;
 using Headless.Emails;
@@ -125,6 +126,47 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then - it is a delivery failure, not a caller cancellation, so it is returned rather than thrown.
         response.Success.Should().BeFalse();
         response.FailureError.Should().NotBeNull();
+        response.FailureKind.Should().Be(EmailFailureKind.Unknown);
+    }
+
+    [Fact]
+    public async Task should_classify_acs_request_failures_and_transport_faults()
+    {
+        var cases = new (Exception Exception, EmailFailureKind Expected)[]
+        {
+            (
+                new RequestFailedException(400, "suppressed", "EmailAddressSuppressed", null),
+                EmailFailureKind.InvalidRecipient
+            ),
+            (new RequestFailedException(429, "rate limited", "TooManyRequests", null), EmailFailureKind.RateLimited),
+            (new RequestFailedException(429, "rate limited", "Other", null), EmailFailureKind.RateLimited),
+            (new RequestFailedException(401, "unauthorized", "Unauthorized", null), EmailFailureKind.AuthFailure),
+            (new RequestFailedException(403, "forbidden", "Other", null), EmailFailureKind.AuthFailure),
+            (new RequestFailedException(400, "bad sender", "DomainNotLinked", null), EmailFailureKind.MessageRejected),
+            (new RequestFailedException(400, "bad request", "Other", null), EmailFailureKind.MessageRejected),
+            (new RequestFailedException(503, "unavailable", "ServiceUnavailable", null), EmailFailureKind.Transient),
+            (
+                new RequestFailedException(
+                    500,
+                    "connect failed",
+                    "Other",
+                    new SocketException((int)SocketError.ConnectionRefused)
+                ),
+                EmailFailureKind.Transient
+            ),
+            (new RequestFailedException(500, "internal error", "InternalError", null), EmailFailureKind.Unknown),
+            (new SocketException((int)SocketError.HostNotFound), EmailFailureKind.Transient),
+        };
+
+        foreach (var (exception, expected) in cases)
+        {
+            var sender = new AzureCommunicationEmailSender(new FakeEmailClient(_ => throw exception), _logger);
+
+            var response = await sender.SendAsync(_Request(), AbortToken);
+
+            response.Success.Should().BeFalse();
+            response.FailureKind.Should().Be(expected, $"for {exception.Message}");
+        }
     }
 
     private void _AssertLogsHaveNoAddress()

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Net.Sockets;
+using Amazon.Runtime;
 using Amazon.SimpleEmailV2;
 using Amazon.SimpleEmailV2.Model;
 using Headless.Emails;
@@ -217,6 +219,119 @@ public sealed class AwsSesEmailSenderTests : TestBase
             address.Should().MatchRegex(@"^[\x20-\x7E]+$", "SES requires a 7-bit envelope address");
             MimeKit.MailboxAddress.Parse(address).Name.Should().Be(displayName);
         }
+    }
+
+    [Fact]
+    public async Task should_classify_ses_exceptions_status_codes_and_transport_faults()
+    {
+        var cases = new (Exception Exception, EmailFailureKind Expected)[]
+        {
+            (new Amazon.SimpleEmailV2.Model.TooManyRequestsException("slow down"), EmailFailureKind.RateLimited),
+            (new LimitExceededException("daily quota"), EmailFailureKind.QuotaExceeded),
+            (new AccountSuspendedException("suspended"), EmailFailureKind.QuotaExceeded),
+            (new SendingPausedException("paused"), EmailFailureKind.QuotaExceeded),
+            (new MessageRejectedException("rejected"), EmailFailureKind.MessageRejected),
+            (new MailFromDomainNotVerifiedException("unverified"), EmailFailureKind.MessageRejected),
+            (new BadRequestException("bad"), EmailFailureKind.MessageRejected),
+            (new NotFoundException("missing"), EmailFailureKind.MessageRejected),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "throttled",
+                    ErrorType.Receiver,
+                    "Throttling",
+                    "req-1",
+                    HttpStatusCode.BadRequest
+                ),
+                EmailFailureKind.RateLimited
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "denied",
+                    ErrorType.Sender,
+                    "AccessDenied",
+                    "req-2",
+                    HttpStatusCode.Forbidden
+                ),
+                EmailFailureKind.AuthFailure
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "quota",
+                    ErrorType.Sender,
+                    "LimitExceededException",
+                    "req-3",
+                    HttpStatusCode.BadRequest
+                ),
+                EmailFailureKind.QuotaExceeded
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "rejected",
+                    ErrorType.Sender,
+                    "MessageRejected",
+                    "req-4",
+                    HttpStatusCode.BadRequest
+                ),
+                EmailFailureKind.MessageRejected
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "unauth",
+                    ErrorType.Sender,
+                    "Other",
+                    "req-5",
+                    HttpStatusCode.Unauthorized
+                ),
+                EmailFailureKind.AuthFailure
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "unavailable",
+                    ErrorType.Receiver,
+                    "Other",
+                    "req-6",
+                    HttpStatusCode.ServiceUnavailable
+                ),
+                EmailFailureKind.Transient
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "rate",
+                    ErrorType.Receiver,
+                    "Other",
+                    "req-7",
+                    HttpStatusCode.TooManyRequests
+                ),
+                EmailFailureKind.RateLimited
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "other",
+                    ErrorType.Receiver,
+                    "Other",
+                    "req-8",
+                    HttpStatusCode.InternalServerError
+                ),
+                EmailFailureKind.Unknown
+            ),
+            (new SocketException((int)SocketError.ConnectionRefused), EmailFailureKind.Transient),
+            (new IOException("reset"), EmailFailureKind.Unknown),
+        };
+
+        foreach (var (exception, expected) in cases)
+        {
+            _ses.SendEmailAsync(Arg.Any<SendEmailRequest>(), Arg.Any<CancellationToken>())
+                .Returns<SendEmailResponse>(_ => throw exception);
+
+            var result = await _sender.SendAsync(_Request(), AbortToken);
+
+            result.Success.Should().BeFalse();
+            result.FailureKind.Should().Be(expected, $"for {exception.GetType().Name} ({exception.Message})");
+        }
+
+        // Non-2xx response status classification.
+        _CaptureRequest(HttpStatusCode.ServiceUnavailable);
+        (await _sender.SendAsync(_Request(), AbortToken)).FailureKind.Should().Be(EmailFailureKind.Transient);
     }
 
     private Func<SendEmailRequest> _CaptureRequest(HttpStatusCode status)

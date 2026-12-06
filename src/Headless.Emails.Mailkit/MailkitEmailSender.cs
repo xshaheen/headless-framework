@@ -121,19 +121,19 @@ internal sealed class MailkitEmailSender(
         catch (SmtpCommandException ex)
         {
             logger.LogSmtpCommandFailed(ex.StatusCode, ex.ErrorCode);
-            return SendSingleEmailResponse.Failed($"SMTP error: {ex.Message}");
+            return SendSingleEmailResponse.Failed($"SMTP error: {ex.Message}", _ClassifySmtpCommandException(ex));
         }
         catch (SmtpProtocolException ex)
         {
             logger.LogSmtpProtocolError(ex);
-            return SendSingleEmailResponse.Failed($"Protocol error: {ex.Message}");
+            return SendSingleEmailResponse.Failed($"Protocol error: {ex.Message}", EmailFailureKind.Unknown);
         }
         catch (AuthenticationException ex)
         {
             // Per the IEmailSender contract, a credential rejection is returned as a failed response rather
             // than thrown; it is logged at critical level because it signals a configuration error.
             logger.LogSmtpAuthenticationFailed(ex);
-            return SendSingleEmailResponse.Failed($"Authentication error: {ex.Message}");
+            return SendSingleEmailResponse.Failed($"Authentication error: {ex.Message}", EmailFailureKind.AuthFailure);
         }
         catch (Exception ex)
         {
@@ -142,7 +142,7 @@ internal sealed class MailkitEmailSender(
             // IEmailSender return-not-throw contract. Log the exception type only — its message can carry
             // host/connection detail that does not belong in log sinks.
             logger.LogSmtpSendFailed(ex.GetType().Name);
-            return SendSingleEmailResponse.FromException(ex);
+            return SendSingleEmailResponse.FromException(ex, EmailFailureKinds.FromException(ex));
         }
         finally
         {
@@ -245,6 +245,41 @@ internal sealed class MailkitEmailSender(
     /// write timeout on a connection that went silent, an unexpected disconnect, or a <c>421</c>
     /// service-not-available reply, which servers send when they time out an idle session.
     /// </summary>
+    private static EmailFailureKind _ClassifySmtpCommandException(SmtpCommandException exception)
+    {
+        if (exception.StatusCode is SmtpStatusCode.AuthenticationRequired)
+        {
+            return EmailFailureKind.AuthFailure;
+        }
+
+        if (exception.StatusCode is SmtpStatusCode.ExceededStorageAllocation or SmtpStatusCode.InsufficientStorage)
+        {
+            return EmailFailureKind.QuotaExceeded;
+        }
+
+        if (exception.ErrorCode == SmtpErrorCode.RecipientNotAccepted)
+        {
+            return EmailFailureKind.InvalidRecipient;
+        }
+
+        var code = (int)exception.StatusCode;
+
+        if (code is >= 400 and < 500)
+        {
+            return EmailFailureKind.Transient;
+        }
+
+        if (
+            exception.ErrorCode is SmtpErrorCode.SenderNotAccepted or SmtpErrorCode.MessageNotAccepted
+            || code is >= 500 and < 600
+        )
+        {
+            return EmailFailureKind.MessageRejected;
+        }
+
+        return EmailFailureKind.Unknown;
+    }
+
     private static bool _IsDroppedSession(Exception exception)
     {
         return exception

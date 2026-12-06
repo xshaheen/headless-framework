@@ -77,7 +77,7 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             // Surface the provider's raw rejection reason to the caller (parity with the SES/Mailkit
             // providers). The calling app owns the recipient data, so the message is not a leak in the
             // response — only log sinks are kept PII-free (see the non-PII log above).
-            return SendSingleEmailResponse.FromException(ex);
+            return SendSingleEmailResponse.FromException(ex, _ClassifyRequestFailedException(ex));
         }
         catch (Exception ex)
         {
@@ -86,7 +86,7 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             // carry connection detail we do not want in log sinks.
             logger.LogEmailSendFailed(ex.GetType().Name);
 
-            return SendSingleEmailResponse.FromException(ex);
+            return SendSingleEmailResponse.FromException(ex, EmailFailureKinds.FromException(ex));
         }
 
         var result = operation.Value;
@@ -115,6 +115,44 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             && response.Headers.TryGetValue("x-ms-request-id", out var requestId)
             ? requestId
             : null;
+    }
+
+    private static EmailFailureKind _ClassifyRequestFailedException(RequestFailedException exception)
+    {
+        if (
+            exception.ErrorCode
+            is "InvalidRecipient"
+                or "EmailAddressSuppressed"
+                or "EmailDroppedAllRecipientsSuppressed"
+        )
+        {
+            return EmailFailureKind.InvalidRecipient;
+        }
+
+        if (exception.ErrorCode is "TooManyRequests" || exception.Status == 429)
+        {
+            return EmailFailureKind.RateLimited;
+        }
+
+        if (exception.ErrorCode is "Unauthorized" or "Denied" || exception.Status is 401 or 403)
+        {
+            return EmailFailureKind.AuthFailure;
+        }
+
+        if (
+            exception.ErrorCode is "BadRequest" or "DomainNotLinked" or "SenderUsernameNotAllowed"
+            || exception.Status == 400
+        )
+        {
+            return EmailFailureKind.MessageRejected;
+        }
+
+        if (exception.Status == 503)
+        {
+            return EmailFailureKind.Transient;
+        }
+
+        return EmailFailureKinds.FromException(exception);
     }
 }
 

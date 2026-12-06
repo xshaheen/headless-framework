@@ -68,11 +68,11 @@ builder.Services.AddHeadlessEmails(setup =>
 
 `EmailRequestAddress` takes an optional display name: `new EmailRequestAddress("a@example.com", "Alice")`, or a bare string. When `ContentType` is `null`, the provider derives it from `Name`, falling back to `application/octet-stream`. `EmailAttachmentContentType.Resolve(fileName)` in `Headless.Emails` applies the same rule if you need the value yourself.
 
-`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, and `FailureError`:
+`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, and `FailureKind`:
 
-- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, or the SMTP server's final response. Otherwise it is `null`.
-- On failure, `FailureError` is non-null. The compiler knows this after `if (!response.Success)`, so you need no null check.
-- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason)` (a blank reason throws `ArgumentException`), or `FromException(exception)`.
+- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, or the SMTP server's final response (otherwise `null`), and `FailureKind` is `EmailFailureKind.None`.
+- On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check) and `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`) for retry and routing decisions.
+- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown)` (a blank reason throws `ArgumentException`), or `FromException(exception, failureKind = Unknown)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
 
 ### Default and named senders
 
