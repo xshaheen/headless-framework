@@ -45,6 +45,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     /// <summary>Whether <paramref name="plan"/>, as <see cref="ExplainAsync" /> returned it, reads a whole table.</summary>
     protected abstract bool ScansTable(string plan);
 
+    [Fact]
     public virtual async Task time_job_peek_reads_the_claimable_index()
     {
         var ct = AbortToken;
@@ -79,6 +80,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
     public virtual async Task native_fallback_claim_reads_the_claimable_index()
     {
         var ct = AbortToken;
@@ -130,6 +132,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
     public virtual async Task native_fallback_claim_gates_a_due_chained_child_without_reading_the_finished_history()
     {
         var ct = AbortToken;
@@ -214,6 +217,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
     public virtual async Task cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index()
     {
         var ct = AbortToken;

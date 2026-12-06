@@ -42,6 +42,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // Persistence half. A conditional tree flattens onto ParentId/RunCondition rows: Then -> OnSuccess,
     // Catch -> OnFailure, every node persisted atomically, and per-node validation reaches beyond the root.
+    [Fact]
     public virtual async Task enqueue_persists_conditional_tree_edges()
     {
         var ct = AbortToken;
@@ -94,6 +95,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // remove the subtree explicitly — nothing cascades. A stranded descendant is never benign: a non-timed one is
     // unreachable forever, and a timed one whose ParentId was nulled escapes the parent-terminal gate and runs
     // unconditionally. Four levels, because the previous implementation reached exactly two.
+    [Fact]
     public virtual async Task deleting_a_chain_root_removes_every_descendant_row()
     {
         var ct = AbortToken;
@@ -129,6 +131,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // An append that commits after discovery invalidates the first delete attempt through the NoAction FK.
     // The retry must discard that attempt, rediscover the new depth-three row, and report only the committed count.
+    [Fact]
     public virtual Task deleting_a_chain_retries_when_append_commits_after_discovery()
     {
         return _DeleteRetriesWhenAppendCommitsAfterDiscoveryAsync(timeProvider: null);
@@ -136,6 +139,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // The conflict back-off waits real time: a host whose app clock is faked and never advanced must still finish the
     // retry instead of stalling at the first delay.
+    [Fact]
     public virtual Task deleting_a_chain_retries_a_conflict_without_advancing_a_faked_app_clock()
     {
         return _DeleteRetriesWhenAppendCommitsAfterDiscoveryAsync(new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -223,6 +227,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     // Once the delete commits, a stale graph cannot recreate a child whose parent no longer exists.
+    [Fact]
     public virtual async Task appending_to_a_chain_after_delete_fails_without_creating_a_row()
     {
         var ct = AbortToken;
@@ -259,6 +264,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     // A conflict in one tree retries the whole batch, so the committed attempt counts both complete trees once.
+    [Fact]
     public virtual async Task batch_chain_delete_retries_with_fresh_discovery_and_returns_exact_count()
     {
         var ct = AbortToken;
@@ -325,6 +331,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // The level-one variant guards the frontier boundary: a child added directly under the root after discovery must
     // also invalidate the first attempt and be included by the retry.
+    [Fact]
     public virtual async Task deleting_a_chain_retries_when_child_is_appended_directly_to_root()
     {
         var ct = AbortToken;
@@ -385,6 +392,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // Deleting a non-root subtree uses the same retry fence without widening the requested deletion to its ancestors
     // or sibling branches.
+    [Fact]
     public virtual async Task deleting_a_mid_tree_node_retries_and_preserves_unrelated_rows()
     {
         var ct = AbortToken;
@@ -448,6 +456,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // Provider half. A five-node linear chain plus a failure branch is claimed in one root claim: the recursive
     // CTE stamps EVERY descendant beyond the grandchild level with the root's owner + lease, and hydration rebuilds the
     // whole non-timed subtree to the configured depth. A two-level cap would leave the fourth/fifth nodes unstamped.
+    [Fact]
     public virtual async Task deep_chain_claim_stamps_every_descendant_to_configured_depth()
     {
         var ct = AbortToken;
@@ -499,6 +508,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     // A chain enqueue that throws after buffering the whole tree rolls back atomically — no partial chain survives.
+    [Fact]
     public virtual async Task chain_enqueue_rolls_back_atomically_leaving_no_rows()
     {
         var ct = AbortToken;
@@ -541,6 +551,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // unit.Jobs writes every node of the tree inside the unit's transaction, so the whole chain becomes visible
     // exactly when the unit commits, together with the unit's own domain write.
+    [Fact]
     public virtual async Task chain_enqueue_through_the_unit_commits_every_node_with_the_unit()
     {
         var ct = AbortToken;
@@ -582,6 +593,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // The injected scheduler never enlists, so it owns the chain's atomicity itself: a database failure after the
     // first job-row insert has executed rolls back the whole tree, never leaving a root without its descendants.
+    [Fact]
     public virtual async Task chain_enqueue_through_the_injected_scheduler_leaves_no_rows_when_the_write_fails()
     {
         var ct = AbortToken;
@@ -632,6 +644,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // Gate. A due timed descendant is NOT claimable while its parent is still non-terminal — neither the main
     // peek nor the timed-out fallback may surface it. This is the behavior #311 inverts: pre-#311 it fired at its time
     // unconditionally.
+    [Fact]
     public virtual async Task timed_child_is_not_claimable_while_parent_is_non_terminal()
     {
         var ct = AbortToken;
@@ -673,6 +686,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // Realized + release. On parent success the matching timed OnSuccess child is released (a past-due one
     // re-stamped to now so the staleness-filtered peek claims it promptly), while the non-matching timed OnFailure
     // (Catch) sibling is skipped — the storage-visible form of "root succeeds -> a eligible, b skipped".
+    [Fact]
     public virtual async Task parent_success_releases_timed_success_child_and_skips_timed_catch_child()
     {
         var ct = AbortToken;
@@ -730,6 +744,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // Future. A matching timed child scheduled in the future is released on parent success but NOT re-stamped —
     // it keeps its own execution time (stays Idle until then) and only becomes claimable once that time arrives.
+    [Fact]
     public virtual async Task future_timed_success_child_waits_for_its_own_time_then_becomes_claimable()
     {
         var ct = AbortToken;
@@ -782,6 +797,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // Realized + the poll-time safety net. On parent FAILURE the timed OnSuccess child (and its whole
     // subtree) is skipped, while the matching timed OnFailure (Catch) child is released. The skip-only safety net skips
     // the non-matching subtree without ever releasing; the per-parent reconcile then releases the matching catch child.
+    [Fact]
     public virtual async Task parent_failure_skips_timed_success_subtree_and_releases_timed_catch_child()
     {
         var ct = AbortToken;
@@ -843,6 +859,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     // Provider level. A chain root claimed by a now-dead node with a lapsed lease is reclaimed to Idle by the
     // stalled-lease sweep, its still-Idle children are left untouched (never prematurely skipped), and the chain is
     // resumable — the root re-surfaces as a claim candidate.
+    [Fact]
     public virtual async Task dead_node_reclaim_resumes_chain_without_skipping_children()
     {
         var ct = AbortToken;
@@ -899,6 +916,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// stranded Idle forever. Every other scenario here uses a timed root, which takes the scheduled tree claim, so
     /// this is the only coverage of the acquire path's own lease walk.
     /// </summary>
+    [Fact]
     public virtual async Task immediate_acquire_leases_the_whole_non_timed_subtree()
     {
         var ct = AbortToken;
@@ -962,6 +980,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// that actually owns it, hydrated-but-unclaimed — the exact shape that fails the executor's lease fence and
     /// strands the node Idle forever.
     /// </summary>
+    [Fact]
     public virtual async Task immediate_acquire_attributes_each_root_subtree_in_one_batched_walk()
     {
         var ct = AbortToken;
@@ -1049,6 +1068,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// walk directly because the seam sits between two statements inside a single acquire call; the roots are seeded
     /// in the already-claimed state that acquire hands the walk.
     /// </summary>
+    [Fact]
     public virtual async Task batched_lease_walk_drops_the_fence_failed_root_and_keeps_the_other_subtree()
     {
         var ct = AbortToken;
@@ -1139,6 +1159,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// than the batch cap (impossible through <see cref="JobChain"/>, which allows only two children per node) and
     /// does not start the host, so the dead-node recovery bridge's own unbounded reconcile cannot confound the count.
     /// </summary>
+    [Fact]
     public virtual async Task bounded_sweep_drains_a_large_mismatched_backlog_without_starving_on_matching_children()
     {
         var ct = AbortToken;
@@ -1197,6 +1218,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// (ExecutionTime is null), so no later sweep would ever re-select them — so a single sweep must skip a mismatched
     /// child's whole subtree in one pass.
     /// </summary>
+    [Fact]
     public virtual async Task bounded_sweep_skips_a_mismatched_child_whole_subtree_in_one_pass()
     {
         var ct = AbortToken;
@@ -1238,6 +1260,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// (split ownership). Driven by the seam between the root claim and the first descendant lease so lease loss is a deterministic state change, never a race against
     /// statement latency. Two cases: (i) the root lease expires; (ii) the root is reassigned to another owner.
     /// </summary>
+    [Fact]
     public virtual async Task cas_frontier_fence_rejects_descendants_when_root_lease_expires_mid_walk()
     {
         await _RunCasFenceCaseAsync(
@@ -1257,6 +1280,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <inheritdoc cref="cas_frontier_fence_rejects_descendants_when_root_lease_expires_mid_walk"/>
+    [Fact]
     public virtual async Task cas_frontier_fence_rejects_descendants_when_root_is_stolen_mid_walk()
     {
         await _RunCasFenceCaseAsync(
@@ -1340,6 +1364,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// nothing — no node is split across owners. Scoped to the root CAS and the claimed-set pruning; the descendant
     /// fence is exercised separately above.
     /// </summary>
+    [Fact]
     public virtual async Task two_owner_root_race_leaves_no_split_ownership()
     {
         var ct = AbortToken;
@@ -1393,6 +1418,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// fence alone decides who owns the tree. Otherwise the new owner runs the root alone and the children wait Idle
     /// under a lease nobody renews, with no execution time any claim could pick them up by.
     /// </summary>
+    [Fact]
     public virtual async Task cas_claim_takes_the_children_a_released_root_left_leased_to_its_previous_owner()
     {
         var ct = AbortToken;
@@ -1444,6 +1470,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// The root's renewal must slide that deadline for its whole claimed subtree: a root that runs longer than one
     /// lease would otherwise leave its children's leases expired, and their start or skip write would be refused.
     /// </summary>
+    [Fact]
     public virtual async Task renewing_a_running_root_slides_its_claimed_subtree()
     {
         var ct = AbortToken;
@@ -1500,6 +1527,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// no node is split across owners, and every claimed descendant carries the winner's EXACT persisted lease
     /// deadline. Two hosts (distinct nodes, shared database) drive it over the public surface.
     /// </summary>
+    [Fact]
     public virtual async Task native_claim_contention_gives_one_owner_the_whole_subtree()
     {
         var ct = AbortToken;
@@ -1564,6 +1592,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// <see cref="ChainRunConditionRules"/> expectation the LINQ and in-memory implementations also match (the unit
     /// matrix asserts those). Any drift between the hand-written SQL and the shared rules fails here.
     /// </summary>
+    [Fact]
     public virtual async Task native_sql_gate_matches_the_shared_rules_across_the_grid()
     {
         var ct = AbortToken;
@@ -1663,6 +1692,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// skipped parent is mismatched and swept, never stranded Idle. This is the storage-visible tail of a non-timed
     /// sibling being skipped: its timed descendant follows it to Skipped.
     /// </summary>
+    [Fact]
     public virtual async Task timed_child_of_a_skipped_parent_is_swept_to_skipped()
     {
         var ct = AbortToken;
@@ -1696,6 +1726,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// land on that row, so the stored status and the dashboard read <see cref="JobStatus.InProgress"/> while it runs,
     /// on every claim path (native and the generic CAS fallback alike).
     /// </summary>
+    [Fact]
     public virtual async Task running_chain_child_records_its_start()
     {
         var ct = AbortToken;
@@ -1722,6 +1753,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// The node running a chain dies after the root succeeded, while the root's untimed child runs. The dead-node
     /// reclaim gives the child a due time, so another node claims and runs it, its own child after it.
     /// </summary>
+    [Fact]
     public virtual Task dead_node_reclaim_lets_another_node_run_an_untimed_chain_child()
     {
         return _RunChainReclaimScenarioAsync(
@@ -1734,6 +1766,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// The node running a chain stops renewing after the root succeeded, while the root's untimed child runs. The
     /// stalled-lease reclaim gives the child a due time, so another node claims and runs it.
     /// </summary>
+    [Fact]
     public virtual Task stalled_reclaim_lets_another_node_run_an_untimed_chain_child()
     {
         return _RunChainReclaimScenarioAsync(
@@ -1805,6 +1838,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// "limit lowered after enqueue" case. Also pins the SqlServer recursive-CTE <c>MAXRECURSION</c> boundary: the
     /// claim of an over-depth persisted chain completes (the CTE self-limits at MaxChainDepth) instead of raising 530.
     /// </summary>
+    [Fact]
     public virtual async Task deep_chain_claim_truncates_at_configured_depth_without_erroring()
     {
         var ct = AbortToken;

@@ -9,16 +9,4 @@ public sealed class InMemoryCronRecoveryPlannerTests : CronRecoveryPlannerConfor
     {
         return new InMemoryCronRecoveryScenarioBackend();
     }
-
-    [Fact]
-    public override Task the_recovery_walk_resolves_the_backlog_identically_on_every_provider()
-    {
-        return base.the_recovery_walk_resolves_the_backlog_identically_on_every_provider();
-    }
-
-    [Fact]
-    public override Task the_saturated_resolution_window_holds_identically_on_every_provider()
-    {
-        return base.the_saturated_resolution_window_holds_identically_on_every_provider();
-    }
 }

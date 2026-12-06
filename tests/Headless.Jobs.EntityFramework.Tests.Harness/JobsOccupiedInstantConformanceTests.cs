@@ -119,6 +119,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             ),
         ];
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_materialization()
     {
         var ct = AbortToken;
@@ -192,6 +193,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         }
     }
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_recovery()
     {
         var ct = AbortToken;
@@ -288,6 +290,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         }
     }
 
+    [Fact]
     public virtual async Task the_occupied_instant_matrix_governs_the_claim_path()
     {
         var ct = AbortToken;
@@ -374,6 +377,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
     /// rows. Ordering by <c>CreatedAt</c> alone would report the older terminal row and hand the dispatcher an
     /// occurrence id that can never run.
     /// </summary>
+    [Fact]
     public virtual async Task a_live_row_is_reported_over_an_older_terminal_row_at_the_same_instant()
     {
         var ct = AbortToken;

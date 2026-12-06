@@ -70,16 +70,4 @@ public sealed class AzureServiceBusEmulatorNetworkFaultTests(AzureServiceBusEmul
 
         await AssertTrafficStopsWhileTheLinkIsCutAsync(directProducer.SendAsync);
     }
-
-    [Fact]
-    public override Task should_resume_delivery_once_after_the_connection_is_dropped()
-    {
-        return base.should_resume_delivery_once_after_the_connection_is_dropped();
-    }
-
-    [Fact]
-    public override Task should_keep_consuming_after_publishes_during_an_outage()
-    {
-        return base.should_keep_consuming_after_publishes_during_an_outage();
-    }
 }

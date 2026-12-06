@@ -20,6 +20,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 {
     private static readonly DateTimeOffset _Due = new(2035, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task keyed_and_ordinary_writes_share_the_outer_commit_or_rollback(bool commit) =>
         _WithHostAsync(async host =>
         {
@@ -123,6 +126,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             }
         });
 
+    [Fact]
     public virtual Task disposing_uncommitted_scope_discards_business_and_keyed_rows() =>
         _WithHostAsync(async host =>
         {
@@ -148,6 +152,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
         });
 
+    [Fact]
     public virtual Task replacement_savepoint_restores_superseded_generation_on_insert_failure()
     {
         // Armed inside the transaction so the first generation's own save commits normally.
@@ -208,6 +213,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
         );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task commit_boundary_failure_is_not_replayed_and_rows_match_durable_outcome(bool afterCommit)
     {
         var fault = new CommitFailureInterceptor(afterCommit);
@@ -266,6 +274,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
         );
     }
 
+    [Fact]
     public virtual Task ef_execution_strategy_retries_known_rollback_with_fresh_units_of_work() =>
         _WithHostAsync(async host =>
         {
@@ -310,6 +319,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             observed.Disposition.Should().Be(JobScheduleDisposition.Existing);
         });
 
+    [Fact]
     public virtual Task failure_before_keyed_write_rolls_back_application_state()
     {
         var fault = new SavepointFailureInterceptor();
@@ -336,6 +346,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
         );
     }
 
+    [Fact]
     public virtual Task failed_savepoint_restoration_requires_outer_rollback()
     {
         // Armed inside the transaction so the first generation's own save commits normally.

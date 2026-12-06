@@ -22,6 +22,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     private static readonly DateTime _StartedAt = new(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime _EndedAt = new(2026, 11, 5, 12, 0, 5, DateTimeKind.Utc);
 
+    [Fact]
     public virtual async Task retry_writes_and_the_success_write_close_three_attempts_in_order()
     {
         await _RunAsync(
@@ -75,6 +76,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task store_failing_a_run_of_a_dead_node_leaves_no_open_attempt()
     {
         await _RunAsync(
@@ -121,6 +123,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task node_death_reclaim_to_idle_closes_the_attempt_as_lost_and_the_next_claim_opens_another()
     {
         await _RunAsync(
@@ -159,6 +162,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task skip_reclaim_stalled_lease_and_shutdown_release_each_close_the_attempt_with_their_outcome()
     {
         await _RunAsync(
@@ -230,6 +234,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task a_close_with_no_open_attempt_inserts_one_closed_attempt_with_what_it_knows()
     {
         await _RunAsync(
@@ -267,6 +272,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt()
     {
         await _RunAsync(
@@ -286,6 +292,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task deleting_a_chain_deletes_every_members_attempts()
     {
         await _RunAsync(
@@ -309,6 +316,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task deleting_a_cron_job_deletes_its_occurrences_attempts()
     {
         await _RunAsync(
@@ -337,6 +345,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Fact]
     public virtual async Task an_attempt_closes_once_when_two_writers_race_to_end_a_run()
     {
         await _RunAsync(
@@ -371,6 +380,11 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
     public virtual async Task retry_reclaim_charges_only_an_attempt_in_flight_when_the_run_lapses_during_an_in_process_retry_wait(
         bool deadNode,
         bool nextAttemptStarted

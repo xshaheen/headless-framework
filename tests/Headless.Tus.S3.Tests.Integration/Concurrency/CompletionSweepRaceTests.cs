@@ -50,6 +50,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_skip_an_upload_whose_completion_is_writing_its_record()
     {
         // given - a multipart upload whose final PATCH has completed the multipart upload and is held at the record
@@ -74,6 +75,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_record_nothing_when_the_sweep_claimed_the_upload_first()
     {
         // given - an upload below one part whose final PATCH is held at the write of its finished object
@@ -103,6 +105,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_keep_the_finished_object_when_a_committing_completion_won()
     {
         // given - an upload below one part whose first final PATCH is held at the write of its finished object
@@ -140,6 +143,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_keep_the_finished_object_when_another_completion_recorded_it()
     {
         // given - an upload below one part whose first final PATCH is held at the write of its finished object
@@ -166,6 +170,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_finish_a_committing_upload_on_the_resent_final_patch_within_the_grace()
     {
         // given - a final PATCH that wrote the finished object, moved the state on, and then failed its record write
@@ -205,6 +210,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
     }
 
     // An upload holding its first bytes, set to expire ten minutes from now on the test clock.
+    [Fact]
     public virtual async Task should_remove_a_committing_upload_once_past_its_expiry_and_the_grace()
     {
         // given - a final PATCH that wrote the finished object, moved the state on, and then failed its record write,
@@ -237,6 +243,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_finish_a_committing_upload_on_the_resent_final_patch_after_the_multipart_lifetime()
     {
         // given - a provider that aborts incomplete multipart uploads after an hour, and a final PATCH that completed
@@ -331,66 +338,8 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioCompletionSweepRaceTests(TusS3MinioFixture fixture) : CompletionSweepRaceTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_skip_an_upload_whose_completion_is_writing_its_record() =>
-        base.should_skip_an_upload_whose_completion_is_writing_its_record();
-
-    [Fact]
-    public override Task should_record_nothing_when_the_sweep_claimed_the_upload_first() =>
-        base.should_record_nothing_when_the_sweep_claimed_the_upload_first();
-
-    [Fact]
-    public override Task should_keep_the_finished_object_when_a_committing_completion_won() =>
-        base.should_keep_the_finished_object_when_a_committing_completion_won();
-
-    [Fact]
-    public override Task should_keep_the_finished_object_when_another_completion_recorded_it() =>
-        base.should_keep_the_finished_object_when_another_completion_recorded_it();
-
-    [Fact]
-    public override Task should_finish_a_committing_upload_on_the_resent_final_patch_within_the_grace() =>
-        base.should_finish_a_committing_upload_on_the_resent_final_patch_within_the_grace();
-
-    [Fact]
-    public override Task should_remove_a_committing_upload_once_past_its_expiry_and_the_grace() =>
-        base.should_remove_a_committing_upload_once_past_its_expiry_and_the_grace();
-
-    [Fact]
-    public override Task should_finish_a_committing_upload_on_the_resent_final_patch_after_the_multipart_lifetime() =>
-        base.should_finish_a_committing_upload_on_the_resent_final_patch_after_the_multipart_lifetime();
-}
+public sealed class MinioCompletionSweepRaceTests(TusS3MinioFixture fixture) : CompletionSweepRaceTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCompletionSweepRaceTests(TusS3LocalStackFixture fixture)
-    : CompletionSweepRaceTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_skip_an_upload_whose_completion_is_writing_its_record() =>
-        base.should_skip_an_upload_whose_completion_is_writing_its_record();
-
-    [Fact]
-    public override Task should_record_nothing_when_the_sweep_claimed_the_upload_first() =>
-        base.should_record_nothing_when_the_sweep_claimed_the_upload_first();
-
-    [Fact]
-    public override Task should_keep_the_finished_object_when_a_committing_completion_won() =>
-        base.should_keep_the_finished_object_when_a_committing_completion_won();
-
-    [Fact]
-    public override Task should_keep_the_finished_object_when_another_completion_recorded_it() =>
-        base.should_keep_the_finished_object_when_another_completion_recorded_it();
-
-    [Fact]
-    public override Task should_finish_a_committing_upload_on_the_resent_final_patch_within_the_grace() =>
-        base.should_finish_a_committing_upload_on_the_resent_final_patch_within_the_grace();
-
-    [Fact]
-    public override Task should_remove_a_committing_upload_once_past_its_expiry_and_the_grace() =>
-        base.should_remove_a_committing_upload_once_past_its_expiry_and_the_grace();
-
-    [Fact]
-    public override Task should_finish_a_committing_upload_on_the_resent_final_patch_after_the_multipart_lifetime() =>
-        base.should_finish_a_committing_upload_on_the_resent_final_patch_after_the_multipart_lifetime();
-}
+    : CompletionSweepRaceTestsBase(fixture);

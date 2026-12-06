@@ -49,10 +49,6 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
             WHERE c."id" = @cronJobId;
             """;
 
-    [Fact]
-    public override Task should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history() =>
-        base.should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history();
-
     protected override async Task AnalyzeAsync(DbConnection connection, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
@@ -168,10 +164,6 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
             FROM n CROSS JOIN [headless].[CronJobs] AS c
             WHERE c.[Id] = @cronJobId;
             """;
-
-    [Fact]
-    public override Task should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history() =>
-        base.should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history();
 
     protected override async Task AnalyzeAsync(DbConnection connection, CancellationToken ct)
     {

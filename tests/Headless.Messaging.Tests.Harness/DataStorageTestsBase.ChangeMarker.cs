@@ -28,6 +28,9 @@ public abstract partial class DataStorageTestsBase
         throw new NotSupportedException("This storage cannot seed a change marker.");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_move_the_change_marker_forward_on_insert_retry_and_terminal_writes(bool published)
     {
         // given
@@ -70,6 +73,9 @@ public abstract partial class DataStorageTestsBase
         terminal.Version.Should().BeGreaterThan(retried.Version);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_leave_the_change_marker_on_a_retry_pickup_claim_and_a_lease_renewal(bool published)
     {
         // given: a row due for a retry
@@ -98,6 +104,9 @@ public abstract partial class DataStorageTestsBase
         terminal!.Status.Should().Be(StatusName.Succeeded);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_stamp_a_later_marker_when_the_clock_has_not_passed_the_previous_one(bool published)
     {
         // given: a row whose marker lies an hour past the store's clock, as two writes in one clock tick leave it
@@ -132,6 +141,7 @@ public abstract partial class DataStorageTestsBase
         second!.ChangedAt.Should().BeAfter(first.ChangedAt).And.BeOnOrBefore(first.ChangedAt.AddMilliseconds(1));
     }
 
+    [Fact]
     public virtual async Task should_read_a_row_again_while_its_marker_lies_inside_the_overlap_window()
     {
         // given: a published and a received row changed after the cursor was taken

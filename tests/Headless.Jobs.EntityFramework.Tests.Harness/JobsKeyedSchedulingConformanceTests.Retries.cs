@@ -17,6 +17,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 {
     protected abstract void ConfigureRetry(DbContextOptionsBuilder options);
 
+    [Fact]
     public virtual async Task keyed_operations_support_retry_enabled_contexts()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -46,6 +47,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         persisted.Request.Should().Equal(4);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task keyed_retry_restores_candidate_and_custom_properties(bool replace)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -99,6 +103,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             .Be(1);
     }
 
+    [Theory]
+    [InlineData("schedule", false)]
+    [InlineData("schedule", true)]
+    [InlineData("replace", false)]
+    [InlineData("replace", true)]
+    [InlineData("cancel", false)]
+    [InlineData("cancel", true)]
     public virtual async Task keyed_commit_fault_is_not_replayed(string operation, bool afterCommit)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);

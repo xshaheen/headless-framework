@@ -25,6 +25,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     private static readonly byte[] _UsRequest = [.. "{\"region\":\"us\"}"u8];
     private static readonly string _UsHash = _CanonicalHash("{\"region\":\"us\"}");
 
+    [Fact]
     public virtual async Task seed_leaves_a_runtime_row_of_an_attributed_function_unchanged()
     {
         var ct = AbortToken;
@@ -48,6 +49,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         seeded.InitIdentifier.Should().Be("headless.jobs.seed:billing_app:cron:seed.cleanup");
     }
 
+    [Fact]
     public virtual async Task removing_a_function_deletes_only_this_owners_seeded_row()
     {
         var ct = AbortToken;
@@ -69,6 +71,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             );
     }
 
+    [Fact]
     public virtual async Task seed_keeps_the_rows_of_an_owner_that_differs_only_by_case()
     {
         var ct = AbortToken;
@@ -90,6 +93,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             );
     }
 
+    [Fact]
     public virtual async Task concurrent_seeds_of_one_set_leave_one_row_per_function()
     {
         var ct = AbortToken;
@@ -115,6 +119,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         rows.Select(x => x.Function).Should().BeEquivalentTo(["seed.alpha", "seed.beta", "seed.gamma"]);
     }
 
+    [Fact]
     public virtual async Task seed_restores_the_expression_of_a_paused_row_and_keeps_it_paused()
     {
         var ct = AbortToken;
@@ -135,6 +140,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.IsPaused.Should().BeTrue("the seed never writes pause state");
     }
 
+    [Fact]
     public virtual async Task declarations_of_one_function_seed_one_row_each_with_their_declared_values()
     {
         var ct = AbortToken;
@@ -180,6 +186,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         us.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
     }
 
+    [Fact]
     public virtual async Task removing_a_declaration_with_a_running_occurrence_retires_it_and_deletes_pending_occurrences()
     {
         var ct = AbortToken;
@@ -220,6 +227,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         kept.Select(x => x.Status).Should().BeEquivalentTo([JobStatus.InProgress, JobStatus.Succeeded]);
     }
 
+    [Fact]
     public virtual async Task the_next_seed_deletes_a_retired_declaration_after_its_running_occurrence_completes()
     {
         var ct = AbortToken;
@@ -260,6 +268,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == declared.Id, ct)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task redeclaring_a_retired_row_restores_and_unpauses_it_even_when_its_schedule_has_not_changed()
     {
         var ct = AbortToken;
@@ -298,6 +307,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         restored.NextDueUtc.Should().Be(default);
     }
 
+    [Fact]
     public virtual async Task removing_a_declaration_deletes_its_row_and_occurrences_and_nothing_else()
     {
         var ct = AbortToken;
@@ -338,6 +348,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == removedId, ct)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task an_attribute_cron_and_a_declaration_of_one_function_keep_both_rows()
     {
         var ct = AbortToken;
@@ -373,6 +384,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             );
     }
 
+    [Fact]
     public virtual async Task renaming_a_declaration_key_replaces_its_row()
     {
         var ct = AbortToken;
@@ -391,6 +403,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             .Be("headless.jobs.seed:billing_app:decl:daily-europe");
     }
 
+    [Fact]
     public virtual async Task seed_restores_a_declarations_zone_an_operator_changed()
     {
         var ct = AbortToken;
@@ -419,6 +432,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
     }
 
+    [Fact]
     public virtual async Task seed_restores_the_declared_job_and_arguments_of_a_repointed_row()
     {
         var ct = AbortToken;
@@ -442,6 +456,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
     }
 
+    [Fact]
     public virtual async Task concurrent_seeds_restore_a_drifted_declaration_once_and_delete_a_removed_one()
     {
         var ct = AbortToken;
@@ -475,6 +490,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             .Be(beforeSeed.ScheduleRevision + 1, "the seed that loses the row lock sees the restored row and skips");
     }
 
+    [Fact]
     public virtual async Task a_runtime_update_without_the_seed_marker_keeps_the_row_seeded()
     {
         var ct = AbortToken;
@@ -497,6 +513,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.Retries.Should().Be(4, "the operator's edit still applies");
     }
 
+    [Fact]
     public virtual async Task seed_restores_a_declarations_expression_and_keeps_the_operators_retries_and_pause()
     {
         var ct = AbortToken;
@@ -525,6 +542,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.Request.Should().Equal(_UsRequest);
     }
 
+    [Fact]
     public virtual async Task changed_declared_arguments_rewrite_the_payload_and_version_once()
     {
         var ct = AbortToken;
@@ -561,6 +579,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         unchanged.UpdatedAt.Should().Be(rewritten.UpdatedAt);
     }
 
+    [Fact]
     public virtual async Task the_same_arguments_written_compressed_and_reordered_are_not_rewritten()
     {
         var ct = AbortToken;
@@ -590,6 +609,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.ScheduleRevision.Should().Be(stored.ScheduleRevision);
     }
 
+    [Fact]
     public virtual async Task a_changed_contract_version_with_unchanged_arguments_is_rewritten_once()
     {
         var ct = AbortToken;
@@ -611,6 +631,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         relabelled.ScheduleRevision.Should().Be(created.ScheduleRevision + 1, "only the first seed finds drift");
     }
 
+    [Fact]
     public virtual async Task a_stored_payload_that_is_not_json_is_overwritten_without_failing_the_seed()
     {
         var ct = AbortToken;
@@ -632,6 +653,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         restored.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
     }
 
+    [Fact]
     public virtual async Task an_attribute_cron_rows_payload_and_version_are_never_rewritten()
     {
         var ct = AbortToken;

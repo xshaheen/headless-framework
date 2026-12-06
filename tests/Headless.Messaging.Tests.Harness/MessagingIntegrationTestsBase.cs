@@ -398,6 +398,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         subscriber.ReceivedMessages.Should().ContainSingle(m => m.Id == message.Id);
     }
 
+    [Fact]
     public virtual async Task should_discover_consumers_from_di()
     {
         // given, when
@@ -633,6 +634,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(1), "message should be delayed");
     }
 
+    [Fact]
     public virtual Task should_bootstrap_messaging_system()
     {
         // given, when

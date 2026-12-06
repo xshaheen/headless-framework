@@ -34,6 +34,7 @@ namespace Tests;
 public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    [Fact]
     public virtual async Task advance_from_the_observed_watermark_persists_the_new_position()
     {
         var ct = AbortToken;
@@ -76,6 +77,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         result.StoreUtcNow.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
     }
 
+    [Fact]
     public virtual async Task advance_with_a_stale_watermark_changes_nothing()
     {
         var ct = AbortToken;
@@ -106,6 +108,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await _AssertPositionUnchangedAsync(cronId, seeded, ct);
     }
 
+    [Fact]
     public virtual async Task advance_with_a_stale_projection_changes_nothing()
     {
         var ct = AbortToken;
@@ -137,6 +140,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await _AssertPositionUnchangedAsync(cronId, seeded, ct);
     }
 
+    [Fact]
     public virtual async Task dispatch_that_read_before_a_rebase_loses_the_fence_after_it()
     {
         var ct = AbortToken;
@@ -187,6 +191,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         position.NextDueUtc.Should().BeCloseTo(rebasedProjection, TimeSpan.FromMicroseconds(1));
     }
 
+    [Fact]
     public virtual async Task materialization_stamps_the_fingerprint_of_the_rules_it_evaluated()
     {
         var ct = AbortToken;
@@ -220,6 +225,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         (await persistence.GetCronJobByIdAsync(cronId, ct))!.EvaluationFingerprint.Should().Be("fingerprint-local");
     }
 
+    [Fact]
     public virtual async Task advance_with_a_stale_schedule_revision_changes_nothing()
     {
         var ct = AbortToken;
@@ -258,6 +264,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await _AssertPositionUnchangedAsync(cronId, seeded, ct);
     }
 
+    [Fact]
     public virtual async Task advance_against_a_paused_definition_changes_nothing()
     {
         var ct = AbortToken;
@@ -295,6 +302,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await _AssertPositionUnchangedAsync(cronId, seeded, ct);
     }
 
+    [Fact]
     public virtual async Task concurrent_advances_from_the_same_watermark_produce_exactly_one_winner()
     {
         var ct = AbortToken;
@@ -336,6 +344,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             .Be(1, "the watermark compare-and-advance must serialize concurrent nodes down to a single winner");
     }
 
+    [Fact]
     public virtual async Task advancing_one_definition_leaves_a_sibling_untouched()
     {
         var ct = AbortToken;
@@ -373,6 +382,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// database does not yet consider due, and must still advance one the database says is overdue — and the instant it
     /// is handed back must be the store's, not its own.
     /// </summary>
+    [Fact]
     public virtual async Task due_ness_and_the_returned_instant_follow_the_database_clock_not_a_skewed_node_clock()
     {
         var ct = AbortToken;
@@ -463,6 +473,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             );
     }
 
+    [Fact]
     public virtual async Task materialization_survives_restart_and_the_idle_occurrence_is_claimed_later()
     {
         var ct = AbortToken;
@@ -535,6 +546,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task concurrent_materializations_commit_one_position_and_one_occurrence()
     {
         var ct = AbortToken;
@@ -570,6 +582,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task terminal_occurrence_is_an_explicit_committed_outcome_without_rematerialization()
     {
         var ct = AbortToken;
@@ -617,6 +630,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         persisted.NextDueUtc.Should().BeCloseTo(seeded.NextDueUtc.AddMinutes(1), TimeSpan.FromMicroseconds(1));
     }
 
+    [Fact]
     public virtual async Task existing_non_terminal_occurrence_is_reused_and_position_advances()
     {
         var ct = AbortToken;
@@ -664,6 +678,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         persisted.NextDueUtc.Should().BeCloseTo(seeded.NextDueUtc.AddMinutes(1), TimeSpan.FromMicroseconds(1));
     }
 
+    [Fact]
     public virtual async Task failure_after_the_position_update_rolls_back_position_and_occurrence()
     {
         var ct = AbortToken;
@@ -692,6 +707,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task stale_and_future_materializations_are_distinct_no_mutation_outcomes()
     {
         var ct = AbortToken;
@@ -747,6 +763,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         await _AssertPositionUnchangedAsync(futureId, future, ct);
     }
 
+    [Fact]
     public virtual async Task cancellation_before_materialization_changes_neither_position_nor_occurrences()
     {
         var ct = AbortToken;
@@ -782,6 +799,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// materialization would insert a second run for an instant that already executed. The claim path must step
     /// past the occupied instant and leave the terminal row undisturbed.
     /// </summary>
+    [Fact]
     public virtual async Task queueing_an_instant_with_a_terminal_occurrence_materializes_nothing()
     {
         var ct = AbortToken;
@@ -859,6 +877,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// projection came due. Migrate resets the position to the uninitialized sentinel so the next wake re-derives
     /// it by the creation rule under the new expression.
     /// </summary>
+    [Fact]
     public virtual async Task migrate_resets_the_position_when_the_code_defined_expression_changes()
     {
         var ct = AbortToken;
@@ -903,6 +922,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         after.NextDueUtc.Should().Be(default, "the projection was derived under the old expression");
     }
 
+    [Fact]
     public virtual async Task dispatch_selection_excludes_definitions_with_durable_fingerprint_defer_state()
     {
         var ct = AbortToken;
@@ -945,6 +965,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// so this places more excluded definitions than one page holds ahead of the healthy one and asserts the healthy
     /// one is reached.
     /// </summary>
+    [Fact]
     public virtual async Task dispatch_selection_resumes_past_a_full_page_of_excluded_definitions()
     {
         var ct = AbortToken;
@@ -1023,6 +1044,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// mechanism half, and it is the decisive one — a transaction-start clock still lands near real time and would
     /// slip past the assertions here.
     /// </remarks>
+    [Fact]
     public virtual async Task creating_a_definition_seeds_its_position_from_the_store_clock()
     {
         var ct = AbortToken;
@@ -1051,6 +1073,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     }
 
     /// <summary>The bulk path seeds every definition it writes, from one anchor, exactly as the single path does.</summary>
+    [Fact]
     public virtual async Task creating_a_batch_of_definitions_seeds_every_position_from_the_store_clock()
     {
         var ct = AbortToken;
@@ -1085,6 +1108,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     }
 
     /// <summary>The coordinated write path seeds from the store too — it is the path with no node clock to fall back on.</summary>
+    [Fact]
     public virtual async Task a_coordinated_creation_seeds_its_position_from_the_store_clock()
     {
         var ct = AbortToken;
@@ -1129,6 +1153,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// The gap is real elapsed time on purpose: it is the quantity under test, not a sequencing device. Nothing here
     /// waits for a signal — the transaction is deliberately made old, and the seed must reflect that.
     /// </remarks>
+    [Fact]
     public virtual async Task a_coordinated_creation_is_anchored_at_insertion_not_at_transaction_start()
     {
         var ct = AbortToken;
@@ -1198,6 +1223,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     /// anchored at THAT moment, and the tick in between is gone with no trace — no occurrence, no recovery record,
     /// nothing to alert on.
     /// </remarks>
+    [Fact]
     public virtual async Task a_tick_between_creation_and_the_first_poll_is_recovered_not_skipped()
     {
         var ct = AbortToken;

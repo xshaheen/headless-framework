@@ -30,16 +30,19 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream()
     {
         return _DisconnectMidChunkAndResumeAsync(pipe: false);
     }
 
+    [Fact]
     public virtual Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_pipe()
     {
         return _DisconnectMidChunkAndResumeAsync(pipe: true);
     }
 
+    [Fact]
     public virtual async Task should_keep_part_numbers_consecutive_across_two_disconnects()
     {
         // given - one body of 32 MiB in 5 MiB parts
@@ -83,6 +86,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         (await raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_upload_one_part_and_write_no_segment_for_a_chunk_of_exactly_one_part()
     {
         // given
@@ -102,6 +106,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         (await raw.ReadDurableBytesAsync(fileId, AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_fold_small_chunks_into_one_segment_past_the_segment_limit()
     {
         // given - at most four tail segments
@@ -131,6 +136,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         (await raw.ReadDurableBytesAsync(fileId, AbortToken)).Should().Equal(chunks.SelectMany(c => c));
     }
 
+    [Fact]
     public virtual async Task should_store_a_failed_part_and_the_bytes_after_it_as_segments_when_persisting()
     {
         // given - two parts upload at once, and the second part upload fails
@@ -156,6 +162,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         (await raw.ReadDurableBytesAsync(fileId, AbortToken)).Should().Equal(content[..received]);
     }
 
+    [Fact]
     public virtual async Task should_report_the_upload_gone_once_its_part_numbers_run_out()
     {
         // given - crashes and lost fences used every part number
@@ -183,6 +190,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         head.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_report_the_offset_before_a_patch_whose_commit_never_landed()
     {
         // given - a short persist window, and 1 MiB already stored
@@ -311,73 +319,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3AppendTests(TusS3MinioFixture fixture) : TusS3AppendTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream() =>
-        base.should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream();
-
-    [Fact]
-    public override Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_pipe() =>
-        base.should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_pipe();
-
-    [Fact]
-    public override Task should_keep_part_numbers_consecutive_across_two_disconnects() =>
-        base.should_keep_part_numbers_consecutive_across_two_disconnects();
-
-    [Fact]
-    public override Task should_upload_one_part_and_write_no_segment_for_a_chunk_of_exactly_one_part() =>
-        base.should_upload_one_part_and_write_no_segment_for_a_chunk_of_exactly_one_part();
-
-    [Fact]
-    public override Task should_fold_small_chunks_into_one_segment_past_the_segment_limit() =>
-        base.should_fold_small_chunks_into_one_segment_past_the_segment_limit();
-
-    [Fact]
-    public override Task should_store_a_failed_part_and_the_bytes_after_it_as_segments_when_persisting() =>
-        base.should_store_a_failed_part_and_the_bytes_after_it_as_segments_when_persisting();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_once_its_part_numbers_run_out() =>
-        base.should_report_the_upload_gone_once_its_part_numbers_run_out();
-
-    [Fact]
-    public override Task should_report_the_offset_before_a_patch_whose_commit_never_landed() =>
-        base.should_report_the_offset_before_a_patch_whose_commit_never_landed();
-}
+public sealed class MinioTusS3AppendTests(TusS3MinioFixture fixture) : TusS3AppendTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackTusS3AppendTests(TusS3LocalStackFixture fixture) : TusS3AppendTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream() =>
-        base.should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream();
-
-    [Fact]
-    public override Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_pipe() =>
-        base.should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_pipe();
-
-    [Fact]
-    public override Task should_keep_part_numbers_consecutive_across_two_disconnects() =>
-        base.should_keep_part_numbers_consecutive_across_two_disconnects();
-
-    [Fact]
-    public override Task should_upload_one_part_and_write_no_segment_for_a_chunk_of_exactly_one_part() =>
-        base.should_upload_one_part_and_write_no_segment_for_a_chunk_of_exactly_one_part();
-
-    [Fact]
-    public override Task should_fold_small_chunks_into_one_segment_past_the_segment_limit() =>
-        base.should_fold_small_chunks_into_one_segment_past_the_segment_limit();
-
-    [Fact]
-    public override Task should_store_a_failed_part_and_the_bytes_after_it_as_segments_when_persisting() =>
-        base.should_store_a_failed_part_and_the_bytes_after_it_as_segments_when_persisting();
-
-    [Fact]
-    public override Task should_report_the_upload_gone_once_its_part_numbers_run_out() =>
-        base.should_report_the_upload_gone_once_its_part_numbers_run_out();
-
-    [Fact]
-    public override Task should_report_the_offset_before_a_patch_whose_commit_never_landed() =>
-        base.should_report_the_offset_before_a_patch_whose_commit_never_landed();
-}
+public sealed class LocalStackTusS3AppendTests(TusS3LocalStackFixture fixture) : TusS3AppendTestsBase(fixture);

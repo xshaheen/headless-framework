@@ -19,6 +19,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     private const string _OverlapReason = "Skipped by overlap policy: an earlier occurrence was still unfinished";
 
     /// <summary>Skip records the due occurrence as skipped while an earlier one is in progress.</summary>
+    [Fact]
     public virtual async Task skip_records_the_due_occurrence_as_skipped_while_an_earlier_one_is_in_progress()
     {
         var ct = AbortToken;
@@ -50,6 +51,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     /// <summary>
     /// A retry waiting to re-run after its node died is the same unfinished run, so it blocks the next instant too.
     /// </summary>
+    [Fact]
     public virtual async Task skip_treats_an_idle_retry_as_unfinished()
     {
         var ct = AbortToken;
@@ -68,6 +70,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A finished earlier occurrence does not block the due one.</summary>
+    [Fact]
     public virtual async Task skip_materializes_normally_once_the_earlier_occurrence_finished()
     {
         var ct = AbortToken;
@@ -90,6 +93,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Allow keeps the historical behavior and materializes alongside an in-progress occurrence.</summary>
+    [Fact]
     public virtual async Task allow_materializes_alongside_an_in_progress_occurrence()
     {
         var ct = AbortToken;
@@ -111,6 +115,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     /// Two nodes materializing the same due instant against an unfinished occurrence produce exactly one skipped row
     /// and no live one: the loser loses the position fence, never re-decides overlap on its own.
     /// </summary>
+    [Fact]
     public virtual async Task concurrent_nodes_record_one_skipped_occurrence_and_no_live_one()
     {
         var ct = AbortToken;
@@ -146,6 +151,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     /// A recovery run that would overlap an execution started before the outage is recorded as skipped, and the
     /// execution itself is left untouched.
     /// </summary>
+    [Fact]
     public virtual async Task recovery_skips_its_run_while_an_execution_from_before_the_outage_is_unfinished()
     {
         var ct = AbortToken;
@@ -186,6 +192,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     /// The seeded value lands on a created definition, and a runtime override survives the next startup
     /// reconciliation — the same authority rule the missed-run policy follows.
     /// </summary>
+    [Fact]
     public virtual async Task seeding_applies_the_overlap_policy_only_at_creation()
     {
         var ct = AbortToken;
@@ -226,6 +233,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     /// A schedule edit next to a running occurrence leaves its next instant to materialization rather than inserting a
     /// row the timed-out sweep would later claim without an overlap check.
     /// </summary>
+    [Fact]
     public virtual async Task schedule_edit_does_not_pre_create_a_replacement_next_to_a_running_occurrence()
     {
         var ct = AbortToken;
@@ -272,6 +280,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A live row created ahead of its instant is judged for overlap when the instant falls due.</summary>
+    [Fact]
     public virtual async Task materialization_retires_a_pre_created_idle_occurrence_next_to_a_running_one()
     {
         var ct = AbortToken;

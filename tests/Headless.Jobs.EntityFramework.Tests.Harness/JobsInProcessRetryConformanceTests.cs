@@ -19,6 +19,7 @@ public abstract class JobsInProcessRetryConformanceTests<TFixture>(TFixture fixt
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(60);
 
+    [Fact]
     public virtual async Task in_process_retries_spend_the_budget_and_end_the_run_failed()
     {
         var ct = AbortToken;

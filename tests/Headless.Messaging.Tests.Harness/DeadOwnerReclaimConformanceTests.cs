@@ -85,6 +85,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     }
 
     [Guarantee("MSG-COORD-01")]
+    [Fact]
     public virtual async Task should_reclaim_dead_owner_published_and_received_rows()
     {
         // A Dead owner's in-flight rows are re-dispatched, not skipped.
@@ -107,6 +108,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     }
 
     [Guarantee("MSG-COORD-01")]
+    [Fact]
     public virtual async Task should_not_reclaim_suspected_owner_rows()
     {
         // A Suspected owner is never reclaimed through watch or reconcile.
@@ -132,6 +134,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     }
 
     [Guarantee("MSG-COORD-02")]
+    [Fact]
     public virtual async Task should_reclaim_once_when_surfaced_by_both_event_and_reconcile()
     {
         // A Dead owner surfaced by both a NodeLeft event and the reconcile is reclaimed (dedup, no thrash).
@@ -151,6 +154,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     }
 
     [Guarantee("MSG-COORD-03")]
+    [Fact]
     public virtual async Task should_fence_a_restarted_incarnation()
     {
         // node@N dead, node@N+1 live (restart) → only the dead incarnation's rows are reclaimed.
@@ -176,6 +180,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
             .BeFalse("the restarted incarnation's received row must not be reclaimed");
     }
 
+    [Fact]
     public virtual async Task should_recover_aged_out_owner_via_lease_floor()
     {
         // A dead owner that aged out of the snapshot before reclaim still recovers once its lease expires.
@@ -196,6 +201,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     }
 
     [Guarantee("MSG-COORD-02")]
+    [Fact]
     public virtual async Task should_reclaim_once_under_two_concurrent_bridges()
     {
         // Concurrency: two bridge hosts reclaiming the same Dead owner → rows reclaimed, no duplicate-thrash error

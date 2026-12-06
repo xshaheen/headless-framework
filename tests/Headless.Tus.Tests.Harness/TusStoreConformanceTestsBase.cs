@@ -25,6 +25,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetUploadMetadata
 
+    [Fact]
     public virtual async Task should_get_upload_metadata()
     {
         // given
@@ -41,6 +42,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         retrievedMetadata.Should().Be(metadata);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_metadata_with_non_ascii_values_and_mixed_case_keys()
     {
         // given - a non-ASCII filename and keys tusdotnet clients legitimately send; the spec
@@ -66,6 +68,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     /* Creation Defer Length Store */
 
+    [Fact]
     public virtual async Task should_upload_data_before_upload_length_is_known()
     {
         // given - the standard tus defer-length flow: data PATCHes arrive BEFORE the client
@@ -94,6 +97,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_different_upload_length_once_one_is_set()
     {
         // given - a deferred-length upload whose length was declared
@@ -110,6 +114,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(1_000);
     }
 
+    [Fact]
     public virtual async Task should_reject_upload_length_below_uploaded_bytes()
     {
         // given - a deferred-length upload that already holds 100 bytes
@@ -144,6 +149,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- FileExist
 
+    [Fact]
     public virtual async Task should_check_file_existence()
     {
         // given
@@ -162,6 +168,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetUploadLength
 
+    [Fact]
     public virtual async Task should_get_upload_length()
     {
         // given
@@ -182,6 +189,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetFile
 
+    [Fact]
     public virtual async Task should_get_file()
     {
         // given
@@ -208,6 +216,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData
 
+    [Fact]
     public virtual async Task should_append_data_when_file_exists()
     {
         // given
@@ -229,6 +238,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         uploadOffset.Should().Be(dataToAppend.Length);
     }
 
+    [Fact]
     public virtual async Task should_throw_when_append_data_to_nonexistent_file()
     {
         // given
@@ -249,6 +259,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData
 
+    [Fact]
     public virtual async Task should_append_data_using_pipe_when_file_exists()
     {
         // given
@@ -281,6 +292,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         return PipeReader.Create(memoryStream);
     }
 
+    [Fact]
     public virtual async Task should_throw_when_append_data_using_pipe_to_nonexistent_file()
     {
         // given
@@ -300,6 +312,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- AppendData: client disconnect must persist received bytes
 
+    [Fact]
     public virtual async Task should_persist_received_bytes_when_client_disconnects_mid_stream()
     {
         // given - a body that serves 1000 bytes, then simulates a disconnect: tusdotnet cancels the
@@ -319,6 +332,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
+    [Fact]
     public virtual async Task should_persist_received_bytes_when_pipe_read_is_cancelled()
     {
         // given - 1000 bytes buffered in the pipe, then the pending read is cancelled (the pipe
@@ -410,6 +424,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetExpiration
 
+    [Fact]
     public virtual async Task should_get_expiration()
     {
         // given
@@ -431,6 +446,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
 
     // -- GetExpiredFiles
 
+    [Fact]
     public virtual async Task should_get_expired_files()
     {
         // given

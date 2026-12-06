@@ -127,6 +127,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         return Task.CompletedTask;
     }
 
+    [Fact]
     public virtual async Task should_allow_multiple_readers_and_release_on_dispose()
     {
         var provider = GetReaderWriterLockProvider();
@@ -146,6 +147,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
     /// Read and write handles honour the renew contract: they renew while held and report <see langword="false"/>
     /// once released, on every backend.
     /// </summary>
+    [Fact]
     public virtual async Task should_not_renew_read_and_write_handles_after_release()
     {
         var provider = GetReaderWriterLockProvider();
@@ -169,6 +171,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await writer.RenewAsync(cancellationToken: AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_acquire_write_lock_exclusively()
     {
         var provider = GetReaderWriterLockProvider();
@@ -200,6 +203,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         writer3.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_release_read_lock_and_allow_writer()
     {
         var provider = GetReaderWriterLockProvider();
@@ -223,6 +227,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         writer2.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_queue_second_writer_and_unblock_after_first_releases()
     {
         var provider = GetReaderWriterLockProvider();
@@ -261,6 +266,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_leave_lock_held_when_release_on_dispose_is_false()
     {
         var provider = GetReaderWriterLockProvider();
@@ -279,6 +285,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_be_idempotent_for_stale_release()
     {
         var provider = GetReaderWriterLockProvider();
@@ -291,6 +298,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_throw_when_acquire_read_blocked_by_writer()
     {
         var provider = GetReaderWriterLockProvider();
@@ -317,6 +325,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_throw_when_acquire_write_blocked_by_reader()
     {
         var provider = GetReaderWriterLockProvider();
@@ -386,6 +395,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_clear_writer_waiting_marker_when_try_acquire_write_times_out()
     {
         var provider = GetReaderWriterLockProvider();
@@ -411,6 +421,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         await secondReader!.DisposeAsync();
     }
 
+    [Fact]
     public virtual async Task should_clear_writer_waiting_marker_when_try_acquire_write_is_cancelled()
     {
         var provider = GetReaderWriterLockProvider();
@@ -499,6 +510,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_acquire_composite_read_write_set_in_canonical_order_and_collapse_modes()
     {
         var provider = GetReaderWriterLockProvider();
@@ -553,6 +565,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
     /// where acquire-call order is directly observable against a mock. Both are required; neither suffices alone.
     /// </para>
     /// </remarks>
+    [Fact]
     public virtual async Task should_not_deadlock_when_two_callers_request_opposite_mixed_orders_concurrently()
     {
         var provider = GetReaderWriterLockProvider();
@@ -644,6 +657,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_release_earlier_composite_children_when_later_resource_is_contended()
     {
         var provider = GetReaderWriterLockProvider();
@@ -667,6 +681,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(second, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_renew_and_release_composite_read_write_lease()
     {
         var provider = GetReaderWriterLockProvider();
@@ -694,6 +709,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_keep_composite_read_write_resources_when_disposed_without_release()
     {
         var provider = GetReaderWriterLockProvider();
@@ -719,6 +735,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(second, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_return_child_lease_for_single_canonical_read_write_resource()
     {
         var provider = GetReaderWriterLockProvider();

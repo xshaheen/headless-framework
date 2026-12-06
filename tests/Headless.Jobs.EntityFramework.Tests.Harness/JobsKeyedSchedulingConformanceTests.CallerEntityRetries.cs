@@ -13,6 +13,7 @@ namespace Tests;
 // a double revision bump, or a lost fence.
 public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 {
+    [Fact]
     public virtual async Task seeded_cron_insert_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -58,6 +59,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         _ShouldAttachUnchanged(context, definitions);
     }
 
+    [Fact]
     public virtual async Task cron_resume_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -96,6 +98,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         _ShouldAttachUnchanged(context, [definition]);
     }
 
+    [Fact]
     public virtual async Task cron_schedule_edit_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);

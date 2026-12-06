@@ -12,6 +12,9 @@ namespace Tests;
 public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task existing_cron_claim_returns_confirmed_state_and_preserves_snapshot(
         bool reclaimExpiredOwner
     )

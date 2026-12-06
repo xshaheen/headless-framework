@@ -20,6 +20,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
     private const int _RowCount = 40;
     private const int _PageSize = 10;
 
+    [Fact]
     public virtual async Task time_job_pages_over_one_execution_time_visit_every_root_once()
     {
         var ct = AbortToken;
@@ -52,6 +53,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         paged.Should().Equal(single.Items.Select(x => x.Id));
     }
 
+    [Fact]
     public virtual async Task cron_job_pages_over_one_creation_time_visit_every_definition_once()
     {
         var ct = AbortToken;
@@ -87,6 +89,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         paged.Should().Equal(single.Items.Select(x => x.Id));
     }
 
+    [Fact]
     public virtual async Task run_list_pages_sorted_by_function_or_status_visit_every_tied_run_once_in_one_order()
     {
         var ct = AbortToken;

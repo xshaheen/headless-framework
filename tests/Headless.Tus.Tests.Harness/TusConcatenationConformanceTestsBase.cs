@@ -21,6 +21,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         ITusReadableStore,
         ITusConcatenationStore
 {
+    [Fact]
     public virtual async Task should_throw_when_create_final_file_with_empty_partials()
     {
         // given
@@ -33,6 +34,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_throw_when_create_final_file_with_nonexistent_partial()
     {
         // given
@@ -47,6 +49,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
             .WithMessage($"Partial file {nonExistentPartialId} does not exist");
     }
 
+    [Fact]
     public virtual async Task should_throw_when_create_final_file_with_regular_file_as_partial()
     {
         // given - create a regular (non-partial) file
@@ -62,6 +65,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
             .WithMessage($"File {regularFileId} is not a partial file");
     }
 
+    [Fact]
     public virtual async Task should_throw_when_create_final_file_with_incomplete_partial()
     {
         // given - create partial file but don't upload all data
@@ -83,6 +87,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
             .WithMessage($"Partial file {partialId} is incomplete*");
     }
 
+    [Fact]
     public virtual async Task should_get_partial_file_info()
     {
         // given
@@ -97,6 +102,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         concat.Should().BeOfType<FileConcatPartial>();
     }
 
+    [Fact]
     public virtual async Task should_get_final_file_info()
     {
         // given - create complete partial files
@@ -130,6 +136,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         finalConcat.Files.Should().Contain(partialId2);
     }
 
+    [Fact]
     public virtual async Task should_return_null_for_regular_file()
     {
         // given - create a regular (non-concatenation) file
@@ -143,6 +150,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         concat.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_return_null_for_nonexistent_file()
     {
         // given
@@ -155,6 +163,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         concat.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_preserve_data_integrity_after_concatenation()
     {
         // given - create partial files with known content
@@ -194,6 +203,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         downloadedContent.Should().BeEquivalentTo(expectedContent);
     }
 
+    [Fact]
     public virtual async Task should_create_final_file_from_single_partial()
     {
         // given
@@ -214,6 +224,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
             .BeEquivalentTo(data);
     }
 
+    [Fact]
     public virtual async Task should_allow_same_partial_multiple_times_in_final_file()
     {
         // given - the tus spec: partials "MAY however be used multiple times to form a final
@@ -236,6 +247,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         (await Store.GetUploadLengthAsync(finalFileId, AbortToken)).Should().Be(data.Length * 2);
     }
 
+    [Fact]
     public virtual async Task should_keep_partials_after_concat_by_default()
     {
         // given
@@ -256,6 +268,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
             .BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_preserve_user_metadata_in_final_file()
     {
         // given

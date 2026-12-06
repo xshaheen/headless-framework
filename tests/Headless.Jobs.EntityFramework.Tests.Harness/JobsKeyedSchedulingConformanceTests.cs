@@ -21,6 +21,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
 {
     protected TFixture Fixture => fixture;
 
+    [Fact]
     public virtual async Task keyed_provider_operation_matrix_survives_restart()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -90,6 +91,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         result.State.Should().Be(Headless.Jobs.JobStatus.Cancelled);
     }
 
+    [Fact]
     public virtual async Task keyed_constraints_follow_custom_column_mappings()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -119,6 +121,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         await clearFingerprint.Should().ThrowAsync<DbException>();
     }
 
+    [Fact]
     public virtual async Task fresh_schema_enforces_keyed_metadata_and_scoped_uniqueness()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -211,6 +214,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         }
     }
 
+    [Fact]
     public virtual async Task manual_job_configuration_requires_explicit_ordinal_scope()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -235,6 +239,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task coordinated_manual_nonordinal_model_rejects_keyed_operations_before_middleware()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -288,6 +293,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         (await context.Set<TimeJobEntity>().AnyAsync(row => row.BusinessKey != null, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task manual_keyed_constraints_follow_custom_column_mappings()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -305,6 +311,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         );
     }
 
+    [Fact]
     public virtual async Task manual_keyed_configuration_requires_finalization()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -329,6 +336,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task coordinated_add_rejects_retained_keyed_parent_before_batch_effects()
     {
         await fixture.ResetDatabaseAsync(AbortToken);

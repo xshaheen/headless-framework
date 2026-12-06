@@ -67,6 +67,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
     /// <summary>The full scans of <see cref="JobsTables"/> in one plan.</summary>
     protected abstract IReadOnlyList<string> FindScans(CapturedPlan plan);
 
+    [Fact]
     public virtual async Task should_read_no_jobs_table_end_to_end_when_the_store_holds_a_long_finished_history()
     {
         var ct = AbortToken;

@@ -33,12 +33,14 @@ public abstract class IdempotencyOracleTests<TFixture>(TFixture fixture) : TestB
     protected TFixture Fixture { get; } = fixture;
 
     /// <summary>Every edge-case key: case, accent composition, control characters, surrogates, the longest value.</summary>
+    [Fact]
     public virtual Task should_match_the_in_memory_model_on_generated_histories()
     {
         return _CheckAsync(edgeKeys: true, "edge");
     }
 
     /// <summary>Only keys every provider can store, so a key-shape divergence cannot hide a behavioral one.</summary>
+    [Fact]
     public virtual Task should_match_the_in_memory_model_on_ordinary_keys()
     {
         return _CheckAsync(edgeKeys: false, "ordinary");

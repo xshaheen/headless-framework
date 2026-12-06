@@ -56,28 +56,4 @@ public sealed class FullUploadFlowTests(TusAzureFixture fixture)
         // calls without this flow return false (fail-fast design).
         // See TusAzureStoreTests.should_return_false_when_no_checksum_metadata_exists
     }
-
-    [Fact]
-    public override Task should_complete_small_file_upload()
-    {
-        return base.should_complete_small_file_upload();
-    }
-
-    [Fact]
-    public override Task should_resume_interrupted_upload()
-    {
-        return base.should_resume_interrupted_upload();
-    }
-
-    [Fact]
-    public override Task should_handle_concurrent_uploads()
-    {
-        return base.should_handle_concurrent_uploads();
-    }
-
-    [Fact]
-    public override Task should_handle_large_file_chunking()
-    {
-        return base.should_handle_large_file_chunking();
-    }
 }

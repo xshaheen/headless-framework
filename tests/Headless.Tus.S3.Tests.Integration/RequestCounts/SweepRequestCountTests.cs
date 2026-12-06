@@ -53,6 +53,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_list_once_and_read_each_in_progress_upload_once()
     {
         // when
@@ -65,6 +66,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         _client.Gate.TotalRequests.Should().Be(1 + _InProgressUploads, "counts: {0}", _Describe());
     }
 
+    [Fact]
     public virtual async Task should_add_only_the_multipart_listing_when_removing()
     {
         // when
@@ -95,39 +97,12 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioSweepRequestCountTests(TusS3MinioFixture fixture) : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+public sealed class MinioSweepRequestCountTests(TusS3MinioFixture fixture) : SweepRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackSweepRequestCountTests(TusS3LocalStackFixture fixture)
-    : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+    : SweepRequestCountTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
-public sealed class R2SweepRequestCountTests(TusS3R2Fixture fixture) : SweepRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_list_once_and_read_each_in_progress_upload_once() =>
-        base.should_list_once_and_read_each_in_progress_upload_once();
-
-    [Fact]
-    public override Task should_add_only_the_multipart_listing_when_removing() =>
-        base.should_add_only_the_multipart_listing_when_removing();
-}
+public sealed class R2SweepRequestCountTests(TusS3R2Fixture fixture) : SweepRequestCountTestsBase(fixture);

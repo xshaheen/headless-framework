@@ -26,6 +26,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
     private const int _Mutators = 2;
     private static readonly TimeSpan _Poll = TimeSpan.FromMilliseconds(250);
 
+    [Fact]
     public virtual async Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor()
     {
         var ct = AbortToken;
@@ -337,21 +338,11 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
 [Collection(StoreChaosPostgreSqlCollection.Name)]
 public sealed class PostgreSqlClaimRaceTests(StoreChaosPostgreSqlFixture fixture)
-    : ClaimRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture)
-{
-    [Fact]
-    public override Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor() =>
-        base.should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor();
-}
+    : ClaimRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture);
 
 [Collection(StoreChaosSqlServerCollection.Name)]
 public sealed class SqlServerClaimRaceTests(StoreChaosSqlServerFixture fixture)
-    : ClaimRaceScenarioTests<StoreChaosSqlServerFixture>(fixture)
-{
-    [Fact]
-    public override Task should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor() =>
-        base.should_run_every_row_once_and_keep_its_run_state_when_sixteen_claimers_race_an_editor();
-}
+    : ClaimRaceScenarioTests<StoreChaosSqlServerFixture>(fixture);
 
 /// <summary>Everything the claim race records, from every node and mutator, on one process-wide sequence.</summary>
 public sealed class ClaimLedger

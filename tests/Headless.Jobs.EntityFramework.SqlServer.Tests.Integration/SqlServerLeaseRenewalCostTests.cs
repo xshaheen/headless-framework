@@ -15,18 +15,6 @@ public sealed class SqlServerLeaseRenewalCostTests(SqlServerJobsCoordinationFixt
 {
     protected override JobsRoundTripMeter CreateMeter() => new SqlClientRoundTripMeter();
 
-    [Fact]
-    public override Task a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction()
-    {
-        return base.a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction();
-    }
-
-    [Fact]
-    public override Task a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction()
-    {
-        return base.a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction();
-    }
-
     /// <summary>
     /// Turns statistics on for every connection the Jobs context creates. They count each executed batch and each server
     /// round trip, BEGIN and COMMIT included, so a transaction around a statement shows as round trips beyond its

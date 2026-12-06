@@ -45,6 +45,7 @@ public abstract class TerminationTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_remove_every_object_of_an_incomplete_upload()
     {
         // given - a part, a tail segment, a segment the state never recorded, and a multipart upload it never recorded
@@ -80,6 +81,7 @@ public abstract class TerminationTestsBase(IS3TestBackend backend) : TestBase
         head.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_remove_the_finished_object_and_record_of_a_completed_upload()
     {
         // given
@@ -151,25 +153,7 @@ public abstract class TerminationTestsBase(IS3TestBackend backend) : TestBase
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioTerminationTests(TusS3MinioFixture fixture) : TerminationTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_remove_every_object_of_an_incomplete_upload() =>
-        base.should_remove_every_object_of_an_incomplete_upload();
-
-    [Fact]
-    public override Task should_remove_the_finished_object_and_record_of_a_completed_upload() =>
-        base.should_remove_the_finished_object_and_record_of_a_completed_upload();
-}
+public sealed class MinioTerminationTests(TusS3MinioFixture fixture) : TerminationTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackTerminationTests(TusS3LocalStackFixture fixture) : TerminationTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_remove_every_object_of_an_incomplete_upload() =>
-        base.should_remove_every_object_of_an_incomplete_upload();
-
-    [Fact]
-    public override Task should_remove_the_finished_object_and_record_of_a_completed_upload() =>
-        base.should_remove_the_finished_object_and_record_of_a_completed_upload();
-}
+public sealed class LocalStackTerminationTests(TusS3LocalStackFixture fixture) : TerminationTestsBase(fixture);

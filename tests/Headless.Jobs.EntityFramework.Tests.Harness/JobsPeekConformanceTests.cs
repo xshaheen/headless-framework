@@ -20,6 +20,9 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// the peek on the node clock hid it from a node five seconds ahead (node now − 1s is store now + 4s), so that node
     /// never woke for it and the row waited for the fallback sweep.
     /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(-5)]
     public virtual async Task peek_returns_a_row_due_on_the_store_clock_whatever_the_node_clock_says(
         int nodeSkewSeconds
     )
@@ -56,6 +59,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// job for the scheduler it wakes, so the peek must still return that row; bounding it on the store clock alone
     /// left it to the fallback sweep.
     /// </summary>
+    [Fact]
     public virtual async Task peek_returns_an_absolute_time_a_lagging_node_set_to_its_own_now()
     {
         var ct = AbortToken;
@@ -86,6 +90,9 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// enqueuing node's clock is off. A node two minutes ahead bounds its own window past that stamp, so only the
     /// store-clock bound can return the row there.
     /// </summary>
+    [Theory]
+    [InlineData(120)]
+    [InlineData(-120)]
     public virtual async Task peek_returns_a_run_now_row_a_skewed_node_enqueued(int nodeSkewSeconds)
     {
         var ct = AbortToken;
@@ -118,6 +125,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// otherwise start a job scheduled 30 seconds out at once; the store's own clock must decide, as it does for the
     /// scheduler's claim.
     /// </summary>
+    [Fact]
     public virtual async Task immediate_acquire_takes_only_rows_due_on_the_store_clock()
     {
         var ct = AbortToken;
@@ -153,6 +161,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// A row this node already holds was dispatched by an earlier wake; peeking it again would admit it to the pool a
     /// second time. A row whose foreign lease lapsed is free for anyone, so the peek keeps returning it.
     /// </summary>
+    [Fact]
     public virtual async Task peek_skips_a_row_this_node_holds_and_returns_a_row_whose_foreign_lease_lapsed()
     {
         var ct = AbortToken;
@@ -191,6 +200,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
     /// its own lease while it waits for a worker or a concurrency slot, and peeking it again made every scheduler poll
     /// re-claim it and queue one more admission. An occurrence whose foreign lease lapsed is free, so the peek returns it.
     /// </summary>
+    [Fact]
     public virtual async Task cron_occurrence_peek_skips_an_occurrence_this_node_holds_and_returns_one_whose_foreign_lease_lapsed()
     {
         var ct = AbortToken;

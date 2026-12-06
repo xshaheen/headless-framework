@@ -13,6 +13,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 {
     private const string _GuardedOwner = "node-a@1";
 
+    [Theory]
+    [InlineData((int)JobStatus.Idle)]
+    [InlineData((int)JobStatus.InProgress)]
+    [InlineData((int)JobStatus.Succeeded)]
+    [InlineData((int)JobStatus.DueDone)]
+    [InlineData((int)JobStatus.Failed)]
+    [InlineData((int)JobStatus.Cancelled)]
+    [InlineData((int)JobStatus.Skipped)]
     public virtual async Task update_refuses_and_changes_nothing_when_the_row_is_owned_running_or_finished(int status)
     {
         var ct = AbortToken;
@@ -47,6 +55,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         _GuardedSnapshot((await persistence.GetTimeJobByIdAsync(id, ct))!).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task update_applies_to_an_idle_unowned_row_and_keeps_its_stored_runtime_state()
     {
         var ct = AbortToken;
@@ -80,6 +89,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     /// The scheduler claims the next-due job up to a day early, so rescheduling it must still work: the edit releases
     /// the claim in the same write, and the node that claimed it can no longer start it.
     /// </summary>
+    [Fact]
     public virtual async Task update_releases_a_preclaimed_queued_job_and_its_former_owner_cannot_start_it()
     {
         var ct = AbortToken;
@@ -139,6 +149,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         }
     }
 
+    [Fact]
     public virtual async Task update_batch_with_one_refused_row_rolls_back_every_row()
     {
         var ct = AbortToken;
@@ -174,6 +185,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await persistence.GetTimeJobByIdAsync(runningId, ct))!.Description.Should().Be("Guarded");
     }
 
+    [Fact]
     public virtual async Task update_inserts_a_new_child_attached_to_an_idle_root()
     {
         var ct = AbortToken;
@@ -207,6 +219,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     /// Reading a pre-claimed chain root loads its descendants, which the claim stamped with the root's owner. Editing
     /// that graph must still succeed and leave the whole carried tree unowned, so no node runs part of it.
     /// </summary>
+    [Fact]
     public virtual async Task update_of_a_preclaimed_chain_root_releases_its_carried_descendants()
     {
         var ct = AbortToken;
@@ -261,6 +274,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         }
     }
 
+    [Fact]
     public virtual async Task update_is_refused_when_a_carried_descendant_belongs_to_another_owner()
     {
         var ct = AbortToken;
@@ -303,6 +317,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     /// clock, never from the node's clock. A node whose clock runs an hour slow must still store a current stamp, and
     /// a claim that read the row after the edit must win.
     /// </summary>
+    [Fact]
     public virtual async Task update_stamps_the_store_clock_and_a_claim_after_it_succeeds()
     {
         var ct = AbortToken;

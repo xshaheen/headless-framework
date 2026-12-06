@@ -18,6 +18,9 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
     private const string _Runnable = JobsCoordinationFixtureExtensions.CoordinatedFunctionName;
     private const string _Filtered = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task filtered_host_never_claims_a_filtered_time_job_that_an_unfiltered_host_claims(
         bool useNativeClaims
     )
@@ -70,6 +73,7 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
+    [Fact]
     public virtual async Task filtered_host_schedules_a_filtered_job_that_an_unfiltered_host_claims()
     {
         var ct = AbortToken;
@@ -102,6 +106,9 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task filtered_host_never_claims_or_dispatches_a_filtered_cron_job(bool useNativeClaims)
     {
         var ct = AbortToken;

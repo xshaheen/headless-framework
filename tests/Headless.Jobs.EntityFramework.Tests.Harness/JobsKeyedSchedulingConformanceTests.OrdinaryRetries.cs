@@ -9,6 +9,7 @@ namespace Tests;
 
 public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 {
+    [Fact]
     public virtual async Task ordinary_write_transactions_support_retry_enabled_contexts()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -38,6 +39,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         occurrence.CronJob.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task ordinary_write_retry_uses_fresh_context_and_entities(bool cron)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -111,6 +115,11 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public virtual async Task ordinary_write_commit_fault_is_not_replayed(bool cron, bool afterCommit)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);

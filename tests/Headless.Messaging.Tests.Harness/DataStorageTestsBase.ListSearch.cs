@@ -10,6 +10,7 @@ namespace Tests;
 // other cases leave in a shared store never reach its assertions.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_filter_a_list_by_added_time_with_an_exclusive_end()
     {
         // given: rows of one name, and the added times the store gave them
@@ -64,6 +65,7 @@ public abstract partial class DataStorageTestsBase
         count.Should().Be(new MessageCount(expected.Count, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_page_a_name_sorted_list_by_name_then_id_without_gaps_or_repeats()
     {
         // given: rows under three names that share a prefix, several rows per name, so the id breaks the ties; the
@@ -137,6 +139,7 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
     public virtual async Task should_search_content_as_a_literal_substring_without_regard_to_case()
     {
         // given: a body with an order number and a percent sign, and one that differs only where a wildcard would match
@@ -192,6 +195,7 @@ public abstract partial class DataStorageTestsBase
         ).Should().Be(new MessageCount(1, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_find_a_correlation_id_exactly_and_not_a_body_that_merely_contains_it()
     {
         // given: a message with the correlation id, one whose correlation id only starts with it, and one whose body
@@ -261,6 +265,7 @@ public abstract partial class DataStorageTestsBase
         count.Should().Be(new MessageCount(1, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_filter_a_list_by_lane()
     {
         // given: one bus row and one queue row of one name

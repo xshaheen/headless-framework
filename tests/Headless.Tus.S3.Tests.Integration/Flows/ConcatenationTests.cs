@@ -52,6 +52,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_build_equal_parts_from_partials_whose_boundaries_fall_inside_parts()
     {
         // given - 3 MiB, 13 MiB, and 0.5 MiB partials; the final's 5 MiB parts straddle the first and last boundary
@@ -74,6 +75,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         _client.Gate.Count(S3Operation.CompleteMultipartUpload).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_copy_every_part_when_partial_boundaries_align_with_the_part_size()
     {
         // given
@@ -92,6 +94,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.ReadFinishedObjectAsync(finalId, AbortToken)).Should().Equal(contents.SelectMany(c => c));
     }
 
+    [Fact]
     public virtual async Task should_write_a_final_upload_below_one_part_as_one_object()
     {
         // given
@@ -108,6 +111,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.ReadCompletedRecordAsync(finalId, AbortToken))!.UploadLength.Should().Be(1_500_000);
     }
 
+    [Fact]
     public virtual async Task should_write_an_empty_object_when_every_partial_is_empty()
     {
         // given
@@ -124,6 +128,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         (await Store.GetUploadOffsetAsync(finalId, AbortToken)).Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_report_a_complete_final_upload_with_its_partials_on_head()
     {
         // given - partials uploaded, then a final created through the tus endpoint
@@ -150,6 +155,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.ReadStateAsync(finalId, AbortToken)).Should().BeNull("a final upload never has a working set");
     }
 
+    [Fact]
     public virtual async Task should_start_no_multipart_upload_when_a_partial_is_incomplete()
     {
         // given - one complete partial and one holding half its bytes
@@ -171,6 +177,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         _client.Gate.Count(S3Operation.PutObject).Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_abort_the_build_when_a_partial_object_disappears_after_validation()
     {
         // given - aligned partials, so the second is read by a part copy; its finished object is then removed
@@ -187,6 +194,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         await _AssertNoFinalUploadLeftAsync(recordsBefore);
     }
 
+    [Fact]
     public virtual async Task should_abort_the_multipart_upload_when_a_part_fails_mid_build()
     {
         // given - partials whose final has copied parts, and every part copy failing
@@ -206,6 +214,9 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         await _AssertNoFinalUploadLeftAsync(recordsBefore);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task should_delete_the_finished_object_when_its_record_write_fails(bool multipart)
     {
         // given - partials whose final is built by a multipart upload or by one write, and the final's completed
@@ -292,85 +303,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioConcatenationTests(TusS3MinioFixture fixture) : ConcatenationTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_build_equal_parts_from_partials_whose_boundaries_fall_inside_parts() =>
-        base.should_build_equal_parts_from_partials_whose_boundaries_fall_inside_parts();
-
-    [Fact]
-    public override Task should_copy_every_part_when_partial_boundaries_align_with_the_part_size() =>
-        base.should_copy_every_part_when_partial_boundaries_align_with_the_part_size();
-
-    [Fact]
-    public override Task should_write_a_final_upload_below_one_part_as_one_object() =>
-        base.should_write_a_final_upload_below_one_part_as_one_object();
-
-    [Fact]
-    public override Task should_write_an_empty_object_when_every_partial_is_empty() =>
-        base.should_write_an_empty_object_when_every_partial_is_empty();
-
-    [Fact]
-    public override Task should_report_a_complete_final_upload_with_its_partials_on_head() =>
-        base.should_report_a_complete_final_upload_with_its_partials_on_head();
-
-    [Fact]
-    public override Task should_start_no_multipart_upload_when_a_partial_is_incomplete() =>
-        base.should_start_no_multipart_upload_when_a_partial_is_incomplete();
-
-    [Fact]
-    public override Task should_abort_the_build_when_a_partial_object_disappears_after_validation() =>
-        base.should_abort_the_build_when_a_partial_object_disappears_after_validation();
-
-    [Fact]
-    public override Task should_abort_the_multipart_upload_when_a_part_fails_mid_build() =>
-        base.should_abort_the_multipart_upload_when_a_part_fails_mid_build();
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public override Task should_delete_the_finished_object_when_its_record_write_fails(bool multipart) =>
-        base.should_delete_the_finished_object_when_its_record_write_fails(multipart);
-}
+public sealed class MinioConcatenationTests(TusS3MinioFixture fixture) : ConcatenationTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackConcatenationTests(TusS3LocalStackFixture fixture) : ConcatenationTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_build_equal_parts_from_partials_whose_boundaries_fall_inside_parts() =>
-        base.should_build_equal_parts_from_partials_whose_boundaries_fall_inside_parts();
-
-    [Fact]
-    public override Task should_copy_every_part_when_partial_boundaries_align_with_the_part_size() =>
-        base.should_copy_every_part_when_partial_boundaries_align_with_the_part_size();
-
-    [Fact]
-    public override Task should_write_a_final_upload_below_one_part_as_one_object() =>
-        base.should_write_a_final_upload_below_one_part_as_one_object();
-
-    [Fact]
-    public override Task should_write_an_empty_object_when_every_partial_is_empty() =>
-        base.should_write_an_empty_object_when_every_partial_is_empty();
-
-    [Fact]
-    public override Task should_report_a_complete_final_upload_with_its_partials_on_head() =>
-        base.should_report_a_complete_final_upload_with_its_partials_on_head();
-
-    [Fact]
-    public override Task should_start_no_multipart_upload_when_a_partial_is_incomplete() =>
-        base.should_start_no_multipart_upload_when_a_partial_is_incomplete();
-
-    [Fact]
-    public override Task should_abort_the_build_when_a_partial_object_disappears_after_validation() =>
-        base.should_abort_the_build_when_a_partial_object_disappears_after_validation();
-
-    [Fact]
-    public override Task should_abort_the_multipart_upload_when_a_part_fails_mid_build() =>
-        base.should_abort_the_multipart_upload_when_a_part_fails_mid_build();
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public override Task should_delete_the_finished_object_when_its_record_write_fails(bool multipart) =>
-        base.should_delete_the_finished_object_when_its_record_write_fails(multipart);
-}
+public sealed class LocalStackConcatenationTests(TusS3LocalStackFixture fixture) : ConcatenationTestsBase(fixture);

@@ -21,6 +21,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
 
     private int _hoursBack;
 
+    [Fact]
     public virtual async Task a_force_delete_removes_a_running_job_with_cancel_requested()
     {
         await _RunAsync(
@@ -35,6 +36,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_force_delete_keeps_a_running_job_whose_cancel_was_not_requested()
     {
         await _RunAsync(
@@ -49,6 +51,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_force_delete_keeps_a_job_that_finished_after_it_was_read()
     {
         await _RunAsync(
@@ -75,6 +78,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_force_delete_keeps_a_running_keyed_job_with_cancel_requested()
     {
         await _RunAsync(
@@ -95,6 +99,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_force_delete_keeps_a_running_chain_step_with_cancel_requested()
     {
         await _RunAsync(
@@ -118,6 +123,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_force_delete_keeps_a_running_root_with_cancel_requested_while_it_has_a_chain_step()
     {
         await _RunAsync(
@@ -139,6 +145,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_cron_delete_removes_the_job_with_its_twelve_stored_occurrences()
     {
         await _RunAsync(
@@ -157,6 +164,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         );
     }
 
+    [Fact]
     public virtual async Task a_cron_delete_keeps_the_job_and_its_occurrences_when_one_started_after_the_read()
     {
         await _RunAsync(

@@ -229,6 +229,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         return new Message(headers, value ?? new { Data = "test" });
     }
 
+    [Fact]
     public virtual async Task should_initialize_schema()
     {
         // when: the fixture already applied the schema, so this pass must find every step recorded
@@ -238,6 +239,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual Task should_get_table_names()
     {
         // given
@@ -254,6 +256,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         return Task.CompletedTask;
     }
 
+    [Fact]
     public virtual async Task should_converge_inbox_admission_and_require_exact_fence()
     {
         var storage = GetStorage();
@@ -386,6 +389,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-INBOX-01")]
+    [Fact]
     public virtual async Task should_converge_n_way_inbox_admission_on_one_generation()
     {
         var storage = GetStorage();
@@ -405,6 +409,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-INBOX-01")]
+    [Fact]
     public virtual async Task should_admit_exactly_one_of_many_admissions_of_one_key_released_together()
     {
         // given — every admission waits on one gate, so they reach the database as close together as the pool allows
@@ -443,6 +448,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-INBOX-03")]
+    [Fact]
     public virtual async Task should_isolate_every_persisted_inbox_key_component()
     {
         var storage = GetStorage();
@@ -532,6 +538,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-INBOX-03")]
+    [Fact]
     public virtual async Task should_enforce_inbox_key_length_boundaries_without_truncation()
     {
         var storage = GetStorage();
@@ -577,6 +584,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-INBOX-02")]
+    [Fact]
     public virtual async Task should_suppress_terminal_inbox_redelivery()
     {
         var storage = GetStorage();
@@ -616,6 +624,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-DASH-01")]
+    [Fact]
     public virtual async Task should_apply_audited_inbox_operations_once_and_reject_operation_identity_reuse()
     {
         var storage = GetStorage();
@@ -764,6 +773,9 @@ public abstract partial class DataStorageTestsBase : TestBase
         readmitted.Message.StorageId.Should().NotBe(admitted.Message.StorageId);
     }
 
+    [Theory]
+    [InlineData(MessageLane.Bus, 0L)]
+    [InlineData(MessageLane.Queue, 7L)]
     public virtual async Task should_isolate_replay_lifecycles_after_root_purge(MessageLane lane, long rootGeneration)
     {
         var storage = GetStorage();
@@ -965,6 +977,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         fromContent.Headers["retry-probe"].Should().Be("preserved");
     }
 
+    [Fact]
     public virtual async Task should_store_published_message()
     {
         // given
@@ -982,6 +995,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-PUB-02")]
+    [Fact]
     public virtual async Task should_store_scheduled_message_with_atomic_not_before_state()
     {
         if (!Capabilities.SupportsDelayedScheduling || !Capabilities.SupportsMonitoringApi)
@@ -1028,6 +1042,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         page.Items.Should().ContainSingle().Which.StatusName.Should().Be(StatusName.Delayed);
     }
 
+    [Fact]
     public virtual async Task should_store_published_message_with_non_numeric_message_id()
     {
         // given
@@ -1043,6 +1058,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         result.Origin.Id.Should().Be("non-numeric-id");
     }
 
+    [Fact]
     public virtual async Task should_store_published_message_with_intent_type()
     {
         // given
@@ -1081,6 +1097,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_filter_monitoring_messages_by_intent_type()
     {
         // given
@@ -1132,6 +1149,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         page.Items.Should().ContainSingle();
     }
 
+    [Fact]
     public virtual async Task should_store_received_message()
     {
         // given
@@ -1149,6 +1167,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         result.Origin.Should().BeSameAs(message);
     }
 
+    [Fact]
     public virtual async Task should_store_received_bus_and_queue_rows_with_same_identity()
     {
         // given
@@ -1190,6 +1209,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         rowCount.Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_filter_received_messages_by_consumer_identity()
     {
         // given — one message delivered to two consumers, plus an unrelated consumer's row under the same name
@@ -1226,6 +1246,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         row.MessageId.Should().Be(shared.Id);
     }
 
+    [Fact]
     public virtual async Task should_store_received_exception_message()
     {
         // given
@@ -1250,6 +1271,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_change_publish_state()
     {
         // given
@@ -1285,6 +1307,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_change_receive_state()
     {
         // given
@@ -1320,6 +1343,9 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_keep_a_later_due_time_only_when_the_retry_delay_asks_to(bool published)
     {
         if (!Capabilities.SupportsMonitoringApi)
@@ -1372,21 +1398,25 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeBefore(scheduled, "Exactly replaces a later due time");
     }
 
+    [Fact]
     public virtual Task should_preserve_persisted_envelope_when_published_transition_declares_preserve()
     {
         return _ShouldPreservePersistedEnvelopeAsync(received: false);
     }
 
+    [Fact]
     public virtual Task should_preserve_persisted_envelope_when_received_transition_declares_preserve()
     {
         return _ShouldPreservePersistedEnvelopeAsync(received: true);
     }
 
+    [Fact]
     public virtual Task should_refresh_persisted_envelope_when_published_transition_declares_refresh()
     {
         return _ShouldRefreshPersistedEnvelopeAsync(received: false);
     }
 
+    [Fact]
     public virtual Task should_refresh_persisted_envelope_when_received_transition_declares_refresh()
     {
         return _ShouldRefreshPersistedEnvelopeAsync(received: true);
@@ -1528,6 +1558,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Be(nameof(InvalidOperationException));
     }
 
+    [Fact]
     public virtual async Task should_change_publish_state_to_delayed()
     {
         // Skip if storage doesn't support delayed scheduling
@@ -1549,6 +1580,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-STORE-01")]
+    [Fact]
     public virtual async Task should_not_flip_terminal_published_row_back_to_delayed()
     {
         if (!Capabilities.SupportsDelayedScheduling)
@@ -1591,6 +1623,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_ignore_unknown_storage_ids_when_flushing_delayed_state()
     {
         if (!Capabilities.SupportsDelayedScheduling)
@@ -1616,6 +1649,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         await act.Should().NotThrowAsync("missing rows must be skipped, not faulted on");
     }
 
+    [Fact]
     public virtual async Task should_get_published_messages_of_need_retry()
     {
         // given
@@ -1627,6 +1661,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         result.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_get_received_messages_of_need_retry()
     {
         // given
@@ -1638,27 +1673,32 @@ public abstract partial class DataStorageTestsBase : TestBase
         result.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual Task should_claim_published_retry_messages_by_lane_and_apply_batch_per_lane()
     {
         return _ShouldClaimRetryMessagesByLaneAsync(published: true);
     }
 
+    [Fact]
     public virtual Task should_claim_received_retry_messages_by_lane_and_apply_batch_per_lane()
     {
         return _ShouldClaimRetryMessagesByLaneAsync(published: false);
     }
 
+    [Fact]
     public virtual Task should_preserve_unsupported_lane_without_starving_published_retry()
     {
         return _ShouldPreserveUnsupportedLaneWithoutStarvingRetryAsync(published: true);
     }
 
+    [Fact]
     public virtual Task should_preserve_unsupported_lane_without_starving_received_retry()
     {
         return _ShouldPreserveUnsupportedLaneWithoutStarvingRetryAsync(published: false);
     }
 
     [Guarantee("MSG-STORE-03")]
+    [Fact]
     public virtual async Task should_delete_expired_messages()
     {
         // Skip if storage doesn't support expiration
@@ -1681,6 +1721,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-STORE-03")]
+    [Fact]
     public virtual async Task should_not_delete_expired_failed_messages_with_pending_retry()
     {
         if (!Capabilities.SupportsExpiration || !Capabilities.SupportsMonitoringApi)
@@ -1759,6 +1800,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         persistedReceived!.NextRetryAt.Should().NotBeNull().And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
     public virtual async Task should_delete_published_message()
     {
         // given
@@ -1773,6 +1815,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         deletedCount.Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_delete_received_message()
     {
         // given
@@ -1787,6 +1830,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         deletedCount.Should().Be(1);
     }
 
+    [Fact]
     public virtual Task should_get_monitoring_api()
     {
         // Skip if storage doesn't support monitoring API
@@ -1806,6 +1850,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         return Task.CompletedTask;
     }
 
+    [Fact]
     public virtual async Task should_handle_concurrent_storage_operations()
     {
         // Skip if storage doesn't support concurrent operations
@@ -1839,6 +1884,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         results.Should().AllSatisfy(r => r.StorageId.Should().NotBe(Guid.Empty));
     }
 
+    [Fact]
     public virtual async Task should_schedule_messages_of_delayed()
     {
         // Skip if storage doesn't support delayed scheduling
@@ -1866,6 +1912,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-08")]
+    [Fact]
     public virtual async Task should_claim_delayed_messages_atomically_when_capability_supported()
     {
         var storage = GetStorage();
@@ -1918,6 +1965,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeEmpty("the live claim lease must fence an immediate re-poll");
     }
 
+    [Fact]
     public virtual async Task should_keep_early_delayed_claim_lease_alive_until_dispatch()
     {
         var storage = GetStorage();
@@ -1964,6 +2012,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeOnOrAfter(expiresAt.Add(dispatchTimeout) - TimeSpan.FromMicroseconds(1));
     }
 
+    [Fact]
     public virtual async Task should_clear_claim_lease_when_flushing_delayed_state()
     {
         var storage = GetStorage();
@@ -2019,6 +2068,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-08")]
+    [Fact]
     public virtual async Task should_return_disjoint_winners_to_concurrent_delayed_claimers()
     {
         var storage = GetStorage();
@@ -2063,6 +2113,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         claimedIds.Should().BeEquivalentTo(storageIds);
     }
 
+    [Fact]
     public virtual async Task should_store_message_with_transaction()
     {
         // given
@@ -2079,6 +2130,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         result.Retries.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_handle_message_state_transitions()
     {
         // given
@@ -2094,6 +2146,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         storedMessage.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_handle_failed_message_state()
     {
         // given
@@ -2120,6 +2173,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     // -------------------------------------------------------------------------
 
     [Guarantee("MSG-RETRY-01")]
+    [Fact]
     public virtual async Task should_not_return_published_message_with_failed_status_and_null_next_retry_at()
     {
         // given — a Failed message with NextRetryAt = NULL represents a permanent failure
@@ -2146,6 +2200,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-STORE-01")]
+    [Fact]
     public virtual async Task should_seal_succeeded_published_message_against_state_change_and_retry_pickup()
     {
         // given — Succeeded with NextRetryAt = NULL is the terminal fingerprint written after a
@@ -2184,6 +2239,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-01")]
+    [Fact]
     public virtual async Task should_not_return_published_message_with_future_next_retry_at()
     {
         // given — a Failed message scheduled for the future must NOT be returned until its
@@ -2210,6 +2266,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-01")]
+    [Fact]
     public virtual async Task should_not_return_received_message_with_failed_status_and_null_next_retry_at()
     {
         // given — a Failed received message with NextRetryAt = NULL must NOT be returned.
@@ -2235,6 +2292,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_not_return_received_message_with_future_next_retry_at()
     {
         // given — a Failed received message scheduled for the future must NOT be returned
@@ -2262,6 +2320,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-01")]
+    [Fact]
     public virtual async Task should_not_return_leased_published_message_until_lease_expires()
     {
         // Verifies the lease/pickup contract:
@@ -2301,6 +2360,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Contain(m => m.StorageId == storedMessage.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_not_return_leased_received_message_until_lease_expires()
     {
         // Asymmetric coverage parity with the published-lease test above. See that method for
@@ -2336,6 +2396,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-03")]
+    [Fact]
     public virtual async Task should_use_database_clock_when_reclaiming_published_retry_lease()
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
@@ -2430,6 +2491,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         reacquired.Should().BeFalse("the database-authored lease is still active");
     }
 
+    [Fact]
     public virtual async Task should_use_database_clock_when_reclaiming_received_retry_lease()
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
@@ -2454,6 +2516,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .NotContain(m => m.StorageId == storedMessage.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_use_database_clock_when_fast_forwarding_dead_owner_lease()
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
@@ -2482,6 +2545,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-03")]
+    [Fact]
     public virtual async Task should_stamp_retry_lease_from_database_clock()
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
@@ -2510,6 +2574,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-03")]
+    [Fact]
     public virtual async Task should_decide_published_retry_due_on_database_clock()
     {
         // The application clocks are an hour off the database's in both directions; only the database clock decides.
@@ -2552,6 +2617,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-03")]
+    [Fact]
     public virtual async Task should_decide_received_retry_due_on_database_clock()
     {
         var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
@@ -2594,6 +2660,11 @@ public abstract partial class DataStorageTestsBase : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
     public virtual async Task should_make_core_scheduled_retry_due_after_its_delay_on_database_clock(
         bool published,
         bool applicationClockAhead
@@ -2693,6 +2764,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Contain(m => m.StorageId == message.StorageId, "the delay has elapsed on the database");
     }
 
+    [Fact]
     public virtual async Task should_schedule_growing_consume_delayed_retries_from_the_storage_clock()
     {
         // given — a consumer that waits 1, 2, then (capped) 3 minutes. Each failed delayed attempt persists its delay
@@ -2784,6 +2856,9 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-07")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_stamp_initial_dispatch_grace_from_database_clock(bool published)
     {
         var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
@@ -2809,6 +2884,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-08")]
+    [Fact]
     public virtual async Task should_decide_delayed_message_due_on_database_clock()
     {
         var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
@@ -2860,6 +2936,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         };
     }
 
+    [Fact]
     public virtual async Task should_return_unstored_snapshot_when_redelivery_hits_active_receive_lease()
     {
         var storage = GetStorage();
@@ -2909,6 +2986,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_return_the_rows_counters_and_history_when_a_redelivery_rewrites_a_due_row()
     {
         // given: a row whose first attempt failed, persisted for a retry that is due now
@@ -2940,6 +3018,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_leave_a_row_waiting_for_its_retry_untouched_when_the_message_is_redelivered()
     {
         // given: a row whose first attempt failed, persisted for a retry an hour away
@@ -3005,6 +3084,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_reclaim_published_retry_row_owned_by_dead_node()
     {
         var storage = GetStorage();
@@ -3031,6 +3111,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         NodeMembership.OwnerTag(deadOwner).Should().NotBe(NodeMembership.OwnerTag(liveOwner));
     }
 
+    [Fact]
     public virtual async Task should_reclaim_received_retry_row_owned_by_dead_node()
     {
         var storage = GetStorage();
@@ -3057,6 +3138,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         NodeMembership.OwnerTag(deadOwner).Should().NotBe(NodeMembership.OwnerTag(liveOwner));
     }
 
+    [Fact]
     public virtual async Task should_not_reclaim_a_row_owned_by_the_same_identity_in_another_cluster()
     {
         // Two services share the messaging tables under different coordination clusters, and both run on one host,
@@ -3079,6 +3161,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .NotContain(m => m.StorageId == otherClusterOwned.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_stamp_owner_on_claim()
     {
         var storage = GetStorage();
@@ -3105,6 +3188,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-SHUT-01")]
+    [Fact]
     public virtual async Task should_release_only_exact_published_retry_lease_generation()
     {
         var storage = GetStorage();
@@ -3150,6 +3234,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-SHUT-01")]
+    [Fact]
     public virtual async Task should_keep_another_owners_lease_when_flushing_an_unleased_copy_to_delayed()
     {
         if (!Capabilities.SupportsDelayedScheduling)
@@ -3197,6 +3282,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeTrue("a flush of a copy that never held the lease must not take the row from its owner");
     }
 
+    [Fact]
     public virtual async Task should_release_own_lease_when_flushing_a_claimed_row_to_delayed()
     {
         if (!Capabilities.SupportsDelayedScheduling)
@@ -3234,6 +3320,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-SHUT-01")]
+    [Fact]
     public virtual async Task should_release_only_exact_received_retry_lease_generation()
     {
         var storage = GetStorage();
@@ -3279,6 +3366,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-CB-04")]
+    [Fact]
     public virtual async Task should_atomically_defer_only_exact_live_received_retry_lease_generation()
     {
         var storage = GetStorage();
@@ -3359,6 +3447,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .NotContain(message => message.StorageId == stored.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_atomically_defer_received_retry_lease_with_null_owner()
     {
         var storage = GetStorage();
@@ -3381,6 +3470,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-CB-04")]
+    [Fact]
     public virtual async Task should_not_defer_expired_received_retry_lease()
     {
         var storage = GetStorage();
@@ -3402,6 +3492,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-CB-04")]
+    [Fact]
     public virtual async Task should_not_defer_terminal_received_retry_lease()
     {
         var storage = GetStorage();
@@ -3445,6 +3536,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     // Batch fairness (issue #808): once a full leading batch is deferred, the next
     // pickup must reach a due healthy row instead of reclaiming the same head rows. Storage has no
     // notion of circuit state, so an earlier-due leading batch stands in for the open-circuit group.
+    [Fact]
     public virtual async Task should_reach_healthy_row_after_deferring_a_full_leading_open_batch()
     {
         const int batchSize = 3;
@@ -3544,6 +3636,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         secondClaim.Should().NotContain(message => openRowIds.Contains(message.StorageId));
     }
 
+    [Fact]
     public virtual async Task should_not_release_terminal_retry_lease_generation()
     {
         var storage = GetStorage();
@@ -3659,6 +3752,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeFalse("graceful release must remain fenced by terminal status");
     }
 
+    [Fact]
     public virtual async Task should_batch_release_only_exact_published_retry_lease_generations()
     {
         var storage = GetStorage();
@@ -3687,6 +3781,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-COORD-03")]
+    [Fact]
     public virtual async Task should_not_reclaim_rows_of_live_or_restarted_incarnation()
     {
         var storage = GetStorage();
@@ -3725,6 +3820,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         receivedRetriable.Should().NotContain(m => m.StorageId == liveReceived.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_not_reclaim_terminal_rows()
     {
         var storage = GetStorage();
@@ -3774,6 +3870,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .NotContain(m => m.StorageId == received.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_be_inert_when_no_dead_owners_passed()
     {
         var storage = GetStorage();
@@ -3793,6 +3890,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .NotContain(m => m.StorageId == received.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_not_reclaim_rows_with_null_owner()
     {
         var storage = GetStorage();
@@ -3817,6 +3915,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-COORD-02")]
+    [Fact]
     public virtual async Task should_reclaim_dead_owner_rows_idempotently()
     {
         var storage = GetStorage();
@@ -3841,6 +3940,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Contain(m => m.StorageId == received.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_revoke_dead_owner_rows_with_expired_lease()
     {
         // Reclaim revokes every active generation a dead holder still records, expired or not, so the dead holder's
@@ -3867,6 +3967,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Contain(m => m.StorageId == received.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_lease_and_reclaim_rows_under_the_longest_owner_tag()
     {
         // The holder column must store the longest tag coordination issues as it is: a shortened or mapped holder
@@ -3887,6 +3988,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-STORE-02")]
+    [Fact]
     public virtual async Task should_handle_concurrent_state_updates_to_same_row()
     {
         // Concurrent CAS / optimistic-concurrency contract: exactly one of N parallel
@@ -3944,6 +4046,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         bag.Count(x => !x).Should().Be(concurrency - 1, "all other writers must observe stale Retries");
     }
 
+    [Fact]
     public virtual async Task should_reject_mismatched_original_retries()
     {
         var storage = GetStorage();
@@ -3976,6 +4079,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-01")]
+    [Fact]
     public virtual async Task should_lease_and_reserve_publish_attempt_in_single_step()
     {
         var storage = GetStorage();
@@ -4011,6 +4115,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-01")]
+    [Fact]
     public virtual async Task should_reject_lease_and_reserve_with_stale_inline_attempts_token()
     {
         var storage = GetStorage();
@@ -4054,28 +4159,33 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-01")]
+    [Fact]
     public virtual Task should_reject_stale_published_lease_generation_writes()
     {
         return _ShouldRejectStaleLeaseGenerationWritesAsync(received: false);
     }
 
     [Guarantee("MSG-LEASE-01")]
+    [Fact]
     public virtual Task should_reject_stale_received_lease_generation_writes()
     {
         return _ShouldRejectStaleLeaseGenerationWritesAsync(received: true);
     }
 
+    [Fact]
     public virtual Task should_allow_published_fenced_writes_with_fast_application_clock()
     {
         return _ShouldAllowFencedWritesWithFastApplicationClockAsync(received: false);
     }
 
+    [Fact]
     public virtual Task should_allow_received_fenced_writes_with_fast_application_clock()
     {
         return _ShouldAllowFencedWritesWithFastApplicationClockAsync(received: true);
     }
 
     [Guarantee("MSG-STORE-01")]
+    [Fact]
     public virtual async Task should_report_false_when_received_exception_message_is_already_terminal()
     {
         var storage = GetStorage();
@@ -4102,6 +4212,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         second.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_keep_received_exception_rows_apart_when_message_ids_differ_by_trailing_space()
     {
         var messageId = $"padded-{Guid.NewGuid():N}";
@@ -4116,6 +4227,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         paddedAgain.Should().BeFalse("a redelivery of the padded message still finds its own terminal row");
     }
 
+    [Fact]
     public virtual async Task should_keep_received_exception_rows_apart_when_consumer_identities_differ_by_trailing_space()
     {
         var messageId = $"padded-consumer-{Guid.NewGuid():N}";
@@ -4132,6 +4244,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         bareAgain.Should().BeFalse("a redelivery to the bare consumer still finds its own terminal row");
     }
 
+    [Fact]
     public virtual async Task should_report_an_admitted_inbox_message_only_for_its_exact_identity()
     {
         var storage = GetStorage();
@@ -4184,6 +4297,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeFalse("a producer may reuse one id across message names, and another name is another message");
     }
 
+    [Fact]
     public virtual async Task should_not_report_a_non_inbox_received_row_as_admitted()
     {
         var storage = GetStorage();
@@ -4216,6 +4330,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             );
     }
 
+    [Fact]
     public virtual async Task should_handle_concurrent_redelivery_storm_on_same_message_id()
     {
         // Fan-out concurrency test for StoreReceivedExceptionMessageAsync's upsert identity
@@ -4290,6 +4405,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         followUp.Should().BeFalse("the row is terminal — no further upserts should succeed");
     }
 
+    [Fact]
     public virtual async Task should_handle_concurrent_first_insert_storm_per_consumer_identity()
     {
         // Guards against the duplicate-row bug on the StoreReceivedExceptionMessageAsync path: a
@@ -4381,6 +4497,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_handle_concurrent_store_received_message_with_same_identity()
     {
         // StoreReceivedMessageAsync (the non-exception path) must also serialize
@@ -4458,6 +4575,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-07")]
+    [Fact]
     public virtual async Task should_respect_initial_dispatch_grace()
     {
         // #10 — parity test for the InitialDispatchGrace exclusion contract. Providers that
@@ -4504,6 +4622,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-RETRY-03")]
+    [Fact]
     public virtual async Task should_claim_published_rows_past_max_persisted_retries_and_leave_received_uncapped()
     {
         // given — the fixtures set MaxPersistedRetries = 4. A published row at the cap still gets its last attempt, and
@@ -4581,6 +4700,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Contain(aboveCapReceived.Select(m => m.StorageId), "received pickup carries no global retry cap");
     }
 
+    [Fact]
     public virtual async Task should_return_stored_status_when_monitoring_reads_a_published_message()
     {
         // given — the sender reads the status back to tell a terminal row from a live one whose lease it lost

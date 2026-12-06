@@ -47,6 +47,9 @@ public abstract partial class DataStorageTestsBase
         throw new NotSupportedException("This storage does not deserialize stored envelopes in its claim.");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_store_the_failure_text_and_fingerprint_in_the_terminal_failure_write(
         bool published
     )
@@ -75,6 +78,9 @@ public abstract partial class DataStorageTestsBase
         read.FailureFingerprint.Should().Be(_FirstFingerprint);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_keep_the_first_failure_when_a_later_failure_write_meets_the_terminal_row(
         bool published
     )
@@ -98,6 +104,9 @@ public abstract partial class DataStorageTestsBase
         stored.Value.FailureFingerprint.Should().Be(_FirstFingerprint);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_store_the_failure_on_a_retry_write_and_accept_the_success_that_follows(
         bool published
     )
@@ -135,6 +144,7 @@ public abstract partial class DataStorageTestsBase
             .NotBe(_SecondFingerprint);
     }
 
+    [Fact]
     public virtual async Task should_store_the_poison_cause_for_a_failure_stored_on_arrival_without_one()
     {
         // given
@@ -160,6 +170,7 @@ public abstract partial class DataStorageTestsBase
         stored.FailureFingerprint.Should().Be("v1:poison");
     }
 
+    [Fact]
     public virtual async Task should_store_the_cause_a_failure_stored_on_arrival_names()
     {
         // given
@@ -192,6 +203,7 @@ public abstract partial class DataStorageTestsBase
         stored.FailureFingerprint.Should().Be("v1:deserialization");
     }
 
+    [Fact]
     public virtual async Task should_keep_the_failures_of_consumer_identities_that_differ_by_a_trailing_space_apart()
     {
         // given: one message rejected on arrival for two consumers whose identities differ only by a trailing space

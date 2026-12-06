@@ -60,16 +60,4 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
 
     protected override Task RestoreBrokerAsync(CancellationToken cancellationToken) =>
         fixture.UnpauseBrokerAsync(cancellationToken);
-
-    [Fact]
-    public override Task should_discover_consumers_from_di()
-    {
-        return base.should_discover_consumers_from_di();
-    }
-
-    [Fact]
-    public override Task should_bootstrap_messaging_system()
-    {
-        return base.should_bootstrap_messaging_system();
-    }
 }

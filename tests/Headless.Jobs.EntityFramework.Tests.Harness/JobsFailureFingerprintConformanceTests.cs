@@ -20,6 +20,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
     private const string _Carried = "v1:0123456789abcdef";
     private const string _RetryCarried = "v1:fedcba9876543210";
 
+    [Fact]
     public virtual async Task failure_and_retry_writes_store_the_carried_fingerprint()
     {
         await _RunAsync(
@@ -62,6 +63,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
         );
     }
 
+    [Fact]
     public virtual async Task lease_lapsed_failure_stores_the_lease_lapsed_fingerprint()
     {
         await _RunAsync(
@@ -85,6 +87,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
         );
     }
 
+    [Fact]
     public virtual async Task dead_node_failure_stores_the_node_not_alive_fingerprint()
     {
         await _RunAsync(
@@ -109,6 +112,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
         );
     }
 
+    [Fact]
     public virtual async Task interrupted_failure_stores_the_shutdown_fingerprint()
     {
         await _RunAsync(
@@ -147,6 +151,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
         );
     }
 
+    [Fact]
     public virtual async Task only_the_winning_write_stores_a_fingerprint_when_two_writers_race_to_fail_a_run()
     {
         await _RunAsync(
@@ -177,6 +182,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
         );
     }
 
+    [Fact]
     public virtual async Task requeue_clears_the_fingerprint()
     {
         await _RunAsync(

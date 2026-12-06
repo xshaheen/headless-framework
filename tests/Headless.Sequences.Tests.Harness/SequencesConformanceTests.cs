@@ -22,6 +22,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
 
     #region Fast mode
 
+    [Fact]
     public virtual async Task should_issue_exactly_one_to_hundred_when_two_hosts_call_concurrently()
     {
         var name = CreateName("receipt");
@@ -53,6 +54,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey(tenant, name, ""), AbortToken)).Should().Be(100);
     }
 
+    [Fact]
     public virtual async Task should_never_issue_a_value_twice_when_two_hosts_take_values_from_blocks()
     {
         var name = CreateName("blocked");
@@ -86,6 +88,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         stored.Should().BeLessThanOrEqualTo(100 + (2 * blockSize));
     }
 
+    [Fact]
     public virtual async Task should_create_the_counter_once_when_first_calls_race_on_a_new_key()
     {
         var name = CreateName("first-use");
@@ -105,6 +108,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         values.Should().BeEquivalentTo(Enumerable.Range(1, 20).Select(static x => (long)x));
     }
 
+    [Fact]
     public virtual async Task should_keep_counters_of_different_tenants_and_the_host_scope_independent()
     {
         var name = CreateName("receipt");
@@ -132,6 +136,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_keep_partitions_of_one_name_independent()
     {
         var name = CreateName("invoice");
@@ -145,6 +150,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             .Be(1, "no partition is its own counter");
     }
 
+    [Fact]
     public virtual async Task should_treat_a_null_and_an_empty_partition_as_the_same_counter()
     {
         var name = CreateName("no-partition");
@@ -154,6 +160,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await host.Generator.NextAsync(name, partition: "", AbortToken)).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_treat_names_differing_only_by_case_as_different_counters()
     {
         var prefix = Guid.NewGuid().ToString("N");
@@ -166,6 +173,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await host.Generator.NextAsync(lower, cancellationToken: AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_apply_the_registered_start_and_step()
     {
         var name = CreateName("stepped");
@@ -183,6 +191,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await host.Generator.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1050);
     }
 
+    [Fact]
     public virtual async Task should_start_a_reservation_on_a_new_key_at_the_policy_start()
     {
         var name = CreateName("reserve-new");
@@ -197,6 +206,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(515);
     }
 
+    [Fact]
     public virtual async Task should_reserve_a_consecutive_range_and_continue_after_it()
     {
         var name = CreateName("batch");
@@ -213,6 +223,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await host.Generator.NextAsync(name, cancellationToken: AbortToken)).Should().Be(range.Last + range.Step);
     }
 
+    [Fact]
     public virtual async Task should_never_overlap_concurrent_reservations()
     {
         var name = CreateName("batch-race");
@@ -241,6 +252,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             .BeEquivalentTo(Enumerable.Range(1, 100).Select(static x => (long)x));
     }
 
+    [Fact]
     public virtual async Task should_throw_and_leave_the_counter_unchanged_when_cancelled_before_the_call()
     {
         var name = CreateName("cancelled");
@@ -254,6 +266,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_advance_at_most_one_step_per_call_cancelled_in_flight()
     {
         // A call cancelled after its commit reached the server can still report cancellation, so a cancelled call
@@ -286,6 +299,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         next.Should().BeInRange(issued.Count + 1, attempts + 1);
     }
 
+    [Fact]
     public virtual async Task should_reject_invalid_key_parts_before_any_statement()
     {
         var name = CreateName("invalid");
@@ -332,6 +346,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_accept_key_parts_at_their_maximum_lengths()
     {
         var name = CreateName("max").PadRight(SequenceFieldLimits.NameMaxLength, 'n');
@@ -351,6 +366,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
 
     #region Gap-free mode
 
+    [Fact]
     public virtual async Task should_give_the_next_unit_the_number_a_rolled_back_unit_took()
     {
         var name = CreateName("invoice");
@@ -381,6 +397,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_block_the_second_unit_until_the_first_commits()
     {
         var name = CreateName("invoice");
@@ -414,6 +431,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(taken + 1);
     }
 
+    [Fact]
     public virtual async Task should_hand_the_waiting_unit_the_number_of_a_unit_that_rolls_back_on_a_new_key()
     {
         var name = CreateName("invoice");
@@ -440,6 +458,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_return_consecutive_values_for_sequential_calls_in_one_unit()
     {
         var name = CreateName("invoice");
@@ -467,6 +486,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "2026"), AbortToken)).Should().Be(100);
     }
 
+    [Fact]
     public virtual async Task should_key_gap_free_counters_by_the_current_tenant()
     {
         var name = CreateName("invoice");
@@ -490,6 +510,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("tenant-b", name, ""), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_keep_an_owned_unit_replayable_after_a_gap_free_call()
     {
         var name = CreateName("invoice");
@@ -503,6 +524,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         await unit.CommitAsync(AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_mark_an_observed_unit_non_retryable_and_commit_with_its_transaction()
     {
         var name = CreateName("invoice");
@@ -526,6 +548,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_unit_on_another_database_before_any_statement()
     {
         var name = CreateName("invoice");
@@ -550,6 +573,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_unit_that_already_completed()
     {
         var name = CreateName("invoice");
@@ -564,6 +588,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_gap_free_counter_through_the_injected_generator()
     {
         var name = CreateName("invoice");
@@ -583,6 +608,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_fast_counter_through_the_unit()
     {
         var name = CreateName("receipt");
@@ -602,6 +628,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
 
     #region Reported counters and document numbers
 
+    [Fact]
     public virtual async Task should_advance_a_reported_counter_and_report_next_skipped_and_stale_values()
     {
         var name = CreateName("pos-terminal");
@@ -640,6 +667,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-2"), AbortToken)).Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_leave_a_reported_counter_where_it_was_when_the_unit_rolls_back()
     {
         var name = CreateName("pos-terminal");
@@ -671,6 +699,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         await retry.CommitAsync(AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_take_gap_free_document_numbers_in_the_reset_period_with_the_template()
     {
         var name = CreateName("receipt");
@@ -706,6 +735,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await Fixture.ReadValueAsync(new SequenceKey("", name, year), AbortToken)).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_refuse_each_counter_through_the_entry_points_of_other_modes()
     {
         var (reported, gapFree) = (CreateName("pos-terminal"), CreateName("receipt"));
@@ -734,6 +764,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
 
     #region Inspection
 
+    [Fact]
     public virtual async Task should_leave_every_counter_unchanged_when_inspecting()
     {
         var tenant = CreateName("tenant");
@@ -790,6 +821,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             .BeNull("reading a registered name that has no row creates none");
     }
 
+    [Fact]
     public virtual async Task should_page_counters_in_key_order_with_no_duplicate_and_no_gap()
     {
         var tenant = CreateName("tenant");
@@ -830,6 +862,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         keys.Should().Equal(expected);
     }
 
+    [Fact]
     public virtual async Task should_filter_counters_by_tenant_name_search_and_mode()
     {
         var tenant = CreateName("tenant");
@@ -906,6 +939,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             .BeEquivalentTo([fast, searchable, accented], "names with no registered policy take the fast default");
     }
 
+    [Fact]
     public virtual async Task should_keep_only_current_partitions_of_resetting_policies_and_every_partition_of_the_others()
     {
         var tenant = CreateName("tenant");
@@ -951,6 +985,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             ]);
     }
 
+    [Fact]
     public virtual async Task should_list_partitions_newest_first_marking_the_current_one()
     {
         var tenant = CreateName("tenant");
@@ -1007,6 +1042,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         second.Next.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_count_counters_by_mode_and_report_the_next_reset()
     {
         var tenant = CreateName("tenant");
@@ -1059,6 +1095,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         current.GapFree.Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_stop_counting_at_the_cap_and_report_it()
     {
         var tenant = CreateName("tenant");
@@ -1087,6 +1124,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         (await reader.CountAsync(request(5), AbortToken)).Should().Be(new SequenceCounterCounts(5, 5, 0, 0, false));
     }
 
+    [Fact]
     public virtual async Task should_show_the_last_formatted_number_and_when_the_counter_changed()
     {
         var tenant = CreateName("tenant");

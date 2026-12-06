@@ -28,6 +28,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
     private static readonly TimeSpan _SettlePoll = TimeSpan.FromMilliseconds(250);
     private const int _SettlePolls = 240;
 
+    [Fact]
     public virtual async Task should_fire_every_owed_instant_exactly_once_when_skewed_nodes_race_one_definition()
     {
         var ct = AbortToken;
@@ -255,21 +256,11 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
 
 [Collection(StoreChaosPostgreSqlCollection.Name)]
 public sealed class PostgreSqlCronRaceTests(StoreChaosPostgreSqlFixture fixture)
-    : CronRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture)
-{
-    [Fact]
-    public override Task should_fire_every_owed_instant_exactly_once_when_skewed_nodes_race_one_definition() =>
-        base.should_fire_every_owed_instant_exactly_once_when_skewed_nodes_race_one_definition();
-}
+    : CronRaceScenarioTests<StoreChaosPostgreSqlFixture>(fixture);
 
 [Collection(StoreChaosSqlServerCollection.Name)]
 public sealed class SqlServerCronRaceTests(StoreChaosSqlServerFixture fixture)
-    : CronRaceScenarioTests<StoreChaosSqlServerFixture>(fixture)
-{
-    [Fact]
-    public override Task should_fire_every_owed_instant_exactly_once_when_skewed_nodes_race_one_definition() =>
-        base.should_fire_every_owed_instant_exactly_once_when_skewed_nodes_race_one_definition();
-}
+    : CronRaceScenarioTests<StoreChaosSqlServerFixture>(fixture);
 
 /// <summary>A node clock offset from the system clock; timers and timestamps stay on the system clock.</summary>
 public sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
