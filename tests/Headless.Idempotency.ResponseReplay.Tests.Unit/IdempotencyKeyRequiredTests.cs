@@ -29,6 +29,95 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_refuse_keyless_request_when_decorated_with_require_idempotency_key_attribute()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var context = _WithEndpoint(CreateContext(), new RequireIdempotencyKeyAttribute());
+        var nextCalled = false;
+
+        // when
+        await middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+
+        // then
+        nextCalled.Should().BeFalse();
+        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        operations.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_let_disable_response_replay_beat_require_idempotency_key_attribute_and_respect_override_order()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var disabled = _WithEndpoint(
+            CreateContext(),
+            new RequireIdempotencyKeyAttribute(),
+            new DisableResponseReplayAttribute()
+        );
+        var optedOutByOrder = _WithEndpoint(
+            CreateContext(),
+            new RequireIdempotencyKeyAttribute(),
+            new HttpIdempotencyMetadata(static o => o.KeyRequired = false)
+        );
+        var calls = 0;
+
+        // when
+        await middleware.InvokeAsync(disabled, _ => _Run(() => calls++));
+        await middleware.InvokeAsync(optedOutByOrder, _ => _Run(() => calls++));
+
+        // then
+        calls.Should().Be(2);
+        operations.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_expose_active_admission_through_http_idempotency_admission_accessor()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var context = CreateContext(idempotencyKey: "accessor-key");
+        var httpContextAccessor = new HttpContextAccessor { HttpContext = context };
+        IIdempotencyAdmissionAccessor admissionAccessor = new HttpIdempotencyAdmissionAccessor(httpContextAccessor);
+        IdempotentAdmission? observedInsideHandler = null;
+
+        // Before admission (and when HttpContext is null), Admission is null.
+        admissionAccessor.Admission.Should().BeNull();
+        new HttpIdempotencyAdmissionAccessor(new HttpContextAccessor()).Admission.Should().BeNull();
+
+        // when
+        await middleware.InvokeAsync(
+            context,
+            static ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+                return Task.CompletedTask;
+            }
+        );
+
+        // Also capture inside the handler while the feature is attached.
+        var context2 = CreateContext(idempotencyKey: "accessor-key-2");
+        httpContextAccessor.HttpContext = context2;
+        await middleware.InvokeAsync(
+            context2,
+            ctx =>
+            {
+                observedInsideHandler = admissionAccessor.Admission;
+                ctx.Response.StatusCode = StatusCodes.Status201Created;
+                return Task.CompletedTask;
+            }
+        );
+
+        // then
+        observedInsideHandler.Should().NotBeNull();
+        observedInsideHandler.Should().BeSameAs(context2.GetHttpIdempotencyContext()!.Admission);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

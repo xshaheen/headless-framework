@@ -51,7 +51,7 @@ internal static class HttpIdempotencyContract
         var appOptions =
             endpoint.ApplicationServices.GetService<IOptionsMonitor<HttpIdempotencyOptions>>()?.CurrentValue
             ?? new HttpIdempotencyOptions();
-        var options = appOptions.WithEndpointOverrides([.. endpoint.Metadata.OfType<HttpIdempotencyMetadata>()]);
+        var options = appOptions.WithEndpointMetadata([.. endpoint.Metadata]);
 
         // The middleware passes a request whose method is not an idempotency method straight through.
         var methods = endpoint.Metadata.OfType<IHttpMethodMetadata>().LastOrDefault()?.HttpMethods;

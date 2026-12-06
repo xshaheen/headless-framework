@@ -96,6 +96,8 @@ public static class SetupHttpIdempotency
 
         private IServiceCollection _AddIdempotencyCore()
         {
+            services.AddHttpContextAccessor();
+            services.TryAddSingleton<IIdempotencyAdmissionAccessor, HttpIdempotencyAdmissionAccessor>();
             services.TryAddScoped<IdempotencyMiddleware>();
             services.TryAddScoped<IHttpIdempotencyLookup, HttpIdempotencyLookup>();
             services.TryAddSingleton(TimeProvider.System);

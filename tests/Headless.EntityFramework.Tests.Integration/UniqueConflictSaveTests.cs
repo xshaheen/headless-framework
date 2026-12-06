@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
+using Headless.EntityFramework;
 using Headless.Primitives;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -128,6 +129,56 @@ public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : Test
         var written = await db.SaveChangesOrConflictAsync(UniqueConflictDbContext.EmailIndex, EmailTaken, AbortToken);
 
         written.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_describe_unique_violation_dynamically_with_failed_entries_and_propagate_when_null()
+    {
+        var email = _NewValue();
+        await _InsertAsync(new Member { Email = email, Code = _NewValue() });
+
+        await using var db = fixture.CreateContext();
+        db.Members.Add(new Member { Email = email, Code = _NewValue() });
+
+        ConstraintViolation? observed = null;
+        var save = async () =>
+            await db.SaveChangesOrConflictAsync(
+                violation =>
+                {
+                    observed = violation;
+
+                    if (
+                        violation.Kind == ConstraintViolationKind.Unique
+                        && string.Equals(
+                            violation.ConstraintName,
+                            UniqueConflictDbContext.EmailIndex,
+                            StringComparison.Ordinal
+                        )
+                    )
+                    {
+                        var duplicateEmail = violation.Entries.Select(e => e.Entity).OfType<Member>().Single().Email;
+                        return new ErrorDescriptor("members:email_taken", $"Email '{duplicateEmail}' is taken.");
+                    }
+
+                    return null;
+                },
+                AbortToken
+            );
+
+        var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
+        observed.Should().NotBeNull();
+        observed!.Kind.Should().Be(ConstraintViolationKind.Unique);
+        observed.ConstraintName.Should().Be(UniqueConflictDbContext.EmailIndex);
+        observed.Entries.Should().ContainSingle();
+        conflict.Errors.Should().ContainSingle().Which.Description.Should().Be($"Email '{email}' is taken.");
+        conflict.InnerException.Should().BeOfType<DbUpdateException>();
+
+        // Returning null lets the original DbUpdateException propagate unchanged.
+        await using var db2 = fixture.CreateContext();
+        db2.Members.Add(new Member { Email = email, Code = _NewValue() });
+
+        var unmatched = async () => await db2.SaveChangesOrConflictAsync(static _ => null, AbortToken);
+        await unmatched.Should().ThrowAsync<DbUpdateException>();
     }
 
     protected async Task _InsertAsync(Member member)

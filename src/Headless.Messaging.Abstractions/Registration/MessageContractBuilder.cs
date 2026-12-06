@@ -54,6 +54,21 @@ public interface IMessageContractBuilder<TMessage>
     /// <returns>This builder, for chaining.</returns>
     IMessageContractBuilder<TMessage> CorrelateBy(Func<TMessage, string?> selector);
 
+    /// <summary>
+    /// Derives a routing affinity key from the outgoing payload on both lanes, stamped as
+    /// <see cref="Headers.RoutingAffinityKey" /> whenever the publish call does not pass an explicit
+    /// <see cref="MessageOptions.RoutingAffinityKey" />.
+    /// </summary>
+    /// <remarks>
+    /// A <see langword="null" /> or whitespace return omits the header. Pair with
+    /// <see cref="IBusContractBuilder{TMessage}.RequireRoutingAffinity" /> or
+    /// <see cref="IQueueContractBuilder{TMessage}.RequireRoutingAffinity" /> when startup must verify native broker
+    /// affinity, or with a consumer tuned <c>Sequential()</c> to handle one key's messages in order.
+    /// </remarks>
+    /// <param name="selector">Reads the routing affinity key from the message.</param>
+    /// <returns>This builder, for chaining.</returns>
+    IMessageContractBuilder<TMessage> RouteBy(Func<TMessage, string?> selector);
+
     /// <summary>Configures settings of the message's Bus route only.</summary>
     /// <param name="configure">Changes the Bus route settings.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -131,6 +146,7 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
     private readonly LaneBuilder _bus;
     private readonly LaneBuilder _queue;
     private Func<TMessage, string?>? _correlationSelector;
+    private Func<TMessage, string?>? _routingAffinityKeySelector;
 
     public MessageContractBuilder(string name, string version)
     {
@@ -146,6 +162,14 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
         Argument.IsNotNull(selector);
         EnsureNotCompleted();
         _correlationSelector = selector;
+        return this;
+    }
+
+    public IMessageContractBuilder<TMessage> RouteBy(Func<TMessage, string?> selector)
+    {
+        Argument.IsNotNull(selector);
+        EnsureNotCompleted();
+        _routingAffinityKeySelector = selector;
         return this;
     }
 
@@ -167,16 +191,19 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
 
     public override MessageContract Build()
     {
-        var selector = _correlationSelector;
+        var correlationSelector = _correlationSelector;
+        var routingAffinityKeySelector = _routingAffinityKeySelector;
 
         return new MessageContract(
             typeof(TMessage),
             _name,
             _version,
-            selector,
-            selector is null ? null : message => selector((TMessage)message),
+            correlationSelector,
+            correlationSelector is null ? null : message => correlationSelector((TMessage)message),
             _bus.Build(),
-            _queue.Build()
+            _queue.Build(),
+            routingAffinityKeySelector,
+            routingAffinityKeySelector is null ? null : message => routingAffinityKeySelector((TMessage)message)
         );
     }
 
@@ -337,7 +364,9 @@ internal sealed record MessageContract(
     Delegate? DeclaredCorrelationSelector,
     Func<object, string?>? CorrelationSelector,
     MessageContractLaneSettings Bus,
-    MessageContractLaneSettings Queue
+    MessageContractLaneSettings Queue,
+    Delegate? DeclaredRoutingAffinityKeySelector = null,
+    Func<object, string?>? RoutingAffinityKeySelector = null
 ) : MessageDeclaration(MessageType)
 {
     /// <summary>Whether two declarations describe the same contract and may merge.</summary>
@@ -347,6 +376,7 @@ internal sealed record MessageContract(
             && string.Equals(Name, other.Name, StringComparison.Ordinal)
             && string.Equals(Version, other.Version, StringComparison.Ordinal)
             && Equals(DeclaredCorrelationSelector, other.DeclaredCorrelationSelector)
+            && Equals(DeclaredRoutingAffinityKeySelector, other.DeclaredRoutingAffinityKeySelector)
             && Bus.Equals(other.Bus)
             && Queue.Equals(other.Queue);
     }
@@ -356,6 +386,7 @@ internal sealed record MessageContract(
     {
         return $"Message<{MessageType.Name}>(\"{Name}\", \"{Version}\") "
             + $"[correlation {(DeclaredCorrelationSelector is null ? "none" : "set")}; "
+            + $"route {(DeclaredRoutingAffinityKeySelector is null ? "none" : "set")}; "
             + $"Bus: {Bus.Describe()}; Queue: {Queue.Describe()}]";
     }
 }

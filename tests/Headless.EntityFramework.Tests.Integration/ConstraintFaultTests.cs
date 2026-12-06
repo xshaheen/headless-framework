@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
+using Headless.EntityFramework;
 using Headless.Primitives;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -85,6 +86,45 @@ public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBas
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
         conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_CategoryInUse);
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
+    }
+
+    [Fact]
+    public async Task should_describe_reference_violation_dynamically_with_kind_and_entries()
+    {
+        // skip: SQLite reports no constraint name to map.
+        Assert.SkipUnless(fixture.ReportsConstraintNames, "SQLite reports no constraint name to map.");
+
+        var category = await _InsertCategoryAsync();
+        await _InsertAsync(_NewProduct(category.Id));
+
+        await using var db = fixture.CreateContext();
+        db.Categories.Remove(await db.Categories.SingleAsync(x => x.Id == category.Id, AbortToken));
+
+        ConstraintViolation? observed = null;
+        var save = async () =>
+            await db.SaveChangesOrConflictAsync(
+                violation =>
+                {
+                    observed = violation;
+                    return
+                        violation.Kind == ConstraintViolationKind.Reference
+                        && string.Equals(
+                            violation.ConstraintName,
+                            ConstraintFaultDbContext.ProductCategoryKey,
+                            StringComparison.Ordinal
+                        )
+                        ? _CategoryInUse
+                        : null;
+                },
+                AbortToken
+            );
+
+        var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
+        observed.Should().NotBeNull();
+        observed!.Kind.Should().Be(ConstraintViolationKind.Reference);
+        observed.ConstraintName.Should().Be(ConstraintFaultDbContext.ProductCategoryKey);
+        observed.Entries.Should().ContainSingle();
+        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_CategoryInUse);
     }
 
     [Fact]
