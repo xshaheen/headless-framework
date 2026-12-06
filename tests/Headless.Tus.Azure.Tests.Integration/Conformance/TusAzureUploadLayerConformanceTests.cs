@@ -57,4 +57,8 @@ public sealed class TusAzureUploadLayerConformanceTests(TusAzureFixture fixture)
     [Fact]
     public override Task should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes() =>
         base.should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes();
+
+    [Fact]
+    public override Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it() =>
+        base.should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it();
 }

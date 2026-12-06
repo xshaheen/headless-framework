@@ -206,7 +206,8 @@ internal sealed class TusUploads(
             // The upload keeps the tenant it was stamped with, so it is read and deleted where it was found
             // whatever tenant is ambient by then.
             contentToken => _OpenContentAsync(fileId, stamp.TenantId, contentToken),
-            deleteToken => _DeleteAsync(fileId, stamp.TenantId, deleteToken)
+            deleteToken => _DeleteAsync(fileId, stamp.TenantId, deleteToken),
+            keepToken => _KeepAsync(fileId, stamp.TenantId, keepToken)
         )
         {
             FileId = fileId,
@@ -215,6 +216,10 @@ internal sealed class TusUploads(
             EndpointName = stamp.Endpoint,
             TenantId = stamp.TenantId,
             OwnerKey = stamp.OwnerKey,
+            // Read under the tenant the caller of this method bound, which is the upload's own.
+            ExpiresAt = store is ITusUploadLifecycleStore lifecycleStore
+                ? await lifecycleStore.GetRetentionDeadlineAsync(fileId, cancellationToken).ConfigureAwait(false)
+                : null,
         };
     }
 
@@ -275,6 +280,30 @@ internal sealed class TusUploads(
         using (tenantScope.Bind(tenantId))
         {
             await terminationStore.DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task _KeepAsync(string fileId, string? tenantId, CancellationToken cancellationToken)
+    {
+        // A store that holds no deadline for a finished upload never removes one, so there is nothing to clear.
+        if (store is not ITusUploadLifecycleStore lifecycleStore)
+        {
+            return;
+        }
+
+        using (tenantScope.Bind(tenantId))
+        {
+            if (
+                !await lifecycleStore
+                    .SetRetentionDeadlineAsync(fileId, expiresAt: null, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                throw new InvalidOperationException(
+                    $"The upload {fileId} cannot be kept: it is no longer in the store, or its retention period "
+                        + "passed and it is being removed."
+                );
+            }
         }
     }
 }

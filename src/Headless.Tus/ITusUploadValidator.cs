@@ -28,5 +28,8 @@ public interface ITusUploadValidator
     /// <see cref="TusUploadValidationResult.Success"/> to let the upload start, or a failure whose status and
     /// message answer the request.
     /// </returns>
-    ValueTask<TusUploadValidationResult> ValidateAsync(TusUploadRequest request, CancellationToken cancellationToken);
+    ValueTask<TusUploadValidationResult> ValidateAsync(
+        TusUploadValidationRequest request,
+        CancellationToken cancellationToken
+    );
 }

@@ -569,6 +569,52 @@ public sealed class TusAzureMetadataTests : TestBase
 
     #endregion
 
+    #region FinishedExpiresAt Property
+
+    [Fact]
+    public void should_keep_the_finished_deadline_apart_from_the_expiration_tusdotnet_writes()
+    {
+        // given
+        var expiration = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        var deadline = expiration.AddDays(7);
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        var metadata = TusAzureMetadata.FromAzure(dict);
+
+        // when
+        metadata.ExpiresAt = expiration;
+        metadata.FinishedExpiresAt = deadline;
+
+        // then - each has an entry of its own, and the deadline survives the round trip to blob metadata
+        var read = TusAzureMetadata.FromAzure(metadata.ToAzure());
+        read.ExpiresAt.Should().Be(expiration);
+        read.FinishedExpiresAt.Should().Be(deadline);
+        metadata.ToAzure().Should().ContainKey("tus_finished_expiration");
+
+        // when - the deadline is cleared
+        read.FinishedExpiresAt = null;
+
+        // then - its entry is gone and the other is untouched
+        read.ToAzure().Should().NotContainKey(TusAzureMetadata.FinishedExpirationKey);
+        read.ExpiresAt.Should().Be(expiration);
+    }
+
+    [Fact]
+    public void should_report_no_finished_deadline_when_the_entry_is_missing_or_unreadable()
+    {
+        TusAzureMetadata
+            .FromAzure(new Dictionary<string, string>(StringComparer.Ordinal))
+            .FinishedExpiresAt.Should()
+            .BeNull();
+
+        var unreadable = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [TusAzureMetadata.FinishedExpirationKey] = "invalid-date",
+        };
+        TusAzureMetadata.FromAzure(unreadable).FinishedExpiresAt.Should().BeNull();
+    }
+
+    #endregion
+
     #region ExpiresAt Property
 
     [Fact]

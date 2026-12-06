@@ -88,7 +88,9 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Set `MaxSize` on every upload endpoint. Startup fails when it is not positive. A reverse proxy or IIS in front of the host keeps its own body limit ([Request body limits](#request-body-limits)).
 - Take a finished upload with `ITusUploads.FindAsync(fileId)`, or `FindAsync(fileId, endpointName)`, inside the request that received the id, not through the store. Pass `FindUncheckedAsync(fileId)` only an id the application already checked ([Finished uploads](#finished-uploads)).
 - Recheck access to the record an upload belongs to with `AuthorizeWith<TAuthorizer>()`, not with a wrapper around the mapped endpoint's request delegate. A wrapper's refusal has no `Tus-Resumable` header, and `ValidateWith<TValidator>()` runs only when the upload is created ([Authorization](#authorization)).
-- Delete a finished upload with `TusUpload.DeleteAsync` when you are done with it. It never expires, its client cannot delete it (`403`), and the layer removes none.
+- Delete a finished upload with `TusUpload.DeleteAsync` when you are done with it. Its client cannot delete it (`403`), and by default it never expires. To have the cleanup remove the finished uploads no request ever takes, set `FinishedUploadRetention` on the endpoint and call `TusUpload.KeepAsync` on each upload you keep in the store ([Finished-upload retention](#finished-upload-retention)).
+- Drop what the application recorded about an upload it did not delete itself, such as a pending row or a reserved quota, in an `ITusUploadObserver` named with `ObserveWith<TObserver>()`, not in a wrapper around the endpoint. Make it idempotent: it is called at least once per removal, before the delete ([Removal observers](#removal-observers)).
+- Do not treat a file id as a secret and do not add a log redactor for it by default. It grants nothing without its owner's sign-in. Mask it only when your logging policy treats every opaque identifier as private ([File ids in logs](#file-ids-in-logs)).
 - Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
 - In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3` and `UseAzure` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
@@ -108,9 +110,9 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 | --- | --- | --- |
 | `Headless.Tus.Azure` | Uploads land in Azure Blob Storage, or clients send `Upload-Checksum`. | Supports every tus extension tusdotnet defines, Checksum included. |
 | `Headless.Tus.S3` | Uploads land in Cloudflare R2, Amazon S3, or an S3-compatible server. | No Checksum. An incomplete upload's content is not readable. On R2 an upload must finish within 7 days of its first part. |
-| `UseStore(...)` | Any other `ITusStore`, such as tusdotnet's `TusDiskStore` for one node or local development: `tus.UseStore(new TusDiskStore("/var/lib/app/uploads"))`. | No per-tenant layout and no provisioner. Must honor the [store contract](#stores-passed-to-usestore). |
+| `UseStore(...)` | Any other `ITusStore`, such as tusdotnet's `TusDiskStore` for one node or local development: `tus.UseStore(new TusDiskStore("/var/lib/app/uploads"))`. | No per-tenant layout and no provisioner. No `FinishedUploadRetention` unless the store implements `ITusUploadLifecycleStore`, which `TusDiskStore` does not. Must honor the [store contract](#stores-passed-to-usestore). |
 
-Both Headless stores reject writes from a stale request, report a completed upload as never expiring, and register their storage as a [provisioned resource](utilities.md#resource-provisioning). To switch, swap the client registration and the `Use*` call. Uploads in flight do not move. An upload endpoint offers the store's tus extensions except Concatenation, so what the store sections say about concatenation applies to the store itself and to a raw `MapTus` endpoint.
+Both Headless stores reject writes from a stale request, report a completed upload as never expiring to its tus client, hold the removal deadline of [finished-upload retention](#finished-upload-retention), and register their storage as a [provisioned resource](utilities.md#resource-provisioning). To switch, swap the client registration and the `Use*` call. Uploads in flight do not move. An upload endpoint offers the store's tus extensions except Concatenation, so what the store sections say about concatenation applies to the store itself and to a raw `MapTus` endpoint.
 
 ### Stores passed to UseStore
 
@@ -119,6 +121,17 @@ Both Headless stores reject writes from a stale request, report a completed uplo
 - **Answer existence through metadata.** `GetUploadMetadataAsync` returns `null`, or throws `TusStoreException`, for an id the store never issued. Any other exception counts as a store failure (`503`, or `423` to a status request), so the upload reads as unavailable instead of not found.
 - **Implement `ITusPipelineStore` if it hashes as it reads.** The endpoint reads the first bytes from the request pipe and hands a stream-only store the pipe wrapped as a stream, for which tusdotnet's `GetUploadChecksumInfo()` returns `null`.
 - **Make bulk cleanup safe against concurrent writes.** For a custom store, `RemoveExpiredFilesAsync` is responsible for deleting only expired incomplete uploads. The cleanup job handles `TusDiskStore` separately by taking the same upload lock as `MapHeadlessTus` before it rechecks and deletes a candidate.
+- **Implement `ITusUploadLifecycleStore` for retention and for observed expiry.** Without it, mapping an endpoint that sets `FinishedUploadRetention` throws, and no `ITusUploadObserver` hears about the uploads the store expires (the cleanup logs a warning that names the store). The cleanup then calls `RemoveExpiredUploadsAsync` instead of `RemoveExpiredFilesAsync`.
+
+`ITusUploadLifecycleStore` has three members:
+
+| Member | Rules |
+| --- | --- |
+| `SetRetentionDeadlineAsync(fileId, expiresAt, ct)` | Record the instant after which the upload is removed, or clear it with `null`. Return `false`, and write nothing, when the upload does not exist, is not finished, or is already being removed. Once a clearing call returns `true`, no pass that read the old deadline may delete the upload. |
+| `GetRetentionDeadlineAsync(fileId, ct)` | Return the deadline, or `null` when the upload has none, is not finished, or does not exist. |
+| `RemoveExpiredUploadsAsync(beforeRemove, ct)` | Remove every expired unfinished upload and every finished upload past its deadline, in every tenant's location, and return the count. Call `beforeRemove` with a `TusExpiredUpload` (`FileId`, the stored `Upload-Metadata` value as `Metadata`, `IsFinished`) after deciding to remove an upload and before deleting anything it owns. When it throws, keep the upload, go on with the next, and offer it again on a later pass. The pass holds no file lock, so do not delete an upload a request changed after the pass judged it. |
+
+Keep a finished upload out of `GetExpirationAsync`, `GetExpiredFilesAsync`, and `RemoveExpiredFilesAsync`: its deadline is not a tus expiration, and a status request must still reach it. The two members that take a file id resolve a tenant's location as every other store member does.
 
 ### Concurrent PATCH Safety
 
@@ -205,12 +218,14 @@ using Microsoft.AspNetCore.Http;
 public interface IStorageQuota
 {
     ValueTask<bool> HasRoomAsync(string ownerKey, long bytes, CancellationToken cancellationToken);
+
+    ValueTask ReleaseAsync(string ownerKey, string fileId, CancellationToken cancellationToken);
 }
 
 public sealed class VideoQuotaValidator(IStorageQuota quota) : ITusUploadValidator
 {
     public async ValueTask<TusUploadValidationResult> ValidateAsync(
-        TusUploadRequest request,
+        TusUploadValidationRequest request,
         CancellationToken cancellationToken)
     {
         // Length is null when the client defers it: count such an upload at the endpoint's maximum.
@@ -284,14 +299,14 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
                 // Read the content, for example copy it to its permanent storage.
             }
 
-            // A finished upload never expires: delete it once the application no longer needs it here.
+            // Without FinishedUploadRetention a finished upload never expires: delete it once it is no longer needed here.
             await upload.DeleteAsync(cancellationToken);
         }
     }
 }
 ```
 
-**Verify:** a cross-origin `POST` from the allowed origin returns `Access-Control-Expose-Headers` listing `Location` and `Upload-Offset`. A creating request that breaks an endpoint rule gets its status from [Response statuses](#response-statuses) with a plain-text reason. The cleanup logs `Removed {Count} expired incomplete upload(s)` at `Information` when a pass removes something, `Expired-upload cleanup pass failed` at `Error` when a pass throws, and `Expired-upload cleanup has nothing to do: store {StoreType} does not support upload expiration` on a store without expiration. `MapHeadlessTus` throws `InvalidOperationException` when the endpoint is not declared.
+**Verify:** a cross-origin `POST` from the allowed origin returns `Access-Control-Expose-Headers` listing `Location` and `Upload-Offset`. A creating request that breaks an endpoint rule gets its status from [Response statuses](#response-statuses) with a plain-text reason. The cleanup logs `Removed {Count} expired upload(s)` at `Information` when a pass removes something, `Expired-upload cleanup pass failed` at `Error` when a pass throws, and `Expired-upload cleanup has nothing to do: store {StoreType} does not support upload expiration` on a store without expiration. `MapHeadlessTus` throws `InvalidOperationException` when the endpoint is not declared.
 
 ### Configuration
 
@@ -301,6 +316,7 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | --- | --- | --- |
 | `MaxSize` | none (required) | The largest upload, in bytes. Must be positive. Also the request body limit of the endpoint. Read on every request: after you lower it, a write to an upload whose length is above the new limit gets `413`. |
 | `Expiration` | 24 hours | How long an incomplete upload stays resumable after its last write (sliding). Past it the upload answers `404` and the cleanup removes it. Must be positive. A store without expiration support ignores it. |
+| `FinishedUploadRetention` | `null` (never removed) | How long a finished upload stays before the cleanup removes it, unless the application called `TusUpload.KeepAsync` or deleted it. Must be positive when set. Needs a store that implements `ITusUploadLifecycleStore` ([Finished-upload retention](#finished-upload-retention)). |
 | `AllowedContentTypes` | empty (every type) | Content types an upload may declare, such as `image/png`. An entry turns on the type rule and the first-bytes check. |
 | `AllowedFileExtensions` | empty (every extension) | File name extensions an upload may declare, such as `png`, with or without the dot. An entry turns on the extension rule and the first-bytes check. |
 | `RequiredMetadata` | empty | Metadata keys every upload must carry with a value, compared by exact case. |
@@ -309,7 +325,7 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | `AllowDeferredLength` | `true` | Whether a creating request may send `Upload-Defer-Length` in place of `Upload-Length`, on a store that supports it. With `false` the endpoint stops advertising `creation-defer-length`, and every upload declares its length at creation. |
 | `AllowCreationWithUpload` | `true` | Whether a creating request may carry the upload's first bytes. With `false` the endpoint stops advertising `creation-with-upload`. |
 
-No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress.
+No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress. `FinishedUploadRetention` is the exception: it is read when an upload finishes, and the deadline is stored with that upload.
 
 `TusExpiredUploadsCleanupOptions`, set through `tus.ConfigureExpiredUploadsCleanup(options => ...)`:
 
@@ -329,11 +345,57 @@ No list may hold a blank entry. The options are read on every request and are no
 #### Upload endpoints
 
 - **Declare.** `tus.AddUploadEndpoint(options => ...)` declares the default endpoint, `tus.AddUploadEndpoint("videos", options => ...)` a named one. Each takes an `IConfiguration` section, an `Action<TusUploadEndpointOptions>`, or an `Action<TusUploadEndpointOptions, IServiceProvider>`. Names compare by ordinal. Declaring one twice throws `InvalidOperationException`.
-- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()` and `AuthorizeWith<TAuthorizer>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An unregistered validator or authorizer type is registered as scoped.
+- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()`, `AuthorizeWith<TAuthorizer>()`, and `ObserveWith<TObserver>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An observer resolves from a scope created for each call ([Removal observers](#removal-observers)). An unregistered validator, authorizer, or observer type is registered as scoped.
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
-- **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, or the endpoint has no `OwnedBy` and no `ICurrentUser` is registered.
+- **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, the endpoint has no `OwnedBy` and no `ICurrentUser` is registered, or the endpoint sets `FinishedUploadRetention` on a store that does not implement `ITusUploadLifecycleStore`.
 - **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation and any the endpoint's options turn off. A request with `Upload-Concat` gets `404`.
 - **HTTP logging.** `UseHttpLogging()` treats an upload endpoint like any other. With its defaults it logs no upload body and writes `Upload-Metadata` by name with a redacted value. Do not add `Upload-Metadata` to `HttpLoggingOptions.RequestHeaders`: its values are client input such as file names. To log nothing for the endpoint, add `.WithHttpLogging(HttpLoggingFields.None)` to the builder `MapHeadlessTus` returns.
+
+#### File ids in logs
+
+An upload's URL ends in its file id, so request logs, traces, and proxy logs carry it. The layer does not mask it, because the id is not a credential:
+
+- **It grants nothing alone.** Every request that names a file id is served only to the endpoint, owner, and tenant that created the upload ([Isolation](#isolation)), and `ITusUploads.FindAsync` applies the same check. Someone who reads an id in a log gets `404` without that owner's sign-in.
+- **Two cases make it sensitive.** A raw `MapTus` endpoint over the same store serves an upload to anyone who holds its id ([Raw MapTus](#raw-maptus)). An endpoint whose `OwnedBy` reads client input, with no policy behind it, lets anyone who reaches the route present the key. Fix those with a policy, not with log masking.
+- **Mask it when policy says so.** If your logging policy treats every opaque identifier as private, register an `ILogPathRedactor` (`Headless.Logging.Redaction`) for your upload routes. `AddHeadless()` applies every registered redactor to the request scope and request lines, the HTTP logging record's path, and the request span's path tags ([Logging](logging.md#headlessloggingredactionaspnetcore)). A host without it calls `AddHeadlessRequestLogRedaction()`. `Headless.Tus` registers none.
+
+```csharp
+using System.Diagnostics.CodeAnalysis;
+using Headless.Logging;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+// Replaces the file id below a mapped upload route: /avatars/{fileId} is logged as /avatars/***.
+public sealed class UploadPathRedactor : ILogPathRedactor
+{
+    // The literal prefix of each MapHeadlessTus pattern. A pattern with a route parameter before the
+    // file id, such as /workspaces/{workspaceId}/videos, needs a match of its own.
+    private static readonly string[] _Prefixes = ["/avatars/"];
+
+    public bool TryRedact(string path, [NotNullWhen(true)] out string? redacted)
+    {
+        foreach (var prefix in _Prefixes)
+        {
+            // Routing matches paths without regard to case.
+            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && path.Length > prefix.Length)
+            {
+                redacted = string.Concat(path.AsSpan(0, prefix.Length), "***");
+
+                return true;
+            }
+        }
+
+        redacted = null;
+
+        return false;
+    }
+}
+
+builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILogPathRedactor, UploadPathRedactor>());
+```
+
+**Verify:** with `UseHttpLogging()` on, a `HEAD /avatars/{id}` is logged with the path `/avatars/***`, and the creating `POST /avatars` keeps its path. In a test, call `ILogPathRedactor.RedactAny(redactors, "/avatars/abc")` with the registered redactors and assert `/avatars/***`.
+
+The creation response's `Location` header carries the id too, and ASP.NET Core's HTTP logging writes that header's value by default. Remove it with `options.ResponseHeaders.Remove(HeaderNames.Location)` in `AddHttpLogging`, or call `AddHeadlessHttpLoggingRedaction()`, which logs no header you do not list. A proxy or CDN in front of the host logs the path itself and needs its own rule.
 
 #### Isolation
 
@@ -399,9 +461,9 @@ A creating request is checked before the store creates anything, in this order. 
 | The declared length is zero | `AllowEmptyUploads` is `false` | `400` |
 | An application validator fails | `ValidateWith<TValidator>()` | the failure's status and message |
 
-- The content type comes from the `filetype` metadata field, or `type`, ignoring anything after `;`. The file name comes from `filename`, or `name`. Types and extensions compare without regard to case.
+- The content type comes from the `filetype` metadata field, or `type`, ignoring anything after `;`. The file name comes from `filename`, or `name`. Read them through `ContentType` and `FileName` on `TusUploadValidationRequest` and `TusUpload` instead of looking up one key in `Metadata`, which misses a client that sends the other. Types and extensions compare without regard to case.
 - A deferred-length upload is not empty at creation, so `AllowEmptyUploads` does not apply. The write that carries it past `MaxSize` gets `413`.
-- Validators run in declaration order after the endpoint's own rules. `ValidateAsync` receives a `TusUploadRequest` (`Length`, `null` when deferred; `Metadata`; `TenantId`; `OwnerKey`; `HttpContext`) and returns `TusUploadValidationResult.Success`, `Failure(message)` (`400`), or `Failure(statusCode, message)` with a status from 400 to 599. A thrown exception fails the request with a server error. `Metadata` is unverified client input.
+- Validators run in declaration order after the endpoint's own rules. `ValidateAsync` receives a `TusUploadValidationRequest` (`Length`, `null` when deferred; `Metadata`; `FileName` and `ContentType`, read from the metadata as the endpoint's rules read them; `TenantId`; `OwnerKey`; `HttpContext`) and returns `TusUploadValidationResult.Success`, `Failure(message)` (`400`), or `Failure(statusCode, message)` with a status from 400 to 599. A thrown exception fails the request with a server error. `Metadata` is unverified client input.
 
 **The first-bytes check.** While an allow-list has an entry and `VerifyFileSignature` is `true`, the upload's first write is checked against the format its leading bytes show:
 
@@ -425,19 +487,96 @@ An upload is finished once every byte of its declared length is stored. The laye
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
 | `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. Pass `""` for the default endpoint. |
 
-A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `OpenContentAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. Both throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
+A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `FileName` (`filename`, else `name`) and `ContentType` (`filetype`, else `type`, without parameters), both unverified client input, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `ExpiresAt`, `OpenContentAsync(ct)`, `KeepAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. `OpenContentAsync` and `DeleteAsync` throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
 
 - **`FindAsync` checks the caller** exactly as the endpoint does (owner from `OwnedBy` or `ICurrentUser`, tenant from `ICurrentTenant`). Its `null` covers an unknown or malformed id, another owner's, tenant's, or endpoint's upload, an unstamped upload, a request with no owner, and an unfinished upload. Answer all the same way.
 - **`null` can be momentary.** A lookup holds the upload's file lock while it decides, and returns `null` while another request (a write still verifying, a status request, another lookup) holds it. Retry a `null` if the same id can arrive twice at once.
 - **`FindAsync` needs the request.** Outside an HTTP request, or with an undeclared endpoint name, it throws `InvalidOperationException`. When `OwnedBy` reads a route value, give your endpoint the same route value and policy as the upload endpoint.
 - **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An undeclared endpoint name throws `InvalidOperationException`.
-- **A `TusUpload` keeps its tenant.** `OpenContentAsync` and `DeleteAsync` act on the tenant the upload was found in (`TusUpload.TenantId`), whatever tenant is ambient when you call them. You may return the upload from the `ICurrentTenant.Change(...)` block that found it and read or delete it afterwards.
+- **A `TusUpload` keeps its tenant.** `OpenContentAsync`, `KeepAsync`, and `DeleteAsync` act on the tenant the upload was found in (`TusUpload.TenantId`), whatever tenant is ambient when you call them. You may return the upload from the `ICurrentTenant.Change(...)` block that found it and read, keep, or delete it afterwards.
 
 What happens next is the application's decision: copy the content out and delete it, or keep it in the store as the file's home.
 
-- **A finished upload never expires**, on every store, `TusDiskStore` included.
+- **A finished upload never expires by default**, on every store, `TusDiskStore` included. [Finished-upload retention](#finished-upload-retention) changes that per endpoint.
 - **Its client cannot delete it.** A client `DELETE` gets `403`, including a cancel that arrives after the last write landed (tus-js-client's `abort(true)` rejects with it). Treat `403` on cancel as "the upload finished". A client may delete its own unfinished upload. An empty upload, where allowed, is finished from creation.
-- **An upload nobody asks for stays.** A signed-in client can leave finished uploads, each up to `MaxSize`, that no request ever names. A create-time validator, such as a storage quota, is the only bound. A storage lifecycle rule cannot tell them from kept uploads.
+- **An upload nobody asks for stays, unless the endpoint sets a retention.** A signed-in client can leave finished uploads, each up to `MaxSize`, that no request ever names. Without `FinishedUploadRetention`, a create-time validator, such as a storage quota, is the only bound. A storage lifecycle rule cannot tell them from kept uploads.
+
+#### Finished-upload retention
+
+`FinishedUploadRetention` bounds the finished uploads no request ever takes. Set it on an endpoint whose application either copies each upload out or records it as kept:
+
+```csharp
+tus.AddUploadEndpoint("avatars", options =>
+{
+    options.MaxSize = 5 * 1024 * 1024;
+    options.FinishedUploadRetention = TimeSpan.FromDays(1);
+});
+```
+
+```csharp
+var upload = await uploads.FindAsync(fileId, "avatars", cancellationToken);
+
+if (upload is null)
+{
+    return Results.NotFound();
+}
+
+// The application serves the content from the upload store: record it, then keep it.
+await avatars.SetAsync(userId, upload.FileId, cancellationToken);
+await upload.KeepAsync(cancellationToken);
+```
+
+**Verify:** `FindAsync` returns an upload whose `ExpiresAt` is the finish time plus the retention. After `KeepAsync`, a new `FindAsync` returns `ExpiresAt` as `null`. An upload nobody kept is gone after the first cleanup pass past its deadline, which logs `Removed {Count} expired upload(s)`.
+
+- **The deadline is set when the upload finishes**, as the finish time plus the retention, and stored with the upload. Changing the option applies to the uploads that finish afterwards. An upload that finished while the option was `null` is never removed.
+- **`KeepAsync` clears the deadline.** Nothing removes the upload afterwards until the application deletes it. Calling it on an upload with no deadline, or on a store that cannot hold one, changes nothing. It throws `InvalidOperationException` when the upload is gone or the cleanup is already removing it. `ExpiresAt` on the instance keeps the value the upload was found with.
+- **Record first, then keep.** A request that fails between the two leaves an upload that expires, and the retry repeats both steps. The other order can leave a kept upload no record names.
+- **`DeleteAsync` needs no `KeepAsync`.** An application that copies the content out deletes the upload and never keeps it.
+- **The client sees no deadline.** `Upload-Expires` and a status request stay as for any finished upload until the cleanup removes it. Then every request gets `404`.
+- **Removal is the cleanup's.** The upload goes on the first pass after its deadline, so it can stay up to one `Interval` longer. On a deployment with the cleanup turned off on every host, nothing removes it. An [observer](#removal-observers) is told first, with `RetentionExpired`.
+- **A deadline that cannot be recorded keeps the upload.** The client still gets its success response, the layer logs `Could not record the retention deadline of finished upload {FileId}; nothing removes it` at `Error`, and that upload is never removed.
+- **The store must implement `ITusUploadLifecycleStore`.** `TusS3Store` and `TusAzureStore` do. On `TusDiskStore`, or a store of your own without it, `MapHeadlessTus` throws `InvalidOperationException` for an endpoint that sets the option.
+- **Raw `MapTus` uploads get no deadline.**
+
+#### Removal observers
+
+An `ITusUploadObserver` is told before an upload is removed by anything but the application's own `TusUpload.DeleteAsync`. Use it to drop what the application recorded when the upload was created, such as a pending row or a quota reservation a validator made.
+
+```csharp
+using Headless.Tus;
+
+public sealed class VideoQuotaObserver(IStorageQuota quota) : ITusUploadObserver
+{
+    public async ValueTask OnRemovingAsync(TusUploadRemoval removal, CancellationToken cancellationToken)
+    {
+        // Keyed on the file id, so a second call for the same upload releases nothing twice.
+        await quota.ReleaseAsync(removal.OwnerKey, removal.FileId, cancellationToken);
+    }
+}
+
+tus.AddUploadEndpoint("videos", options => options.MaxSize = 2L * 1024 * 1024 * 1024)
+    .ValidateWith<VideoQuotaValidator>()
+    .ObserveWith<VideoQuotaObserver>();
+```
+
+**Verify:** create an upload, send a tus `DELETE` for it, and assert the observer ran with `Reason` `ClientDeleted` before the `204`. In a test host, make the observer throw and assert the `DELETE` answers `500` and a `HEAD` still finds the upload.
+
+| `TusUploadRemoval.Reason` | Raised when | If the observer throws |
+| --- | --- | --- |
+| `ClientDeleted` | The client sends `DELETE` for its unfinished upload, after the authorizers allow it. | The request answers `500`, and the upload stays. The client may retry. |
+| `Refused` | The first-bytes check refuses the upload ([Validation](#validation)). | The client still gets its `400` or `415`. The upload stays until it expires, and the observer is told again then. |
+| `Expired` | The cleanup found an unfinished upload past its `Expiration`. | The upload is kept and offered again on the next pass. |
+| `RetentionExpired` | The cleanup found a finished upload past its [retention deadline](#finished-upload-retention). | The same. |
+
+- **The removal.** `TusUploadRemoval` carries `FileId`, `Reason`, `EndpointName`, `TenantId`, `OwnerKey`, and the client's decoded `Metadata` without the stamp, which is unverified client input.
+- **Before the delete, at least once.** The upload is deleted only after every observer of its endpoint returned, in declaration order. The delete can still fail, and a later removal then calls the observer again. On the S3 and Azure stores a client that resumes an expired upload at the same instant can win, and the upload lives on after the call. Make the observer idempotent, and never treat the call as proof the upload is gone or as exactly-once delivery.
+- **An observer cannot keep an upload.** Throwing only delays the removal and logs an `Error` each time. Do not call `KeepAsync` from an observer. Decide to keep an upload in the request that takes it.
+- **Not raised for** the application's own `TusUpload.DeleteAsync`, an upload with no stamp (raw `MapTus`), an upload whose endpoint is no longer declared, or a `DELETE` an authorizer or the finished-upload rule refused. There is no event for an upload that finishes: the client names it in a request of the application's own.
+- **Scope and tenant.** Each call gets a new service scope, so the observer may use scoped services such as a `DbContext`, and it shares none with the request. `ICurrentTenant` is the upload's tenant for the call, whatever the caller had, and none for a tenantless upload. A cleanup pass has no `HttpContext` and no `ICurrentUser`: read `OwnerKey`.
+- **Reading the upload.** Inside a `RetentionExpired` call, `ITusUploads.FindUncheckedAsync(removal.FileId, removal.EndpointName)` returns the upload and its content. For every other reason it returns `null`, because the upload is unfinished. Carry what the observer needs in the upload's metadata or your own record.
+- **Cancellation.** The token is cancelled when the host stops during a cleanup pass. A removal an endpoint decided is not cancelled when its client disconnects.
+- **Stores.** `Expired` and `RetentionExpired` need a store that implements `ITusUploadLifecycleStore`, or `TusDiskStore`, which the cleanup walks itself. On any other store the cleanup logs `Upload observers are not told about expired uploads` at `Warning` once at start and removes expired uploads unobserved. `ClientDeleted` and `Refused` are raised on every store.
+- **Cost.** Keep it to one cheap write. A cleanup pass calls it once per removed upload, one upload at a time.
 
 #### Tenant scoping
 
@@ -507,7 +646,7 @@ Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A re
 | `423` | Another request holds the upload's lock; the store failed while a status request was authorized. |
 | `503` | The store failed while a write or delete was authorized. |
 
-A validator or an authorizer can answer any status from 400 to 599. A validator or authorizer exception answers `500` unless your exception handling says otherwise. tusdotnet's protocol errors keep their statuses.
+A validator or an authorizer can answer any status from 400 to 599. A validator or authorizer exception answers `500` unless your exception handling says otherwise. A client `DELETE` whose [observer](#removal-observers) throws answers `500` with `The upload could not be deleted.`, and the upload stays. tusdotnet's protocol errors keep their statuses.
 
 #### Raw MapTus
 
@@ -541,8 +680,9 @@ app.MapTus(
 
 tusdotnet only reports `Upload-Expires`. `AddHeadlessTus` registers a job, on by default, that removes expired uploads from the store.
 
-- **Incomplete uploads only.** A Headless store never reports a finished upload as expired.
-- **Schedule.** The first pass runs at host start, reclaiming uploads that expired while it was down, then one per `Interval`. A failed pass, for example before the bucket is provisioned, is logged and the next tick runs normally. A store without `ITusExpirationStore` gets no passes.
+- **What it removes.** Unfinished uploads past their `Expiration`, and finished uploads past the deadline `FinishedUploadRetention` gave them. A Headless store never reports a finished upload as expired to a tus client, and removes none without a deadline.
+- **Observers first.** On a store that implements `ITusUploadLifecycleStore`, and on `TusDiskStore`, each upload's [observers](#removal-observers) run before its delete. One that throws keeps that upload for the next pass, logged at `Error`, and the pass goes on.
+- **Schedule.** The first pass runs at host start, reclaiming uploads that expired while it was down, then one per `Interval`. A failed pass, for example before the bucket is provisioned, is logged and the next tick runs normally. A store with neither `ITusExpirationStore` nor `ITusUploadLifecycleStore` gets no passes.
 - **Several nodes.** With `UseDistributedLocks`, a node runs a pass only when it takes the `{resourcePrefix}:expired-uploads-cleanup` lease. The lease lasts for 90% of the interval, so the cluster sweeps about once per interval. Without it, each node runs its own pass. A shared disk store needs the same distributed upload lock on every node that writes or sweeps it.
 - **Disk store.** For each `TusDiskStore` candidate, cleanup tries the upload lock used by `MapHeadlessTus`. It skips a busy upload and checks again on a later pass. With the lock held, cleanup deletes the upload only if it still exists, is expired, and is incomplete.
 - **Azure and S3.** Azure conditions deletion on the blob ETag. S3 conditions deletion on the upload state object's ETag. A resume that changed the state after selection survives. A resume that has yet to change the state can still lose its expired upload.
@@ -628,7 +768,7 @@ public sealed class MyHeadersProvider : ITusAzureBlobHttpHeadersProvider
         "application/pdf"
     );
 
-    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(Dictionary<string, string> metadata)
+    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         var contentType = metadata.TryGetValue("filetype", out var fileType) && _ServedTypes.Contains(fileType)
             ? fileType
@@ -680,7 +820,7 @@ Block size by declared length: under 10 MB, `min(BlobDefaultChunkSize, length)`;
 
 **Disconnects.** Reading the body follows the request token. Storing bytes already received runs to completion: a disconnected PATCH commits what arrived, and the expiration refresh and checksum verification run after the request token is cancelled. A checksum chunk that fully arrived and verified before the disconnect is committed. Expired-file deletion finishes once a file is enumerated, and a cancelled enumeration returns the files found so far.
 
-**Expiration.** `GetExpirationAsync` returns `null` for a completed upload, so HEAD still reaches it after its window.
+**Expiration.** `GetExpirationAsync` returns `null` for a completed upload, so HEAD still reaches it after its window. A [retention deadline](#finished-upload-retention) is kept in the blob's `tus_finished_expiration` metadata entry, which HEAD responses and `TusUpload.Metadata` leave out. Setting or clearing it is one metadata write conditioned on the blob ETag. The cleanup reads it from the listing, calls the observers, and deletes the blob only if its ETag is unchanged, so an upload kept during the pass survives.
 
 **Write fencing.** Every block-list commit and metadata write is conditioned on the blob ETag the request read. A stale request fails with `Azure.RequestFailedException` status `412`, which tusdotnet answers with `500` and the client retries. The expiration refresh instead re-reads and retries up to three times, so it does not fail a PATCH whose data already committed. A concatenated final blob is written only when no blob has its name. A tus `DELETE` and the deletion of partials are unconditional; the cleanup's deletes are conditional.
 
@@ -786,7 +926,7 @@ public sealed class DownloadHeadersProvider : ITusS3ObjectHeadersProvider
 {
     private readonly DefaultTusS3ObjectHeadersProvider _default = new();
 
-    public async ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata)
+    public async ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         // Content-Type stays application/octet-stream; see Default content type.
         var headers = await _default.GetObjectHeadersAsync(metadata);
@@ -859,7 +999,7 @@ R2 is tested against a real R2 bucket, Amazon S3 against LocalStack. MinIO is su
 
 **Aborted multipart uploads.** R2 aborts an incomplete multipart upload 7 days after creation by default. With `Provider = R2` and no `MultipartUploadLifetime`, the store applies the same 7 days: once they pass since the first part, the upload reads as missing (`404`) and the cleanup removes it. An upload whose final PATCH already completed the multipart upload stays reachable. Finish an R2 upload within 7 days of its first part, and keep the endpoint's `Expiration` below that. When the server reports the multipart upload gone (`NoSuchUpload`), the store answers with `TusStoreException`, never a corrupt upload. The store never edits bucket lifecycle rules: when a rule changes R2's window, or a bucket elsewhere has an abort rule, set `MultipartUploadLifetime` to match.
 
-**Provisioning.** `resources provision -k S3Bucket` creates the bucket, and a bucket the account already owns counts as created. On R2 that step needs a token that can create buckets; the serving host needs only object read, write, and list rights. A starting host checks the bucket with one `ListObjectsV2` call and holds the `warmup` readiness check until it exists. `resources purge` deletes the store's objects under `Prefix` (working sets, completed records, and the finished objects they name, every tenant's included) and keeps the bucket and every other object. `resources delete` does the same, then deletes the bucket only when nothing else is left in it.
+**Provisioning.** `resources provision -k S3Bucket` creates the bucket, and a bucket the account already owns counts as created. On R2 that step needs a token that can create buckets; the serving host needs only object read, write, and list rights. A starting host checks the bucket with one `ListObjectsV2` call and holds the `warmup` readiness check until it exists. `resources purge` deletes the store's objects under `Prefix` (working sets, completed records, the finished objects they name, and the retention markers, every tenant's included) and keeps the bucket and every other object. `resources delete` does the same, then deletes the bucket only when nothing else is left in it.
 
 **Storage requests.** With the `IHttpContextAccessor` that `UseS3` adds, the store reads an upload's state once per tus request. Without one it reads on every call and stays correct. R2 and S3 bill per operation:
 
@@ -875,7 +1015,9 @@ R2 is tested against a real R2 bucket, Amazon S3 against LocalStack. MinIO is su
 
 Under sliding expiration, the first writing PATCH after creation costs one more state write to refresh the expiry.
 
-**Cleanup.** `RemoveExpiredFilesAsync` lists every tenant's in-progress uploads, reads each state object, and skips an upload a request changed since the read. An upload stuck mid-completion is removed, with its finished object, only once it is past its earlier expiry and has been completing for over an hour. The pass also aborts a leaked multipart upload, older than one hour, on the key of an upload it read. MinIO lists multipart uploads only by exact key, so there the pass finds none; a tus `DELETE` still aborts them, and a bucket abort rule covers the rest.
+**Cleanup.** The pass lists every tenant's in-progress uploads, reads each state object, and skips an upload a request changed since the read. An upload stuck mid-completion is removed, with its finished object, only once it is past its earlier expiry and has been completing for over an hour. The pass also aborts a leaked multipart upload, older than one hour, on the key of an upload it read. MinIO lists multipart uploads only by exact key, so there the pass finds none; a tus `DELETE` still aborts them, and a bucket abort rule covers the rest.
+
+**Finished-upload retention.** A [retention deadline](#finished-upload-retention) is written into the upload's completed record, and an empty marker object at `{Prefix}.tus-expiring/{yyyyMMddHHmmss}/{id}` (with `.tenants/{tenant}/` before the id for a tenant's upload) lets the cleanup find due uploads by listing one folder, without reading the uploads that are kept or not yet due. Finishing an upload on an endpoint with a retention costs 3 more requests, `KeepAsync` 3, and a pass 1 listing per 1,000 markers plus 2 requests and the deletes per due upload. The pass claims an upload in its record before it calls the observers. From then on the upload is on its way out: `KeepAsync` throws, and an observer that throws only postpones the delete to the next pass. Until the delete, `ITusUploads` still finds the upload and reads its content. `TusUpload.DeleteAsync` and a deadline that was replaced leave a marker that names nothing. The first pass after the marker's time removes it and logs at `Debug`. Do not put a bucket lifecycle rule on `.tus-expiring/`: deleting a marker early makes its upload permanent.
 
 **Reading uploads.** `GetFileAsync` returns `null` for an unknown or removed upload. For an incomplete upload it returns the metadata, but `GetContentAsync` throws `InvalidOperationException`, because S3 does not serve the parts of an incomplete multipart upload. A finished upload streams from the finished object, through `GetContentAsync` inside `OnFileCompleteAsync` or through `TusUpload.OpenContentAsync`.
 

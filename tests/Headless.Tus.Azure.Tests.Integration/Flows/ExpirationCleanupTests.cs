@@ -8,3 +8,7 @@ namespace Tests.Flows;
 [Collection<TusAzureFixture>]
 public sealed class ExpirationCleanupTests(TusAzureFixture fixture)
     : TusExpirationConformanceTestsBase<TusAzureStore>(fixture);
+
+[Collection<TusAzureFixture>]
+public sealed class UploadLifecycleTests(TusAzureFixture fixture)
+    : TusUploadLifecycleConformanceTestsBase<TusAzureStore>(fixture);

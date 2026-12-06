@@ -97,8 +97,9 @@ public static class TusEndpointRouteBuilderExtensions
         /// </exception>
         /// <exception cref="InvalidOperationException">
         /// Thrown when <c>AddHeadlessTus</c> was not called, when it declared no upload endpoint named
-        /// <paramref name="name"/>, or when the endpoint has no <c>OwnedBy</c> function and no <c>ICurrentUser</c>
-        /// is registered.
+        /// <paramref name="name"/>, when the endpoint has no <c>OwnedBy</c> function and no <c>ICurrentUser</c>
+        /// is registered, or when the endpoint sets <c>FinishedUploadRetention</c> and the upload store does not
+        /// implement <see cref="ITusUploadLifecycleStore"/>.
         /// </exception>
         public IEndpointConventionBuilder MapHeadlessTus([StringSyntax("Route")] string pattern, string name)
         {
@@ -137,6 +138,8 @@ public static class TusEndpointRouteBuilderExtensions
                     + "ICurrentUser so that the signed-in user owns them."
             );
         }
+
+        endpoints.ServiceProvider.GetRequiredService<TusUploadLifecycle>().EnsureRetentionSupported(endpoint);
 
         var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
         var binding = endpoints.ServiceProvider.GetRequiredService<TusUploadBinding>();
