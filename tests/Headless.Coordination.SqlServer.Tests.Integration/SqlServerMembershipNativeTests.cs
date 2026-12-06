@@ -248,14 +248,14 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
     public async Task should_return_null_without_pruning_for_retention_expired_targeted_read()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Age past the retention window, then read the targeted path FIRST — before any snapshot read could
         // prune the row. The targeted path must produce absence by classification (null) without writing.
         // real-wait: SQL Server SYSUTCDATETIME() ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
         var livenessRows = await _CountClusterLivenessRowsAsync(cluster);

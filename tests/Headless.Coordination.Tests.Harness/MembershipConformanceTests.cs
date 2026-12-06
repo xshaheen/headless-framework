@@ -303,12 +303,12 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_reject_heartbeat_after_current_incarnation_is_pruned()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         (await node.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
         (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
@@ -318,13 +318,14 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_reject_stale_heartbeat_after_retained_state_is_pruned()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         (await first.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
+        // The successor must still be alive when the live set is read, so it keeps the default thresholds.
         await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
@@ -542,7 +543,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_read_null_without_pruning_for_retention_expired_node()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -550,7 +551,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         // prune side effect would delete the row and mask a divergence. The targeted path must reproduce the
         // snapshot's post-prune "absent" view by returning null, never by classifying the row as Dead.
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var targeted = await store.ReadNodeLivenessAsync(identity, AbortToken);
 

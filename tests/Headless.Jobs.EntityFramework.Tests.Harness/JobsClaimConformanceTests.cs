@@ -647,21 +647,16 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             await fixture.SeedCronJobAsync(cronId, "immediate-batch", "* * * * *", NodeDeathPolicy.Retry, ct);
             var executionTime = DateTime.UtcNow.AddMinutes(-2);
             var occurrenceIds = new Guid[batchSize];
+            var occurrences = new (Guid Id, DateTime ExecutionTime)[batchSize];
 
             for (var index = 0; index < batchSize; index++)
             {
                 occurrenceIds[index] = Guid.NewGuid();
-                await fixture.SeedCronOccurrenceAsync(
-                    occurrenceIds[index],
-                    cronId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime.AddMilliseconds(index),
-                    ct
-                );
+                occurrences[index] = (occurrenceIds[index], executionTime.AddMilliseconds(index));
             }
+
+            // The acquire is the subject, so the rows go in over one connection and one transaction.
+            await fixture.SeedIdleCronOccurrencesAsync(cronId, NodeDeathPolicy.Retry, occurrences, ct);
 
             var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
 

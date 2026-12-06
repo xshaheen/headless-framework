@@ -33,7 +33,7 @@ public sealed class RedisMembershipConformanceTests(RedisMembershipFixture fixtu
         services.AddHeadlessHostIdentity(options => options.HostName = "node-a");
         services.AddHeadlessCoordination(setup =>
         {
-            // Provider-default RedisKnownNodeRetention (7 days), not the fixture's 600ms override.
+            // Provider-default RedisKnownNodeRetention (7 days), not the fixture's short override.
             setup.UseRedis(static _ => { });
             setup.DisableMembershipHeartbeat();
             setup.Configure(options =>
