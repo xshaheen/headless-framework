@@ -21,6 +21,7 @@ internal sealed class TusConfigurationFactory(
     IOptionsMonitor<TusUploadEndpointOptions> options,
     TusUploadAuthorizer authorizer,
     TusContentCheck contentCheck,
+    TusUploadLifecycle lifecycle,
     ITusFileLockProvider? fileLockProvider = null
 )
 {
@@ -46,6 +47,7 @@ internal sealed class TusConfigurationFactory(
         {
             OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, endpoint, caller),
             OnBeforeDeleteAsync = authorizer.AuthorizeDeleteAsync,
+            OnFileCompleteAsync = complete => lifecycle.RecordFinishedAsync(complete.FileId, endpoint),
             OnBeforeCreateAsync = create =>
                 // Authorization has already refused a creating request that has no owner.
                 TusCreateValidation.ValidateAsync(

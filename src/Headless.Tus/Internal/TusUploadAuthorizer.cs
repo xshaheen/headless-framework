@@ -21,7 +21,11 @@ namespace Headless.Tus.Internal;
 /// It runs as tusdotnet's authorization event, which tusdotnet calls outside its own error handling: an exception
 /// that leaves <see cref="AuthorizeAsync"/> becomes a 500, so every outcome is a refusal set on the context.
 /// </remarks>
-internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILogger<TusUploadAuthorizer> logger)
+internal sealed partial class TusUploadAuthorizer(
+    TusUploadBinding binding,
+    TusUploadLifecycle lifecycle,
+    ILogger<TusUploadAuthorizer> logger
+)
 {
     private const string _UploadMetadataHeader = "Upload-Metadata";
 
@@ -138,8 +142,46 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
                 HttpStatusCode.Forbidden,
                 "The upload is complete, so it can no longer be deleted through this endpoint."
             );
+
+            return;
+        }
+
+        if (!lifecycle.HasObservers)
+        {
+            return;
+        }
+
+        try
+        {
+            var storedMetadata = await binding
+                .ReadMetadataAsync(context.FileId, context.CancellationToken)
+                .ConfigureAwait(false);
+
+            // Not tied to the request: tusdotnet deletes the upload whether or not its client is still there.
+            await lifecycle
+                .NotifyRemovingAsync(
+                    context.FileId,
+                    storedMetadata,
+                    TusUploadRemovalReason.ClientDeleted,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Whatever the observer threw, the answer is the same: the upload is kept.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            LogObserverRefusedDelete(logger, exception, context.FileId);
+            context.FailRequest(HttpStatusCode.InternalServerError, "The upload could not be deleted.");
         }
     }
+
+    [LoggerMessage(
+        EventId = 3308,
+        Level = LogLevel.Error,
+        Message = "An upload observer failed before the client's delete of upload {FileId}; the upload is kept"
+    )]
+    private static partial void LogObserverRefusedDelete(ILogger logger, Exception exception, string fileId);
 
     private bool _AuthorizeCreate(AuthorizeContext context, TusEndpointRegistration endpoint, TusUploadStamp caller)
     {

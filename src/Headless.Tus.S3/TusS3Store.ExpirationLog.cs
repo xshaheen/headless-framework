@@ -31,6 +31,22 @@ internal static partial class TusS3StoreExpirationLog
     internal static partial void LogS3ExpiredUploadChangedBeforeRemoval(this ILogger logger, string fileId);
 
     [LoggerMessage(
+        EventId = 3313,
+        EventName = "S3ExpiredUploadKeptByCallback",
+        Level = LogLevel.Information,
+        Message = "Kept expired file {FileId}: the callback that runs before its removal failed"
+    )]
+    internal static partial void LogS3ExpiredUploadKeptByCallback(this ILogger logger, Exception e, string fileId);
+
+    [LoggerMessage(
+        EventId = 3314,
+        EventName = "S3LeftoverExpiringMarkerRemoved",
+        Level = LogLevel.Debug,
+        Message = "Removed a leftover removal-deadline marker of file {FileId}: its upload is gone, kept, or has another deadline"
+    )]
+    internal static partial void LogS3LeftoverExpiringMarkerRemoved(this ILogger logger, string fileId);
+
+    [LoggerMessage(
         EventId = 3295,
         EventName = "S3ExpiredUploadRemoveFailed",
         Level = LogLevel.Error,

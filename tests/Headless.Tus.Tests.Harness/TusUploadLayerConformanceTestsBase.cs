@@ -328,6 +328,60 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             .BeEmpty();
     }
 
+    public virtual async Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it()
+    {
+        // given - an endpoint that gives a finished upload a deadline, and two finished uploads of the acme tenant
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var content = Faker.Random.Bytes(300);
+        var keptLocation = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, keptLocation, content, offset: 0);
+        var removedLocation = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, removedLocation, content, offset: 0);
+        var services = _app!.Services;
+        var uploads = services.GetRequiredService<ITusUploads>();
+        var tenant = services.GetRequiredService<ICurrentTenant>();
+        var store = (ITusUploadLifecycleStore)services.GetRequiredService<ITusStore>();
+
+        using (tenant.Change("acme"))
+        {
+            // then - the store recorded a deadline on each as it finished
+            var kept = await uploads.FindUncheckedAsync(_FileIdOf(keptLocation), AbortToken);
+            var removed = await uploads.FindUncheckedAsync(_FileIdOf(removedLocation), AbortToken);
+            kept!.ExpiresAt.Should().NotBeNull();
+            removed!.ExpiresAt.Should().NotBeNull();
+
+            // when - the application keeps one, and the other's deadline passes
+            await kept.KeepAsync(AbortToken);
+            (await uploads.FindUncheckedAsync(kept.FileId, AbortToken))!.ExpiresAt.Should().BeNull();
+            var past = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            (await store.SetFinishedUploadExpirationAsync(removed.FileId, past, AbortToken)).Should().BeTrue();
+        }
+
+        // and a cleanup pass runs, in no tenant
+        var offered = new List<TusExpiredUpload>();
+        _ = await store.RemoveExpiredUploadsAsync(
+            (upload, _) =>
+            {
+                offered.Add(upload);
+
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        // then - the pass handed over the upload whose deadline passed, and the store holds nothing of it
+        var expired = offered.Should().ContainSingle().Which;
+        expired.FileId.Should().Be(_FileIdOf(removedLocation));
+        expired.IsFinished.Should().BeTrue();
+        var names = await _backend.ListStoredNamesAsync(AbortToken);
+        _NamesOf(names, removedLocation).Should().BeEmpty();
+
+        // and the one the application kept is whole
+        using var claim = await _ClaimAsync(_AliceAtAcme, keptLocation);
+        claim.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
+    }
+
     public virtual async Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries()
     {
         // given - a non-ASCII value, a key without a value, and a mixed-case key, from a caller who has a tenant,
@@ -384,7 +438,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     /// endpoint, an endpoint of the application's own that asks for a finished upload, and, when
     /// <paramref name="scopeByTenant"/> is set, the tenancy setup that scopes uploads by tenant.
     /// </summary>
-    private async Task _StartHostAsync(bool scopeByTenant)
+    private async Task _StartHostAsync(bool scopeByTenant, TimeSpan? finishedUploadRetention = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -407,7 +461,14 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);
 
             // A named endpoint, so an upload's record carries every entry the endpoint can write.
-            tus.AddUploadEndpoint(_EndpointName, static options => options.MaxSize = _MaxSize);
+            tus.AddUploadEndpoint(
+                _EndpointName,
+                options =>
+                {
+                    options.MaxSize = _MaxSize;
+                    options.FinishedUploadRetention = finishedUploadRetention;
+                }
+            );
 
             // A second endpoint with a type rule, for the scenario about a write the endpoint refuses.
             tus.AddUploadEndpoint(

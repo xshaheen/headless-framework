@@ -9,6 +9,7 @@ internal sealed class TusAzureMetadata
 {
     public const string UploadLengthKey = "tus_upload_length";
     public const string ExpirationKey = "tus_expiration";
+    public const string FinishedExpirationKey = "tus_finished_expiration";
     public const string CreatedDateKey = "tus_created";
     public const string ConcatTypeKey = "tus_concat_type";
     public const string PartialUploadsKey = "tus_partial_uploads";
@@ -82,6 +83,30 @@ internal sealed class TusAzureMetadata
             else
             {
                 _decodedMetadata.Remove(ExpirationKey);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The instant after which the cleanup removes the upload once it is finished. Kept apart from
+    /// <see cref="ExpiresAt"/>, which tusdotnet keeps writing and which never removes a finished upload.
+    /// </summary>
+    public DateTimeOffset? FinishedExpiresAt
+    {
+        get =>
+            _decodedMetadata.TryGetValue(FinishedExpirationKey, out var value)
+            && _ParseDateTimeOffset(value, out var date)
+                ? date
+                : null;
+        set
+        {
+            if (value.HasValue)
+            {
+                _decodedMetadata[FinishedExpirationKey] = value.Value.ToString("O");
+            }
+            else
+            {
+                _decodedMetadata.Remove(FinishedExpirationKey);
             }
         }
     }
