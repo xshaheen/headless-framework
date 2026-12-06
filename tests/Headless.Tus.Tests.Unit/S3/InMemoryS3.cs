@@ -55,6 +55,39 @@ internal sealed class InMemoryS3
             });
 
         Client
+            .ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                _requests.Enqueue("ListObjectsV2");
+                var prefix = call.Arg<ListObjectsV2Request>().Prefix ?? string.Empty;
+                var matching = _objects
+                    .Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+                    .Select(static key => new S3Object { Key = key })
+                    .ToList();
+
+                return new ListObjectsV2Response { S3Objects = matching, IsTruncated = false };
+            });
+
+        Client
+            .ListMultipartUploadsAsync(Arg.Any<ListMultipartUploadsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                _requests.Enqueue("ListMultipartUploads");
+
+                return new ListMultipartUploadsResponse { MultipartUploads = [], IsTruncated = false };
+            });
+
+        Client
+            .DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                _requests.Enqueue("DeleteObject");
+                _objects.TryRemove(call.Arg<DeleteObjectRequest>().Key, out _);
+
+                return new DeleteObjectResponse();
+            });
+
+        Client
             .DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {

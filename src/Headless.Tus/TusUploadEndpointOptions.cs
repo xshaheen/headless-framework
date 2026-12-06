@@ -103,6 +103,26 @@ public sealed class TusUploadEndpointOptions
     /// </para>
     /// </remarks>
     public bool VerifyFileSignature { get; set; } = true;
+
+    /// <summary>
+    /// Whether the endpoint offers the tus <c>creation-defer-length</c> extension when the store supports it.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Set to <see langword="false"/> to stop advertising <c>creation-defer-length</c> and require every creating
+    /// request to declare <c>Upload-Length</c>.
+    /// </remarks>
+    public bool AllowDeferredLength { get; set; } = true;
+
+    /// <summary>
+    /// Whether the endpoint offers the tus <c>creation-with-upload</c> extension when the store supports it.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Set to <see langword="false"/> to stop advertising <c>creation-with-upload</c> so creating requests do not
+    /// write bytes inline.
+    /// </remarks>
+    public bool AllowCreationWithUpload { get; set; } = true;
 }
 
 internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusUploadEndpointOptions>

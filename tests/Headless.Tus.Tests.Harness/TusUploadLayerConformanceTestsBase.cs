@@ -285,6 +285,49 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             .And.OnlyContain(static name => name.Contains("/.tenants/globex/"));
     }
 
+    public virtual async Task should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended()
+    {
+        // given - a finished upload of the acme tenant, found by trusted code inside that tenant
+        await _StartHostAsync(scopeByTenant: true);
+        var content = Faker.Random.Bytes(300);
+        var location = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        await _WriteAsync(_AliceAtAcme, location, content, offset: 0);
+        var services = _app!.Services;
+        var tenant = services.GetRequiredService<ICurrentTenant>();
+        TusUpload? upload;
+
+        using (tenant.Change("acme"))
+        {
+            upload = await services
+                .GetRequiredService<ITusUploads>()
+                .FindUncheckedAsync(_FileIdOf(location), AbortToken);
+        }
+
+        upload.Should().NotBeNull();
+
+        // when - the upload is read with no ambient tenant
+        await using var read = new MemoryStream();
+
+        await using (var stream = await upload.OpenContentAsync(AbortToken))
+        {
+            await stream.CopyToAsync(read, AbortToken);
+        }
+
+        // then - it is read from its own tenant
+        read.ToArray().Should().Equal(content);
+
+        // when - it is deleted inside another tenant
+        using (tenant.Change("globex"))
+        {
+            await upload.DeleteAsync(AbortToken);
+        }
+
+        // then - the store holds nothing of it
+        (await _backend.ListStoredNamesAsync(AbortToken))
+            .Should()
+            .BeEmpty();
+    }
+
     public virtual async Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries()
     {
         // given - a non-ASCII value, a key without a value, and a mixed-case key, from a caller who has a tenant,

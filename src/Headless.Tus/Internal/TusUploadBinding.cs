@@ -17,6 +17,8 @@ namespace Headless.Tus.Internal;
 /// </summary>
 internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopingOptions> tenantScoping)
 {
+    private static readonly object _CallerKey = new();
+
     /// <summary>Whether every upload belongs to a tenant and is stored under that tenant's location.</summary>
     public bool IsScopedByTenant => tenantScoping.Value.Enabled;
 
@@ -45,14 +47,40 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
     }
 
     /// <summary>
-    /// Whether <paramref name="caller"/> can have an upload in the store at all. With uploads scoped by tenant
-    /// every upload belongs to a tenant, so a caller with none, or with one no upload can be stored under, has no
-    /// upload to find. The store must not be asked for such a caller: a store that keeps uploads per tenant
-    /// refuses to look outside one, and that refusal would read as a store failure.
+    /// Keeps the caller an upload endpoint resolved for <paramref name="context"/>, so the rest of the request
+    /// reads it instead of resolving it again and possibly getting another answer.
     /// </summary>
-    public bool CanHaveUploads(TusUploadStamp caller)
+    public static void RememberCaller(HttpContext context, TusUploadStamp? caller)
     {
-        return !IsScopedByTenant || TenantStorageSegment.IsValid(caller.TenantId);
+        context.Items[_CallerKey] = new ResolvedCaller(caller);
+    }
+
+    /// <summary>
+    /// The caller <see cref="RememberCaller"/> kept for the request, or a fresh resolution when the request did not
+    /// come through a mapped upload endpoint.
+    /// </summary>
+    public static ValueTask<TusUploadStamp?> GetCallerAsync(HttpContext context, TusEndpointRegistration endpoint)
+    {
+        return context.Items.TryGetValue(_CallerKey, out var kept) && kept is ResolvedCaller resolved
+            ? ValueTask.FromResult(resolved.Caller)
+            : ResolveCallerAsync(context, endpoint);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="caller"/> can have an upload in the store at all. With uploads scoped by tenant
+    /// every upload belongs to a tenant unless the endpoint allows tenantless requests, so a caller with no tenant
+    /// on a tenant-only endpoint, or with a tenant id no upload can be stored under, has no upload to find. The
+    /// store must not be asked for such a caller: a store that keeps uploads per tenant refuses to look outside one
+    /// or under an invalid segment, and that refusal would read as a store failure.
+    /// </summary>
+    public bool CanHaveUploads(TusUploadStamp caller, bool allowsTenantless = false)
+    {
+        if (!IsScopedByTenant)
+        {
+            return true;
+        }
+
+        return caller.TenantId is null ? allowsTenantless : TenantStorageSegment.IsValid(caller.TenantId);
     }
 
     /// <summary>
@@ -105,4 +133,7 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
             ? length
             : null;
     }
+
+    /// <summary>A resolved caller, which is <see langword="null"/> for a request with no owner.</summary>
+    private sealed record ResolvedCaller(TusUploadStamp? Caller);
 }
