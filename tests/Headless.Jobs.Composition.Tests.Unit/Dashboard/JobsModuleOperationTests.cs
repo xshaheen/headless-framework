@@ -60,7 +60,11 @@ public sealed class JobsModuleOperationTests : TestBase
         } while (cursor is not null);
 
         done.Should().HaveCount(5_000).And.OnlyHaveUniqueItems();
-        done.Should().BeEquivalentTo(failed.Select(job => job.Id.ToString()));
+        // Sorted on both sides, so one pass proves the same ids with the same multiplicities; an unordered
+        // equivalency check pairs every id against every other, which takes minutes at this size.
+        done.Order(StringComparer.Ordinal)
+            .Should()
+            .Equal(failed.Select(job => job.Id.ToString()).Order(StringComparer.Ordinal));
         (await nodeA.Store.GetJobRunAsync(other.Id, AbortToken))!
             .Status.Should()
             .Be(JobStatus.Failed, "a run outside the filter is never in scope");
