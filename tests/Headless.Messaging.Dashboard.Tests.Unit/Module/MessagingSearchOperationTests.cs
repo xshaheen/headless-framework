@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -32,7 +33,7 @@ public sealed class MessagingSearchOperationTests : TestBase
     {
         // given: two failures for good, one holding the order number; every log line of the host is captured
         const string searched = "ord-secret-991";
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var app = await MessagingCommandHost.StartAsync(
             _time,
             _log,
@@ -106,8 +107,8 @@ public sealed class MessagingSearchOperationTests : TestBase
                 && !_Mentions(entry.Scope, searched)
                 && !_Mentions(entry.Reason, searched)
             );
-        logs.Lines.Should().NotBeEmpty();
-        logs.Lines.Should().NotContain(line => _Mentions(line, searched));
+        logs.Entries.Should().NotBeEmpty();
+        logs.Entries.Select(static e => e.Rendered).Should().NotContain(line => _Mentions(line, searched));
         confirmBody.Should().NotContainEquivalentOf(searched);
     }
 

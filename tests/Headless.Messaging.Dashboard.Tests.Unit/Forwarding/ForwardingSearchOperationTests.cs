@@ -4,6 +4,7 @@ using System.Net;
 using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -37,7 +38,7 @@ public sealed class ForwardingSearchOperationTests : TestBase
     public async Task should_keep_the_searched_text_out_of_node_b_logs_when_node_a_forwards_a_search_operation()
     {
         // given: two failures on node B, one holding the order number; every log line of node B is captured
-        using var logsB = new CapturingLoggerProvider();
+        using var logsB = new RecordingLoggerProvider();
         await using var nodeB = await _StartBAsync(logsB);
         await using var nodeA = await ForwardingHost.StartAsync(
             "node-a",
@@ -115,15 +116,15 @@ public sealed class ForwardingSearchOperationTests : TestBase
                 && !_Mentions(entry.Scope, _Searched)
                 && !_Mentions(entry.Reason, _Searched)
             );
-        logsB.Lines.Should().NotBeEmpty();
-        logsB.Lines.Should().NotContain(line => _Mentions(line, _Searched));
+        logsB.Entries.Should().NotBeEmpty();
+        logsB.Entries.Select(static e => e.Rendered).Should().NotContain(line => _Mentions(line, _Searched));
 
         // then: node A's own record of the Operation, built from node B's scope, is redacted the same way
         _logA.Entries.Should().NotBeEmpty();
         _logA.Entries.Should().OnlyContain(entry => !_Mentions(entry.Scope, _Searched));
     }
 
-    private async Task<WebApplication> _StartBAsync(CapturingLoggerProvider logs)
+    private async Task<WebApplication> _StartBAsync(RecordingLoggerProvider logs)
     {
         var app = await ForwardingHost.StartAsync(
             "node-b",

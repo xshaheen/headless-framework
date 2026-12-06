@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Reflection;
 using Testcontainers.Redis;
 using Xunit;
 
@@ -50,7 +49,7 @@ public class HeadlessRedisFixture : IAsyncLifetime
     /// Gets a unique per-fixture key prefix (<c>t-</c> plus 10 lowercase hex digits) valid for <c>Headless:Prefix</c>,
     /// so fixtures sharing one Redis container keep their keys, locks, and channels isolated without flushing.
     /// </summary>
-    public string KeyPrefix { get; } = $"t-{Guid.NewGuid().ToString("N")[..10]}";
+    public string KeyPrefix { get; } = SharedTestContainers.NewIsolationPrefix();
 
     /// <summary>
     /// Gets the check that proves the container's published port reaches this container's server. Start a private
@@ -84,10 +83,14 @@ public class HeadlessRedisFixture : IAsyncLifetime
         var cancellationToken = TestContext.Current.CancellationToken;
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
 
-        if (ShareContainer && _OverridesConfigure())
+        if (ShareContainer)
         {
-            throw new InvalidOperationException(
-                $"{GetType().Name} overrides Configure, so it must also return false from ShareContainer: a shared Redis server keeps one configuration for every run."
+            SharedTestContainers.ThrowIfSharedOverridesMethod(
+                this,
+                typeof(HeadlessRedisFixture),
+                nameof(Configure),
+                Type.EmptyTypes,
+                "Redis server"
             );
         }
 
@@ -150,25 +153,5 @@ public class HeadlessRedisFixture : IAsyncLifetime
             : Configure();
 
         return builder.Build();
-    }
-
-    private bool _OverridesConfigure()
-    {
-        for (var type = GetType(); type is not null && type != typeof(HeadlessRedisFixture); type = type.BaseType)
-        {
-            if (
-                type.GetMethod(
-                    nameof(Configure),
-                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
-                    Type.EmptyTypes
-                )
-                is not null
-            )
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

@@ -6,10 +6,10 @@ using Xunit;
 
 namespace Tests;
 
-public sealed class RedisSharedContainerTests : TestBase
+public sealed class SharedPrefixContainerTests : TestBase
 {
     [Fact]
-    public async Task should_share_one_container_across_opt_in_fixtures_refuse_flush_and_keep_running_on_dispose()
+    public async Task should_share_one_redis_container_across_opt_in_fixtures_refuse_flush_and_keep_running_on_dispose()
     {
         if (!SharedTestContainers.IsEnabled)
         {
@@ -53,8 +53,42 @@ public sealed class RedisSharedContainerTests : TestBase
         get.Stdout.Trim().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_share_one_nats_jetstream_container_across_opt_in_fixtures_and_keep_running_on_dispose()
+    {
+        if (!SharedTestContainers.IsEnabled)
+        {
+            return;
+        }
+
+        var expectedName = SharedTestContainers.ContainerName("nats", TestImages.Nats, "js");
+
+        var first = new SharedNatsJetStreamFixture();
+        var second = new SharedNatsJetStreamFixture();
+
+        await ((IAsyncLifetime)first).InitializeAsync();
+        await ((IAsyncLifetime)second).InitializeAsync();
+
+        first.Container.Name.TrimStart('/').Should().Be(expectedName);
+        second.Container.Name.TrimStart('/').Should().Be(expectedName);
+        first.KeyPrefix.Should().NotBe(second.KeyPrefix);
+
+        // Disposing the first fixture leaves the shared NATS container running and verified for the second.
+        await first.DisposeAsync();
+        await second.PortCheck.VerifyAsync(second.Container, allowRestart: false, AbortToken);
+
+        await second.DisposeAsync();
+    }
+
     private sealed class SharedRedisFixture : HeadlessRedisFixture
     {
         protected override bool ShareContainer => true;
+    }
+
+    private sealed class SharedNatsJetStreamFixture : HeadlessNatsFixture
+    {
+        protected override bool ShareContainer => true;
+
+        protected override bool EnableJetStream => true;
     }
 }

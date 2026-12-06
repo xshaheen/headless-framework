@@ -71,8 +71,34 @@ public sealed class RecordingLoggerProvider(
         return new RecordingLogger(this, categoryName, records);
     }
 
+    /// <summary>
+    /// Creates a typed <see cref="ILogger{TCategoryName}"/> backed by this provider without building an
+    /// <see cref="ILoggerFactory"/>.
+    /// </summary>
+    /// <typeparam name="T">The category type.</typeparam>
+    public ILogger<T> CreateLogger<T>()
+    {
+        var categoryName = _CategoryName(typeof(T));
+        var records = _categoryFilter is null || _categoryFilter(categoryName);
+
+        return new TypedRecordingLogger<T>(new RecordingLogger(this, categoryName, records));
+    }
+
     /// <inheritdoc />
     public void Dispose() { }
+
+    private static string _CategoryName(Type type)
+    {
+        var name = type.FullName ?? type.Name;
+        var tick = name.IndexOf('`', StringComparison.Ordinal);
+
+        if (tick >= 0)
+        {
+            name = name[..tick];
+        }
+
+        return name.Replace('+', '.');
+    }
 
     private static Func<string, bool> _CreatePrefixFilter(string categoryPrefix)
     {
@@ -166,6 +192,22 @@ public sealed class RecordingLoggerProvider(
                 )
             );
         }
+    }
+
+    private sealed class TypedRecordingLogger<T>(RecordingLogger inner) : ILogger<T>
+    {
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => inner.BeginScope(state);
+
+        public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => inner.Log(logLevel, eventId, state, exception, formatter);
     }
 
     private sealed class ScopePop(AsyncLocal<ImmutableStack<object>?> scopes, ImmutableStack<object>? previous)

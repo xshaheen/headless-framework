@@ -1,10 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.Encryption;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -281,7 +280,7 @@ public sealed class BlindIndexerTests : TestBase
     [Fact]
     public async Task should_keep_the_value_and_key_material_out_of_logs_and_exceptions()
     {
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = new EncryptionTestHost(_store, logs: logs);
         await host.BlindIndexer.ComputeAsync(_Tenant("charity-a"), _NationalId, AbortToken);
         await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
@@ -294,9 +293,10 @@ public sealed class BlindIndexerTests : TestBase
         var shredded = await write.Should().ThrowAsync<DataKeyScopeShreddedException>();
         var missing = await noTenant.Should().ThrowAsync<MissingTenantContextException>();
 
-        logs.Messages.Should().NotBeEmpty();
-        logs.Messages.Should().NotContain(m => m.Contains(_NationalId, StringComparison.Ordinal));
-        logs.Messages.Should().NotContain(m => m.Contains(EncryptionTestHost.KeyOneValue, StringComparison.Ordinal));
+        var rendered = logs.Entries.Select(static e => e.Rendered).ToList();
+        rendered.Should().NotBeEmpty();
+        rendered.Should().NotContain(m => m.Contains(_NationalId, StringComparison.Ordinal));
+        rendered.Should().NotContain(m => m.Contains(EncryptionTestHost.KeyOneValue, StringComparison.Ordinal));
         shredded.Which.Message.Should().NotContain(_NationalId);
         missing.Which.Message.Should().NotContain(_NationalId);
     }
@@ -335,32 +335,4 @@ public sealed class BlindIndexerTests : TestBase
     }
 
     private static BlindIndexContext _Tenant(string tenantId) => new(_Purpose) { Scope = tenantId };
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        public ConcurrentQueue<string> Messages { get; } = new();
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(Messages);
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(ConcurrentQueue<string> messages) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                messages.Enqueue(formatter(state, exception) + exception);
-            }
-        }
-    }
 }

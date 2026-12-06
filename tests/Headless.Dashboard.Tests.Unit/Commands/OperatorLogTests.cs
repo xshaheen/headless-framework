@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Dashboard;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,7 +23,7 @@ public sealed class OperatorLogTests : TestBase
     [Fact]
     public async Task should_write_one_structured_information_event_per_entry_with_every_field()
     {
-        using var capture = new CapturingLoggerProvider();
+        using var capture = new RecordingLoggerProvider();
         using var factory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder => builder.AddProvider(capture));
         var sink = new LoggerOperatorLog(factory);
 
@@ -47,24 +48,24 @@ public sealed class OperatorLogTests : TestBase
             AbortToken
         );
 
-        var record = capture.Records.Should().ContainSingle().Which;
+        var record = capture.Entries.Should().ContainSingle().Which;
         record.Category.Should().Be(LoggerOperatorLog.Category);
         record.Level.Should().Be(LogLevel.Information);
         record.EventId.Name.Should().Be("DashboardOperatorAction");
-        record.State["Actor"].Should().Be("alice");
-        record.State["Channel"].Should().Be(DashboardChannels.Api);
-        record.State["Action"].Should().Be(OperatorLogAction.OperationChunk);
-        record.State["CommandId"].Should().Be("diag.requeue");
-        record.State["ModuleId"].Should().Be("diag");
-        record.State["Count"].Should().Be(2L);
-        record.State["Done"].Should().Be(1L);
-        record.State["Skipped"].Should().Be(1L);
-        record.State["Failed"].Should().Be(0L);
-        record.State["Reason"].Should().Be("incident 42");
-        record.State["OperationId"].Should().Be("op-1");
-        record.State["Ids"].Should().BeEquivalentTo(new[] { "run-1", "run-2" });
-        record.State["Scope"].Should().Be("""{"queue":"default"}""");
-        record.State["Cursor"].Should().Be("run-0500");
+        record["Actor"].Should().Be("alice");
+        record["Channel"].Should().Be(DashboardChannels.Api);
+        record["Action"].Should().Be(OperatorLogAction.OperationChunk);
+        record["CommandId"].Should().Be("diag.requeue");
+        record["ModuleId"].Should().Be("diag");
+        record["Count"].Should().Be(2L);
+        record["Done"].Should().Be(1L);
+        record["Skipped"].Should().Be(1L);
+        record["Failed"].Should().Be(0L);
+        record["Reason"].Should().Be("incident 42");
+        record["OperationId"].Should().Be("op-1");
+        record["Ids"].Should().BeEquivalentTo(new[] { "run-1", "run-2" });
+        record["Scope"].Should().Be("""{"queue":"default"}""");
+        record["Cursor"].Should().Be("run-0500");
         record.Message.Should().Contain("alice").And.Contain("diag.requeue");
     }
 
@@ -74,7 +75,7 @@ public sealed class OperatorLogTests : TestBase
         var store = new FakeRunStore();
         store.SeedFailed(3);
         var hostSink = new RecordingOperatorLog();
-        using var capture = new CapturingLoggerProvider();
+        using var capture = new RecordingLoggerProvider();
         await using var app = await CommandTestHost.StartAsync(
             new CommandTestHostOptions
             {
@@ -104,73 +105,12 @@ public sealed class OperatorLogTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         hostSink.Entries.Should().ContainSingle().Which.CommandId.Should().Be(FakeCommandModule.Requeue);
         var record = capture
-            .Records.Where(static r => string.Equals(r.Category, LoggerOperatorLog.Category, StringComparison.Ordinal))
+            .Entries.Where(static r => string.Equals(r.Category, LoggerOperatorLog.Category, StringComparison.Ordinal))
             .Should()
             .ContainSingle()
             .Which;
-        record.State["Action"].Should().Be(OperatorLogAction.Run);
-        record.State["Actor"].Should().Be("diag-operator");
-        record.State["Channel"].Should().Be(DashboardChannels.Ui);
+        record["Action"].Should().Be(OperatorLogAction.Run);
+        record["Actor"].Should().Be("diag-operator");
+        record["Channel"].Should().Be(DashboardChannels.Ui);
     }
-
-    /// <summary>A logger provider that keeps every event with its structured state.</summary>
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly Lock _lock = new();
-        private readonly List<LogRecord> _records = [];
-
-        public IReadOnlyList<LogRecord> Records
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    return [.. _records];
-                }
-            }
-        }
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(this, categoryName);
-
-        public void Dispose() { }
-
-        private void _Add(LogRecord record)
-        {
-            lock (_lock)
-            {
-                _records.Add(record);
-            }
-        }
-
-        private sealed class CapturingLogger(CapturingLoggerProvider provider, string category) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? pairs.ToDictionary(static p => p.Key, static p => p.Value, StringComparer.Ordinal)
-                    : new Dictionary<string, object?>(StringComparer.Ordinal);
-
-                provider._Add(new LogRecord(category, logLevel, eventId, values, formatter(state, exception)));
-            }
-        }
-    }
-
-    private sealed record LogRecord(
-        string Category,
-        LogLevel Level,
-        EventId EventId,
-        IReadOnlyDictionary<string, object?> State,
-        string Message
-    );
 }

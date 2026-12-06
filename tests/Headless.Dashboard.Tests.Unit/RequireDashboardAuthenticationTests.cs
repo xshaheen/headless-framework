@@ -1,10 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Headless.Dashboard;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -33,7 +33,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
     private const string _HostProbePath = "/host-probe";
     private const string _HandlerCategory = "Headless.Dashboard.DashboardAuthenticationHandler";
 
-    private readonly CapturingLoggerProvider _logs = new();
+    private readonly RecordingLoggerProvider _logs = new();
 
     [Fact]
     public async Task signs_in_the_basic_user_when_the_credential_matches()
@@ -550,39 +550,6 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
             var identity = new ClaimsIdentity([new(ClaimTypes.Name, role), new(ClaimTypes.Role, role)], SchemeName);
 
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new(identity), SchemeName)));
-        }
-    }
-
-    private sealed record LogEntry(string Category, LogLevel Level, string Message);
-
-    /// <summary>Records every log entry the host writes; the requests of one test run on its own host.</summary>
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<LogEntry> _entries = new();
-
-        public IReadOnlyCollection<LogEntry> Entries => _entries;
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, _entries);
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(string category, ConcurrentQueue<LogEntry> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                entries.Enqueue(new LogEntry(category, logLevel, formatter(state, exception)));
-            }
         }
     }
 }

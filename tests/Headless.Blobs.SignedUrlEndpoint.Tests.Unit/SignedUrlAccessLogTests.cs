@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.Blobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,8 +17,11 @@ public sealed class SignedUrlAccessLogTests : TestBase
     public async Task should_log_one_accepted_entry_with_a_fingerprint_and_no_token_or_location()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
-        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: logs.Attach);
+        using var logs = _CreateRecorder();
+        await using var app = await SignedUrlTestApp.StartAsync(
+            AbortToken,
+            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        );
         var url = await _MintAsync(app);
         var token = url.Segments[^1];
         using var client = app.CreateClient();
@@ -27,7 +30,7 @@ public sealed class SignedUrlAccessLogTests : TestBase
         using var response = await client.GetAsync(url, AbortToken);
 
         // then: the fingerprint correlates the request without carrying the credential or the blob's key
-        var entry = logs.Entries.Should().ContainSingle().Subject;
+        var entry = logs.Entries.Should().ContainSingle().Subject.Message;
         entry.Should().Contain("Download accepted");
         entry.Should().Contain("expires");
         entry.Should().NotContain(token).And.NotContain("tenant-42");
@@ -38,8 +41,11 @@ public sealed class SignedUrlAccessLogTests : TestBase
     public async Task should_log_the_same_fingerprint_for_the_same_url()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
-        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: logs.Attach);
+        using var logs = _CreateRecorder();
+        await using var app = await SignedUrlTestApp.StartAsync(
+            AbortToken,
+            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        );
         var url = await _MintAsync(app);
         using var client = app.CreateClient();
 
@@ -49,15 +55,21 @@ public sealed class SignedUrlAccessLogTests : TestBase
         using (await client.GetAsync(url, AbortToken)) { }
 
         // then
-        logs.Entries.Select(_Fingerprint).Distinct(StringComparer.Ordinal).Should().ContainSingle();
+        logs.Entries.Select(static e => _Fingerprint(e.Message))
+            .Distinct(StringComparer.Ordinal)
+            .Should()
+            .ContainSingle();
     }
 
     [Fact]
     public async Task should_log_why_a_token_was_rejected()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
-        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: logs.Attach);
+        using var logs = _CreateRecorder();
+        await using var app = await SignedUrlTestApp.StartAsync(
+            AbortToken,
+            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        );
         var url = await _MintAsync(app);
         using var client = app.CreateClient();
 
@@ -72,7 +84,8 @@ public sealed class SignedUrlAccessLogTests : TestBase
         using (await client.GetAsync(url, AbortToken)) { }
 
         // then
-        logs.Entries.Should()
+        logs.Entries.Select(static e => e.Message)
+            .Should()
             .SatisfyRespectively(
                 first => first.Should().Contain("Upload wrong-operation"),
                 second => second.Should().Contain("Download unreadable"),
@@ -84,12 +97,12 @@ public sealed class SignedUrlAccessLogTests : TestBase
     public async Task should_name_the_blob_only_when_the_app_opts_in()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
+        using var logs = _CreateRecorder();
         await using var app = await SignedUrlTestApp.StartAsync(
             AbortToken,
             configureBuilder: builder =>
             {
-                logs.Attach(builder);
+                builder.Logging.AddProvider(logs);
                 builder.Services.Configure<BlobSignedUrlOptions>(options => options.LogBlobLocation = true);
             }
         );
@@ -100,7 +113,7 @@ public sealed class SignedUrlAccessLogTests : TestBase
         using var response = await client.GetAsync(url, AbortToken);
 
         // then
-        logs.Entries.Should().ContainSingle().Which.Should().Contain("blob reports/tenant-42/q3.pdf");
+        logs.Entries.Should().ContainSingle().Which.Message.Should().Contain("blob reports/tenant-42/q3.pdf");
     }
 
     private static async Task<Uri> _MintAsync(SignedUrlTestApp app)
@@ -124,36 +137,6 @@ public sealed class SignedUrlAccessLogTests : TestBase
         return entry[start..entry.IndexOf(',', start)];
     }
 
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<string> _entries = new();
-
-        public IReadOnlyCollection<string> Entries => _entries;
-
-        public void Attach(WebApplicationBuilder builder) => builder.Logging.AddProvider(this);
-
-        // Only the endpoint's own entries: the hosting request lines name the path too.
-        public ILogger CreateLogger(string categoryName) =>
-            string.Equals(categoryName, "Headless.Blobs.SignedUrlEndpoint", StringComparison.Ordinal)
-                ? new Logger(_entries)
-                : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
-
-        public void Dispose() { }
-
-        private sealed class Logger(ConcurrentQueue<string> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            ) => entries.Enqueue(formatter(state, exception));
-        }
-    }
+    // Only the endpoint's own entries: the hosting request lines name the path too.
+    private static RecordingLoggerProvider _CreateRecorder() => new("Headless.Blobs.SignedUrlEndpoint");
 }

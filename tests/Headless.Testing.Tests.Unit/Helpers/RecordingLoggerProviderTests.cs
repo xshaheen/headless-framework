@@ -162,6 +162,28 @@ public sealed class RecordingLoggerProviderTests : TestBase
     }
 
     [Fact]
+    public void should_create_typed_logger_with_cleaned_category_name()
+    {
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger<List<int>>();
+        var nestedLogger = provider.CreateLogger<NestedCategory>();
+
+        logger.LogInformation("generic");
+        using (nestedLogger.BeginScope(new Dictionary<string, object?>(StringComparer.Ordinal) { ["K"] = "V" }))
+        {
+            nestedLogger.LogWarning("nested");
+        }
+
+        provider.Entries.Should().HaveCount(2);
+        provider.Entries[0].Category.Should().Be("System.Collections.Generic.List");
+        provider.Entries[0].Message.Should().Be("generic");
+        provider.Entries[1].Category.Should().EndWith(".RecordingLoggerProviderTests.NestedCategory");
+        provider.Entries[1].Scope("K").Should().Be("V");
+    }
+
+    private sealed class NestedCategory;
+
+    [Fact]
     public void should_reject_invalid_arguments()
     {
         var blankPrefix = () => new RecordingLoggerProvider("  ");

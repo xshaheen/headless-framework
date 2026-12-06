@@ -4,7 +4,7 @@ Tenant-isolation assertions and deterministic EF Core test interceptors for Head
 
 ## Why use this package
 
-Provides `TenantIsolationDbAssertions` (proving tenant query filters hide other tenants' rows and tenant write guards throw `CrossTenantWriteException`) together with provider-agnostic EF Core test interceptors (`DbCommandCounterInterceptor`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, and `DbCommandFailureInterceptor`) for query-count budgets, deterministic race-condition tests, and transient-fault injection. Kept out of `Headless.EntityFramework` so production packages ship no test helpers.
+Provides `TenantIsolationDbAssertions` (proving tenant query filters hide other tenants' rows and tenant write guards throw `CrossTenantWriteException`) together with provider-agnostic EF Core test interceptors (`DbCommandRecorderInterceptor`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, and `DbCommandFailureInterceptor`) for SQL recording, query-count budgets, deterministic race-condition tests, and transient-fault injection. Kept out of `Headless.EntityFramework` so production packages ship no test helpers.
 
 ## Install
 

@@ -10,51 +10,59 @@ namespace Tests.Interceptors;
 public sealed class EfTestInterceptorsTests : TestBase
 {
     [Fact]
-    public async Task should_count_all_and_matching_commands_and_reset_counts()
+    public async Task should_record_and_count_commands_with_parameters_and_clear()
     {
         await using var connection = await _OpenSqliteAsync();
-        var counter = new DbCommandCounterInterceptor("SELECT", "\"Items\"");
+        var recorder = new DbCommandRecorderInterceptor("SELECT", "\"Items\"");
 
-        await using (var db = _CreateContext(connection, counter))
+        await using (var db = _CreateContext(connection, recorder))
         {
             await db.Database.EnsureCreatedAsync(AbortToken);
-            counter.Reset();
+            recorder.Clear();
 
             db.Items.Add(new Item { Name = "alpha" });
-            await db.SaveChangesAsync(AbortToken); // Reader or NonQuery insert
-            var list = await db.Items.ToListAsync(AbortToken);
+            await db.SaveChangesAsync(AbortToken);
+            var target = "alpha";
+            var matched = await db.Items.Where(i => i.Name == target).ToListAsync(AbortToken);
             var count = await db.Items.CountAsync(AbortToken);
             _ = db.Items.ToList(); // sync reader
             _ = db.Database.ExecuteSqlRaw("UPDATE \"Items\" SET \"Name\" = 'beta'"); // sync non-query
             await db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'gamma'", AbortToken); // async non-query
             _ = db.Items.Count(); // sync reader/scalar
 
-            list.Should().ContainSingle();
+            matched.Should().ContainSingle();
             count.Should().Be(1);
         }
 
-        // 1 insert + 2 ToList + 2 Count + 2 UPDATEs = 7 commands; 4 SELECT reads on "Items"
-        counter.All.Should().BeGreaterThanOrEqualTo(7);
-        counter.Matching.Should().BeGreaterThanOrEqualTo(4);
+        recorder.AllCount.Should().BeGreaterThanOrEqualTo(7);
+        recorder.MatchingCount.Should().BeGreaterThanOrEqualTo(4);
+        recorder.Commands.Should().HaveCount(recorder.MatchingCount);
+        recorder.Statements.Should().HaveCount(recorder.MatchingCount);
+        recorder.Commands[0].Kind.Should().Be(DbCommandKinds.Reader);
+        recorder.Commands[0].Parameters.Should().ContainSingle(p => Equals(p.Value, "alpha"));
+        recorder.Commands[0][recorder.Commands[0].Parameters[0].Key].Should().Be("alpha");
+        recorder.Commands[0][recorder.Commands[0].Parameters[0].Key.TrimStart('@')].Should().Be("alpha");
+        recorder.Commands[0]["missing"].Should().BeNull();
 
-        counter.Reset();
-        counter.All.Should().Be(0);
-        counter.Matching.Should().Be(0);
+        recorder.Clear();
+        recorder.AllCount.Should().Be(0);
+        recorder.MatchingCount.Should().Be(0);
+        recorder.Commands.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task should_count_commands_by_custom_predicate_and_command_kinds()
+    public async Task should_record_commands_by_custom_predicate_and_command_kinds()
     {
         await using var connection = await _OpenSqliteAsync();
-        var nonQueryCounter = new DbCommandCounterInterceptor(
+        var nonQueryRecorder = new DbCommandRecorderInterceptor(
             static cmd => cmd.CommandText.Contains("UPDATE", StringComparison.Ordinal),
             DbCommandKinds.NonQuery
         );
 
-        await using (var db = _CreateContext(connection, nonQueryCounter))
+        await using (var db = _CreateContext(connection, nonQueryRecorder))
         {
             await db.Database.EnsureCreatedAsync(AbortToken);
-            nonQueryCounter.Reset();
+            nonQueryRecorder.Clear();
 
             db.Items.Add(new Item { Name = "alpha" });
             await db.SaveChangesAsync(AbortToken);
@@ -62,19 +70,23 @@ public sealed class EfTestInterceptorsTests : TestBase
             _ = await db.Items.ToListAsync(AbortToken);
         }
 
-        nonQueryCounter.Matching.Should().Be(1);
-        nonQueryCounter.All.Should().BeGreaterThanOrEqualTo(3);
+        nonQueryRecorder.MatchingCount.Should().Be(1);
+        nonQueryRecorder.Commands.Should().ContainSingle().Which.Kind.Should().Be(DbCommandKinds.NonQuery);
+        nonQueryRecorder.AllCount.Should().BeGreaterThanOrEqualTo(3);
 
-        // Empty markers constructor matches every read command.
-        var allReads = new DbCommandCounterInterceptor();
-        await using (var db = _CreateContext(connection, allReads))
+        // Parameterless defaults to all kinds; empty params array matches all reads.
+        var allCommands = new DbCommandRecorderInterceptor();
+        var allReads = new DbCommandRecorderInterceptor(markers: []);
+
+        await using (var db = _CreateContext(connection, allCommands, allReads))
         {
             _ = await db.Items.ToListAsync(AbortToken);
             await db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'gamma'", AbortToken);
         }
 
-        allReads.Matching.Should().Be(1);
-        allReads.All.Should().Be(2);
+        allCommands.MatchingCount.Should().Be(2);
+        allReads.MatchingCount.Should().Be(1);
+        allReads.AllCount.Should().Be(2);
     }
 
     [Fact]
@@ -215,7 +227,7 @@ public sealed class EfTestInterceptorsTests : TestBase
     }
 
     [Fact]
-    public async Task should_fail_first_n_matching_commands_and_allow_retries_to_succeed()
+    public async Task should_fail_matching_commands_respecting_skip_matches_and_max_failures()
     {
         await using var connection = await _OpenSqliteAsync();
         await using (var setup = _CreateContext(connection))
@@ -234,64 +246,136 @@ public sealed class EfTestInterceptorsTests : TestBase
 
         await using (var db = _CreateContext(connection, failOnce))
         {
-            // Non-matching UPDATE on Tags succeeds without tripping the interceptor.
             await db.Database.ExecuteSqlRawAsync("UPDATE \"Tags\" SET \"Label\" = 'x'", AbortToken);
             failOnce.Fired.Should().BeFalse();
 
-            // First matching UPDATE throws.
             var firstAttempt = () =>
                 db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'retried'", AbortToken);
             await firstAttempt.Should().ThrowAsync<TimeoutException>().WithMessage("*simulated transient drop*");
             failOnce.Fired.Should().BeTrue();
+            failOnce.MatchedCount.Should().Be(1);
             failOnce.FailureCount.Should().Be(1);
 
-            // Second attempt (retry) succeeds.
             await db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'retried'", AbortToken);
+            failOnce.MatchedCount.Should().Be(2);
             failOnce.FailureCount.Should().Be(1);
 
             // Reset allows failing again (sync path).
             failOnce.Reset();
             failOnce.Fired.Should().BeFalse();
+            failOnce.MatchedCount.Should().Be(0);
             var syncAttempt = () => db.Database.ExecuteSqlRaw("UPDATE \"Items\" SET \"Name\" = 'sync'");
             syncAttempt.Should().Throw<TimeoutException>();
             failOnce.FailureCount.Should().Be(1);
         }
 
-        // Multi-failure + Reader kind.
-        var failTwiceOnRead = new DbCommandFailureInterceptor(
+        // Skip first match, then fail next 2 matches on Reader kind.
+        var skipOneFailTwo = new DbCommandFailureInterceptor(
             static _ => new InvalidOperationException("transient read error"),
             kinds: DbCommandKinds.Reader,
-            maxFailures: 2
+            maxFailures: 2,
+            skipMatches: 1
         );
 
-        await using (var db = _CreateContext(connection, failTwiceOnRead))
+        await using (var db = _CreateContext(connection, skipOneFailTwo))
         {
-            var r1 = () => db.Items.ToListAsync(AbortToken);
-            var r2 = () => db.Items.ToList();
-            await r1.Should().ThrowAsync<InvalidOperationException>();
-            r2.Should().Throw<InvalidOperationException>();
-            failTwiceOnRead.FailureCount.Should().Be(2);
+            // Match 1 succeeds (skipped).
+            (await db.Items.ToListAsync(AbortToken))
+                .Should()
+                .ContainSingle();
+            skipOneFailTwo.Fired.Should().BeFalse();
 
-            var rows = await db.Items.ToListAsync(AbortToken);
-            rows.Should().ContainSingle().Which.Name.Should().Be("retried");
+            // Matches 2 and 3 fail.
+            var r2 = () => db.Items.ToListAsync(AbortToken);
+            var r3 = () => db.Items.ToList();
+            await r2.Should().ThrowAsync<InvalidOperationException>();
+            r3.Should().Throw<InvalidOperationException>();
+            skipOneFailTwo.FailureCount.Should().Be(2);
+            skipOneFailTwo.MatchedCount.Should().Be(3);
+
+            // Match 4 succeeds.
+            (await db.Items.ToListAsync(AbortToken))
+                .Should()
+                .ContainSingle()
+                .Which.Name.Should()
+                .Be("retried");
         }
+    }
+
+    [Fact]
+    public async Task should_fail_matching_saves_sync_and_async_respecting_entity_filter_and_skip_matches()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        var interceptor = new SaveChangesFailureInterceptor<Item>(
+            static _ => new InvalidOperationException("simulated save failure"),
+            maxFailures: 1,
+            skipMatches: 1
+        );
+
+        await using var db = _CreateContext(connection, interceptor);
+
+        // Non-matching entity (Tag) does not advance MatchedCount or throw.
+        db.Tags.Add(new Tag { Label = "t1" });
+        await db.SaveChangesAsync(AbortToken);
+        interceptor.MatchedCount.Should().Be(0);
+
+        // First Item save is skipped.
+        db.Items.Add(new Item { Name = "first" });
+        await db.SaveChangesAsync(AbortToken);
+        interceptor.MatchedCount.Should().Be(1);
+        interceptor.Fired.Should().BeFalse();
+
+        // Second Item save throws.
+        db.Items.Add(new Item { Name = "second" });
+        var act = () => db.SaveChangesAsync(AbortToken);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*simulated save failure*");
+        interceptor.MatchedCount.Should().Be(2);
+        interceptor.FailureCount.Should().Be(1);
+        interceptor.Fired.Should().BeTrue();
+
+        // Retry succeeds.
+        await db.SaveChangesAsync(AbortToken);
+        interceptor.FailureCount.Should().Be(1);
+
+        // Reset allows failing sync SaveChanges as well.
+        interceptor.Reset();
+        db.Items.Add(new Item { Name = "third" });
+        db.SaveChanges(); // skipped match 1
+        db.Items.Add(new Item { Name = "fourth" });
+        var syncAct = () => db.SaveChanges();
+        syncAct.Should().Throw<InvalidOperationException>();
+        interceptor.FailureCount.Should().Be(1);
     }
 
     [Fact]
     public void should_reject_invalid_interceptor_arguments()
     {
         var nullSavePredicate = () => new SaveChangesRaceInterceptor(null!);
+        var nullSaveFailureFactory = () => new SaveChangesFailureInterceptor(null!);
+        var nonPositiveSaveFailures = () =>
+            new SaveChangesFailureInterceptor(static _ => new Exception(), maxFailures: 0);
+        var negativeSaveSkip = () => new SaveChangesFailureInterceptor(static _ => new Exception(), skipMatches: -1);
         var nullCommandPredicate = () => new DbCommandRaceInterceptor((Func<System.Data.Common.DbCommand, bool>)null!);
         var emptyCommandMarkers = () => new DbCommandRaceInterceptor();
         var nullFailureFactory = () =>
             new DbCommandFailureInterceptor((Func<System.Data.Common.DbCommand, Exception>)null!);
         var nonPositiveMaxFailures = () => new DbCommandFailureInterceptor(static _ => new Exception(), maxFailures: 0);
+        var negativeSkipMatches = () => new DbCommandFailureInterceptor(static _ => new Exception(), skipMatches: -1);
 
         nullSavePredicate.Should().Throw<ArgumentNullException>().WithParameterName("shouldFire");
+        nullSaveFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
+        nonPositiveSaveFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
+        negativeSaveSkip.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
         nullCommandPredicate.Should().Throw<ArgumentNullException>().WithParameterName("match");
         emptyCommandMarkers.Should().Throw<ArgumentException>().WithParameterName("markers");
         nullFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
         nonPositiveMaxFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
+        negativeSkipMatches.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
     }
 
     private static async Task<SqliteConnection> _OpenSqliteAsync()
