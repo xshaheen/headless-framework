@@ -495,6 +495,35 @@ public sealed class MapHeadlessTusTests : TestBase
     }
 
     [Fact]
+    public async Task should_prepend_public_path_prefix_when_a_route_value_equals_the_prefix()
+    {
+        // given - the proxy stripped /api, and what is left starts with a workspace that is itself named "api"
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.PublicPathPrefix = "/api";
+                    }),
+            Map = static endpoints => endpoints.MapHeadlessTus("/{workspace}/files"),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(
+            HttpMethod.Post,
+            "/api/files",
+            static request => request.Headers.Add("Upload-Length", "10")
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/api/files/");
+    }
+
+    [Fact]
     public async Task should_prepend_public_path_prefix_when_route_only_shares_a_partial_segment_name()
     {
         // given - /api-v2/files shares the string prefix "/api" but is a different path segment

@@ -14,6 +14,11 @@ namespace Headless.Tus;
 /// ends the request with the tus protocol headers attached.
 /// </para>
 /// <para>
+/// A <c>POST</c> that carries bytes is authorized twice, as <see cref="TusUploadOperation.Create"/> and then as
+/// <see cref="TusUploadOperation.Write"/> for the upload it created. When the second check refuses, the response is
+/// still <c>201</c>: the upload exists with none of the bytes, and the client's next request meets the refusal.
+/// </para>
+/// <para>
 /// The instance is resolved from the request's services, so it may depend on scoped services. An exception that
 /// leaves <see cref="AuthorizeAsync"/> fails the request with a server error; return a refusal to deny access.
 /// </para>

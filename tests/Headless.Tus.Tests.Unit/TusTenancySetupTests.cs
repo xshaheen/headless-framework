@@ -449,14 +449,26 @@ public sealed class TusTenancySetupTests : TestBase
         await missingTenantOnDoc.Should().ThrowAsync<MissingTenantContextException>();
 
         // inside tenant "acme": finds acme's uploads only on their own endpoints
+        TusUpload? foundAcmeAvatar;
+
         using (currentTenant.Change("acme"))
         {
-            var foundAcmeAvatar = await uploads.FindUncheckedAsync(acmeAvatarId, "avatars", AbortToken);
+            foundAcmeAvatar = await uploads.FindUncheckedAsync(acmeAvatarId, "avatars", AbortToken);
             foundAcmeAvatar.Should().NotBeNull();
             foundAcmeAvatar!.TenantId.Should().Be("acme");
 
             (await uploads.FindUncheckedAsync(acmeDocId, "avatars", AbortToken)).Should().BeNull();
             (await uploads.FindUncheckedAsync(unscopedId, "avatars", AbortToken)).Should().BeNull();
+        }
+
+        // a tenant's upload stays bound to its tenant: once the tenant is gone, a delete must not report
+        // success against the unscoped root and leave the upload behind
+        var deleteOutsideTenant = () => foundAcmeAvatar!.DeleteAsync(AbortToken);
+        await deleteOutsideTenant.Should().ThrowAsync<MissingTenantContextException>();
+
+        using (currentTenant.Change("acme"))
+        {
+            (await uploads.FindUncheckedAsync(acmeAvatarId, "avatars", AbortToken)).Should().NotBeNull();
         }
 
         // undeclared endpoint throws
@@ -466,6 +478,41 @@ public sealed class TusTenancySetupTests : TestBase
         // deleting the tenantless upload via TusUpload.DeleteAsync works outside any tenant
         await foundUnscoped.DeleteAsync(AbortToken);
         s3.Exists($"{_Prefix}{unscopedId}").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_find_unchecked_a_tenantless_upload_of_the_default_endpoint()
+    {
+        // given - the default endpoint allows tenantless uploads in a tenant-scoped host
+        var s3 = new InMemoryS3();
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTenancy = static tenancy => tenancy.Tus(static tus => tus.ScopeByTenant()),
+            ConfigureServices = services => services.AddSingleton(s3.Client),
+            ConfigureTus = static (tus, _) =>
+            {
+                tus.UseS3(static options =>
+                {
+                    options.Bucket = "bucket";
+                    options.Prefix = _Prefix;
+                });
+                tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);
+                tus.AddUploadEndpoint(static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize)
+                    .AllowTenantless();
+            },
+            Map = static endpoints => endpoints.MapHeadlessTus("/files"),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var uploads = host.Services.GetRequiredService<ITusUploads>();
+        var fileId = TusEndpointTestHost.FileIdOf(await _UploadAtAsync(host, "/files", "avatar"u8.ToArray()));
+
+        // when - outside a request and outside any tenant
+        var found = await uploads.FindUncheckedAsync(fileId, endpointName: "", AbortToken);
+
+        // then
+        found.Should().NotBeNull();
+        found!.TenantId.Should().BeNull();
+        found.EndpointName.Should().BeEmpty();
     }
 
     [Fact]

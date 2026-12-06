@@ -170,7 +170,13 @@ public static class TusEndpointRouteBuilderExtensions
     {
         var prefix = _NormalizePrefix(options.Get(endpoint.Name).PublicPathPrefix);
 
-        if (prefix is not null)
+        // The path base says whether the application already sees the prefix. The Location value cannot: a route
+        // value equal to the prefix's first segment would look like the prefix. It is read now, because the
+        // path-base middleware restores the original value before a bodiless response starts.
+        if (
+            prefix is not null
+            && !context.Request.PathBase.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase)
+        )
         {
             var prefixPath = new PathString(prefix);
             context.Response.OnStarting(() =>
@@ -211,19 +217,10 @@ public static class TusEndpointRouteBuilderExtensions
     {
         var location = response.Headers.Location.ToString();
 
-        if (string.IsNullOrEmpty(location) || location[0] != '/')
+        // Prepended as text, so the path the tus middleware wrote keeps its encoding.
+        if (location.StartsWith('/'))
         {
-            return;
-        }
-
-        var queryIndex = location.IndexOf('?', StringComparison.Ordinal);
-        var pathPart = queryIndex < 0 ? location : location[..queryIndex];
-        var queryPart = queryIndex < 0 ? string.Empty : location[queryIndex..];
-        var path = PathString.FromUriComponent(pathPart);
-
-        if (!path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            response.Headers.Location = prefix.Add(path).ToUriComponent() + queryPart;
+            response.Headers.Location = prefix.ToUriComponent() + location;
         }
     }
 

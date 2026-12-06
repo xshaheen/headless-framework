@@ -83,7 +83,8 @@ internal sealed class TusUploads(
     )
     {
         Argument.IsNotNull(fileId);
-        Argument.IsNotNullOrWhiteSpace(endpointName);
+        // The empty name is the default endpoint, which has no other lookup that reaches a tenantless upload.
+        Argument.IsNotNull(endpointName);
 
         var endpoint = _RequireEndpoint(endpointName);
 
@@ -129,7 +130,9 @@ internal sealed class TusUploads(
                 stamp =>
                     string.Equals(stamp.Endpoint, endpointName, StringComparison.Ordinal)
                     && string.Equals(stamp.TenantId, tenantId, StringComparison.Ordinal),
-                allowsTenantless: endpoint.AllowsTenantless,
+                // The upload found belongs to a tenant, so its content and delete calls must fail without that
+                // tenant instead of looking in the unscoped root.
+                allowsTenantless: false,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -174,14 +177,12 @@ internal sealed class TusUploads(
             return null;
         }
 
-        using (endpoint.AllowsTenantless ? tenantScope.EnterAllowTenantless() : default)
+        // Only a caller with no tenant reaches the unscoped root; a tenant's upload stays bound to its tenant.
+        var isTenantless = endpoint.AllowsTenantless && caller.TenantId is null;
+
+        using (isTenantless ? tenantScope.EnterAllowTenantless() : default)
         {
-            return await _FindFinishedAsync(
-                    fileId,
-                    stamp => stamp == caller,
-                    endpoint.AllowsTenantless,
-                    cancellationToken
-                )
+            return await _FindFinishedAsync(fileId, stamp => stamp == caller, isTenantless, cancellationToken)
                 .ConfigureAwait(false);
         }
     }

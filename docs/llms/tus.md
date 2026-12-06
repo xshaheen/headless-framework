@@ -308,7 +308,7 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | `VerifyFileSignature` | `true` | Whether the first bytes are checked against the two allow-lists. |
 | `AllowDeferredLength` | `true` | Whether a creating request may send `Upload-Defer-Length` in place of `Upload-Length`, on a store that supports it. With `false` the endpoint stops advertising `creation-defer-length`, and every upload declares its length at creation. |
 | `AllowCreationWithUpload` | `true` | Whether a creating request may carry the upload's first bytes. With `false` the endpoint stops advertising `creation-with-upload`. |
-| `PublicPathPrefix` | `null` | The path prefix a reverse proxy strips before forwarding, such as `/api`, added to the creation `Location`. Must start with `/` and hold no white space, `?`, `#`, or backslash. A trailing `/` is trimmed ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
+| `PublicPathPrefix` | `null` | The path prefix a reverse proxy strips before forwarding, such as `/api`, added to the creation `Location`. Must start with `/` and hold no empty segment, white space, `?`, `#`, or backslash. A trailing `/` is trimmed ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 
 No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress.
 
@@ -382,6 +382,7 @@ internal sealed class CaseIsOpenAuthorizer(ICaseStore cases) : ITusUploadAuthori
 - **The request.** `TusUploadAuthorizationRequest` carries `Operation` (`Create`, `ReadStatus`, `Write`, or `Delete`), `FileId` (`null` on `Create`), `EndpointName`, `TenantId`, `OwnerKey`, and `HttpContext`. `Operation` follows the tus operation, not the HTTP method, so a `POST` that overrides its method reports the operation it asks for.
 - **The answer.** Return `Allow`, `NotFound` (an empty `404`, identical to an unknown file id), or `Failure(statusCode, message)` with a status from 400 to 599 and an optional plain-text reason. Every refusal carries `Tus-Resumable`, and `NotFound` and a refused HEAD also carry `Cache-Control: no-store`. A thrown exception fails the request with a server error.
 - **A client `DELETE` of a finished upload** still gets `403` after the authorizer allows it.
+- **A `POST` that carries bytes** is authorized twice: as `Create`, then as `Write` with the new `FileId`. When the `Write` check refuses, the response is still `201` with `Upload-Offset: 0`: the upload exists with none of the bytes, and the client's next `PATCH` gets the refusal.
 - **Cost.** An authorizer runs on every `PATCH`, so a client with a small chunk size calls it once per chunk. Keep it to one cheap read.
 
 #### Validation
@@ -422,14 +423,14 @@ An upload is finished once every byte of its declared length is stored. The laye
 | `FindAsync(fileId)` | The default endpoint's finished upload that belongs to the current request's caller, or `null`. |
 | `FindAsync(fileId, endpointName)` | The same for a named endpoint. |
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
-| `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. |
+| `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. Pass `""` for the default endpoint. |
 
 A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `OpenContentAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. Both throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
 
 - **`FindAsync` checks the caller** exactly as the endpoint does (owner from `OwnedBy` or `ICurrentUser`, tenant from `ICurrentTenant`). Its `null` covers an unknown or malformed id, another owner's, tenant's, or endpoint's upload, an unstamped upload, a request with no owner, and an unfinished upload. Answer all the same way.
 - **`null` can be momentary.** A lookup holds the upload's file lock while it decides, and returns `null` while another request (a write still verifying, a status request, another lookup) holds it. Retry a `null` if the same id can arrive twice at once.
 - **`FindAsync` needs the request.** Outside an HTTP request, or with an undeclared endpoint name, it throws `InvalidOperationException`. When `OwnedBy` reads a route value, give your endpoint the same route value and policy as the upload endpoint.
-- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it and use the result inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An undeclared endpoint name throws `InvalidOperationException`.
+- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it and use the result inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An upload found inside a tenant stays bound to it: its `OpenContentAsync` and `DeleteAsync` throw the same exception once the tenant is gone, on any endpoint. An undeclared endpoint name throws `InvalidOperationException`.
 
 What happens next is the application's decision: copy the content out and delete it, or keep it in the store as the file's home.
 
@@ -475,7 +476,7 @@ tus.AddUploadEndpoint(options =>
 });
 ```
 
-The prefix is added to a `Location` that is a path and does not already start with it, so a host that also calls `UsePathBase("/api")` gets it once. Leave the option `null` when the proxy forwards the path unchanged.
+The prefix is added to a `Location` that is a path, unless the request's path base already starts with it, so a host that also calls `UsePathBase("/api")` gets it once. Leave the option `null` when the proxy forwards the path unchanged.
 
 **Verify:** through the proxy, a creating `POST /api/files` returns `Location: /api/files/{id}`, and a `HEAD` to that URL returns `200` with `Upload-Offset`.
 

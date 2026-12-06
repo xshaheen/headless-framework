@@ -150,8 +150,8 @@ internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusU
             .Must(_IsValidPublicPathPrefix)
             .When(static x => x.PublicPathPrefix is not null)
             .WithMessage(
-                "PublicPathPrefix must start with '/', contain at least one path segment, and have no white space, "
-                    + "query, fragment, or backslash."
+                "PublicPathPrefix must start with '/', contain at least one path segment, and have no empty segment, "
+                    + "white space, query, fragment, or backslash."
             );
     }
 
@@ -164,7 +164,8 @@ internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusU
 
         var trimmed = value.TrimEnd('/');
 
-        if (trimmed.Length == 0)
+        // An empty segment would let "//host" turn the creation Location into a protocol-relative URL.
+        if (trimmed.Length == 0 || trimmed.Contains("//", StringComparison.Ordinal))
         {
             return false;
         }

@@ -259,6 +259,8 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
     [InlineData("/api#frag")]
     [InlineData("/api\\v1")]
     [InlineData("/api v1")]
+    [InlineData("//evil.example")]
+    [InlineData("/api//v1")]
     public async Task should_fail_startup_when_public_path_prefix_is_invalid(string prefix)
     {
         // given
