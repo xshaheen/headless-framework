@@ -85,7 +85,9 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
             beforeProvisioningAsync: async cancellationToken =>
                 (await fixture.QueueExistsAsync(queue, cancellationToken))
                     .Should()
-                    .BeFalse("the host only checks the topology; the deployment creates it")
+                    .BeFalse("the host only checks the topology; the deployment creates it"),
+            // The one run of the scenario on the 30-second check an application has: the others run it every second.
+            keepHostCheckInterval: true
         );
     }
 

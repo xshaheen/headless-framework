@@ -99,7 +99,10 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
     /// Builds a host from the leaf's configuration, applies the storage schema, and bootstraps messaging. The host
     /// reuses the leaf's broker and database, so after <see cref="StopHostAsync"/> it resumes the earlier host's work.
     /// </summary>
-    protected async Task StartHostAsync()
+    /// <param name="configure">
+    /// The messaging options one scenario needs on this host, applied after the leaf's own so they win.
+    /// </param>
+    protected async Task StartHostAsync(Action<MessagingSetupBuilder>? configure = null)
     {
         if (_serviceProvider is not null)
         {
@@ -121,10 +124,11 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
             ConfigureTransport(setup);
             ConfigureStorage(setup);
 
-            // A handler that host shutdown cuts off keeps its lease until the lease expires, so the restart
-            // scenario waits out one lease. The shortest lease startup accepts is just over the worst-case inline
-            // publish burst: 3 sends of TransportPublishTimeout (10s) plus 3s of back-off. A short shutdown budget
-            // cancels a held handler at once instead of draining it for the default 30s.
+            // A handler that host shutdown cuts off keeps its lease until the lease expires. The shortest lease
+            // startup accepts is just over the worst-case inline publish burst: 3 sends of TransportPublishTimeout
+            // (10s) plus 3s of back-off. The restart scenario, which waits out one lease, shortens both on its own
+            // hosts. A short shutdown budget cancels a held handler at once instead of draining it for the default
+            // 30s.
             setup.Options.RetryPolicy.DispatchTimeout = TimeSpan.FromSeconds(40);
             setup.Options.ShutdownTimeout = TimeSpan.FromSeconds(5);
 
@@ -138,6 +142,7 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
                     )
             );
             ConfigureMessaging(setup);
+            configure?.Invoke(setup);
         });
         services.ConfigureMessaging(messaging =>
         {
@@ -1274,19 +1279,30 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     [Guarantee("MSG-SHUT-04")]
     public virtual async Task should_process_the_rest_of_a_backlog_exactly_once_after_the_host_restarts()
     {
-        // given — two messages already handled, then a gated backlog whose first delivery is in flight
+        // given — a host on the scenario's short lease, two messages already handled, then a gated backlog whose
+        // first delivery is in flight
         var handled = Enumerable.Range(0, 2).Select(i => $"handled-{i}-{Guid.NewGuid():N}").ToArray();
         var backlog = Enumerable.Range(0, 6).Select(i => $"backlog-{i}-{Guid.NewGuid():N}").ToArray();
+        var hostOptions = RestartScenarioUsesShortLease
+            ? _UseRestartScenarioLease
+            : (Action<MessagingSetupBuilder>?)null;
+
+        if (hostOptions is not null)
+        {
+            await StopHostAsync();
+            await StartHostAsync(hostOptions);
+        }
 
         foreach (var id in handled)
         {
             await _PublishBacklogAsync(id);
         }
 
+        // The host has only just started, so the first delivery also waits for its consumers to attach to the broker.
         (
             await HandlerRuns.WaitUntilAsync(
                 runs => handled.All(id => runs.Completed(id) == 1),
-                _DeliveryTimeout,
+                _RecoveryTimeout,
                 AbortToken
             )
         )
@@ -1316,13 +1332,14 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
             .Should()
             .OnlyContain(id => HandlerRuns.Completed(id) == 0, "no gated handler completes on the stopped host");
         HandlerRuns.OpenGate();
-        await StartHostAsync();
+        await StartHostAsync(hostOptions);
 
-        // then
+        // then — within three leases, as the harness's own lease has in its recovery window: a delivery that came
+        // back only after several leases would otherwise pass on the short one
         (
             await HandlerRuns.WaitUntilAsync(
                 runs => backlog.All(id => runs.Completed(id) > 0),
-                _RecoveryTimeout,
+                hostOptions is null ? _RecoveryTimeout : _ShortLeaseRecoveryTimeout,
                 AbortToken
             )
         )
@@ -1341,6 +1358,29 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
             .CompletedRuns()
             .Should()
             .BeEquivalentTo(handled.Concat(backlog).ToDictionary(id => id, _ => 1, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Whether the restart scenario runs its hosts on a lease shorter than the harness's. A pair whose broker cannot
+    /// answer a send inside the 3s publish timeout that lease requires turns this off and waits out the harness's own.
+    /// </summary>
+    protected virtual bool RestartScenarioUsesShortLease => true;
+
+    // The restart scenario waits out the lease of the delivery its first host was cut off in, so its hosts take a
+    // lease shorter than the harness's. Startup accepts a lease only above the worst-case inline publish burst, so
+    // the publish timeout comes down with it: 3 sends of 3s plus 3s of back-off is 12s. A send the shorter timeout
+    // cuts off is sent again, and the inbox runs the handler once for both copies. A running delivery renews its
+    // lease every third of it, so the lease lapses under one only when a renewal comes 10s late, longer than a host
+    // starved of CPU stalls. A stored row is not picked up before its dispatch grace either, 30s by default, so the
+    // grace comes down too and stays under the lease, as it does on the harness's other hosts.
+    private static readonly TimeSpan _ShortLease = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan _ShortLeaseRecoveryTimeout = _ShortLease * 3;
+
+    private static void _UseRestartScenarioLease(MessagingSetupBuilder setup)
+    {
+        setup.Options.TransportPublishTimeout = TimeSpan.FromSeconds(3);
+        setup.Options.RetryPolicy.DispatchTimeout = _ShortLease;
+        setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(10);
     }
 
     private Task _PublishBacklogAsync(string id) =>

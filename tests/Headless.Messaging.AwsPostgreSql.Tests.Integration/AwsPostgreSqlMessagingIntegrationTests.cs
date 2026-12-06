@@ -25,6 +25,11 @@ public sealed class AwsPostgreSqlMessagingIntegrationTests(AwsPostgreSqlFixture 
         $"{RandomNumberGenerator.GetInt32(100_000, 1_000_000)}{RandomNumberGenerator.GetInt32(0, 1_000_000):D6}"
     );
 
+    // A fresh account's first sends take LocalStack longer than the 3s publish timeout the short lease requires, and
+    // each send it cuts off waits out a retry back-off: the scenario ran 54s on the short lease against 44s on the
+    // harness's own.
+    protected override bool RestartScenarioUsesShortLease => false;
+
     public override async ValueTask InitializeAsync()
     {
         await fixture.ResetAsync();

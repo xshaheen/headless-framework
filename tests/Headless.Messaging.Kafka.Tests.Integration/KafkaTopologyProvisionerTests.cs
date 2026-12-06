@@ -328,7 +328,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             Func<TState, Exception?, string> formatter
         )
         {
-            // wall-clock: the transcript's timestamps show how the 30-second transport checks lined up with the failure.
+            // wall-clock: the transcript's timestamps show how the transport checks lined up with the failure.
             var at = DateTimeOffset.UtcNow;
             _lines.Enqueue(
                 string.Create(

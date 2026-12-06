@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
+using Headless.Messaging.Processor;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -26,6 +27,17 @@ public static class MessagingSchemaTestExtensions
     {
         await provider.ProvisionResourcesAsync(cancellationToken);
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Sets how long the host waits between two transport checks, the pass that rebuilds a consumer whose client
+    /// stopped. A test that waits for that rebuild shortens the 30-second default, so it waits for the broker and not
+    /// for the cadence. Call it before messaging is bootstrapped: the wait already under way keeps the interval it
+    /// started with.
+    /// </summary>
+    public static void SetTransportCheckInterval(this IServiceProvider provider, TimeSpan interval)
+    {
+        provider.GetRequiredService<TransportCheckProcessor>().CheckInterval = interval;
     }
 
     /// <summary>

@@ -13,6 +13,12 @@ public sealed class RabbitMqTransportConnectivityTests : TransportConnectivityTe
 {
     private readonly FixedPortRabbitMqFixture _broker = new();
 
+    // This transport's consumer does not reconnect on its own: each rebuild by the check is one more attempt to reach
+    // the broker, so the reported state follows the broker at the check's pace, and at the 30-second cadence the
+    // suite spent most of its 95 seconds between attempts. The Kafka, Amazon, and Redis suites hold the shared check
+    // to that cadence.
+    protected override TimeSpan? TransportCheckInterval => TimeSpan.FromSeconds(1);
+
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync(cancellationToken);
