@@ -29,6 +29,18 @@ public sealed class TusUploadAuthorizationRequest
     /// </summary>
     public required string OwnerKey { get; init; }
 
+    /// <summary>
+    /// The metadata the client sent for the upload, by key, with each value decoded as UTF-8: the request's own
+    /// <c>Upload-Metadata</c> header when <see cref="Operation"/> is <see cref="TusUploadOperation.Create"/>, and
+    /// what the upload was created with for every other operation. A key sent without a value has an empty one.
+    /// </summary>
+    /// <remarks>
+    /// The client chose every key and value: nothing here is verified. A creating request is authorized before its
+    /// header is validated, so a header that is not valid tus metadata reads as empty here and is refused with 400
+    /// afterwards.
+    /// </remarks>
+    public required IReadOnlyDictionary<string, string> Metadata { get; init; }
+
     /// <summary>The current HTTP request.</summary>
     public required HttpContext HttpContext { get; init; }
 }

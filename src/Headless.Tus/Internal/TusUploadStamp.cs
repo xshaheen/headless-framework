@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using tusdotnet.Models;
+using tusdotnet.Parsers;
 
 namespace Headless.Tus.Internal;
 
@@ -100,6 +102,23 @@ internal sealed record TusUploadStamp(string Endpoint, string OwnerKey, string? 
         }
 
         return builder.Length == 0 ? null : builder.ToString();
+    }
+
+    /// <summary>
+    /// Decodes what the client sent in <paramref name="metadata"/>, by key, with each value read as UTF-8 and the
+    /// server's entries left out. A value that is not valid tus metadata decodes to nothing.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> DecodeClientMetadata(string? metadata)
+    {
+        var parsed = MetadataParser.ParseAndValidate(MetadataParsingStrategy.AllowEmptyValues, Strip(metadata));
+
+        return parsed.Success
+            ? parsed.Metadata.ToDictionary(
+                static entry => entry.Key,
+                static entry => entry.Value.GetString(Encoding.UTF8),
+                StringComparer.Ordinal
+            )
+            : new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     /// <summary>

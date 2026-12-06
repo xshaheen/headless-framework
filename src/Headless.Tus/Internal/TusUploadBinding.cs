@@ -17,6 +17,8 @@ namespace Headless.Tus.Internal;
 /// </summary>
 internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopingOptions> tenantScoping)
 {
+    private static readonly object _CallerKey = new();
+
     /// <summary>Whether every upload belongs to a tenant and is stored under that tenant's location.</summary>
     public bool IsScopedByTenant => tenantScoping.Value.Enabled;
 
@@ -42,6 +44,26 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
         var tenantId = context.RequestServices.GetService<ICurrentTenant>()?.Id;
 
         return new TusUploadStamp(endpoint.Name, ownerKey, string.IsNullOrEmpty(tenantId) ? null : tenantId);
+    }
+
+    /// <summary>
+    /// Keeps the caller an upload endpoint resolved for <paramref name="context"/>, so the rest of the request
+    /// reads it instead of resolving it again and possibly getting another answer.
+    /// </summary>
+    public static void RememberCaller(HttpContext context, TusUploadStamp? caller)
+    {
+        context.Items[_CallerKey] = new ResolvedCaller(caller);
+    }
+
+    /// <summary>
+    /// The caller <see cref="RememberCaller"/> kept for the request, or a fresh resolution when the request did not
+    /// come through a mapped upload endpoint.
+    /// </summary>
+    public static ValueTask<TusUploadStamp?> GetCallerAsync(HttpContext context, TusEndpointRegistration endpoint)
+    {
+        return context.Items.TryGetValue(_CallerKey, out var kept) && kept is ResolvedCaller resolved
+            ? ValueTask.FromResult(resolved.Caller)
+            : ResolveCallerAsync(context, endpoint);
     }
 
     /// <summary>
@@ -111,4 +133,7 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
             ? length
             : null;
     }
+
+    /// <summary>A resolved caller, which is <see langword="null"/> for a request with no owner.</summary>
+    private sealed record ResolvedCaller(TusUploadStamp? Caller);
 }

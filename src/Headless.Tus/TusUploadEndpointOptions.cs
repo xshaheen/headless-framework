@@ -123,18 +123,6 @@ public sealed class TusUploadEndpointOptions
     /// write bytes inline.
     /// </remarks>
     public bool AllowCreationWithUpload { get; set; } = true;
-
-    /// <summary>
-    /// Optional path prefix prepended to the <c>Location</c> header of created uploads, for example <c>/api</c>
-    /// when a reverse proxy strips that prefix before forwarding requests to this host. <see langword="null"/> by
-    /// default.
-    /// </summary>
-    /// <remarks>
-    /// When set, the value must start with <c>/</c> and contain no white space, query, fragment, or backslash; a
-    /// trailing <c>/</c> is trimmed. If <c>Location</c> already starts with that path segment (for example because
-    /// <c>UsePathBase</c> already added it), it is not added a second time.
-    /// </remarks>
-    public string? PublicPathPrefix { get; set; }
 }
 
 internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusUploadEndpointOptions>
@@ -146,38 +134,5 @@ internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusU
         RuleForEach(x => x.AllowedContentTypes).NotEmpty();
         RuleForEach(x => x.AllowedFileExtensions).NotEmpty();
         RuleForEach(x => x.RequiredMetadata).NotEmpty();
-        RuleFor(x => x.PublicPathPrefix)
-            .Must(_IsValidPublicPathPrefix)
-            .When(static x => x.PublicPathPrefix is not null)
-            .WithMessage(
-                "PublicPathPrefix must start with '/', contain at least one path segment, and have no empty segment, "
-                    + "white space, query, fragment, or backslash."
-            );
-    }
-
-    private static bool _IsValidPublicPathPrefix(string? value)
-    {
-        if (string.IsNullOrEmpty(value) || value[0] != '/')
-        {
-            return false;
-        }
-
-        var trimmed = value.TrimEnd('/');
-
-        // An empty segment would let "//host" turn the creation Location into a protocol-relative URL.
-        if (trimmed.Length == 0 || trimmed.Contains("//", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        foreach (var character in trimmed)
-        {
-            if (char.IsWhiteSpace(character) || char.IsControl(character) || character is '?' or '#' or '\\')
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 }

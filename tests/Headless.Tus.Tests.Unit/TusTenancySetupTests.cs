@@ -461,14 +461,27 @@ public sealed class TusTenancySetupTests : TestBase
             (await uploads.FindUncheckedAsync(unscopedId, "avatars", AbortToken)).Should().BeNull();
         }
 
-        // a tenant's upload stays bound to its tenant: once the tenant is gone, a delete must not report
-        // success against the unscoped root and leave the upload behind
-        var deleteOutsideTenant = () => foundAcmeAvatar!.DeleteAsync(AbortToken);
-        await deleteOutsideTenant.Should().ThrowAsync<MissingTenantContextException>();
+        // a tenant's upload stays bound to its tenant: once the ambient tenant is gone, it is still read from its
+        // tenant's folder, never from the uploads kept outside any tenant
+        await using (var stream = await foundAcmeAvatar!.OpenContentAsync(AbortToken))
+        {
+            await using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, AbortToken);
+            buffer.ToArray().Should().Equal(tenantBytes);
+        }
+
+        // and inside another tenant it is still deleted from its own
+        using (currentTenant.Change("globex"))
+        {
+            await foundAcmeAvatar.DeleteAsync(AbortToken);
+        }
+
+        s3.Exists($"{_Prefix}.tus/.tenants/acme/{acmeAvatarId}/info").Should().BeFalse();
+        s3.Exists($"{_Prefix}{unscopedId}").Should().BeTrue();
 
         using (currentTenant.Change("acme"))
         {
-            (await uploads.FindUncheckedAsync(acmeAvatarId, "avatars", AbortToken)).Should().NotBeNull();
+            (await uploads.FindUncheckedAsync(acmeAvatarId, "avatars", AbortToken)).Should().BeNull();
         }
 
         // undeclared endpoint throws

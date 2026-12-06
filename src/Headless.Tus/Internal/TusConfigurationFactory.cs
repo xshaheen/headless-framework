@@ -30,7 +30,7 @@ internal sealed class TusConfigurationFactory(
 
         _SetRequestBodyLimit(context, endpointOptions.MaxSize);
 
-        var caller = await TusUploadBinding.ResolveCallerAsync(context, endpoint).ConfigureAwait(false);
+        var caller = await TusUploadBinding.GetCallerAsync(context, endpoint).ConfigureAwait(false);
 
         var stampedStore = new TusStampedStore(store, caller);
 

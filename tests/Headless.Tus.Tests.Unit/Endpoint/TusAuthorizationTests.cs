@@ -34,7 +34,7 @@ public sealed class TusAuthorizationTests : TestBase
         // when
         using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, _Route);
         using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
-        var location = await host.CreateUploadAsync(uploadLength: 10);
+        var location = await host.CreateUploadAsync(uploadLength: 10, metadata: "filename dmlkZW8ubXA0");
         var fileId = TusEndpointTestHost.FileIdOf(location);
         using var head = await host.HeadAsync(location);
         using var patch = await host.PatchAsync(location, new byte[4], offset: 0);
@@ -53,6 +53,38 @@ public sealed class TusAuthorizationTests : TestBase
                 (TusUploadOperation.Write, fileId, "videos", "acme", "alice"),
                 (TusUploadOperation.Delete, fileId, "videos", "acme", "alice")
             );
+
+        // and each one sees what the client created the upload with, and nothing the server recorded on it
+        log.Metadata.Should()
+            .HaveCount(4)
+            .And.AllSatisfy(static metadata =>
+                metadata
+                    .Should()
+                    .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["filename"] = "video.mp4" })
+            );
+    }
+
+    [Fact]
+    public async Task should_give_the_authorizer_no_metadata_when_a_creating_request_sends_a_malformed_header()
+    {
+        // given
+        var log = new AuthorizationLog();
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureServices = services => services.AddSingleton(log),
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize)
+                    .AuthorizeWith<RecordingAuthorizer>(),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when - the value is not base64
+        using var created = await host.CreateAsync(uploadLength: 10, metadata: "filename !!!");
+
+        // then - the authorizer ran on an empty set, and the request is refused once the header is validated
+        log.Metadata.Should().ContainSingle().Which.Should().BeEmpty();
+        created.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
     [Theory]
@@ -235,6 +267,8 @@ public sealed class TusAuthorizationTests : TestBase
             string? TenantId,
             string OwnerKey
         )> Entries { get; } = [];
+
+        public List<IReadOnlyDictionary<string, string>> Metadata { get; } = [];
     }
 
     private sealed class RecordingAuthorizer(AuthorizationLog log) : ITusUploadAuthorizer
@@ -248,6 +282,8 @@ public sealed class TusAuthorizationTests : TestBase
             log.Entries.Add(
                 (request.Operation, request.FileId, request.EndpointName, request.TenantId, request.OwnerKey)
             );
+
+            log.Metadata.Add(request.Metadata);
 
             return ValueTask.FromResult(TusUploadAuthorizationResult.Allow);
         }

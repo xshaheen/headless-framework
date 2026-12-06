@@ -92,7 +92,7 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
 - In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3` and `UseAzure` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
-- Behind a reverse proxy that strips a path prefix before forwarding, set `PublicPathPrefix` on the endpoint. Without it the creation `Location` lacks the prefix, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
+- Behind a reverse proxy that strips a path prefix before forwarding, have the proxy send `X-Forwarded-Prefix` and enable `ForwardedHeaders.XForwardedPrefix`. Do not rewrite `Location` in middleware of your own. Without the prefix the creation `Location` lacks it, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 - Call `policy.WithTusHeaders()` on the CORS policy for a browser client on another origin. Without the exposed headers, `tus-js-client` and Uppy cannot read `Location` or `Upload-Offset`, and every upload fails on the first request. Add `.AllowCredentials()` when the client signs in with a cookie.
 - In a multi-node deployment, add `Headless.Tus.DistributedLocks`, call `tus.UseDistributedLocks()`, and register an `IDistributedLock` backend, for example `services.AddHeadlessDistributedLocks(setup => setup.UseRedis())`. Without it, two nodes can write one upload at once: on Azure that can corrupt the block list, and on S3 all but one write fail with a `5xx` the client must retry.
 - Do not map a store's stale-write exception to `400` or another non-retryable 4xx. `Azure.RequestFailedException` with status `412` (Azure) and `AmazonS3Exception` with `412`, `409`, or `404` (S3) answer `500`, which tus clients retry from HEAD. They treat `400` as fatal. Map to `409` if you map at all.
@@ -308,7 +308,6 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | `VerifyFileSignature` | `true` | Whether the first bytes are checked against the two allow-lists. |
 | `AllowDeferredLength` | `true` | Whether a creating request may send `Upload-Defer-Length` in place of `Upload-Length`, on a store that supports it. With `false` the endpoint stops advertising `creation-defer-length`, and every upload declares its length at creation. |
 | `AllowCreationWithUpload` | `true` | Whether a creating request may carry the upload's first bytes. With `false` the endpoint stops advertising `creation-with-upload`. |
-| `PublicPathPrefix` | `null` | The path prefix a reverse proxy strips before forwarding, such as `/api`, added to the creation `Location`. Must start with `/` and hold no empty segment, white space, `?`, `#`, or backslash. A trailing `/` is trimmed ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 
 No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress.
 
@@ -334,7 +333,7 @@ No list may hold a blank entry. The options are read on every request and are no
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
 - **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, or the endpoint has no `OwnedBy` and no `ICurrentUser` is registered.
 - **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation and any the endpoint's options turn off. A request with `Upload-Concat` gets `404`.
-- **HTTP logging is off for the endpoint.** `MapHeadlessTus` adds `[HttpLogging(HttpLoggingFields.None)]`, so `UseHttpLogging()` records no upload body and no `Upload-Metadata` header. To log some fields, add your own `HttpLoggingAttribute` to the returned builder with `WithMetadata(...)`: the last one added wins.
+- **HTTP logging.** `UseHttpLogging()` treats an upload endpoint like any other. With its defaults it logs no upload body and writes `Upload-Metadata` by name with a redacted value. Do not add `Upload-Metadata` to `HttpLoggingOptions.RequestHeaders`: its values are client input such as file names. To log nothing for the endpoint, add `.WithHttpLogging(HttpLoggingFields.None)` to the builder `MapHeadlessTus` returns.
 
 #### Isolation
 
@@ -379,11 +378,12 @@ internal sealed class CaseIsOpenAuthorizer(ICaseStore cases) : ITusUploadAuthori
 ```
 
 - **When it runs.** After the layer's own owner, tenant, and stamp checks pass, so an authorizer never sees another caller's upload or a request with no owner. On a creating request it runs before the [validation](#validation) rules. Authorizers run in declaration order, and the first refusal answers the request.
-- **The request.** `TusUploadAuthorizationRequest` carries `Operation` (`Create`, `ReadStatus`, `Write`, or `Delete`), `FileId` (`null` on `Create`), `EndpointName`, `TenantId`, `OwnerKey`, and `HttpContext`. `Operation` follows the tus operation, not the HTTP method, so a `POST` that overrides its method reports the operation it asks for.
+- **The request.** `TusUploadAuthorizationRequest` carries `Operation` (`Create`, `ReadStatus`, `Write`, or `Delete`), `FileId` (`null` on `Create`), `EndpointName`, `TenantId`, `OwnerKey`, `Metadata`, and `HttpContext`. `Operation` follows the tus operation, not the HTTP method, so a `POST` that overrides its method reports the operation it asks for. `Metadata` is the client's decoded metadata without the stamp: the request's own header on `Create`, and what the upload was created with on every other operation, so a rule can read a record id the client sent at creation. It is unverified client input. A malformed `Upload-Metadata` header on `Create` reads as empty, and the request is refused with `400` after the authorizer allows it.
 - **The answer.** Return `Allow`, `NotFound` (an empty `404`, identical to an unknown file id), or `Failure(statusCode, message)` with a status from 400 to 599 and an optional plain-text reason. Every refusal carries `Tus-Resumable`, and `NotFound` and a refused HEAD also carry `Cache-Control: no-store`. A thrown exception fails the request with a server error.
 - **A client `DELETE` of a finished upload** still gets `403` after the authorizer allows it.
 - **A `POST` that carries bytes** is authorized twice: as `Create`, then as `Write` with the new `FileId`. When the `Write` check refuses, the response is still `201` with `Upload-Offset: 0`: the upload exists with none of the bytes, and the client's next `PATCH` gets the refusal.
 - **Cost.** An authorizer runs on every `PATCH`, so a client with a small chunk size calls it once per chunk. Keep it to one cheap read.
+- **It is an early refusal, not the last check.** No authorizer runs when the application takes the finished upload through `ITusUploads`, and the record can change between the last `PATCH` and that call. Check the same rule again in the request that attaches the upload to the record.
 
 #### Validation
 
@@ -421,7 +421,7 @@ An upload is finished once every byte of its declared length is stored. The laye
 | Member | Returns |
 | --- | --- |
 | `FindAsync(fileId)` | The default endpoint's finished upload that belongs to the current request's caller, or `null`. |
-| `FindAsync(fileId, endpointName)` | The same for a named endpoint. |
+| `FindAsync(fileId, endpointName)` | The same for a named endpoint. `""` names the default endpoint, as `TusUpload.EndpointName` reports it. |
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
 | `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. Pass `""` for the default endpoint. |
 
@@ -430,7 +430,8 @@ A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `EndpointName
 - **`FindAsync` checks the caller** exactly as the endpoint does (owner from `OwnedBy` or `ICurrentUser`, tenant from `ICurrentTenant`). Its `null` covers an unknown or malformed id, another owner's, tenant's, or endpoint's upload, an unstamped upload, a request with no owner, and an unfinished upload. Answer all the same way.
 - **`null` can be momentary.** A lookup holds the upload's file lock while it decides, and returns `null` while another request (a write still verifying, a status request, another lookup) holds it. Retry a `null` if the same id can arrive twice at once.
 - **`FindAsync` needs the request.** Outside an HTTP request, or with an undeclared endpoint name, it throws `InvalidOperationException`. When `OwnedBy` reads a route value, give your endpoint the same route value and policy as the upload endpoint.
-- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it and use the result inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An upload found inside a tenant stays bound to it: its `OpenContentAsync` and `DeleteAsync` throw the same exception once the tenant is gone, on any endpoint. An undeclared endpoint name throws `InvalidOperationException`.
+- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An undeclared endpoint name throws `InvalidOperationException`.
+- **A `TusUpload` keeps its tenant.** `OpenContentAsync` and `DeleteAsync` act on the tenant the upload was found in (`TusUpload.TenantId`), whatever tenant is ambient when you call them. You may return the upload from the `ICurrentTenant.Change(...)` block that found it and read or delete it afterwards.
 
 What happens next is the application's decision: copy the content out and delete it, or keep it in the store as the file's home.
 
@@ -466,19 +467,29 @@ Limits in front of the application cannot be lifted from code: a reverse proxy (
 
 #### Behind a reverse proxy
 
-A creating request answers `201` with the upload's URL in `Location`, built from the path the host received. A proxy that strips a prefix before forwarding (Caddy `handle_path /api/*`, nginx `location /api/ { proxy_pass http://app/; }`) makes that URL wrong for the client: the host sees `/files`, and the client must call `/api/files/{id}`.
+A creating request answers `201` with the upload's URL in `Location`, built from the request's path base and path. A proxy that strips a prefix before forwarding (Caddy `handle_path /api/*`, nginx `location /api/ { proxy_pass http://app/; }`) makes that URL wrong for the client: the host sees `/files`, and the client must call `/api/files/{id}`. Give the host the prefix back as its path base.
+
+1. Make the proxy send the stripped prefix: `header_up X-Forwarded-Prefix /api` in Caddy, `proxy_set_header X-Forwarded-Prefix /api;` in nginx.
+2. Add the header to the ones the host honors, and name the proxy. A forwarded header from an address outside `KnownProxies` and `KnownIPNetworks` is ignored.
 
 ```csharp
-tus.AddUploadEndpoint(options =>
+using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    options.MaxSize = 20 * 1024 * 1024;
-    options.PublicPathPrefix = "/api";
+    options.ForwardedHeaders =
+        ForwardedHeaders.XForwardedFor
+        | ForwardedHeaders.XForwardedProto
+        | ForwardedHeaders.XForwardedHost
+        | ForwardedHeaders.XForwardedPrefix;
+    options.KnownProxies.Add(IPAddress.Parse("10.0.0.5"));
 });
 ```
 
-The prefix is added to a `Location` that is a path, unless the request's path base already starts with it, so a host that also calls `UsePathBase("/api")` gets it once. Leave the option `null` when the proxy forwards the path unchanged.
+`UseHeadless()` applies these options ([api.md](api.md#headlessapiservicedefaults)). A host without it calls `app.UseForwardedHeaders()` once, before routing. When the prefix never changes and the proxy cannot send the header, call `app.UsePathBase("/api")` before routing and let the proxy forward the path unstripped.
 
-**Verify:** through the proxy, a creating `POST /api/files` returns `Location: /api/files/{id}`, and a `HEAD` to that URL returns `200` with `Upload-Offset`.
+**Verify:** through the proxy, a creating `POST /api/files` returns `Location: /api/files/{id}`, and a `HEAD` to that URL returns `200` with `Upload-Offset`. A `Location` of `/files/{id}` means the header did not arrive or the proxy's address is not trusted.
 
 #### Response statuses
 

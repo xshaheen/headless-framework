@@ -23,6 +23,8 @@ namespace Headless.Tus.Internal;
 /// </remarks>
 internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILogger<TusUploadAuthorizer> logger)
 {
+    private const string _UploadMetadataHeader = "Upload-Metadata";
+
     /// <summary>Lets the request go on, or sets the refusal tusdotnet answers it with.</summary>
     /// <param name="context">tusdotnet's authorization context for the request.</param>
     /// <param name="endpoint">The endpoint serving the request.</param>
@@ -48,7 +50,15 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
         {
             if (_AuthorizeCreate(context, endpoint, caller))
             {
-                await _AuthorizeCustomAsync(context, endpoint, caller, TusUploadOperation.Create, fileId: null)
+                await _AuthorizeCustomAsync(
+                        context,
+                        endpoint,
+                        caller,
+                        TusUploadOperation.Create,
+                        fileId: null,
+                        // Read off the request: tusdotnet has not parsed the header yet when it authorizes.
+                        context.HttpContext.Request.Headers[_UploadMetadataHeader].ToString()
+                    )
                     .ConfigureAwait(false);
             }
 
@@ -62,13 +72,13 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
             return;
         }
 
-        TusUploadStamp? stamp;
+        string? storedMetadata;
 
         try
         {
-            stamp = TusUploadStamp.Read(
-                await binding.ReadMetadataAsync(context.FileId, context.CancellationToken).ConfigureAwait(false)
-            );
+            storedMetadata = await binding
+                .ReadMetadataAsync(context.FileId, context.CancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -93,7 +103,7 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
             return;
         }
 
-        if (stamp != caller)
+        if (TusUploadStamp.Read(storedMetadata) != caller)
         {
             _FailAsNotFound(context);
 
@@ -102,7 +112,8 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
 
         if (_MapOperation(context.Intent) is { } operation)
         {
-            await _AuthorizeCustomAsync(context, endpoint, caller, operation, context.FileId).ConfigureAwait(false);
+            await _AuthorizeCustomAsync(context, endpoint, caller, operation, context.FileId, storedMetadata)
+                .ConfigureAwait(false);
         }
     }
 
@@ -184,7 +195,8 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
         TusEndpointRegistration endpoint,
         TusUploadStamp caller,
         TusUploadOperation operation,
-        string? fileId
+        string? fileId,
+        string? rawMetadata
     )
     {
         if (endpoint.Authorizers.Count == 0)
@@ -199,6 +211,7 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
             EndpointName = endpoint.Name,
             TenantId = caller.TenantId,
             OwnerKey = caller.OwnerKey,
+            Metadata = TusUploadStamp.DecodeClientMetadata(rawMetadata),
             HttpContext = context.HttpContext,
         };
 

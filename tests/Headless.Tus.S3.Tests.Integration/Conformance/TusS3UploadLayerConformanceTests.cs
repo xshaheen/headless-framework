@@ -47,6 +47,10 @@ public sealed class MinioTusS3UploadLayerConformanceTests(TusS3MinioFixture fixt
         base.should_keep_each_tenants_uploads_from_the_other_when_uploads_are_scoped_by_tenant();
 
     [Fact]
+    public override Task should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended() =>
+        base.should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended();
+
+    [Fact]
     public override Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries() =>
         base.should_return_the_clients_metadata_unchanged_and_without_the_servers_entries();
 
@@ -94,6 +98,10 @@ public sealed class LocalStackTusS3UploadLayerConformanceTests(TusS3LocalStackFi
     [Fact]
     public override Task should_keep_each_tenants_uploads_from_the_other_when_uploads_are_scoped_by_tenant() =>
         base.should_keep_each_tenants_uploads_from_the_other_when_uploads_are_scoped_by_tenant();
+
+    [Fact]
+    public override Task should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended() =>
+        base.should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended();
 
     [Fact]
     public override Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries() =>

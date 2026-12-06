@@ -7,7 +7,7 @@ using Headless.Tus;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -437,170 +437,59 @@ public sealed class MapHeadlessTusTests : TestBase
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
     }
 
-    [Theory]
-    [InlineData("/api")]
-    [InlineData("/api/")]
-    public async Task should_prepend_public_path_prefix_to_created_location(string prefix)
+    [Fact]
+    public async Task should_put_the_forwarded_prefix_into_the_created_location()
     {
-        // given
+        // given - a proxy that strips /api and says so in X-Forwarded-Prefix, which the host is told to honor
         var setup = new TusEndpointTestHostSetup
         {
-            ConfigureTus = (tus, store) =>
-                tus.UseStore(store)
-                    .AddUploadEndpoint(options =>
-                    {
-                        options.MaxSize = 1000;
-                        options.PublicPathPrefix = prefix;
-                    }),
+            ConfigureMiddleware = static app =>
+            {
+                var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedPrefix };
+
+                // The test server has no remote address to compare with a trusted proxy.
+                forwarded.KnownProxies.Clear();
+                forwarded.KnownIPNetworks.Clear();
+                app.UseForwardedHeaders(forwarded);
+            },
         };
         await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
 
         // when
-        using var created = await host.CreateAsync(uploadLength: 10);
+        using var created = await host.SendAsync(
+            HttpMethod.Post,
+            TusEndpointTestHost.Route,
+            static request =>
+            {
+                request.Headers.Add("Upload-Length", "10");
+                request.Headers.Add("X-Forwarded-Prefix", "/api");
+            }
+        );
+        using var unforwarded = await host.CreateAsync(uploadLength: 10);
+
+        // then - the client gets the URL it can reach through the proxy, and a direct request keeps its own
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/files/");
+        unforwarded.Headers.Location!.ToString().Should().StartWith("/files/");
+    }
+
+    [Fact]
+    public async Task should_put_the_path_base_into_the_created_location()
+    {
+        // given - an application mounted under /api
+        var setup = new TusEndpointTestHostSetup { ConfigureMiddleware = static app => app.UsePathBase("/api") };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(
+            HttpMethod.Post,
+            "/api/files",
+            static request => request.Headers.Add("Upload-Length", "10")
+        );
 
         // then
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         created.Headers.Location!.ToString().Should().StartWith("/api/files/");
-    }
-
-    [Fact]
-    public async Task should_not_double_prepend_public_path_prefix_when_path_base_already_matches()
-    {
-        // given - PathBase already carries /api, and PublicPathPrefix is also /api
-        var setup = new TusEndpointTestHostSetup
-        {
-            ConfigureTus = static (tus, store) =>
-                tus.UseStore(store)
-                    .AddUploadEndpoint(static options =>
-                    {
-                        options.MaxSize = 1000;
-                        options.PublicPathPrefix = "/api";
-                    }),
-            ConfigureMiddleware = static app => app.UsePathBase("/api"),
-        };
-        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
-
-        // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            "/api/files",
-            static request => request.Headers.Add("Upload-Length", "10")
-        );
-
-        // then
-        created.StatusCode.Should().Be(HttpStatusCode.Created);
-        var location = created.Headers.Location!.ToString();
-        location.Should().StartWith("/api/files/");
-        location.Should().NotStartWith("/api/api/");
-    }
-
-    [Fact]
-    public async Task should_prepend_public_path_prefix_when_a_route_value_equals_the_prefix()
-    {
-        // given - the proxy stripped /api, and what is left starts with a workspace that is itself named "api"
-        var setup = new TusEndpointTestHostSetup
-        {
-            ConfigureTus = static (tus, store) =>
-                tus.UseStore(store)
-                    .AddUploadEndpoint(static options =>
-                    {
-                        options.MaxSize = 1000;
-                        options.PublicPathPrefix = "/api";
-                    }),
-            Map = static endpoints => endpoints.MapHeadlessTus("/{workspace}/files"),
-        };
-        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
-
-        // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            "/api/files",
-            static request => request.Headers.Add("Upload-Length", "10")
-        );
-
-        // then
-        created.StatusCode.Should().Be(HttpStatusCode.Created);
-        created.Headers.Location!.ToString().Should().StartWith("/api/api/files/");
-    }
-
-    [Fact]
-    public async Task should_prepend_public_path_prefix_when_route_only_shares_a_partial_segment_name()
-    {
-        // given - /api-v2/files shares the string prefix "/api" but is a different path segment
-        var setup = new TusEndpointTestHostSetup
-        {
-            ConfigureTus = static (tus, store) =>
-                tus.UseStore(store)
-                    .AddUploadEndpoint(static options =>
-                    {
-                        options.MaxSize = 1000;
-                        options.PublicPathPrefix = "/api";
-                    }),
-            Map = static endpoints => endpoints.MapHeadlessTus("/api-v2/files"),
-        };
-        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
-
-        // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            "/api-v2/files",
-            static request => request.Headers.Add("Upload-Length", "10")
-        );
-
-        // then
-        created.StatusCode.Should().Be(HttpStatusCode.Created);
-        created.Headers.Location!.ToString().Should().StartWith("/api/api-v2/files/");
-    }
-
-    [Fact]
-    public async Task should_suppress_http_logging_by_default_and_allow_caller_override()
-    {
-        // given
-        var setup = new TusEndpointTestHostSetup
-        {
-            ConfigureTus = static (tus, store) =>
-            {
-                tus.UseStore(store);
-                tus.AddUploadEndpoint("quiet", static options => options.MaxSize = 1000);
-                tus.AddUploadEndpoint("verbose", static options => options.MaxSize = 1000);
-            },
-            Map = static endpoints =>
-            {
-                endpoints.MapHeadlessTus("/quiet", "quiet");
-                endpoints
-                    .MapHeadlessTus("/verbose", "verbose")
-                    .WithMetadata(new HttpLoggingAttribute(HttpLoggingFields.RequestProperties));
-            },
-        };
-        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
-
-        // when
-        var routeEndpoints = host
-            .Services.GetRequiredService<EndpointDataSource>()
-            .Endpoints.OfType<RouteEndpoint>()
-            .ToArray();
-        var quiet = routeEndpoints.Where(static e =>
-            e.RoutePattern.RawText!.StartsWith("/quiet", StringComparison.Ordinal)
-        );
-        var verbose = routeEndpoints.Where(static e =>
-            e.RoutePattern.RawText!.StartsWith("/verbose", StringComparison.Ordinal)
-        );
-
-        // then
-        quiet.Should().NotBeEmpty();
-        quiet
-            .Should()
-            .AllSatisfy(static e =>
-                e.Metadata.GetMetadata<HttpLoggingAttribute>()!.LoggingFields.Should().Be(HttpLoggingFields.None)
-            );
-        verbose.Should().NotBeEmpty();
-        verbose
-            .Should()
-            .AllSatisfy(static e =>
-                e.Metadata.GetMetadata<HttpLoggingAttribute>()!
-                    .LoggingFields.Should()
-                    .Be(HttpLoggingFields.RequestProperties)
-            );
     }
 
     private static DateTimeOffset _ExpiresAt(HttpResponseMessage response)

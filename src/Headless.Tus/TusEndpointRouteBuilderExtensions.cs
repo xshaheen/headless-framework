@@ -6,7 +6,6 @@ using Headless.Context;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -140,87 +139,47 @@ public static class TusEndpointRouteBuilderExtensions
         }
 
         var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
+        var binding = endpoints.ServiceProvider.GetRequiredService<TusUploadBinding>();
         var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
-        var options = endpoints.ServiceProvider.GetRequiredService<IOptionsMonitor<TusUploadEndpointOptions>>();
 
         var conventionBuilder = endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
 
         conventionBuilder.Add(builder =>
         {
-            // Suppress HTTP logging by default so transfer bodies and Upload-Metadata headers are not captured.
-            // Callers can still override this by attaching their own HttpLoggingAttribute on the returned builder.
-            builder.Metadata.Add(new HttpLoggingAttribute(HttpLoggingFields.None));
-
             if (builder.RequestDelegate is { } next)
             {
-                builder.RequestDelegate = context => _HandleRequestAsync(context, next, endpoint, tenantScope, options);
+                builder.RequestDelegate = context => _HandleRequestAsync(context, next, endpoint, binding, tenantScope);
             }
         });
 
         return conventionBuilder;
     }
 
-    private static Task _HandleRequestAsync(
+    /// <summary>
+    /// Resolves the request's caller once and names the caller's tenant to the store for the whole request, so the
+    /// stamp an upload carries and the location it is stored under come from the same read of the tenant.
+    /// </summary>
+    private static async Task _HandleRequestAsync(
         HttpContext context,
         RequestDelegate next,
         TusEndpointRegistration endpoint,
-        TusTenantScope tenantScope,
-        IOptionsMonitor<TusUploadEndpointOptions> options
+        TusUploadBinding binding,
+        TusTenantScope tenantScope
     )
     {
-        var prefix = _NormalizePrefix(options.Get(endpoint.Name).PublicPathPrefix);
+        var caller = await TusUploadBinding.ResolveCallerAsync(context, endpoint).ConfigureAwait(false);
 
-        // The path base says whether the application already sees the prefix. The Location value cannot: a route
-        // value equal to the prefix's first segment would look like the prefix. It is read now, because the
-        // path-base middleware restores the original value before a bodiless response starts.
-        if (
-            prefix is not null
-            && !context.Request.PathBase.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase)
+        TusUploadBinding.RememberCaller(context, caller);
+
+        // A caller who can have no upload is refused before the store is asked, so nothing is bound for one: a
+        // store call that happened anyway would still be refused, not sent to the wrong location.
+        using (
+            caller is not null && binding.CanHaveUploads(caller, endpoint.AllowsTenantless)
+                ? tenantScope.Bind(caller.TenantId)
+                : default
         )
         {
-            var prefixPath = new PathString(prefix);
-            context.Response.OnStarting(() =>
-            {
-                if (context.Response.StatusCode == StatusCodes.Status201Created)
-                {
-                    _ApplyPublicPathPrefix(context.Response, prefixPath);
-                }
-
-                return Task.CompletedTask;
-            });
-        }
-
-        return endpoint.AllowsTenantless ? _RunTenantlessAsync(context, next, tenantScope) : next(context);
-    }
-
-    private static async Task _RunTenantlessAsync(HttpContext context, RequestDelegate next, TusTenantScope tenantScope)
-    {
-        using (tenantScope.EnterAllowTenantless())
-        {
             await next(context).ConfigureAwait(false);
-        }
-    }
-
-    private static string? _NormalizePrefix(string? value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return null;
-        }
-
-        var trimmed = value.TrimEnd('/');
-
-        return trimmed.Length == 0 ? null : trimmed;
-    }
-
-    private static void _ApplyPublicPathPrefix(HttpResponse response, PathString prefix)
-    {
-        var location = response.Headers.Location.ToString();
-
-        // Prepended as text, so the path the tus middleware wrote keeps its encoding.
-        if (location.StartsWith('/'))
-        {
-            response.Headers.Location = prefix.ToUriComponent() + location;
         }
     }
 

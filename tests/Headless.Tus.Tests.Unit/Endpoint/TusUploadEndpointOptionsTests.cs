@@ -251,41 +251,5 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("/")]
-    [InlineData("api")]
-    [InlineData("/api?x=1")]
-    [InlineData("/api#frag")]
-    [InlineData("/api\\v1")]
-    [InlineData("/api v1")]
-    [InlineData("//evil.example")]
-    [InlineData("/api//v1")]
-    public async Task should_fail_startup_when_public_path_prefix_is_invalid(string prefix)
-    {
-        // given
-        var setup = new TusEndpointTestHostSetup
-        {
-            ConfigureTus = (tus, store) =>
-                tus.UseStore(store)
-                    .AddUploadEndpoint(options =>
-                    {
-                        options.MaxSize = 100;
-                        options.PublicPathPrefix = prefix;
-                    }),
-        };
-
-        // when
-        var act = () => TusEndpointTestHost.StartAsync(setup, AbortToken);
-
-        // then
-        var failure = (await act.Should().ThrowAsync<OptionsValidationException>()).Which;
-        failure
-            .Failures.Should()
-            .ContainSingle()
-            .Which.Should()
-            .Contain(nameof(TusUploadEndpointOptions.PublicPathPrefix));
-    }
-
     private sealed record UploadLimit(long Bytes);
 }
