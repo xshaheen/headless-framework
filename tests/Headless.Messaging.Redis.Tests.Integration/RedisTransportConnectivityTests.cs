@@ -37,7 +37,11 @@ public sealed class RedisTransportConnectivityTests : TransportConnectivityTests
     }
 }
 
-[CollectionDefinition("RedisConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a Redis server it started for itself, so nothing it does reaches the
+/// server of <see cref="RedisMessagingFixture"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("RedisConnectivity")]
 public sealed class RedisConnectivityCollection;
 
 /// <summary>

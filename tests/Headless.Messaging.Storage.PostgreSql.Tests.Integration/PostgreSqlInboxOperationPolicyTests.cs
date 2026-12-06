@@ -10,7 +10,7 @@ using Npgsql;
 
 namespace Tests;
 
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFixture fixture)
     : InboxOperationPolicyConformanceTests
 {

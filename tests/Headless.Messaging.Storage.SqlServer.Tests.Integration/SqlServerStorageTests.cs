@@ -20,7 +20,9 @@ namespace Tests;
 /// Inherits from <see cref="DataStorageTestsBase"/> to run standard storage tests. Left unsealed so the EF Core leaf
 /// runs every one of them against storage configured from a context.
 /// </summary>
-[Collection<SqlServerTestFixture>]
+// The non-generic attribute, here and on the EF Core leaf: xUnit lets a derived class replace an inherited collection
+// attribute only when both are the same attribute type, and two closed generic ones count as two collections.
+[Collection(typeof(SqlServerStorageCollection))]
 public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataStorageTestsBase
 {
     [Theory]

@@ -7,7 +7,7 @@ using MessagingHeaders = Headless.Messaging.Headers;
 
 namespace Tests;
 
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqConformanceCollection>]
 public sealed class RabbitMqConsumerClientConformanceTests(RabbitMqFixture fixture)
     : TransportConsumerConformanceTestsBase
 {

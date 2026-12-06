@@ -4,7 +4,7 @@ using Headless.Messaging;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerInboxCollection>]
 public sealed class SqlServerInboxStorageConformanceTests(SqlServerTestFixture fixture) : InboxStorageConformanceTests
 {
     protected override void ConfigureStorage(MessagingSetupBuilder setup)

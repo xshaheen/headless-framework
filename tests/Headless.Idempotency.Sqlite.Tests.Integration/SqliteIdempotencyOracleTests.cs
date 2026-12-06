@@ -2,7 +2,7 @@
 
 namespace Tests;
 
-[Collection<SqliteIdempotencyFixture>]
+[Collection<SqliteIdempotencyOracleCollection>]
 public sealed class SqliteIdempotencyOracleTests(SqliteIdempotencyFixture fixture)
     : IdempotencyOracleTests<SqliteIdempotencyFixture>(fixture)
 {

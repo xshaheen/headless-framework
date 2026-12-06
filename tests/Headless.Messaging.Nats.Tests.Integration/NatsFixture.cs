@@ -570,5 +570,20 @@ public sealed class NatsFixture : HeadlessNatsFixture
     }
 }
 
-[CollectionDefinition("Nats", DisableParallelization = true)]
+/// <summary>
+/// Every suite that uses the collection's NATS server. They share its JetStream account, where a stream may not claim
+/// a subject another stream holds and several suites use fixed stream names, so they run one at a time. Each instance
+/// of <see cref="NatsFixture"/> starts a server of its own, so a second collection on it would start a second server
+/// rather than share this one. The collection runs beside <see cref="NatsFaultCollection"/> and
+/// <see cref="NatsConnectivityCollection"/>, whose tests never reach this server.
+/// </summary>
+[CollectionDefinition("Nats")]
 public sealed class NatsCollection : ICollectionFixture<NatsFixture>;
+
+/// <summary>
+/// The fault suites, on a NATS server of their own. Each of their tests waits out a cut link or a restarted server
+/// and the recovery after it, which no suite of <see cref="NatsCollection"/> has to queue behind once the two
+/// collections hold separate servers.
+/// </summary>
+[CollectionDefinition("NatsFault")]
+public sealed class NatsFaultCollection : ICollectionFixture<NatsFixture>;

@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the lease fencing conformance suite against SqlServer.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerLeaseFencingTests(SqlServerJobsCoordinationFixture fixture)
     : JobsLeaseFencingConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

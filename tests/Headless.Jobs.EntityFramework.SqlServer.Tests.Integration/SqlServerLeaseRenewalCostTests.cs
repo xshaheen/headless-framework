@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 namespace Tests;
 
 /// <summary>Runs the lease-renewal cost suite against SQL Server, counted by SqlClient's own connection statistics.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerLeaseRenewalCostTests(SqlServerJobsCoordinationFixture fixture)
     : JobsLeaseRenewalCostConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {

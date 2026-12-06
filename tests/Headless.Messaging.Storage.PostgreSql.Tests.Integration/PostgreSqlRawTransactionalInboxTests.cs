@@ -6,7 +6,7 @@ using Npgsql;
 
 namespace Tests;
 
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlRawTransactionalInboxTests(PostgreSqlTestFixture fixture)
     : RawTransactionalInboxConformanceTests
 {

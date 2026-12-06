@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the typed-chain runtime conformance suite against Postgres.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlChainConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlChainConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

@@ -23,7 +23,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture fixture) : TestBase
 {
     [Fact]
@@ -517,7 +517,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 }
 
 /// <summary>Runs the claim retry conformance suite on SQL Server, with a genuine deadlock-victim exception.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimRetryConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerClaimRetryConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

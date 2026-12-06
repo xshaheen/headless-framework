@@ -4,7 +4,7 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqConformanceCollection>]
 public sealed class RabbitMqNetworkFaultTests(RabbitMqFixture fixture) : NetworkFaultTestsBase
 {
     protected override string ProviderName => "RabbitMQ";

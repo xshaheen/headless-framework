@@ -2,7 +2,7 @@
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlGenericCronClaimTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlGenericCronClaimTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

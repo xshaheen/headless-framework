@@ -8,7 +8,7 @@ using Headless.Sql.PostgreSql;
 namespace Tests;
 
 /// <summary>Runs the claimable-index plan suite against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimIndexTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {

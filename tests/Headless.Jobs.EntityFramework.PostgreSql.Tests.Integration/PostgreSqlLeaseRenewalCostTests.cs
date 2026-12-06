@@ -5,7 +5,7 @@ using System.Diagnostics;
 namespace Tests;
 
 /// <summary>Runs the lease-renewal cost suite against PostgreSQL, counted from Npgsql's command tracing.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsLeaseRenewalCostConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {

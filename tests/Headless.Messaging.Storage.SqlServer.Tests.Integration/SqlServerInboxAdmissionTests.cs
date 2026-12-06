@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerServerWideStateCollection>]
 public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, ITestOutputHelper output) : TestBase
 {
     [Fact]

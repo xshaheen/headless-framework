@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the cron overlap-policy conformance suite against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlOverlapTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsOverlapConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

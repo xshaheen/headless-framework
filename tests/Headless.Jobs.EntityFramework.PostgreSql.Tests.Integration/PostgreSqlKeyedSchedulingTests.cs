@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlKeyedSchedulingTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsKeyedSchedulingConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {

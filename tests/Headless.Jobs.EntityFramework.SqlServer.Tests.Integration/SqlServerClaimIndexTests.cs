@@ -8,7 +8,7 @@ using Headless.Sql.SqlServer;
 namespace Tests;
 
 /// <summary>Runs the claimable-index plan suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {

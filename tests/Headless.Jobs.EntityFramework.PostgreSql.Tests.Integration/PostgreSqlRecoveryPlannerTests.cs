@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the shared recovery-decision scenarios against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlRecoveryPlannerTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsRecoveryPlannerConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture, "postgresql");

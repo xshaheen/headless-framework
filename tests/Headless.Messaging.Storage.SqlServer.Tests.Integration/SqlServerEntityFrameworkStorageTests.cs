@@ -13,7 +13,8 @@ namespace Tests;
 /// <c>UseSqlServerEntityFramework&lt;TContext&gt;()</c>: the connection string EF Core holds for the context, rather
 /// than settings the application passes to messaging.
 /// </summary>
-[Collection<SqlServerTestFixture>]
+// Non-generic so that it replaces the collection inherited from the base suite; see the note there.
+[Collection(typeof(SqlServerEntityFrameworkStorageCollection))]
 public sealed class SqlServerEntityFrameworkStorageTests(SqlServerTestFixture fixture) : SqlServerStorageTests(fixture)
 {
     private ServiceProvider? _registration;

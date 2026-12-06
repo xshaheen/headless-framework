@@ -7,7 +7,7 @@ using Testcontainers.PostgreSql;
 
 namespace Tests;
 
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlTransactionalInboxRetryTests(PostgreSqlTestFixture fixture)
     : TransactionalInboxRetryConformanceTests
 {

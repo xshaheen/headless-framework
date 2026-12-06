@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the typed-chain runtime conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerChainConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerChainConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

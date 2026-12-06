@@ -9,8 +9,15 @@ using StackExchange.Redis;
 
 namespace Tests;
 
+/// <summary>
+/// A Redis server for the messaging suites, and the collection that holds them. Every instance of this fixture starts
+/// a server of its own, so the suites stay in this one collection and run one at a time: some of them scan every key on
+/// the server or close all of its pub/sub clients, and a second collection would start a second server. The collection
+/// runs beside <see cref="RedisFaultCollection"/> and <see cref="RedisConnectivityCollection"/>, whose tests never
+/// reach this server.
+/// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class RedisMessagingFixture : HeadlessRedisFixture, ICollectionFixture<RedisMessagingFixture>
 {
     private ConnectionMultiplexer? _admin;
@@ -172,3 +179,11 @@ public sealed class RedisMessagingFixture : HeadlessRedisFixture, ICollectionFix
         }
     }
 }
+
+/// <summary>
+/// The fault suites, on a Redis server of their own. Each of their tests waits out a cut link or a restarted server
+/// and the recovery after it, which no suite of the main collection has to queue behind once the two collections hold
+/// separate servers.
+/// </summary>
+[CollectionDefinition("RedisFault")]
+public sealed class RedisFaultCollection : ICollectionFixture<RedisMessagingFixture>;

@@ -10,7 +10,7 @@ namespace Tests;
 /// this fixture proves each write still behaves the same when it does.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class PostgreSqlRetryingStrategyFixture
     : PostgreSqlJobsCoordinationFixture,
         ICollectionFixture<PostgreSqlRetryingStrategyFixture>
@@ -18,11 +18,15 @@ public sealed class PostgreSqlRetryingStrategyFixture
     public override void ConfigureStore(DbContextOptionsBuilder db) => ConfigureRetryingStore(db);
 }
 
+/// <summary>The claim, lease, and recovery suites on the retrying fixture, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlRetryingClaimsCollection : ICollectionFixture<PostgreSqlRetryingStrategyFixture>;
+
 [Collection<PostgreSqlRetryingStrategyFixture>]
 public sealed class PostgreSqlRetryingConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingClaimConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlClaimConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
@@ -30,23 +34,23 @@ public sealed class PostgreSqlRetryingClaimConformanceTests(PostgreSqlRetryingSt
 public sealed class PostgreSqlRetryingChainConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlChainConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingClaimRetryConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlClaimRetryConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingDatabaseClockConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlDatabaseClockConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingRecoveryTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlRecoveryTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingRequeueTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlRequeueTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingClaimsCollection>]
 public sealed class PostgreSqlRetryingGenericCronClaimTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlGenericCronClaimTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 

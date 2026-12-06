@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the two-node cron fleet agreement scenarios against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlCronFleetAgreementTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsCronFleetAgreementConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

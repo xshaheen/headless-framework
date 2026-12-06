@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the failed-job requeue conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerRequeueTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerRequeueTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

@@ -19,7 +19,7 @@ namespace Tests;
 /// lifetime of the reply queue, sends to a queue that is gone, refusal of non-reply queues, and re-declaration after
 /// the queue is lost.
 /// </summary>
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqTopologyCollection>]
 public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestBase
 {
     // Generous enough for a broker under test load; each condition is normally met in well under a second.

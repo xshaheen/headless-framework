@@ -5,7 +5,7 @@ using Headless.Jobs;
 namespace Tests;
 
 /// <summary>Runs the cross-provider Jobs+Coordination conformance suite against Postgres.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 
@@ -15,7 +15,7 @@ public abstract class PostgreSqlConformanceTestsBase<TFixture>(TFixture fixture)
     where TFixture : PostgreSqlJobsCoordinationFixture;
 
 /// <summary>Runs native Jobs claim conformance through PostgreSQL production registration.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlClaimConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

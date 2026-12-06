@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the misfire-recovery conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerRecoveryTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerRecoveryTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

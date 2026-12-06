@@ -11,7 +11,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerInboxCollection>]
 public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixture)
     : InboxOperationPolicyConformanceTests
 {

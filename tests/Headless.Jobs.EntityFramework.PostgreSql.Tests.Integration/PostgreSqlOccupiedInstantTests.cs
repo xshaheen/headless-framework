@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the occupied-instant accounting matrix against PostgreSQL, on both claim strategies.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlOccupiedInstantTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsOccupiedInstantConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

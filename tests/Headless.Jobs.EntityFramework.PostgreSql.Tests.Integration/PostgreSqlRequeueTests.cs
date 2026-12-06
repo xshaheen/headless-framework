@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the failed-job requeue conformance suite against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlRequeueTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlRequeueTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

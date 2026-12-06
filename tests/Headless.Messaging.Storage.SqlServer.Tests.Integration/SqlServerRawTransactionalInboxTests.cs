@@ -6,7 +6,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerInboxCollection>]
 public sealed class SqlServerRawTransactionalInboxTests(SqlServerTestFixture fixture)
     : RawTransactionalInboxConformanceTests
 {

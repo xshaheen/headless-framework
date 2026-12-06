@@ -9,7 +9,7 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection<LocalStackTestFixture>]
+[Collection("AwsFault")]
 public sealed class AmazonSqsNetworkFaultTests(LocalStackTestFixture fixture) : NetworkFaultTestsBase
 {
     protected override string ProviderName => "AWS/LocalStack";

@@ -16,7 +16,7 @@ namespace Tests;
 /// clustered primary key and fragments it. Nothing about the row's own outcome shows this, which is why it went
 /// unnoticed when ordinary occurrence creation moved from the native strategy into the shared provider.
 /// </summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerOccurrenceIdOrderingTests(SqlServerJobsCoordinationFixture fixture) : TestBase
 {
     // Enough ids that an accidental pass is implausible: a UUIDv7 sequence would have to land in database order by

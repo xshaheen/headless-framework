@@ -2,7 +2,7 @@
 
 namespace Tests;
 
-[Collection<SqlServerSequencesFixture>]
+[Collection<SqlServerSequencesOracleCollection>]
 public sealed class SqlServerSequencesOracleTests(SqlServerSequencesFixture fixture) : SequencesOracleTests
 {
     protected override ISequencesFixture Fixture => fixture;

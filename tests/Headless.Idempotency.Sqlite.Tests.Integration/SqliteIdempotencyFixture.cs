@@ -11,11 +11,13 @@ using Microsoft.Data.Sqlite;
 namespace Tests;
 
 /// <summary>
-/// SQLite leaf fixture for the idempotency conformance suite: one database file holding the idempotency records. Tests
-/// run serially because the blocking scenarios measure how long a call waits.
+/// SQLite leaf fixture for the idempotency conformance suite: one database file holding the idempotency records. The
+/// tests of one collection run one at a time, because a purge reaches every record in the file and SQLite allows one
+/// write transaction per file. Every collection gets its own instance of this fixture, and so its own file in a
+/// directory of its own, which lets the collections in this file run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqliteIdempotencyFixture
     : ICollectionFixture<SqliteIdempotencyFixture>,
         IIdempotencyFixture,
@@ -167,3 +169,7 @@ public sealed class SqliteIdempotencyFixture
         _Dialect.AddParameter(command, "recordKey", SqlColumnType.KeyText(0), key.Key);
     }
 }
+
+/// <summary>The differential oracle, the longest suite here, on a database file of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteIdempotencyOracleCollection : ICollectionFixture<SqliteIdempotencyFixture>;

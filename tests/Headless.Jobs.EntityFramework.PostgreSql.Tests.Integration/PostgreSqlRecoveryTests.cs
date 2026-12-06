@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the misfire-recovery conformance suite against PostgreSQL.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlRecoveryTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlRecoveryTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

@@ -12,7 +12,7 @@ using Npgsql;
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimStrategyTests(PostgreSqlJobsCoordinationFixture fixture) : TestBase
 {
     [Fact]
@@ -300,7 +300,7 @@ internal sealed class PostgreSqlMappedJobsDbContext(DbContextOptions<PostgreSqlM
 }
 
 /// <summary>Runs the claim retry conformance suite on PostgreSQL, with the driver's deadlock-detected exception.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimRetryConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlClaimRetryConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

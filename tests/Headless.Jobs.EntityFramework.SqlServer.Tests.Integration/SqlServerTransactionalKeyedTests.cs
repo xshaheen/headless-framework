@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerTransactionalKeyedTests(SqlServerJobsCoordinationFixture fixture)
     : JobsTransactionalKeyedConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

@@ -16,7 +16,7 @@ namespace Tests;
 /// The shared topology as a deploy-time resource: setup creates what the registered consumers and Queue messages need,
 /// the host only checks it, clear purges it, and teardown deletes it.
 /// </summary>
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqTopologyCollection>]
 public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : TestBase
 {
     [Fact]

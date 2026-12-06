@@ -39,7 +39,11 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
     }
 }
 
-[CollectionDefinition("NatsConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suites. Each test stops and starts a NATS server it started for itself, so nothing it does reaches the
+/// server of <see cref="NatsCollection"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("NatsConnectivity")]
 public sealed class NatsConnectivityCollection;
 
 /// <summary>

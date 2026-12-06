@@ -6,7 +6,7 @@ using NATS.Client.JetStream;
 
 namespace Tests;
 
-[Collection("Nats")]
+[Collection("NatsFault")]
 public sealed class NatsBrokerFaultTests(NatsFixture fixture) : BrokerFaultTestsBase
 {
     // Set by the read-fault leaf, which needs a client that binds the deployed durable rather than creating it.
