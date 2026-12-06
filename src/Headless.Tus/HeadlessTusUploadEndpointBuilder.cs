@@ -67,6 +67,47 @@ public sealed class HeadlessTusUploadEndpointBuilder
     }
 
     /// <summary>
+    /// Adds an application observer that is told before one of this endpoint's uploads is removed: by its client,
+    /// by the endpoint when it refuses the upload's content, or by the expired-uploads cleanup.
+    /// </summary>
+    /// <typeparam name="TObserver">The observer type.</typeparam>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// Observers run in declaration order, each resolved from a service scope created for the call, and the upload
+    /// is deleted only once all of them returned. A type the application has not registered is registered as a
+    /// scoped service. <see cref="ITusUploadObserver"/> states what a failing observer does and how often one is
+    /// called.
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder ObserveWith<TObserver>()
+        where TObserver : class, ITusUploadObserver
+    {
+        Endpoint.Observers.Add(typeof(TObserver));
+        _setup.RegisterCrossCuttingExtension(static services => services.TryAddScoped<TObserver>());
+
+        return this;
+    }
+
+    /// <summary>
+    /// Adds an application handler that acts on each of this endpoint's uploads inside the request that stored its
+    /// last byte, before the client gets the answer.
+    /// </summary>
+    /// <typeparam name="THandler">The handler type.</typeparam>
+    /// <returns>The builder for chaining.</returns>
+    /// <remarks>
+    /// Handlers run in declaration order, each resolved from a service scope created for the call. A type the
+    /// application has not registered is registered as a scoped service. <see cref="ITusUploadFinishHandler"/> states
+    /// what a failing handler does and how often one is called.
+    /// </remarks>
+    public HeadlessTusUploadEndpointBuilder OnFinishWith<THandler>()
+        where THandler : class, ITusUploadFinishHandler
+    {
+        Endpoint.FinishHandlers.Add(typeof(THandler));
+        _setup.RegisterCrossCuttingExtension(static services => services.TryAddScoped<THandler>());
+
+        return this;
+    }
+
+    /// <summary>
     /// Allows requests to this endpoint to run with no ambient tenant even when
     /// <c>tenancy.Tus(t => t.ScopeByTenant())</c> is enabled.
     /// </summary>

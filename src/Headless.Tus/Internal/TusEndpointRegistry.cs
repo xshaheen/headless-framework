@@ -18,6 +18,9 @@ internal sealed class TusEndpointRegistry(IEnumerable<TusEndpointRegistration> e
         StringComparer.Ordinal
     );
 
+    /// <summary>Whether any declared endpoint has an <see cref="ITusUploadObserver"/>.</summary>
+    public bool HasObservers { get; } = endpoints.Any(static endpoint => endpoint.Observers.Count > 0);
+
     public bool TryGet(string name, [NotNullWhen(true)] out TusEndpointRegistration? endpoint)
     {
         return _endpoints.TryGetValue(name, out endpoint);
@@ -51,6 +54,16 @@ internal sealed class TusEndpointRegistration(string name)
     /// them.
     /// </summary>
     public List<Type> Authorizers { get; } = [];
+
+    /// <summary>
+    /// The application's <see cref="ITusUploadObserver"/> types, in the order a removal calls them.
+    /// </summary>
+    public List<Type> Observers { get; } = [];
+
+    /// <summary>
+    /// The application's <see cref="ITusUploadFinishHandler"/> types, in the order a finishing request calls them.
+    /// </summary>
+    public List<Type> FinishHandlers { get; } = [];
 
     /// <summary>
     /// Whether this endpoint allows requests with no ambient tenant when tenant scoping is enabled.

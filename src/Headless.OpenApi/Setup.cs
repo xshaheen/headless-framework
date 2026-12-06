@@ -223,11 +223,12 @@ public static class SetupHeadlessOpenApi
                 : id;
         };
 
+        var fluentValidation = new FluentValidationSchemaTransformer();
         // Schema transformers each walk the whole schema tree in turn, so a later one sees the earlier ones' output.
         options.AddSchemaTransformer(new PrimitiveSchemaTransformer());
         options.AddSchemaTransformer(_XmlComments);
         options.AddSchemaTransformer(new NumberSchemaTransformer());
-        options.AddSchemaTransformer(new FluentValidationSchemaTransformer());
+        options.AddSchemaTransformer(fluentValidation);
         options.AddSchemaTransformer(new RequiredSchemaTransformer());
 
         var genericNullability = new GenericNullabilityTransformer();
@@ -236,6 +237,7 @@ public static class SetupHeadlessOpenApi
         // The response transformers must precede ProblemDetails, which types every error response that exists then.
         options.AddOperationTransformer(new OperationIdTransformer());
         options.AddOperationTransformer(_XmlComments);
+        options.AddOperationTransformer(fluentValidation);
         options.AddOperationTransformer(new ApiExtraInformationTransformer());
         options.AddOperationTransformer(new CamelCaseQueryParameterTransformer());
         options.AddOperationTransformer(new UnauthorizedResponseTransformer());

@@ -18,7 +18,9 @@ namespace Headless.Tus;
 /// <para>
 /// Finding an upload reserves nothing: every call that names a finished upload gets it, so an application that
 /// records or copies an upload makes that step safe to repeat. The application decides what happens to the
-/// upload afterwards. It stays in the store, and never expires, until the application deletes it.
+/// upload afterwards. It stays in the store until the application deletes it, unless its endpoint sets
+/// <see cref="TusUploadEndpointOptions.FinishedUploadRetention"/>: then the expired-uploads cleanup removes it once
+/// <see cref="TusUpload.ExpiresAt"/> passes, and <see cref="TusUpload.KeepAsync"/> keeps it.
 /// </para>
 /// </remarks>
 [PublicAPI]

@@ -11,9 +11,14 @@ namespace Headless.Tus.Internal;
 /// <remarks>
 /// A removal is never tied to the request: the decision stands whether or not the client is still there, so a
 /// client that disconnects must not keep the upload alive. It never throws either, because the answer to the
-/// client was decided before it; a failure is logged, and the upload stays in the store.
+/// client was decided before it; a failure is logged, and the upload stays in the store. The application's observers
+/// are told first, and one that throws is such a failure.
 /// </remarks>
-internal sealed partial class TusUploadRemover(ITusStore store, ILogger<TusUploadRemover> logger)
+internal sealed partial class TusUploadRemover(
+    ITusStore store,
+    TusUploadLifecycle lifecycle,
+    ILogger<TusUploadRemover> logger
+)
 {
     /// <summary>Removes the upload now.</summary>
     public async ValueTask RemoveAsync(string fileId)
@@ -26,6 +31,17 @@ internal sealed partial class TusUploadRemover(ITusStore store, ILogger<TusUploa
 
         try
         {
+            if (lifecycle.HasObservers && store is ITusCreationStore creationStore)
+            {
+                var metadata = await creationStore
+                    .GetUploadMetadataAsync(fileId, CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                await lifecycle
+                    .NotifyRemovingAsync(fileId, metadata, TusUploadRemovalReason.Refused, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
             await terminationStore.DeleteFileAsync(fileId, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -37,7 +53,7 @@ internal sealed partial class TusUploadRemover(ITusStore store, ILogger<TusUploa
     [LoggerMessage(
         EventId = 3305,
         Level = LogLevel.Error,
-        Message = "Could not delete upload {FileId}, which the upload endpoint decided to remove; it stays in the store"
+        Message = "Could not remove upload {FileId}, which the upload endpoint decided to remove; it stays in the store"
     )]
     private static partial void LogUploadNotRemoved(ILogger logger, Exception exception, string fileId);
 }

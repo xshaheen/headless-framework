@@ -102,7 +102,7 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
 
     private sealed class CustomHeadersProvider : ITusS3ObjectHeadersProvider
     {
-        public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata)
+        public ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata)
         {
             return ValueTask.FromResult(
                 new TusS3ObjectHeaders

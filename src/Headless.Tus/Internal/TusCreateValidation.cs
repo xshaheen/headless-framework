@@ -42,7 +42,7 @@ internal static class TusCreateValidation
             return;
         }
 
-        var request = new TusUploadRequest
+        var request = new TusUploadValidationRequest
         {
             Length = context.UploadLengthIsDeferred ? null : context.UploadLength,
             Metadata = context.Metadata.ToDictionary(
@@ -76,15 +76,7 @@ internal static class TusCreateValidation
     /// </summary>
     public static string? DeclaredContentType(IReadOnlyDictionary<string, Metadata> metadata)
     {
-        if (_FirstValue(metadata, "filetype", "type") is not { } declared)
-        {
-            return null;
-        }
-
-        var parameters = declared.IndexOf(';', StringComparison.Ordinal);
-        var contentType = (parameters < 0 ? declared : declared[..parameters]).Trim();
-
-        return contentType.Length == 0 ? null : contentType;
+        return TusDeclaredMetadata.NormalizeContentType(_FirstValue(metadata, TusDeclaredMetadata.ContentTypeKeys));
     }
 
     /// <summary>
@@ -94,7 +86,7 @@ internal static class TusCreateValidation
     /// </summary>
     public static string? DeclaredExtension(IReadOnlyDictionary<string, Metadata> metadata)
     {
-        if (_FirstValue(metadata, "filename", "name") is not { } fileName)
+        if (_FirstValue(metadata, TusDeclaredMetadata.FileNameKeys) is not { } fileName)
         {
             return null;
         }

@@ -224,6 +224,117 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         nullLocation.Should().Throw<ArgumentNullException>();
     }
 
+    [Fact]
+    public async Task should_bind_and_dispatch_queries()
+    {
+        // given
+        await using var services = _CreateServices();
+        _sender
+            .Send(Arg.Any<FindItemQuery>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                ApiResult<ItemView>.Ok(new ItemView(call.Arg<FindItemQuery>().Id, call.Arg<FindItemQuery>().Lang ?? ""))
+            );
+        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns(ApiResult.Ok());
+
+        // GET valued query
+        var getEndpoints = new TestEndpointRouteBuilder(services);
+        getEndpoints.MapGetQuery<FindItemQuery, ItemView>("/items/{id}");
+        var getContext = MinimalApiTestHost.CreateHttpContext(services);
+        getContext.Request.Method = HttpMethods.Get;
+        getContext.Request.RouteValues["id"] = "a1";
+        getContext.Request.QueryString = new QueryString("?lang=ar");
+        await MinimalApiTestHost.SingleEndpoint(getEndpoints).RequestDelegate!(getContext);
+
+        // GET unit query
+        var unitEndpoints = new TestEndpointRouteBuilder(services);
+        unitEndpoints.MapGetQuery<CheckItemQuery>("/items/{id}/exists");
+        var unitContext = MinimalApiTestHost.CreateHttpContext(services);
+        unitContext.Request.Method = HttpMethods.Get;
+        unitContext.Request.RouteValues["id"] = "a1";
+        await MinimalApiTestHost.SingleEndpoint(unitEndpoints).RequestDelegate!(unitContext);
+
+        // POST valued query
+        var postEndpoints = new TestEndpointRouteBuilder(services);
+        postEndpoints.MapPostQuery<FindItemQuery, ItemView>("/items/search");
+        var postContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a2","lang":"en"}""");
+        await MinimalApiTestHost.SingleEndpoint(postEndpoints).RequestDelegate!(postContext);
+
+        // then
+        getContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        (await MinimalApiTestHost.ReadJsonAsync(getContext, AbortToken))
+            .GetProperty("name")
+            .GetString()
+            .Should()
+            .Be("ar");
+        unitContext.Response.StatusCode.Should().Be(StatusCodes.Status204NoContent);
+        postContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        (await MinimalApiTestHost.ReadJsonAsync(postContext, AbortToken))
+            .GetProperty("id")
+            .GetString()
+            .Should()
+            .Be("a2");
+    }
+
+    [Fact]
+    public async Task should_bind_and_dispatch_commands_on_every_verb()
+    {
+        // given
+        await using var services = _CreateServices();
+        _sender
+            .Send(Arg.Any<MutateItemCommand>(), Arg.Any<CancellationToken>())
+            .Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+        _sender.Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>()).Returns(ApiResult.Ok());
+
+        // Created POST command
+        var createdEndpoints = new TestEndpointRouteBuilder(services);
+        createdEndpoints.MapPostCommand<MutateItemCommand, ItemView>("/items", item => $"/items/{item.Id}");
+        var createdContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a1","name":"Pen"}""");
+        await MinimalApiTestHost.SingleEndpoint(createdEndpoints).RequestDelegate!(createdContext);
+        createdContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
+        createdContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
+
+        // Valued commands (POST, PUT, PATCH, DELETE)
+        var valuedCases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
+        {
+            (HttpMethods.Post, static e => e.MapPostCommand<MutateItemCommand, ItemView>("/items")),
+            (HttpMethods.Put, static e => e.MapPutCommand<MutateItemCommand, ItemView>("/items/{id}")),
+            (HttpMethods.Patch, static e => e.MapPatchCommand<MutateItemCommand, ItemView>("/items/{id}")),
+            (HttpMethods.Delete, static e => e.MapDeleteCommand<MutateItemCommand, ItemView>("/items/{id}")),
+        };
+
+        foreach (var (method, map) in valuedCases)
+        {
+            var endpoints = new TestEndpointRouteBuilder(services);
+            map(endpoints);
+            var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a1","name":"Pen"}""");
+            httpContext.Request.Method = method;
+            httpContext.Request.RouteValues["id"] = "a1";
+            httpContext.Request.QueryString = new QueryString("?name=Pen");
+            await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+            httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK, method);
+        }
+
+        // Unit commands (POST, PUT, PATCH, DELETE)
+        var unitCases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
+        {
+            (HttpMethods.Post, static e => e.MapPostCommand<ArchiveItemCommand>("/items/{id}")),
+            (HttpMethods.Put, static e => e.MapPutCommand<ArchiveItemCommand>("/items/{id}")),
+            (HttpMethods.Patch, static e => e.MapPatchCommand<ArchiveItemCommand>("/items/{id}")),
+            (HttpMethods.Delete, static e => e.MapDeleteCommand<ArchiveItemCommand>("/items/{id}")),
+        };
+
+        foreach (var (method, map) in unitCases)
+        {
+            var endpoints = new TestEndpointRouteBuilder(services);
+            map(endpoints);
+            var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"id":"a1"}""");
+            httpContext.Request.Method = method;
+            httpContext.Request.RouteValues["id"] = "a1";
+            await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+            httpContext.Response.StatusCode.Should().Be(StatusCodes.Status204NoContent, method);
+        }
+    }
+
     private ServiceProvider _CreateServices()
     {
         return MinimalApiTestHost.CreateServices(services => services.AddSingleton(_sender));
@@ -236,4 +347,12 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
     public sealed record CreateItem(string Name) : IRequest<ApiResult<ItemView>>;
 
     public sealed record ArchiveItem(string Id) : IRequest<ApiResult>;
+
+    public sealed record FindItemQuery(string Id, string? Lang) : IQuery<ApiResult<ItemView>>;
+
+    public sealed record CheckItemQuery(string Id) : IQuery<ApiResult>;
+
+    public sealed record MutateItemCommand(string Id, string Name) : ICommand<ApiResult<ItemView>>;
+
+    public sealed record ArchiveItemCommand(string Id) : ICommand<ApiResult>;
 }
