@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -86,16 +87,14 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         await _WaitForReconnectAsync(listenerPidBeforeKill);
     }
 
-    private async Task _WaitForListenerCountAtLeastAsync(int minimum)
-    {
-        using var timeout = TimeProvider.System.CreateCancellationTokenSource(TimeSpan.FromSeconds(15));
-
-        while (await _CountListenerBackendsAsync() < minimum)
-        {
-            timeout.Token.IsCancellationRequested.Should().BeFalse("the release-signal listener backend should appear");
-            await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
-    }
+    // The release-signal listener backend should appear.
+    private Task _WaitForListenerCountAtLeastAsync(int minimum) =>
+        Eventually.UntilAsync(
+            _ => _CountListenerBackendsAsync(),
+            listeners => listeners >= minimum,
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(50)
+        );
 
     private async Task _WaitForReconnectAsync(int? oldPid)
     {

@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Reflection;
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -126,14 +127,13 @@ public sealed class InMemoryCacheTests : TestBase
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
         );
         running.Should().NotBeNull();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
 
-        while ((int)running!.GetValue(cache)! != 0 && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(5), AbortToken);
-        }
-
-        ((int)running.GetValue(cache)!).Should().Be(0, "the startup sweep must finish before the test writes");
+        // The startup sweep must finish before the test writes.
+        await Eventually.UntilAsync(
+            () => (int)running!.GetValue(cache)!,
+            sweeping => sweeping == 0,
+            TimeSpan.FromSeconds(10)
+        );
 
         // Removed only after the sweep ends: the sweep resyncs the item counter from the dictionary, and a resync that
         // lands between this removal's delete and its decrement leaves the counter one low, so a later write past

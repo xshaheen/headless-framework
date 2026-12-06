@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -257,21 +258,6 @@ public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestB
         );
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string what)
-    {
-        using var bound = new CancellationTokenSource(_Bound);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(bound.Token, AbortToken);
-
-        try
-        {
-            while (!await condition())
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), linked.Token);
-            }
-        }
-        catch (OperationCanceledException e) when (bound.IsCancellationRequested && !AbortToken.IsCancellationRequested)
-        {
-            throw new XunitException($"Gave up after {_Bound} waiting until {what}.", e);
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string what) =>
+        Eventually.UntilAsync(_ => condition(), _Bound, TimeSpan.FromMilliseconds(50), conditionExpression: what);
 }

@@ -3,6 +3,7 @@
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
 using Headless.Hosting.Schema;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -861,20 +862,16 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     {
         await using var connection = await _OpenAsync();
 
-        while (true)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText =
-                "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = @sessionId AND blocking_session_id <> 0";
-            command.Parameters.AddWithValue(nameof(sessionId), sessionId);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = @sessionId AND blocking_session_id <> 0";
+        command.Parameters.AddWithValue(nameof(sessionId), sessionId);
 
-            if ((int)(await command.ExecuteScalarAsync(AbortToken))! > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
+        await Eventually.UntilAsync(
+            async cancellationToken => (int)(await command.ExecuteScalarAsync(cancellationToken))!,
+            blockedRequests => blockedRequests > 0,
+            interval: TimeSpan.FromMilliseconds(50)
+        );
     }
 
     private async Task<short> _SessionHoldingAsync(string encodedResource)

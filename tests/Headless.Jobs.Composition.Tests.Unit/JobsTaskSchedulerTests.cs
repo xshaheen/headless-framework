@@ -354,7 +354,11 @@ public sealed class JobsTaskSchedulerTests : TestBase
         );
 
         await _RunBlockedWaveAsync(scheduler, workerCount: 3);
-        await _WaitUntilAsync(() => scheduler.ActiveWorkers <= 1, HeadlessTestTaskExtensions.DefaultTimeout);
+        await Eventually.UntilAsync(
+            () => scheduler.ActiveWorkers <= 1,
+            HeadlessTestTaskExtensions.DefaultTimeout,
+            cancellationToken: AbortToken
+        );
         await _RunBlockedWaveAsync(scheduler, workerCount: 3);
     }
 
@@ -1085,20 +1089,6 @@ public sealed class JobsTaskSchedulerTests : TestBase
         scheduler.ActiveWorkers.Should().Be(workerCount);
         release.TrySetResult();
         (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
-    {
-        var deadline = TimeProvider.System.GetUtcNow() + timeout;
-        while (!condition())
-        {
-            if (TimeProvider.System.GetUtcNow() >= deadline)
-            {
-                throw new TimeoutException("Condition was not met before the timeout.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(10), AbortToken);
-        }
     }
 
     private sealed class ToggleThrowingTimeProvider : TimeProvider

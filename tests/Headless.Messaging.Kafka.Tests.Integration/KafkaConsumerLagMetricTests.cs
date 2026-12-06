@@ -3,6 +3,7 @@
 using System.Diagnostics.Metrics;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using MessagingHeaders = Headless.Messaging.Headers;
 
@@ -47,24 +48,13 @@ public sealed class KafkaConsumerLagMetricTests(KafkaFixture fixture) : TestBase
         lagAfterSecond.Should().Be(0);
     }
 
-    private static async Task<long?> _WaitForLagAsync(string group, string topic, long expected)
-    {
-        long? last = null;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-
-        while (DateTime.UtcNow < deadline)
-        {
-            last = _ReadLag(group, topic);
-            if (last == expected)
-            {
-                return last;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken);
-        }
-
-        return last;
-    }
+    private static Task<long?> _WaitForLagAsync(string group, string topic, long expected) =>
+        Eventually.UntilAsync(
+            () => _ReadLag(group, topic),
+            lag => lag == expected,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(200)
+        );
 
     private static long? _ReadLag(string group, string topic)
     {

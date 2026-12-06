@@ -3,6 +3,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using Headless.Jobs.Infrastructure;
+using Headless.Testing;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -70,12 +71,12 @@ public sealed class PostgreSqlKeyLockTests(JobsKeyLockPostgreSqlFixture fixture)
                 parameter.ParameterName = "@pid";
                 parameter.Value = pid;
                 command.Parameters.Add(parameter);
-                var elapsed = Stopwatch.StartNew();
-                while (!Equals(await command.ExecuteScalarAsync(AbortToken), "PgSleep"))
-                {
-                    elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
-                    await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-                }
+                await Eventually.UntilAsync(
+                    cancellationToken => command.ExecuteScalarAsync(cancellationToken),
+                    waitEvent => Equals(waitEvent, "PgSleep"),
+                    TimeSpan.FromSeconds(10),
+                    TimeSpan.FromMilliseconds(20)
+                );
             }
             finally
             {

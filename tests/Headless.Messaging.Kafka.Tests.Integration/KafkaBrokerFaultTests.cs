@@ -3,6 +3,7 @@
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Headless.Messaging.Kafka;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -129,19 +130,15 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
             new ConsumerConfig { BootstrapServers = servers, GroupId = group }
         ).Build();
         var partition = new TopicPartition(topic, new Partition(0));
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
 
-        while (DateTime.UtcNow < deadline)
-        {
-            if (reader.Committed([partition], TimeSpan.FromSeconds(5))[0].Offset.Value > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
-        }
-
-        throw new TimeoutException($"Group {group} committed no offset on {topic} within 30 s.");
+        // Times out when the group committed no offset on the topic.
+        await Eventually.UntilAsync(
+            () => reader.Committed([partition], TimeSpan.FromSeconds(5))[0].Offset.Value,
+            committedOffset => committedOffset > 0,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: cancellationToken
+        );
     }
 
     [Fact]

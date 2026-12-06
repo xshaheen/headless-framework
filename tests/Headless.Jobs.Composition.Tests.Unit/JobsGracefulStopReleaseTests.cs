@@ -4,6 +4,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -274,7 +275,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
         // when: the host stops while the job is still running, and the job finishes inside the stop budget
         var stop = host.StopAsync(AbortToken);
-        await _WaitUntilAsync(() => pool.IsDraining);
+        await Eventually.UntilAsync(() => pool.IsDraining, _WaitBudget, cancellationToken: AbortToken);
         probe.CancelledAt.Should().BeNull("a running job keeps running until the release window opens");
         probe.Release();
         await stop;
@@ -356,7 +357,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         Guid enqueued;
         try
         {
-            await _WaitUntilAsync(() => pool.IsDraining);
+            await Eventually.UntilAsync(() => pool.IsDraining, _WaitBudget, cancellationToken: AbortToken);
 
             // when
             enqueued = await scheduler.EnqueueAsync<StopJob>(o => o.WithRetries(2), AbortToken);
@@ -434,32 +435,15 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid id,
         Func<TimeJobEntity, bool> condition
-    )
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        budget.CancelAfter(_WaitBudget);
-
-        while (true)
-        {
-            if (await store.GetTimeJobByIdAsync(id, budget.Token) is { } row && condition(row))
-            {
-                return row;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), budget.Token);
-        }
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> condition)
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        budget.CancelAfter(_WaitBudget);
-
-        while (!condition())
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(10), budget.Token);
-        }
-    }
+    ) =>
+        (
+            await Eventually.UntilAsync(
+                cancellationToken => store.GetTimeJobByIdAsync(id, cancellationToken),
+                row => row is not null && condition(row),
+                _WaitBudget,
+                TimeSpan.FromMilliseconds(20)
+            )
+        )!;
 
     public enum StopProbeMode
     {

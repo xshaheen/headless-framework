@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Reflection;
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -148,13 +149,12 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         );
         field.Should().NotBeNull();
 
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-
-        while ((int)field!.GetValue(cache)! != 0)
-        {
-            DateTime.UtcNow.Should().BeBefore(deadline, "the background maintenance pass must finish");
-            await Task.Delay(10, AbortToken);
-        }
+        // The background maintenance pass must finish.
+        await Eventually.UntilAsync(
+            () => (int)field!.GetValue(cache)!,
+            running => running == 0,
+            TimeSpan.FromSeconds(10)
+        );
     }
 
     // Physically resident entries, expired ones included (GetCountAsync skips expired entries).

@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -581,22 +582,18 @@ public sealed class PostgresUnitOfWorkTransactionLockTests(PostgreSqlDistributed
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText =
-                "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND NOT granted AND pid = @pid";
-            command.Parameters.AddWithValue("pid", pid);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND NOT granted AND pid = @pid";
+        command.Parameters.AddWithValue("pid", pid);
 
-            if ((long)(await command.ExecuteScalarAsync(AbortToken) ?? 0L) > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(25), AbortToken);
-        }
-
-        throw new TimeoutException("The contender never started waiting on an advisory lock.");
+        // 200 probes 25 ms apart was the old bound; the contender must start waiting on an advisory lock within it.
+        await Eventually.UntilAsync(
+            async cancellationToken => (long)(await command.ExecuteScalarAsync(cancellationToken) ?? 0L),
+            ungrantedAdvisoryLocks => ungrantedAdvisoryLocks > 0,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(25)
+        );
     }
 
     private ServiceProvider _BuildProvider()

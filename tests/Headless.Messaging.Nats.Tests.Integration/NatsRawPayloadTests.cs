@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.Core;
@@ -237,23 +238,13 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         return row!;
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description, TimeSpan? wait = null)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(wait ?? _Wait);
-
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting until {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string description, TimeSpan? wait = null) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            wait ?? _Wait,
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: description
+        );
 
     private sealed class RawHost(
         ServiceProvider services,

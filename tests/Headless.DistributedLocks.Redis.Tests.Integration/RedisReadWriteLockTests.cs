@@ -2,6 +2,7 @@
 
 using Headless;
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Microsoft.Extensions.Logging;
 
 namespace Tests;
@@ -35,19 +36,20 @@ public sealed class RedisReaderWriterLockProviderTests(RedisTestFixture fixture)
         await Task.Delay(amount + TimeSpan.FromMilliseconds(50), TimeProvider.System, cancellationToken);
     }
 
-    protected override async Task WaitForWriterQueuedAsync(string resource, CancellationToken cancellationToken)
+    protected override Task WaitForWriterQueuedAsync(string resource, CancellationToken cancellationToken)
     {
-        await EventuallyAsync(
-            async () =>
-            {
-                var db = fixture.ConnectionMultiplexer.GetDatabase();
-                var writerKeyValue = await db.StringGetAsync(
-                    "{" + DistributedLockOptions.DefaultKeyPrefix + resource + "}:writer"
-                );
+        var db = fixture.ConnectionMultiplexer.GetDatabase();
 
-                return writerKeyValue.HasValue;
-            },
-            cancellationToken: cancellationToken
+        // Wall-clock leaf: the writer-waiting marker becomes visible asynchronously, so absorb scheduling jitter.
+        return Eventually.UntilAsync(
+            async _ =>
+                (
+                    await db.StringGetAsync("{" + DistributedLockOptions.DefaultKeyPrefix + resource + "}:writer")
+                ).HasValue,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(25),
+            cancellationToken: cancellationToken,
+            conditionExpression: "the writer-waiting marker to be visible in Redis"
         );
     }
 

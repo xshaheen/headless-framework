@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -81,10 +82,10 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             );
         }
 
-        await _WaitUntilAsync(() => Volatile.Read(ref started) == 3);
+        await Eventually.UntilAsync(() => Volatile.Read(ref started) == 3, _Timeout, cancellationToken: AbortToken);
         release.SetResult();
 
-        await _WaitUntilAsync(() => scheduler.ActiveWorkers == 1);
+        await Eventually.UntilAsync(() => scheduler.ActiveWorkers == 1, _Timeout, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -128,10 +129,13 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         // into the scheduler, the parked capped jobs held all four worker slots and nothing else ran. The uncapped
         // jobs can all finish before the worker that took the permit reaches the capped body, so wait for that too:
         // with the permit never released, no second capped job can start while we wait.
-        await _WaitUntilAsync(() =>
-            Volatile.Read(ref uncappedDone) == 12
-            && Volatile.Read(ref cappedStarted) == 1
-            && scheduler.ParkedTasks == 11
+        await Eventually.UntilAsync(
+            () =>
+                Volatile.Read(ref uncappedDone) == 12
+                && Volatile.Read(ref cappedStarted) == 1
+                && scheduler.ParkedTasks == 11,
+            _Timeout,
+            cancellationToken: AbortToken
         );
         Volatile.Read(ref cappedStarted).Should().Be(1);
         scheduler.ParkedTasks.Should().Be(11);
@@ -165,7 +169,11 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             );
 
             // Wait for the item to run or park so arrival order at the gate equals enqueue order.
-            await _WaitUntilAsync(() => order.Count + scheduler.ParkedTasks == id + 1);
+            await Eventually.UntilAsync(
+                () => order.Count + scheduler.ParkedTasks == id + 1,
+                _Timeout,
+                cancellationToken: AbortToken
+            );
         }
 
         release.SetResult();
@@ -223,9 +231,9 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         try
         {
             await queueClaim(first, generation: 1, marker: 1);
-            await _WaitUntilAsync(() => scheduler.ParkedTasks == 1);
+            await Eventually.UntilAsync(() => scheduler.ParkedTasks == 1, _Timeout, cancellationToken: AbortToken);
             await queueClaim(second, generation: 1, marker: 100);
-            await _WaitUntilAsync(() => scheduler.ParkedTasks == 2);
+            await Eventually.UntilAsync(() => scheduler.ParkedTasks == 2, _Timeout, cancellationToken: AbortToken);
 
             for (var generation = 2; generation <= 5; generation++)
             {
@@ -271,7 +279,11 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         // The permit holder leaves the queued count only after it becomes active (active rises first so a drain never
         // sees a false idle), so ActiveTasks == 1 can still read a total of 4. The total starts at 4 and only that
         // decrement lowers it before the release, so a total below 4 means the counts have settled and stay put.
-        await _WaitUntilAsync(() => scheduler.ParkedTasks == 3 && scheduler.TotalQueuedTasks < 4);
+        await Eventually.UntilAsync(
+            () => scheduler.ParkedTasks == 3 && scheduler.TotalQueuedTasks < 4,
+            _Timeout,
+            cancellationToken: AbortToken
+        );
         scheduler.TotalQueuedTasks.Should().Be(3);
         scheduler.GetDiagnostics().Should().NotContain("DISCREPANCY");
         (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(100))).Should().BeFalse();
@@ -303,7 +315,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             );
         }
 
-        await _WaitUntilAsync(() => scheduler.ParkedTasks == 3);
+        await Eventually.UntilAsync(() => scheduler.ParkedTasks == 3, _Timeout, cancellationToken: AbortToken);
 
         // The shutdown drain freezes the pool and then waits for admitted work, parked items included.
         scheduler.Freeze();
@@ -331,7 +343,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             );
         }
 
-        await _WaitUntilAsync(() => scheduler.ParkedTasks == 3);
+        await Eventually.UntilAsync(() => scheduler.ParkedTasks == 3, _Timeout, cancellationToken: AbortToken);
 
         var dispose = scheduler.DisposeAsync().AsTask();
         await dispose.Bounded(_Timeout);
@@ -365,9 +377,9 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             );
         }
 
-        await _WaitUntilAsync(() => Volatile.Read(ref running) == 1);
+        await Eventually.UntilAsync(() => Volatile.Read(ref running) == 1, _Timeout, cancellationToken: AbortToken);
         release.SetResult();
-        await _WaitUntilAsync(() => Volatile.Read(ref completed) == 3);
+        await Eventually.UntilAsync(() => Volatile.Read(ref completed) == 3, _Timeout, cancellationToken: AbortToken);
 
         maxRunning.Should().Be(1);
     }
@@ -401,21 +413,6 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         );
 
         await done.Task.Bounded();
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> condition)
-    {
-        var deadline = TimeProvider.System.GetUtcNow() + _Timeout;
-
-        while (!condition())
-        {
-            if (TimeProvider.System.GetUtcNow() >= deadline)
-            {
-                throw new TimeoutException("Condition was not met before the timeout.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(5), AbortToken);
-        }
     }
 
     private static async Task<long> _WaitUntilParkedAsync(

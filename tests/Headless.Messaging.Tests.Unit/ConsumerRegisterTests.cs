@@ -787,7 +787,11 @@ public sealed class ConsumerRegisterTests : TestBase
 
         failingClient.Fail(new InvalidOperationException("listener failed"));
 
-        await _WaitUntilAsync(() => !register.IsHealthy(), AbortToken);
+        await Eventually.UntilAsync(
+            () => !register.IsHealthy(),
+            TimeSpan.FromSeconds(2),
+            cancellationToken: AbortToken
+        );
 
         await register.DisposeAsync();
     }
@@ -3321,13 +3325,13 @@ public sealed class ConsumerRegisterTests : TestBase
         var act = async () => await startTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        await _WaitUntilAsync(
+        await Eventually.UntilAsync(
             () =>
                 (int)
                     typeof(ConsumerRegister)
                         .GetField("_state", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
                         .GetValue(register)! == 4,
-            AbortToken
+            TimeSpan.FromSeconds(2)
         );
     }
 
@@ -3886,17 +3890,6 @@ public sealed class ConsumerRegisterTests : TestBase
             _failure.TrySetCanceled();
 
             return ValueTask.CompletedTask;
-        }
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> predicate, CancellationToken cancellationToken)
-    {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
-
-        while (!predicate())
-        {
-            await Task.Delay(10, timeoutCts.Token).ConfigureAwait(false);
         }
     }
 }

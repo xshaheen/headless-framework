@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -531,31 +532,36 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         CancellationToken cancellationToken
     )
     {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
         TimeJobEntity? job = null;
-        while (DateTime.UtcNow < deadline)
-        {
-            job = await store.GetTimeJobByIdAsync(id, cancellationToken);
-            if (
-                job?.Status
-                is JobStatus.Succeeded
-                    or JobStatus.DueDone
-                    or JobStatus.Failed
-                    or JobStatus.Cancelled
-                    or JobStatus.Skipped
-            )
-            {
-                return job;
-            }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+        try
+        {
+            await Eventually.UntilAsync(
+                async token => job = await store.GetTimeJobByIdAsync(id, token),
+                current =>
+                    current?.Status
+                        is JobStatus.Succeeded
+                            or JobStatus.DueDone
+                            or JobStatus.Failed
+                            or JobStatus.Cancelled
+                            or JobStatus.Skipped,
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromMilliseconds(250),
+                cancellationToken: cancellationToken
+            );
+        }
+        catch (TimeoutException e)
+        {
+            // The probe's printed value is the entity type name, so the timeout names the fields that explain a stuck job.
+            throw new TimeoutException(
+                $"Job {id} did not finish within 60 s; last state: status={job?.Status}, owner={job?.Lease.Holder}, "
+                    + $"lease={job?.Lease.State}/{job?.Lease.ExpiresAt:O}, executionTime={job?.ExecutionTime:O}, progress={job?.ProgressPercent}, "
+                    + $"exception={job?.ExceptionMessage}",
+                e
+            );
         }
 
-        throw new TimeoutException(
-            $"Job {id} did not finish within 60 s; last state: status={job?.Status}, owner={job?.Lease.Holder}, "
-                + $"lease={job?.Lease.State}/{job?.Lease.ExpiresAt:O}, executionTime={job?.ExecutionTime:O}, progress={job?.ProgressPercent}, "
-                + $"exception={job?.ExceptionMessage}"
-        );
+        return job!;
     }
 
     /// <summary>

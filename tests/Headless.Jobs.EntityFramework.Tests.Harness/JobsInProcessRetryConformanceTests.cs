@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -72,28 +73,33 @@ public abstract class JobsInProcessRetryConformanceTests<TFixture>(TFixture fixt
         CancellationToken ct
     )
     {
-        var started = TimeProvider.System.GetTimestamp();
         TimeJobEntity? stored = null;
 
-        while (TimeProvider.System.GetElapsedTime(started) < _WaitBudget)
+        try
         {
-            stored = await store.GetTimeJobByIdAsync(id, ct);
-
-            if (
-                stored is
-                { Status: JobStatus.Failed or JobStatus.Succeeded or JobStatus.Cancelled or JobStatus.Skipped }
-            )
-            {
-                return stored;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+            await Eventually.UntilAsync(
+                async cancellationToken => stored = await store.GetTimeJobByIdAsync(id, cancellationToken),
+                job =>
+                    job
+                        is {
+                            Status: JobStatus.Failed or JobStatus.Succeeded or JobStatus.Cancelled or JobStatus.Skipped
+                        },
+                _WaitBudget,
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: ct
+            );
+        }
+        catch (TimeoutException e)
+        {
+            // The probe's printed value is the entity type name, so the timeout names the fields that explain a stuck run.
+            throw new TimeoutException(
+                $"The run did not settle within {_WaitBudget}: status {stored?.Status}, retry count {stored?.RetryCount}, "
+                    + $"invocations {AlwaysFailingJobsModule.Invocations(id)}.",
+                e
+            );
         }
 
-        throw new TimeoutException(
-            $"The run did not settle within {_WaitBudget}: status {stored?.Status}, retry count {stored?.RetryCount}, "
-                + $"invocations {AlwaysFailingJobsModule.Invocations(id)}."
-        );
+        return stored!;
     }
 }
 

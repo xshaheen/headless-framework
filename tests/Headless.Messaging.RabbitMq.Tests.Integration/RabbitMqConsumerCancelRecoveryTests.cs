@@ -259,23 +259,13 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
             .ToArray();
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout, string description)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        deadline.CancelAfter(timeout);
-
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), deadline.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out after {timeout} waiting until {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout, string description) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            timeout,
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: description
+        );
 
     private sealed record BrokerConsumer(string Channel, string Tag);
 

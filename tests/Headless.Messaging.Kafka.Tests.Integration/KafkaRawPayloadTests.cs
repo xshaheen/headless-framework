@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -173,22 +174,20 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
     }
 
     private static Task _WaitUntilAsync(Func<bool> predicate, string what) =>
-        _WaitUntilAsync(() => Task.FromResult(predicate()), what);
+        Eventually.UntilAsync(
+            predicate,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: what
+        );
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> predicate, string what)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-
-        while (!await predicate())
-        {
-            if (DateTime.UtcNow >= deadline)
-            {
-                throw new TimeoutException($"Timed out waiting for {what}.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> predicate, string what) =>
+        Eventually.UntilAsync(
+            _ => predicate(),
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: what
+        );
 
     public sealed record RawRun(string RunId, int Score);
 
