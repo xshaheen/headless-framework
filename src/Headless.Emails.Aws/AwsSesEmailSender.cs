@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using Amazon.SimpleEmailV2;
 using Amazon.SimpleEmailV2.Model;
 using Microsoft.Extensions.Logging;
@@ -135,7 +136,7 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
             // the response but never written to a log sink.
             logger.LogSesRejectedEmail(ex.ErrorCode, (int)ex.StatusCode, ex.RequestId);
 
-            return SendSingleEmailResponse.FromException(ex);
+            return SendSingleEmailResponse.FromException(ex, _ClassifySesException(ex));
         }
         catch (Exception ex)
         {
@@ -143,7 +144,7 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
             // Log the exception type only — its message may carry request detail we do not want in logs.
             logger.LogSesSendFailed(ex.GetType().Name);
 
-            return SendSingleEmailResponse.FromException(ex);
+            return SendSingleEmailResponse.FromException(ex, EmailFailureKinds.FromException(ex));
         }
 
         if (response.HttpStatusCode.IsSuccessStatusCode())
@@ -159,7 +160,53 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
             response.MessageId
         );
 
-        return SendSingleEmailResponse.Failed("Failed to send an email to the recipient.");
+        return SendSingleEmailResponse.Failed(
+            "Failed to send an email to the recipient.",
+            _ClassifyStatusCode(response.HttpStatusCode)
+        );
+    }
+
+    private static EmailFailureKind _ClassifySesException(AmazonSimpleEmailServiceV2Exception exception)
+    {
+        return exception switch
+        {
+            Amazon.SimpleEmailV2.Model.TooManyRequestsException => EmailFailureKind.RateLimited,
+            LimitExceededException or AccountSuspendedException or SendingPausedException =>
+                EmailFailureKind.QuotaExceeded,
+            MessageRejectedException
+            or MailFromDomainNotVerifiedException
+            or BadRequestException
+            or NotFoundException => EmailFailureKind.MessageRejected,
+            _ => _ClassifySesErrorCode(exception.ErrorCode) ?? _ClassifyStatusCode(exception.StatusCode),
+        };
+    }
+
+    private static EmailFailureKind? _ClassifySesErrorCode(string? errorCode)
+    {
+        return errorCode switch
+        {
+            "Throttling" or "ThrottlingException" or "TooManyRequestsException" => EmailFailureKind.RateLimited,
+            "AccessDenied"
+            or "AccessDeniedException"
+            or "InvalidClientTokenId"
+            or "SignatureDoesNotMatch"
+            or "UnrecognizedClientException" => EmailFailureKind.AuthFailure,
+            "LimitExceededException" or "AccountSuspendedException" or "SendingPausedException" =>
+                EmailFailureKind.QuotaExceeded,
+            "MessageRejected" or "MailFromDomainNotVerifiedException" => EmailFailureKind.MessageRejected,
+            _ => null,
+        };
+    }
+
+    private static EmailFailureKind _ClassifyStatusCode(HttpStatusCode statusCode)
+    {
+        return statusCode switch
+        {
+            HttpStatusCode.TooManyRequests => EmailFailureKind.RateLimited,
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => EmailFailureKind.AuthFailure,
+            HttpStatusCode.ServiceUnavailable => EmailFailureKind.Transient,
+            _ => EmailFailureKind.Unknown,
+        };
     }
 
     private static SendEmailRequest _MapToSendEmailRequest(SendSingleEmailRequest request)

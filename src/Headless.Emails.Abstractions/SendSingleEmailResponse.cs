@@ -37,6 +37,12 @@ public sealed class SendSingleEmailResponse
     /// </summary>
     public string? FailureError { get; private init; }
 
+    /// <summary>
+    /// Classifies why the send failed, to inform retry and provider-routing decisions. Always
+    /// <see cref="EmailFailureKind.None"/> when <see cref="Success"/> is <see langword="true"/>.
+    /// </summary>
+    public EmailFailureKind FailureKind { get; private init; }
+
     /// <summary>Creates a response representing a successful delivery attempt.</summary>
     /// <param name="providerMessageId">The provider-assigned message identifier, when available.</param>
     /// <returns>A successful <see cref="SendSingleEmailResponse"/> instance.</returns>
@@ -47,28 +53,84 @@ public sealed class SendSingleEmailResponse
 
     /// <summary>Creates a response representing a failed delivery attempt.</summary>
     /// <param name="failureError">The human-readable failure reason.</param>
+    /// <param name="failureKind">The failure classification. Defaults to <see cref="EmailFailureKind.Unknown"/>.</param>
     /// <returns>A failed <see cref="SendSingleEmailResponse"/> instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="failureError"/> is empty.</exception>
-    public static SendSingleEmailResponse Failed(string failureError)
+    public static SendSingleEmailResponse Failed(
+        string failureError,
+        EmailFailureKind failureKind = EmailFailureKind.Unknown
+    )
     {
-        return new() { Success = false, FailureError = Argument.IsNotNullOrEmpty(failureError) };
+        return new()
+        {
+            Success = false,
+            FailureError = Argument.IsNotNullOrEmpty(failureError),
+            FailureKind = failureKind,
+        };
     }
 
     /// <summary>
     /// Creates a failed response from a caught exception, surfacing the exception's message and falling back
     /// to the exception type name when the message is empty, so the non-empty-message guarantee of
-    /// <see cref="Failed(string)"/> always holds.
+    /// <see cref="Failed(string, EmailFailureKind)"/> always holds.
     /// </summary>
     /// <param name="exception">The caught exception.</param>
+    /// <param name="failureKind">
+    /// The failure classification derived from the provider's own contract or <c>EmailFailureKinds.FromException</c>.
+    /// Defaults to <see cref="EmailFailureKind.Unknown"/>.
+    /// </param>
     /// <returns>A failed <see cref="SendSingleEmailResponse"/> instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="exception"/> is <see langword="null"/>.</exception>
-    public static SendSingleEmailResponse FromException(Exception exception)
+    public static SendSingleEmailResponse FromException(
+        Exception exception,
+        EmailFailureKind failureKind = EmailFailureKind.Unknown
+    )
     {
         Argument.IsNotNull(exception);
 
         var message = string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
 
-        return Failed(message);
+        return Failed(message, failureKind);
     }
+}
+
+/// <summary>Classifies why an email send failed, to inform retry and provider-routing decisions.</summary>
+/// <remarks>
+/// New members may be added in minor versions as providers surface finer-grained failure signals. Consumers that
+/// <see langword="switch"/> on this enum must always handle <see cref="Unknown"/> or the <see langword="default"/>
+/// case, so a newly added member degrades to treating the failure as unknown rather than falling through unhandled.
+/// </remarks>
+[PublicAPI]
+public enum EmailFailureKind
+{
+    /// <summary>The send succeeded without error.</summary>
+    None = 0,
+
+    /// <summary>
+    /// The failure cause is unknown or unclassified. This includes timeouts and resets after the request was sent: the
+    /// message may have been delivered, so a blind retry can send it twice.
+    /// </summary>
+    Unknown = 1,
+
+    /// <summary>
+    /// A transport fault before the request reached the provider, or an explicit temporary refusal (such as an SMTP
+    /// 4xx reply or HTTP 503). The message was not accepted, so a retry is safe and may succeed.
+    /// </summary>
+    Transient = 2,
+
+    /// <summary>The provider rejected the request due to rate limiting or throttling.</summary>
+    RateLimited = 3,
+
+    /// <summary>A recipient address is invalid, unreachable, suppressed, or rejected by the provider.</summary>
+    InvalidRecipient = 4,
+
+    /// <summary>Authentication or authorization with the provider failed.</summary>
+    AuthFailure = 5,
+
+    /// <summary>The provider account or sending quota has been exceeded or suspended.</summary>
+    QuotaExceeded = 6,
+
+    /// <summary>The provider permanently rejected the message content, sender, or configuration.</summary>
+    MessageRejected = 7,
 }
