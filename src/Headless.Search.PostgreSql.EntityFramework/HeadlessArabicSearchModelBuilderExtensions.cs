@@ -142,7 +142,7 @@ public static class HeadlessArabicSearchModelBuilderExtensions
             PostgreSqlArabicSearchFunction.Call(schema, (ArabicSearchVersion)version, column),
             stored: true
         );
-        builder.HasIndex(key.Metadata.Name).HasMethod("gin").HasOperators("gin_trgm_ops");
+        builder.HasTrigramIndex(key.Metadata.Name);
 
         return builder;
     }
