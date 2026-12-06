@@ -81,6 +81,8 @@ public static class SetupTus
         }
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddMetrics();
+        services.AddSingleton<TusMetrics>();
         services.Configure<TusExpiredUploadsCleanupOptions, TusExpiredUploadsCleanupOptionsValidator>(_ => { });
 
         // Registered even when no endpoint is declared, so MapHeadlessTus can tell a missing AddHeadlessTus call from

@@ -13,7 +13,7 @@ tusdotnet serves the tus protocol. A store decides where the bytes land. An uplo
 
 | Package | Role |
 | --- | --- |
-| `Headless.Tus` | `AddHeadlessTus` (store selection, upload endpoints, expired-upload cleanup), `MapHeadlessTus`, `ITusUploadValidator`, `ITusUploads`, `tenancy.Tus(...)`, and `WithTusHeaders()`. Every store package brings it in. |
+| `Headless.Tus` | `AddHeadlessTus` (store selection, upload endpoints, expired-upload cleanup), `MapHeadlessTus`, `ITusUploadValidator`, `ITusUploads`, `tenancy.Tus(...)`, `WithTusHeaders()`, and the `Headless.Tus` meter ([Metrics](#metrics)). Every store package brings it in. |
 | `Headless.Tus.Azure` | `UseAzure`: `TusAzureStore`, uploads as Azure block blobs. |
 | `Headless.Tus.S3` | `UseS3`: `TusS3Store`, uploads as S3 multipart uploads through the app's `IAmazonS3` client. |
 | `Headless.Tus.DistributedLocks` | `UseDistributedLocks`: one request per upload across all nodes, through `IDistributedLock`. |
@@ -723,6 +723,24 @@ tusdotnet only reports `Upload-Expires`. `AddHeadlessTus` registers a job, on by
 - **Several nodes.** With `UseDistributedLocks`, a node runs a pass only when it takes the `{resourcePrefix}:expired-uploads-cleanup` lease. The lease lasts for 90% of the interval, so the cluster sweeps about once per interval. Without it, each node runs its own pass. A shared disk store needs the same distributed upload lock on every node that writes or sweeps it.
 - **Disk store.** For each `TusDiskStore` candidate, cleanup tries the upload lock used by `MapHeadlessTus`. It skips a busy upload and checks again on a later pass. With the lock held, cleanup deletes the upload only if it still exists, is expired, and is incomplete.
 - **Azure and S3.** Azure conditions deletion on the blob ETag. S3 conditions deletion on the upload state object's ETag. A resume that changed the state after selection survives. A resume that has yet to change the state can still lose its expired upload.
+
+#### Metrics
+
+Upload endpoints record their metrics under the `Headless.Tus` meter (`TusDiagnostics.MeterName`). Subscribe with `metrics.AddTusInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.tus.uploads.created` | Counter | `{upload}` | `headless.tus.endpoint` | An upload the endpoint created. |
+| `headless.tus.uploads.finished` | Counter | `{upload}` | `headless.tus.endpoint` | An upload whose last byte the endpoint stored, whether by `PATCH`, in its creating request, or as an empty upload. |
+| `headless.tus.uploads.refused` | Counter | `{request}` | `headless.tus.endpoint`, `headless.tus.refusal.stage` (`create`, `write`) | A request refused by the endpoint's [validation](#validation) rules or a validator at `create`, or by the first-bytes check or a lowered `MaxSize` at `write`. tusdotnet's own refusal of a declared length over `MaxSize` is not counted. |
+| `headless.tus.uploads.removed` | Counter | `{upload}` | `headless.tus.removal.reason` (`client_deleted`, `refused`, `expired`) | An upload its client deleted, one the endpoint removed after refusing its content, or the uploads a [cleanup](#expired-upload-cleanup) pass removed: unfinished ones past `Expiration` and finished ones past their retention deadline alike. `TusUpload.DeleteAsync` is not counted. |
+| `headless.tus.bytes.received` | Counter | `By` | `headless.tus.endpoint` | Upload bytes the store took from a request. |
+| `headless.tus.request.duration` | Histogram | `s` | `headless.tus.endpoint`, `http.request.method`, `http.response.status_code` | One request to a mapped endpoint, from routing to the end of the response. A method an endpoint does not serve is `_OTHER`, and an exception that escapes is `500`. |
+| `headless.tus.cleanup.duration` | Histogram | `s` | `headless.tus.cleanup.result` (`success`, `failure`) | One cleanup pass this node ran. A pass another node claimed is not recorded. |
+
+The endpoint attribute is the name the endpoint was declared with, `default` for the one declared without a name. No measurement carries a file id, an owner key, a tenant id, or a metadata value. For per-tenant or per-owner numbers, count in the application, for example in a [validator](#validation) or an [observer](#removal-observers).
+
+**Verify:** run the host with `metrics.AddTusInstrumentation()` and the console or OTLP exporter, create and finish one upload, and read one `headless.tus.uploads.created` point, one `headless.tus.uploads.finished` point, `headless.tus.bytes.received` summing to the upload's length, and one `headless.tus.request.duration` point per request. In a test, record the meter with `TelemetryRecorder(TusDiagnostics.MeterName)` from `Headless.Testing` and assert on `recorder.Of("headless.tus.uploads.finished")`.
 
 ---
 

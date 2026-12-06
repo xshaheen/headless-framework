@@ -10,6 +10,7 @@ Root package of the Headless TUS (resumable upload) stack: the `AddHeadlessTus` 
 - **Validation.** A size limit, content-type and extension allow-lists checked against the upload's real first bytes, required metadata, and the application's own checks.
 - **A way to take a finished upload.** The application asks for the upload a client's request names, and gets it only when it belongs to that caller. A finish handler can also act on it inside the request that stored its last byte, and hand the client a header.
 - **Housekeeping.** Expired incomplete uploads are removed, finished uploads nobody took can be given a retention, an observer is told before an upload is removed, and browsers get the CORS headers that tus clients need to read `Location` and `Upload-Offset`.
+- **Metrics.** The `Headless.Tus` meter counts uploads created, finished, refused, and removed, and the bytes received, and times each request and cleanup pass, with no file id, owner, or tenant in any tag.
 
 Pair it with one store package (`Headless.Tus.Azure` or `Headless.Tus.S3`) or any other `ITusStore`, and add `Headless.Tus.DistributedLocks` when more than one node serves uploads.
 

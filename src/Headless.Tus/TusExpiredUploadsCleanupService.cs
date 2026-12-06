@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using FluentValidation;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Hosting;
@@ -35,6 +36,7 @@ internal sealed partial class TusExpiredUploadsCleanupService(
     IOptions<TusExpiredUploadsCleanupOptions> options,
     TimeProvider timeProvider,
     TusUploadLifecycle lifecycle,
+    TusMetrics metrics,
     ILogger<TusExpiredUploadsCleanupService> logger,
     ITusExpiredUploadsCleanupGate? gate = null,
     ITusFileLockProvider? fileLockProvider = null
@@ -91,19 +93,35 @@ internal sealed partial class TusExpiredUploadsCleanupService(
                 return;
             }
 
-            var removed = store switch
-            {
-                ITusUploadLifecycleStore lifecycleStore => await lifecycleStore
-                    .RemoveExpiredUploadsAsync(_NotifyRemovingAsync, stoppingToken)
-                    .ConfigureAwait(false),
-                TusDiskStore diskStore => await _RemoveExpiredDiskUploadsAsync(diskStore, stoppingToken)
-                    .ConfigureAwait(false),
-                _ => await ((ITusExpirationStore)store).RemoveExpiredFilesAsync(stoppingToken).ConfigureAwait(false),
-            };
+            // The pass's own duration, in real time: it measures work, and the host clock may be one a test drives.
+            var started = Stopwatch.GetTimestamp();
+            var succeeded = false;
 
-            if (removed > 0)
+            try
             {
-                LogRemovedExpiredUploads(logger, removed);
+                var removed = store switch
+                {
+                    ITusUploadLifecycleStore lifecycleStore => await lifecycleStore
+                        .RemoveExpiredUploadsAsync(_NotifyRemovingAsync, stoppingToken)
+                        .ConfigureAwait(false),
+                    TusDiskStore diskStore => await _RemoveExpiredDiskUploadsAsync(diskStore, stoppingToken)
+                        .ConfigureAwait(false),
+                    _ => await ((ITusExpirationStore)store)
+                        .RemoveExpiredFilesAsync(stoppingToken)
+                        .ConfigureAwait(false),
+                };
+
+                succeeded = true;
+                metrics.UploadsRemoved(TusMetrics.ReasonExpired, removed);
+
+                if (removed > 0)
+                {
+                    LogRemovedExpiredUploads(logger, removed);
+                }
+            }
+            finally
+            {
+                metrics.CleanupPassCompleted(succeeded, Stopwatch.GetElapsedTime(started));
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
