@@ -19,22 +19,22 @@ For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.
 
 ## Invalidate cached credentials
 
-1. Register an `IDistributedCache` backed by a shared store that exposes each completed write immediately to every authentication host. Use a direct read path to that store. A local cache layer, a backplane, or a stale replica can return an older version.
-2. Call `builder.Services.AddCredentialCacheInvalidation("my-app:identity:credential-version")` on every host and use the same reserved key within the deployment.
-3. Set `CredentialCacheDuration` on each Basic or API-key scheme that should cache successful authentications. Call `InvalidateAsync` to initialize the version. Choose a provider that keeps the version without expiry for one-time initialization. With a provider that sets an expiry, publish a fresh version before it expires. The Headless BCL adapter defaults to one day through `DefaultAbsoluteExpiration`. If the provider expires or evicts the version, call `InvalidateAsync` to restore cache hits.
-4. After committing a password change, API-key revocation, or change to sign-in eligibility, roles, or claims, resolve `CredentialCacheInvalidator` from DI and await `InvalidateAsync` before reporting success.
+1. Register an `IDistributedCache` backed by a shared store that exposes each completed write immediately to every authentication host. Use a direct read path to that store. A local cache layer, a backplane, or a stale replica can return an older version. Use a store that keeps a key until its expiry. A store that evicts keys under memory pressure, or loses them on restart, can drop a version while a host still holds an entry filled before it.
+2. Call `builder.Services.AddCredentialCacheInvalidation("my-app:identity:credential-version")` on every host and use the same reserved key prefix within the deployment.
+3. Set `CredentialCacheDuration` on each Basic or API-key scheme that should cache successful authentications.
+4. After committing a password change, API-key revocation, or change to sign-in eligibility, roles, or claims, resolve `CredentialCacheInvalidator` from DI and await `InvalidateAsync` for each affected user before reporting success. Call it after the commit, never inside the transaction or a handler that runs before the commit. A request that reads the new version before the commit caches the old principal under it, and the revocation then waits for the entry to expire. Pass the identifier exactly as `UserManager.GetUserIdAsync` returns it. The value is compared ordinally, so another casing or format invalidates nothing. A change to a role's claims affects every user in the role, so call it for each of them.
 
 ```csharp
-await credentialCacheInvalidator.InvalidateAsync(cancellationToken);
+await credentialCacheInvalidator.InvalidateAsync(userId, cancellationToken);
 ```
 
-The call replaces the shared version. The next request on each host sees the new version and runs the full authentication check, which must also read current credential state. Cached entries for both schemes become unusable across the deployment. A request that already read the previous version can finish.
+The call publishes a new version for that user under `<prefix>:<userId>`. The next request on each host with one of that user's credentials sees the new version and runs the full authentication check, which must also read current credential state. That user's cached entries for both schemes become unusable across the deployment. Other users' entries stay usable. A request that already read the previous version can finish. The version expires from the store after two hours, so the store holds one key per recently invalidated user.
 
-Each attempt with a credential adds one shared-store read when caching is configured and the store is registered. With no invalidator, no store, or a missing or unreadable version, the handler runs the full authentication check and skips the local cache. A failed invalidation write propagates to the caller. Retry the write before reporting revocation complete. Until a write succeeds, a host that can still read the previous version can accept a cached credential up to its configured lifetime.
+The first successful request with a credential on a host fills its entry. Each later attempt with that credential adds one shared-store read. A credential the host has not seen succeed adds none. After an invalidation, the first request with each of the user's credentials on a host runs the full check and refills the entry. A credential first seen within two hours after its user's invalidation runs the full check twice before the cache answers it. With no invalidator, no store, or an unreadable or malformed version, the handler runs the full authentication check and skips the local cache. A failed invalidation write propagates to the caller. Retry the write before reporting revocation complete. Until a write succeeds, a host can accept that user's cached credential up to its configured lifetime.
 
 Enable credential caching only when the same scheme and credential resolve to the same identity across request contexts. Leave it off when the credential lookup or principal depends on the current tenant.
 
-**Verify:** Warm the credential on two hosts. Revoke the key or change the password, commit the change, and await `InvalidateAsync`. Send the old credential to a protected endpoint on each host and confirm both requests return 401.
+**Verify:** Warm two users' credentials on two hosts. Revoke one user's key or change their password, commit the change, and await `InvalidateAsync` for that user. Send the old credential to a protected endpoint on each host and confirm both requests return 401. Confirm the other user's credential still authenticates.
 
 ## Agent Rules
 

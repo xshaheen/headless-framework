@@ -33,7 +33,7 @@ public class CredentialAuthenticationBenchmarks
     public bool Cached { get; set; }
 
     [GlobalSetup]
-    public async Task Setup()
+    public void Setup()
     {
         var user = new BenchUser { Id = "user-1", UserName = _UserName };
         user.NormalizedUserName = user.UserName.ToUpperInvariant();
@@ -58,7 +58,6 @@ public class CredentialAuthenticationBenchmarks
         services.AddSingleton(user);
 
         _provider = services.BuildServiceProvider();
-        await _provider.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync();
         _basicHeader = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_UserName}:{_Password}"));
     }
 

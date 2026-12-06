@@ -22,7 +22,7 @@ namespace Headless.Api.Identity;
 ///   <item><description>If the user cannot sign in (email not confirmed, locked out, etc.) <c>Fail</c> is returned.</description></item>
 /// </list>
 /// With <see cref="ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration"/> set, a key that succeeded within that
-/// lifetime can skip these checks when its cached principal matches the current shared version.
+/// lifetime can skip these checks when its cached principal matches its user's current shared version.
 /// </remarks>
 /// <typeparam name="TUser">The user type, derived from <see cref="IdentityUser{TKey}"/>.</typeparam>
 /// <typeparam name="TUserId">The type of the user's primary key.</typeparam>
@@ -99,7 +99,8 @@ public sealed class ApiKeyAuthenticationHandler<TUser, TUserId>(
 
         if (cacheKey is { } key)
         {
-            credentialCache!.Set(Scheme.Name, key, claimsPrincipal, Options);
+            var userId = await userManager.GetUserIdAsync(apiKeyUser).ConfigureAwait(false);
+            credentialCache!.Set(Scheme.Name, key, userId, claimsPrincipal, Options);
         }
 
         var ticket = new AuthenticationTicket(claimsPrincipal, Scheme.Name);

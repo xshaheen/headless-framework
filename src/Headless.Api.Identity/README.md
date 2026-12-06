@@ -14,7 +14,7 @@ dotnet add package Headless.Api.Identity
 
 ## Documentation
 
-For cached Basic or API-key authentication, configure a shared version with `AddCredentialCacheInvalidation`.
+For cached Basic or API-key authentication, configure per-user shared versions with `AddCredentialCacheInvalidation`.
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
 - [API & Web guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api.md#headlessapiidentity)
