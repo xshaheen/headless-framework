@@ -5,6 +5,8 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -138,8 +140,91 @@ public static class TusEndpointRouteBuilderExtensions
         }
 
         var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
+        var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
+        var options = endpoints.ServiceProvider.GetRequiredService<IOptionsMonitor<TusUploadEndpointOptions>>();
 
-        return endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+        var conventionBuilder = endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+
+        conventionBuilder.Add(builder =>
+        {
+            // Suppress HTTP logging by default so transfer bodies and Upload-Metadata headers are not captured.
+            // Callers can still override this by attaching their own HttpLoggingAttribute on the returned builder.
+            builder.Metadata.Add(new HttpLoggingAttribute(HttpLoggingFields.None));
+
+            if (builder.RequestDelegate is { } next)
+            {
+                builder.RequestDelegate = context => _HandleRequestAsync(context, next, endpoint, tenantScope, options);
+            }
+        });
+
+        return conventionBuilder;
+    }
+
+    private static Task _HandleRequestAsync(
+        HttpContext context,
+        RequestDelegate next,
+        TusEndpointRegistration endpoint,
+        TusTenantScope tenantScope,
+        IOptionsMonitor<TusUploadEndpointOptions> options
+    )
+    {
+        var prefix = _NormalizePrefix(options.Get(endpoint.Name).PublicPathPrefix);
+
+        if (prefix is not null)
+        {
+            var prefixPath = new PathString(prefix);
+            context.Response.OnStarting(() =>
+            {
+                if (context.Response.StatusCode == StatusCodes.Status201Created)
+                {
+                    _ApplyPublicPathPrefix(context.Response, prefixPath);
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+
+        return endpoint.AllowsTenantless ? _RunTenantlessAsync(context, next, tenantScope) : next(context);
+    }
+
+    private static async Task _RunTenantlessAsync(HttpContext context, RequestDelegate next, TusTenantScope tenantScope)
+    {
+        using (tenantScope.EnterAllowTenantless())
+        {
+            await next(context).ConfigureAwait(false);
+        }
+    }
+
+    private static string? _NormalizePrefix(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.TrimEnd('/');
+
+        return trimmed.Length == 0 ? null : trimmed;
+    }
+
+    private static void _ApplyPublicPathPrefix(HttpResponse response, PathString prefix)
+    {
+        var location = response.Headers.Location.ToString();
+
+        if (string.IsNullOrEmpty(location) || location[0] != '/')
+        {
+            return;
+        }
+
+        var queryIndex = location.IndexOf('?', StringComparison.Ordinal);
+        var pathPart = queryIndex < 0 ? location : location[..queryIndex];
+        var queryPart = queryIndex < 0 ? string.Empty : location[queryIndex..];
+        var path = PathString.FromUriComponent(pathPart);
+
+        if (!path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            response.Headers.Location = prefix.Add(path).ToUriComponent() + queryPart;
+        }
     }
 
     /// <summary>

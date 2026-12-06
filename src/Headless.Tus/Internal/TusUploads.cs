@@ -19,6 +19,7 @@ internal sealed class TusUploads(
     ITusStore store,
     TusEndpointRegistry endpoints,
     TusUploadBinding binding,
+    TusTenantScope tenantScope,
     IHttpContextAccessor httpContextAccessor,
     IServiceProvider services,
     ITusFileLockProvider? fileLockProvider = null
@@ -50,7 +51,7 @@ internal sealed class TusUploads(
 
         if (!binding.IsScopedByTenant)
         {
-            return _FindFinishedAsync(fileId, static _ => true, cancellationToken);
+            return _FindFinishedAsync(fileId, static _ => true, allowsTenantless: false, cancellationToken);
         }
 
         // Resolved on first use, and only once uploads are scoped: the tenancy setup that turns scoping on
@@ -70,15 +71,71 @@ internal sealed class TusUploads(
         return _FindFinishedAsync(
             fileId,
             stamp => string.Equals(stamp.TenantId, tenantId, StringComparison.Ordinal),
+            allowsTenantless: false,
             cancellationToken
         );
     }
 
-    private async Task<TusUpload?> _FindForCallerAsync(
+    public async Task<TusUpload?> FindUncheckedAsync(
         string fileId,
         string endpointName,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken = default
     )
+    {
+        Argument.IsNotNull(fileId);
+        Argument.IsNotNullOrWhiteSpace(endpointName);
+
+        var endpoint = _RequireEndpoint(endpointName);
+
+        if (!binding.IsScopedByTenant)
+        {
+            return await _FindFinishedAsync(
+                    fileId,
+                    stamp => string.Equals(stamp.Endpoint, endpointName, StringComparison.Ordinal),
+                    allowsTenantless: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var tenantId = (_currentTenant ??= services.GetRequiredService<ICurrentTenant>()).Id;
+
+        if (string.IsNullOrWhiteSpace(tenantId))
+        {
+            if (!endpoint.AllowsTenantless)
+            {
+                throw new MissingTenantContextException(
+                    "Uploads are scoped by tenant, and an upload was looked up with no ambient tenant. Wrap the call in "
+                        + "ICurrentTenant.Change(tenantId) with the tenant the upload belongs to."
+                );
+            }
+
+            using (tenantScope.EnterAllowTenantless())
+            {
+                return await _FindFinishedAsync(
+                        fileId,
+                        stamp =>
+                            string.Equals(stamp.Endpoint, endpointName, StringComparison.Ordinal)
+                            && stamp.TenantId is null,
+                        allowsTenantless: true,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        return await _FindFinishedAsync(
+                fileId,
+                stamp =>
+                    string.Equals(stamp.Endpoint, endpointName, StringComparison.Ordinal)
+                    && string.Equals(stamp.TenantId, tenantId, StringComparison.Ordinal),
+                allowsTenantless: endpoint.AllowsTenantless,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private TusEndpointRegistration _RequireEndpoint(string endpointName)
     {
         if (!endpoints.TryGet(endpointName, out var endpoint))
         {
@@ -91,6 +148,17 @@ internal sealed class TusUploads(
             );
         }
 
+        return endpoint;
+    }
+
+    private async Task<TusUpload?> _FindForCallerAsync(
+        string fileId,
+        string endpointName,
+        CancellationToken cancellationToken
+    )
+    {
+        var endpoint = _RequireEndpoint(endpointName);
+
         var httpContext =
             httpContextAccessor.HttpContext
             ?? throw new InvalidOperationException(
@@ -101,12 +169,21 @@ internal sealed class TusUploads(
 
         var caller = await TusUploadBinding.ResolveCallerAsync(httpContext, endpoint).ConfigureAwait(false);
 
-        if (caller is null || !binding.CanHaveUploads(caller))
+        if (caller is null || !binding.CanHaveUploads(caller, endpoint.AllowsTenantless))
         {
             return null;
         }
 
-        return await _FindFinishedAsync(fileId, stamp => stamp == caller, cancellationToken).ConfigureAwait(false);
+        using (endpoint.AllowsTenantless ? tenantScope.EnterAllowTenantless() : default)
+        {
+            return await _FindFinishedAsync(
+                    fileId,
+                    stamp => stamp == caller,
+                    endpoint.AllowsTenantless,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -116,6 +193,7 @@ internal sealed class TusUploads(
     private async Task<TusUpload?> _FindFinishedAsync(
         string fileId,
         Func<TusUploadStamp, bool> isWanted,
+        bool allowsTenantless,
         CancellationToken cancellationToken
     )
     {
@@ -139,8 +217,8 @@ internal sealed class TusUploads(
             .Metadata;
 
         return new TusUpload(
-            contentToken => _OpenContentAsync(fileId, contentToken),
-            deleteToken => _DeleteAsync(fileId, deleteToken)
+            contentToken => _OpenContentAsync(fileId, allowsTenantless, contentToken),
+            deleteToken => _DeleteAsync(fileId, allowsTenantless, deleteToken)
         )
         {
             FileId = fileId,
@@ -180,7 +258,11 @@ internal sealed class TusUploads(
         }
     }
 
-    private async Task<Stream> _OpenContentAsync(string fileId, CancellationToken cancellationToken)
+    private async Task<Stream> _OpenContentAsync(
+        string fileId,
+        bool allowsTenantless,
+        CancellationToken cancellationToken
+    )
     {
         if (store is not ITusReadableStore readableStore)
         {
@@ -190,14 +272,17 @@ internal sealed class TusUploads(
             );
         }
 
-        var file =
-            await readableStore.GetFileAsync(fileId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"The upload {fileId} is no longer in the store.");
+        using (allowsTenantless ? tenantScope.EnterAllowTenantless() : default)
+        {
+            var file =
+                await readableStore.GetFileAsync(fileId, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"The upload {fileId} is no longer in the store.");
 
-        return await file.GetContentAsync(cancellationToken).ConfigureAwait(false);
+            return await file.GetContentAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
-    private Task _DeleteAsync(string fileId, CancellationToken cancellationToken)
+    private async Task _DeleteAsync(string fileId, bool allowsTenantless, CancellationToken cancellationToken)
     {
         if (store is not ITusTerminationStore terminationStore)
         {
@@ -207,6 +292,9 @@ internal sealed class TusUploads(
             );
         }
 
-        return terminationStore.DeleteFileAsync(fileId, cancellationToken);
+        using (allowsTenantless ? tenantScope.EnterAllowTenantless() : default)
+        {
+            await terminationStore.DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
     }
 }

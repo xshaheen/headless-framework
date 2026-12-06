@@ -24,8 +24,6 @@ internal sealed class TusConfigurationFactory(
     ITusFileLockProvider? fileLockProvider = null
 )
 {
-    private readonly TusExtensions _allowedExtensions = _ExtensionsOf(store);
-
     public async Task<DefaultTusConfiguration> CreateAsync(HttpContext context, TusEndpointRegistration endpoint)
     {
         var endpointOptions = options.Get(endpoint.Name);
@@ -41,12 +39,12 @@ internal sealed class TusConfigurationFactory(
             Store = stampedStore,
             MaxAllowedUploadSizeInBytesLong = endpointOptions.MaxSize,
             Expiration = new SlidingExpiration(endpointOptions.Expiration),
-            AllowedExtensions = _allowedExtensions,
+            AllowedExtensions = _ExtensionsOf(store, endpointOptions),
         };
 
         configuration.Events = new Events
         {
-            OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, caller),
+            OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, endpoint, caller),
             OnBeforeDeleteAsync = authorizer.AuthorizeDeleteAsync,
             OnBeforeCreateAsync = create =>
                 // Authorization has already refused a creating request that has no owner.
@@ -122,17 +120,21 @@ internal sealed class TusConfigurationFactory(
     /// every capability, so they are read off the host's store here. Leaving concatenation out stops tusdotnet
     /// from accepting an <c>Upload-Concat</c> request, not only from advertising the extension.
     /// </summary>
-    private static TusExtensions _ExtensionsOf(ITusStore store)
+    private static TusExtensions _ExtensionsOf(ITusStore store, TusUploadEndpointOptions endpointOptions)
     {
         List<TusExtensions> extensions = [];
 
         if (store is ITusCreationStore)
         {
             extensions.Add(TusExtensions.Creation);
-            extensions.Add(TusExtensions.CreationWithUpload);
+
+            if (endpointOptions.AllowCreationWithUpload)
+            {
+                extensions.Add(TusExtensions.CreationWithUpload);
+            }
         }
 
-        if (store is ITusCreationDeferLengthStore)
+        if (store is ITusCreationDeferLengthStore && endpointOptions.AllowDeferredLength)
         {
             extensions.Add(TusExtensions.CreationDeferLength);
         }

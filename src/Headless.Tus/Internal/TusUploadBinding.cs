@@ -46,13 +46,19 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
 
     /// <summary>
     /// Whether <paramref name="caller"/> can have an upload in the store at all. With uploads scoped by tenant
-    /// every upload belongs to a tenant, so a caller with none, or with one no upload can be stored under, has no
-    /// upload to find. The store must not be asked for such a caller: a store that keeps uploads per tenant
-    /// refuses to look outside one, and that refusal would read as a store failure.
+    /// every upload belongs to a tenant unless the endpoint allows tenantless requests, so a caller with no tenant
+    /// on a tenant-only endpoint, or with a tenant id no upload can be stored under, has no upload to find. The
+    /// store must not be asked for such a caller: a store that keeps uploads per tenant refuses to look outside one
+    /// or under an invalid segment, and that refusal would read as a store failure.
     /// </summary>
-    public bool CanHaveUploads(TusUploadStamp caller)
+    public bool CanHaveUploads(TusUploadStamp caller, bool allowsTenantless = false)
     {
-        return !IsScopedByTenant || TenantStorageSegment.IsValid(caller.TenantId);
+        if (!IsScopedByTenant)
+        {
+            return true;
+        }
+
+        return caller.TenantId is null ? allowsTenantless : TenantStorageSegment.IsValid(caller.TenantId);
     }
 
     /// <summary>

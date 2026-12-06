@@ -17,11 +17,24 @@ namespace Headless.Tus.Internal;
 /// </remarks>
 internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, IServiceProvider services)
 {
+    private readonly AsyncLocal<bool> _allowTenantless = new();
     private ICurrentTenant? _currentTenant;
 
     /// <summary>
+    /// Allows store calls in the current asynchronous flow to fall back to the unscoped storage location when no
+    /// tenant is ambient, even while tenant scoping is enabled.
+    /// </summary>
+    public TenantlessScope EnterAllowTenantless()
+    {
+        var previous = _allowTenantless.Value;
+        _allowTenantless.Value = true;
+
+        return new TenantlessScope(_allowTenantless, previous);
+    }
+
+    /// <summary>
     /// The path segment the current call's uploads are kept under, or <see langword="null"/> when uploads are not
-    /// scoped by tenant.
+    /// scoped by tenant or when an endpoint that allows tenantless requests runs with no ambient tenant.
     /// </summary>
     /// <exception cref="MissingTenantContextException">Uploads are scoped by tenant and no tenant is ambient.</exception>
     /// <exception cref="InvalidOperationException">The ambient tenant id cannot be used as a storage path segment.</exception>
@@ -39,6 +52,11 @@ internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, 
 
         if (string.IsNullOrWhiteSpace(tenantId))
         {
+            if (_allowTenantless.Value)
+            {
+                return null;
+            }
+
             throw new MissingTenantContextException(
                 "A tenant-scoped upload store was used with no ambient tenant. Wrap the call in "
                     + "ICurrentTenant.Change(tenantId) with the tenant the upload belongs to."
@@ -56,5 +74,19 @@ internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, 
         }
 
         return tenantId;
+    }
+
+    internal readonly struct TenantlessScope(AsyncLocal<bool>? slot, bool previous) : IDisposable
+    {
+        public void Dispose()
+        {
+            // A default instance, used where the endpoint is tenant-only, restores nothing.
+            if (slot is null)
+            {
+                return;
+            }
+
+            slot.Value = previous;
+        }
     }
 }

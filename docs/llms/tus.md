@@ -87,10 +87,12 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Give every upload endpoint an owner: `OwnedBy(...)`, or `ICurrentUser.UserId` when it has none (`builder.AddHeadless()` registers `ICurrentUser`). The layer trusts the key. When it comes from a route value, such as a workspace id, put an authorization policy on the mapped endpoint that proves the caller may act for it ([Isolation](#isolation)).
 - Set `MaxSize` on every upload endpoint. Startup fails when it is not positive. A reverse proxy or IIS in front of the host keeps its own body limit ([Request body limits](#request-body-limits)).
 - Take a finished upload with `ITusUploads.FindAsync(fileId)`, or `FindAsync(fileId, endpointName)`, inside the request that received the id, not through the store. Pass `FindUncheckedAsync(fileId)` only an id the application already checked ([Finished uploads](#finished-uploads)).
+- Recheck access to the record an upload belongs to with `AuthorizeWith<TAuthorizer>()`, not with a wrapper around the mapped endpoint's request delegate. A wrapper's refusal has no `Tus-Resumable` header, and `ValidateWith<TValidator>()` runs only when the upload is created ([Authorization](#authorization)).
 - Delete a finished upload with `TusUpload.DeleteAsync` when you are done with it. It never expires, its client cannot delete it (`403`), and the layer removes none.
 - Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
-- In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3` and `UseAzure` stores ([Tenant scoping](#tenant-scoping)).
+- In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3` and `UseAzure` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
+- Behind a reverse proxy that strips a path prefix before forwarding, set `PublicPathPrefix` on the endpoint. Without it the creation `Location` lacks the prefix, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 - Call `policy.WithTusHeaders()` on the CORS policy for a browser client on another origin. Without the exposed headers, `tus-js-client` and Uppy cannot read `Location` or `Upload-Offset`, and every upload fails on the first request. Add `.AllowCredentials()` when the client signs in with a cookie.
 - In a multi-node deployment, add `Headless.Tus.DistributedLocks`, call `tus.UseDistributedLocks()`, and register an `IDistributedLock` backend, for example `services.AddHeadlessDistributedLocks(setup => setup.UseRedis())`. Without it, two nodes can write one upload at once: on Azure that can corrupt the block list, and on S3 all but one write fail with a `5xx` the client must retry.
 - Do not map a store's stale-write exception to `400` or another non-retryable 4xx. `Azure.RequestFailedException` with status `412` (Azure) and `AmazonS3Exception` with `412`, `409`, or `404` (S3) answer `500`, which tus clients retry from HEAD. They treat `400` as fatal. Map to `409` if you map at all.
@@ -304,6 +306,9 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 | `RequiredMetadata` | empty | Metadata keys every upload must carry with a value, compared by exact case. |
 | `AllowEmptyUploads` | `false` | Whether a declared length of zero is accepted. |
 | `VerifyFileSignature` | `true` | Whether the first bytes are checked against the two allow-lists. |
+| `AllowDeferredLength` | `true` | Whether a creating request may send `Upload-Defer-Length` in place of `Upload-Length`, on a store that supports it. With `false` the endpoint stops advertising `creation-defer-length`, and every upload declares its length at creation. |
+| `AllowCreationWithUpload` | `true` | Whether a creating request may carry the upload's first bytes. With `false` the endpoint stops advertising `creation-with-upload`. |
+| `PublicPathPrefix` | `null` | The path prefix a reverse proxy strips before forwarding, such as `/api`, added to the creation `Location`. Must start with `/` and hold no white space, `?`, `#`, or backslash. A trailing `/` is trimmed ([Behind a reverse proxy](#behind-a-reverse-proxy)). |
 
 No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress.
 
@@ -325,10 +330,11 @@ No list may hold a blank entry. The options are read on every request and are no
 #### Upload endpoints
 
 - **Declare.** `tus.AddUploadEndpoint(options => ...)` declares the default endpoint, `tus.AddUploadEndpoint("videos", options => ...)` a named one. Each takes an `IConfiguration` section, an `Action<TusUploadEndpointOptions>`, or an `Action<TusUploadEndpointOptions, IServiceProvider>`. Names compare by ordinal. Declaring one twice throws `InvalidOperationException`.
-- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, and `ValidateWith<TValidator>()` any number of times. A validator resolves from the request's services, so it may depend on scoped services. An unregistered validator type is registered as scoped.
+- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()` and `AuthorizeWith<TAuthorizer>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An unregistered validator or authorizer type is registered as scoped.
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
 - **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, or the endpoint has no `OwnedBy` and no `ICurrentUser` is registered.
-- **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation. A request with `Upload-Concat` gets `404`.
+- **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation and any the endpoint's options turn off. A request with `Upload-Concat` gets `404`.
+- **HTTP logging is off for the endpoint.** `MapHeadlessTus` adds `[HttpLogging(HttpLoggingFields.None)]`, so `UseHttpLogging()` records no upload body and no `Upload-Metadata` header. To log some fields, add your own `HttpLoggingAttribute` to the returned builder with `WithMetadata(...)`: the last one added wins.
 
 #### Isolation
 
@@ -339,6 +345,44 @@ No list may hold a blank entry. The options are read on every request and are no
 - **Store failures** while reading the stamp answer `503` to a write or delete and `423` to a status request, never `404`, because a tus client told an upload is gone abandons it.
 - **Reading through the store** (`ITusReadableStore.GetFileAsync`) shows the `headless-` entries and applies none of these checks. Use `ITusUploads`.
 - **Metadata budget.** On `TusAzureStore` the stored metadata, stamp included, is capped at about 7 KB, and a 256-character owner key alone takes about 1 KB. A creating request that no longer fits is refused with `400`.
+
+#### Authorization
+
+`AuthorizeWith<TAuthorizer>()` adds a check of your own to every request except `OPTIONS`. Use it for a rule the owner key cannot carry, such as "the record this upload attaches to is still editable". The rule then also stops a client that resumes an upload after the record was locked.
+
+```csharp
+using Headless.Tus;
+using Microsoft.AspNetCore.Http;
+
+internal sealed class CaseIsOpenAuthorizer(ICaseStore cases) : ITusUploadAuthorizer
+{
+    public async ValueTask<TusUploadAuthorizationResult> AuthorizeAsync(
+        TusUploadAuthorizationRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var caseId = request.HttpContext.Request.RouteValues["caseId"]?.ToString();
+
+        if (caseId is null || !await cases.ExistsAsync(caseId, request.OwnerKey, cancellationToken))
+        {
+            return TusUploadAuthorizationResult.NotFound;
+        }
+
+        return await cases.IsOpenAsync(caseId, cancellationToken)
+            ? TusUploadAuthorizationResult.Allow
+            : TusUploadAuthorizationResult.Failure(StatusCodes.Status403Forbidden, "The case is closed.");
+    }
+}
+
+// tus.AddUploadEndpoint("attachments", options => ...).AuthorizeWith<CaseIsOpenAuthorizer>();
+// app.MapHeadlessTus("/cases/{caseId}/attachments", "attachments");
+```
+
+- **When it runs.** After the layer's own owner, tenant, and stamp checks pass, so an authorizer never sees another caller's upload or a request with no owner. On a creating request it runs before the [validation](#validation) rules. Authorizers run in declaration order, and the first refusal answers the request.
+- **The request.** `TusUploadAuthorizationRequest` carries `Operation` (`Create`, `ReadStatus`, `Write`, or `Delete`), `FileId` (`null` on `Create`), `EndpointName`, `TenantId`, `OwnerKey`, and `HttpContext`. `Operation` follows the tus operation, not the HTTP method, so a `POST` that overrides its method reports the operation it asks for.
+- **The answer.** Return `Allow`, `NotFound` (an empty `404`, identical to an unknown file id), or `Failure(statusCode, message)` with a status from 400 to 599 and an optional plain-text reason. Every refusal carries `Tus-Resumable`, and `NotFound` and a refused HEAD also carry `Cache-Control: no-store`. A thrown exception fails the request with a server error.
+- **A client `DELETE` of a finished upload** still gets `403` after the authorizer allows it.
+- **Cost.** An authorizer runs on every `PATCH`, so a client with a small chunk size calls it once per chunk. Keep it to one cheap read.
 
 #### Validation
 
@@ -378,13 +422,14 @@ An upload is finished once every byte of its declared length is stored. The laye
 | `FindAsync(fileId)` | The default endpoint's finished upload that belongs to the current request's caller, or `null`. |
 | `FindAsync(fileId, endpointName)` | The same for a named endpoint. |
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
+| `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. |
 
 A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `OpenContentAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. Both throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
 
 - **`FindAsync` checks the caller** exactly as the endpoint does (owner from `OwnedBy` or `ICurrentUser`, tenant from `ICurrentTenant`). Its `null` covers an unknown or malformed id, another owner's, tenant's, or endpoint's upload, an unstamped upload, a request with no owner, and an unfinished upload. Answer all the same way.
 - **`null` can be momentary.** A lookup holds the upload's file lock while it decides, and returns `null` while another request (a write still verifying, a status request, another lookup) holds it. Retry a `null` if the same id can arrive twice at once.
 - **`FindAsync` needs the request.** Outside an HTTP request, or with an undeclared endpoint name, it throws `InvalidOperationException`. When `OwnedBy` reads a route value, give your endpoint the same route value and policy as the upload endpoint.
-- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it and use the result inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`.
+- **`FindUncheckedAsync` checks no caller.** Pass it an id from `FindAsync` or your own record, or compare `OwnerKey`, `TenantId`, and `EndpointName` yourself. It returns `null` for an unstamped upload. Under tenant scoping, call it and use the result inside `ICurrentTenant.Change(tenantId)`. With no ambient tenant it throws `MissingTenantContextException`, except that `FindUncheckedAsync(fileId, endpointName)` on an `AllowTenantless()` endpoint returns that endpoint's tenantless upload. An undeclared endpoint name throws `InvalidOperationException`.
 
 What happens next is the application's decision: copy the content out and delete it, or keep it in the store as the file's home.
 
@@ -405,8 +450,9 @@ builder.AddHeadlessTenancy(tenancy => tenancy.Tus(tus => tus.ScopeByTenant()));
 
 - **Answers.** A creating request with no tenant, or a tenant id that cannot be a storage path segment, gets `403` and creates nothing. A valid id starts and ends with a lowercase ASCII letter or digit and holds only those, `.`, `_`, and `-` (`TenantStorageSegment.IsValid`). Any other request in that state gets `404`.
 - **Layout.** The `UseS3` and `UseAzure` stores put `.tenants/{tenant}/` before the file id, in a shared bucket or container ([Azure](#headlesstusazure), [S3](#headlesstuss3)). A file id cannot start with `.`, so tenant keys never collide with unscoped ones.
+- **Tenantless endpoints.** `tus.AddUploadEndpoint("avatars", options => ...).AllowTenantless()` lets that endpoint serve a request with no ambient tenant while the host's other endpoints stay tenant-only. Such an upload is stamped with no tenant and kept outside `.tenants/`. A request that does carry a tenant is stored under that tenant as on any other endpoint, and an invalid tenant id is still refused. The two never mix: a caller in a tenant gets `404` for a tenantless upload, and a caller with no tenant gets `404` for a tenant's upload. `FindAsync(fileId, endpointName)`, and the `TusUpload` it returns, work with no ambient tenant on such an endpoint.
 - **Sweep and purge** run with no ambient tenant and cover every tenant and the unscoped uploads.
-- **Outside a request**, a scoped store needs `ICurrentTenant.Change(tenantId)` on every call, or throws `MissingTenantContextException`.
+- **Outside a request**, a scoped store needs `ICurrentTenant.Change(tenantId)` on every call, or throws `MissingTenantContextException`. Reach a tenantless upload through `ITusUploads.FindUncheckedAsync(fileId, endpointName)`, not through the store.
 - **A store passed to `UseStore`**, including a `TusS3Store` or `TusAzureStore` you construct, keeps tenants side by side, separated by the stamp alone.
 - **Switching it on later** does not move uploads. Existing ones answer `404`. Incomplete ones expire into the cleanup, and complete ones stay until the application deletes them.
 - **Setup.** The order of `AddHeadlessTus` and the tenancy call does not matter. The posture manifest reports `Tus` with the `scope-by-tenant` capability. Startup fails with `HEADLESS_TENANCY_TUS_NO_STORE` when the seam is recorded and `AddHeadlessTus` was never called. [Multi-Tenancy](multi-tenancy.md) covers how a request gets its tenant.
@@ -417,6 +463,22 @@ tus-js-client and Uppy send a whole upload in one PATCH by default, and Kestrel'
 
 Limits in front of the application cannot be lifted from code: a reverse proxy (nginx `client_max_body_size`, 1 MB by default), a gateway or CDN, and IIS request filtering (`maxAllowedContentLength`, about 28.6 MB by default). Raise them, or set a client `chunkSize` below the lowest limit on the path.
 
+#### Behind a reverse proxy
+
+A creating request answers `201` with the upload's URL in `Location`, built from the path the host received. A proxy that strips a prefix before forwarding (Caddy `handle_path /api/*`, nginx `location /api/ { proxy_pass http://app/; }`) makes that URL wrong for the client: the host sees `/files`, and the client must call `/api/files/{id}`.
+
+```csharp
+tus.AddUploadEndpoint(options =>
+{
+    options.MaxSize = 20 * 1024 * 1024;
+    options.PublicPathPrefix = "/api";
+});
+```
+
+The prefix is added to a `Location` that is a path and does not already start with it, so a host that also calls `UsePathBase("/api")` gets it once. Leave the option `null` when the proxy forwards the path unchanged.
+
+**Verify:** through the proxy, a creating `POST /api/files` returns `Location: /api/files/{id}`, and a `HEAD` to that URL returns `200` with `Upload-Offset`.
+
 #### Response statuses
 
 Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A refused HEAD also carries `Cache-Control: no-store`. The layer writes no `ProblemDetails`.
@@ -425,7 +487,7 @@ Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A re
 | --- | --- |
 | `400` | Missing required metadata; an empty upload where none is allowed; a `headless-` metadata key; an owner key over 256 characters; metadata over the store's limit; a first write too short for the first-bytes check; an `Upload-Length` below the bytes a deferred-length upload already holds (the length stays deferred, so the client can declare the right one); a validator failure with no status. |
 | `401` | No owner key and nobody signed in. A registered authentication scheme's challenge sets the response instead. |
-| `403` | No owner key and the caller is signed in; tenant scoping with no tenant or an invalid tenant id on create; a client `DELETE` of a finished upload. |
+| `403` | No owner key and the caller is signed in; tenant scoping with no tenant on create, on an endpoint without `AllowTenantless()`, or an invalid tenant id on create; a client `DELETE` of a finished upload. |
 | `404` | Unknown file id; another endpoint's, owner's, or tenant's upload; no stamp; an expired upload; `Upload-Concat`. |
 | `408` | The first write's first bytes stopped arriving before `ClientReadTimeout`. |
 | `413` | The declared length, or the bytes that arrive, exceed `MaxSize`; a write to an upload longer than a `MaxSize` lowered since it was created. |
@@ -433,7 +495,7 @@ Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A re
 | `423` | Another request holds the upload's lock; the store failed while a status request was authorized. |
 | `503` | The store failed while a write or delete was authorized. |
 
-A validator can answer any status from 400 to 599. A validator exception answers `500` unless your exception handling says otherwise. tusdotnet's protocol errors keep their statuses.
+A validator or an authorizer can answer any status from 400 to 599. A validator or authorizer exception answers `500` unless your exception handling says otherwise. tusdotnet's protocol errors keep their statuses.
 
 #### Raw MapTus
 

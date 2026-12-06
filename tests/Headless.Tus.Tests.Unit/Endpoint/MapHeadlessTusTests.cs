@@ -1,11 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Net.Http.Headers;
 using Headless.Testing.Tests;
 using Headless.Tus;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using tusdotnet.Interfaces;
@@ -364,6 +367,211 @@ public sealed class MapHeadlessTusTests : TestBase
 
         // then - the default endpoint has its own overload, so a blank name is a mistake, not a way to reach it
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_omit_and_refuse_deferred_length_when_disabled()
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.AllowDeferredLength = false;
+                    }),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, TusEndpointTestHost.Route);
+        using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
+        using var deferred = await host.CreateAsync(uploadLength: null);
+        using var declared = await host.CreateAsync(uploadLength: 10);
+
+        // then
+        var extensions = optionsResponse.Headers.GetValues("Tus-Extension").Should().ContainSingle().Which.Split(',');
+        extensions.Should().NotContain("creation-defer-length");
+        deferred.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        declared.StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task should_omit_creation_with_upload_and_ignore_inline_body_when_disabled()
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.AllowCreationWithUpload = false;
+                    }),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var content = "hello world"u8.ToArray();
+
+        // when
+        using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, TusEndpointTestHost.Route);
+        using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
+        using var created = await host.CreateAsync(
+            content.Length,
+            configure: request =>
+            {
+                request.Content = new ByteArrayContent(content);
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+            }
+        );
+
+        // then - extension is not advertised and POST creates the upload without writing the inline bytes
+        var extensions = optionsResponse.Headers.GetValues("Tus-Extension").Should().ContainSingle().Which.Split(',');
+        extensions.Should().NotContain("creation-with-upload");
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Contains("Upload-Offset").Should().BeFalse();
+
+        using var head = await host.HeadAsync(created.Headers.Location!.ToString());
+        head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
+    }
+
+    [Theory]
+    [InlineData("/api")]
+    [InlineData("/api/")]
+    public async Task should_prepend_public_path_prefix_to_created_location(string prefix)
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.PublicPathPrefix = prefix;
+                    }),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.CreateAsync(uploadLength: 10);
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/files/");
+    }
+
+    [Fact]
+    public async Task should_not_double_prepend_public_path_prefix_when_path_base_already_matches()
+    {
+        // given - PathBase already carries /api, and PublicPathPrefix is also /api
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.PublicPathPrefix = "/api";
+                    }),
+            ConfigureMiddleware = static app => app.UsePathBase("/api"),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(
+            HttpMethod.Post,
+            "/api/files",
+            static request => request.Headers.Add("Upload-Length", "10")
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var location = created.Headers.Location!.ToString();
+        location.Should().StartWith("/api/files/");
+        location.Should().NotStartWith("/api/api/");
+    }
+
+    [Fact]
+    public async Task should_prepend_public_path_prefix_when_route_only_shares_a_partial_segment_name()
+    {
+        // given - /api-v2/files shares the string prefix "/api" but is a different path segment
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = 1000;
+                        options.PublicPathPrefix = "/api";
+                    }),
+            Map = static endpoints => endpoints.MapHeadlessTus("/api-v2/files"),
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        using var created = await host.SendAsync(
+            HttpMethod.Post,
+            "/api-v2/files",
+            static request => request.Headers.Add("Upload-Length", "10")
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        created.Headers.Location!.ToString().Should().StartWith("/api/api-v2/files/");
+    }
+
+    [Fact]
+    public async Task should_suppress_http_logging_by_default_and_allow_caller_override()
+    {
+        // given
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = static (tus, store) =>
+            {
+                tus.UseStore(store);
+                tus.AddUploadEndpoint("quiet", static options => options.MaxSize = 1000);
+                tus.AddUploadEndpoint("verbose", static options => options.MaxSize = 1000);
+            },
+            Map = static endpoints =>
+            {
+                endpoints.MapHeadlessTus("/quiet", "quiet");
+                endpoints
+                    .MapHeadlessTus("/verbose", "verbose")
+                    .WithMetadata(new HttpLoggingAttribute(HttpLoggingFields.RequestProperties));
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when
+        var routeEndpoints = host
+            .Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>()
+            .ToArray();
+        var quiet = routeEndpoints.Where(static e =>
+            e.RoutePattern.RawText!.StartsWith("/quiet", StringComparison.Ordinal)
+        );
+        var verbose = routeEndpoints.Where(static e =>
+            e.RoutePattern.RawText!.StartsWith("/verbose", StringComparison.Ordinal)
+        );
+
+        // then
+        quiet.Should().NotBeEmpty();
+        quiet
+            .Should()
+            .AllSatisfy(static e =>
+                e.Metadata.GetMetadata<HttpLoggingAttribute>()!.LoggingFields.Should().Be(HttpLoggingFields.None)
+            );
+        verbose.Should().NotBeEmpty();
+        verbose
+            .Should()
+            .AllSatisfy(static e =>
+                e.Metadata.GetMetadata<HttpLoggingAttribute>()!
+                    .LoggingFields.Should()
+                    .Be(HttpLoggingFields.RequestProperties)
+            );
     }
 
     private static DateTimeOffset _ExpiresAt(HttpResponseMessage response)
