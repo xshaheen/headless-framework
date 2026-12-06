@@ -4,6 +4,8 @@ using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Tests.Interceptors;
 
@@ -355,6 +357,126 @@ public sealed class EfTestInterceptorsTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_a_matching_command_after_the_database_executed_it()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+            setup.Items.Add(new Item { Name = "initial" });
+            await setup.SaveChangesAsync(AbortToken);
+        }
+
+        var interceptor = new DbCommandFailureInterceptor(
+            static _ => new TimeoutException("simulated lost reply"),
+            static command => command.CommandText.Contains("\"Items\"", StringComparison.Ordinal),
+            DbCommandKinds.All,
+            maxFailures: 1,
+            faultPoint: DbFaultPoint.AfterExecution
+        );
+
+        await using var db = _CreateContext(connection, interceptor);
+
+        // async non-query: the write is in the transaction when the fault surfaces, and a rollback undoes it
+        await using (var transaction = await db.Database.BeginTransactionAsync(AbortToken))
+        {
+            var update = () => db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'written'", AbortToken);
+            await update.Should().ThrowAsync<TimeoutException>().WithMessage("*simulated lost reply*");
+            interceptor.MatchedCount.Should().Be(1);
+            interceptor.FailureCount.Should().Be(1);
+
+            (await db.Items.AsNoTracking().Select(item => item.Name).SingleAsync(AbortToken)).Should().Be("written");
+            await transaction.RollbackAsync(AbortToken);
+        }
+
+        (await db.Items.AsNoTracking().Select(item => item.Name).SingleAsync(AbortToken)).Should().Be("initial");
+
+        // sync non-query: with no transaction the write is already durable
+        interceptor.Reset();
+        var syncUpdate = () => db.Database.ExecuteSqlRaw("UPDATE \"Items\" SET \"Name\" = 'durable'");
+        syncUpdate.Should().Throw<TimeoutException>();
+        db.Items.AsNoTracking().Select(item => item.Name).Single().Should().Be("durable");
+
+        // async and sync readers: the reader is released, so the same connection serves the next command
+        interceptor.Reset();
+        var read = () => db.Items.AsNoTracking().ToListAsync(AbortToken);
+        await read.Should().ThrowAsync<TimeoutException>();
+        (await db.Items.AsNoTracking().CountAsync(AbortToken)).Should().Be(1);
+
+        interceptor.Reset();
+        var syncRead = () => db.Items.AsNoTracking().ToList();
+        syncRead.Should().Throw<TimeoutException>();
+        db.Items.AsNoTracking().Count().Should().Be(1);
+
+        // async and sync scalars: EF Core issues a scalar command when it asks whether the database has tables
+        var scalarFault = new DbCommandFailureInterceptor(
+            static _ => new TimeoutException("simulated lost reply"),
+            kinds: DbCommandKinds.Scalar,
+            faultPoint: DbFaultPoint.AfterExecution
+        );
+
+        await using var scalarDb = _CreateContext(connection, scalarFault);
+        var creator = scalarDb.GetService<IRelationalDatabaseCreator>();
+        var scalar = () => creator.HasTablesAsync(AbortToken);
+        await scalar.Should().ThrowAsync<TimeoutException>();
+        (await creator.HasTablesAsync(AbortToken)).Should().BeTrue();
+
+        scalarFault.Reset();
+        var syncScalar = () => creator.HasTables();
+        syncScalar.Should().Throw<TimeoutException>();
+        scalarFault.FailureCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_fail_a_matching_save_after_its_rows_were_written()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        var interceptor = new SaveChangesFailureInterceptor<Item>(
+            static _ => new InvalidOperationException("simulated failure after save"),
+            faultPoint: DbFaultPoint.AfterExecution
+        );
+
+        await using var db = _CreateContext(connection, interceptor);
+
+        // a save without the entity never matches
+        db.Tags.Add(new Tag { Label = "t1" });
+        await db.SaveChangesAsync(AbortToken);
+        interceptor.MatchedCount.Should().Be(0);
+
+        // async: the row is in the transaction when the fault surfaces, and a rollback undoes it
+        await using (var transaction = await db.Database.BeginTransactionAsync(AbortToken))
+        {
+            db.Items.Add(new Item { Name = "first" });
+            var save = () => db.SaveChangesAsync(AbortToken);
+            await save.Should().ThrowAsync<InvalidOperationException>().WithMessage("*simulated failure after save*");
+            interceptor.FailureCount.Should().Be(1);
+
+            (await db.Items.AsNoTracking().CountAsync(AbortToken)).Should().Be(1);
+            await transaction.RollbackAsync(AbortToken);
+        }
+
+        (await db.Items.AsNoTracking().CountAsync(AbortToken)).Should().Be(0);
+
+        // the one allowed failure is spent, so the next save goes through
+        db.ChangeTracker.Clear();
+        db.Items.Add(new Item { Name = "second" });
+        await db.SaveChangesAsync(AbortToken);
+        interceptor.FailureCount.Should().Be(1);
+
+        // sync: with no transaction the row is already durable
+        interceptor.Reset();
+        db.Items.Add(new Item { Name = "third" });
+        var syncSave = () => db.SaveChanges();
+        syncSave.Should().Throw<InvalidOperationException>();
+        db.Items.AsNoTracking().Count().Should().Be(2);
+    }
+
+    [Fact]
     public void should_reject_invalid_interceptor_arguments()
     {
         var nullSavePredicate = () => new SaveChangesRaceInterceptor(null!);
@@ -368,6 +490,10 @@ public sealed class EfTestInterceptorsTests : TestBase
             new DbCommandFailureInterceptor((Func<System.Data.Common.DbCommand, Exception>)null!);
         var nonPositiveMaxFailures = () => new DbCommandFailureInterceptor(static _ => new Exception(), maxFailures: 0);
         var negativeSkipMatches = () => new DbCommandFailureInterceptor(static _ => new Exception(), skipMatches: -1);
+        var unknownCommandFaultPoint = () =>
+            new DbCommandFailureInterceptor(static _ => new Exception(), faultPoint: (DbFaultPoint)99);
+        var unknownSaveFaultPoint = () =>
+            new SaveChangesFailureInterceptor(static _ => new Exception(), faultPoint: (DbFaultPoint)99);
 
         nullSavePredicate.Should().Throw<ArgumentNullException>().WithParameterName("shouldFire");
         nullSaveFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
@@ -378,6 +504,8 @@ public sealed class EfTestInterceptorsTests : TestBase
         nullFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
         nonPositiveMaxFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
         negativeSkipMatches.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
+        unknownCommandFaultPoint.Should().Throw<ArgumentException>().WithParameterName("faultPoint");
+        unknownSaveFaultPoint.Should().Throw<ArgumentException>().WithParameterName("faultPoint");
     }
 
     private static async Task<SqliteConnection> _OpenSqliteAsync()

@@ -21,6 +21,11 @@ namespace Headless.EntityFramework.Testing;
 /// <param name="skipMatches">
 /// Number of matching commands to let succeed before failing. Must be at least 0. Defaults to 0.
 /// </param>
+/// <param name="faultPoint">
+/// Whether to throw before the command reaches the database or after the database executed it. Defaults to
+/// <see cref="DbFaultPoint.BeforeExecution"/>. After execution, a matching reader is disposed before the exception is
+/// thrown so the connection is free for the rollback that follows.
+/// </param>
 /// <exception cref="ArgumentNullException"><paramref name="exceptionFactory"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
@@ -31,7 +36,8 @@ public sealed class DbCommandFailureInterceptor(
     Func<DbCommand, bool>? match = null,
     DbCommandKinds kinds = DbCommandKinds.NonQuery,
     int maxFailures = 1,
-    int skipMatches = 0
+    int skipMatches = 0,
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
 ) : DbCommandInterceptor
 {
     private readonly Func<DbCommand, Exception> _exceptionFactory = Argument.IsNotNull(exceptionFactory);
@@ -39,6 +45,7 @@ public sealed class DbCommandFailureInterceptor(
     private readonly DbCommandKinds _kinds = kinds;
     private readonly int _maxFailures = Argument.IsPositive(maxFailures);
     private readonly int _skipMatches = Argument.IsPositiveOrZero(skipMatches);
+    private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);
     private int _matchedCount;
     private int _failureCount;
 
@@ -83,7 +90,7 @@ public sealed class DbCommandFailureInterceptor(
         InterceptionResult<DbDataReader> result
     )
     {
-        _MaybeThrow(command, DbCommandKinds.Reader);
+        _ThrowIfChosen(command, DbCommandKinds.Reader, DbFaultPoint.BeforeExecution);
         return result;
     }
 
@@ -95,7 +102,7 @@ public sealed class DbCommandFailureInterceptor(
         CancellationToken cancellationToken = default
     )
     {
-        _MaybeThrow(command, DbCommandKinds.Reader);
+        _ThrowIfChosen(command, DbCommandKinds.Reader, DbFaultPoint.BeforeExecution);
         return ValueTask.FromResult(result);
     }
 
@@ -106,7 +113,7 @@ public sealed class DbCommandFailureInterceptor(
         InterceptionResult<int> result
     )
     {
-        _MaybeThrow(command, DbCommandKinds.NonQuery);
+        _ThrowIfChosen(command, DbCommandKinds.NonQuery, DbFaultPoint.BeforeExecution);
         return result;
     }
 
@@ -118,7 +125,7 @@ public sealed class DbCommandFailureInterceptor(
         CancellationToken cancellationToken = default
     )
     {
-        _MaybeThrow(command, DbCommandKinds.NonQuery);
+        _ThrowIfChosen(command, DbCommandKinds.NonQuery, DbFaultPoint.BeforeExecution);
         return ValueTask.FromResult(result);
     }
 
@@ -129,7 +136,7 @@ public sealed class DbCommandFailureInterceptor(
         InterceptionResult<object> result
     )
     {
-        _MaybeThrow(command, DbCommandKinds.Scalar);
+        _ThrowIfChosen(command, DbCommandKinds.Scalar, DbFaultPoint.BeforeExecution);
         return result;
     }
 
@@ -141,28 +148,112 @@ public sealed class DbCommandFailureInterceptor(
         CancellationToken cancellationToken = default
     )
     {
-        _MaybeThrow(command, DbCommandKinds.Scalar);
+        _ThrowIfChosen(command, DbCommandKinds.Scalar, DbFaultPoint.BeforeExecution);
         return ValueTask.FromResult(result);
     }
 
-    private void _MaybeThrow(DbCommand command, DbCommandKinds kind)
+    /// <inheritdoc />
+    public override DbDataReader ReaderExecuted(
+        DbCommand command,
+        CommandExecutedEventData eventData,
+        DbDataReader result
+    )
     {
-        if ((_kinds & kind) == DbCommandKinds.None || (_match is not null && !_match(command)))
+        var fault = _NextFault(command, DbCommandKinds.Reader, DbFaultPoint.AfterExecution);
+
+        if (fault is not null)
         {
-            return;
+            // An open reader keeps the connection busy, which would make the caller's rollback fail instead.
+            result.Dispose();
+            throw fault;
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+        DbCommand command,
+        CommandExecutedEventData eventData,
+        DbDataReader result,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var fault = _NextFault(command, DbCommandKinds.Reader, DbFaultPoint.AfterExecution);
+
+        if (fault is not null)
+        {
+            // An open reader keeps the connection busy, which would make the caller's rollback fail instead.
+            await result.DisposeAsync().ConfigureAwait(false);
+            throw fault;
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public override int NonQueryExecuted(DbCommand command, CommandExecutedEventData eventData, int result)
+    {
+        _ThrowIfChosen(command, DbCommandKinds.NonQuery, DbFaultPoint.AfterExecution);
+        return result;
+    }
+
+    /// <inheritdoc />
+    public override ValueTask<int> NonQueryExecutedAsync(
+        DbCommand command,
+        CommandExecutedEventData eventData,
+        int result,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ThrowIfChosen(command, DbCommandKinds.NonQuery, DbFaultPoint.AfterExecution);
+        return ValueTask.FromResult(result);
+    }
+
+    /// <inheritdoc />
+    public override object? ScalarExecuted(DbCommand command, CommandExecutedEventData eventData, object? result)
+    {
+        _ThrowIfChosen(command, DbCommandKinds.Scalar, DbFaultPoint.AfterExecution);
+        return result;
+    }
+
+    /// <inheritdoc />
+    public override ValueTask<object?> ScalarExecutedAsync(
+        DbCommand command,
+        CommandExecutedEventData eventData,
+        object? result,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ThrowIfChosen(command, DbCommandKinds.Scalar, DbFaultPoint.AfterExecution);
+        return ValueTask.FromResult(result);
+    }
+
+    private void _ThrowIfChosen(DbCommand command, DbCommandKinds kind, DbFaultPoint point)
+    {
+        var fault = _NextFault(command, kind, point);
+
+        if (fault is not null)
+        {
+            throw fault;
+        }
+    }
+
+    private Exception? _NextFault(DbCommand command, DbCommandKinds kind, DbFaultPoint point)
+    {
+        if (point != _faultPoint || (_kinds & kind) == DbCommandKinds.None || (_match is not null && !_match(command)))
+        {
+            return null;
         }
 
         var matchNumber = Interlocked.Increment(ref _matchedCount);
 
         if (matchNumber <= _skipMatches)
         {
-            return;
+            return null;
         }
 
-        if (_TryClaimFailureSlot())
-        {
-            throw _exceptionFactory(command);
-        }
+        return _TryClaimFailureSlot() ? _exceptionFactory(command) : null;
     }
 
     private bool _TryClaimFailureSlot()

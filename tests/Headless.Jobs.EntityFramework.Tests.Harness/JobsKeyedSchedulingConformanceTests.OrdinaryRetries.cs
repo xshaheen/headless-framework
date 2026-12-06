@@ -2,7 +2,6 @@
 
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -42,7 +41,26 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task ordinary_write_retry_uses_fresh_context_and_entities(bool cron)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
-        var fault = new OrdinarySaveFailureInterceptor();
+        var saves = new ArmedSaves();
+        var fault = _FailFirstArmedSave(
+            saves,
+            static context =>
+            {
+                // Fail after SQL succeeds so retry must undo the whole transaction and rebuild the graph.
+                foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
+                {
+                    entry.Entity.Request![0] = 99;
+                    entry.Entity.RetryIntervals![0] = 99;
+                    entry.Entity.CustomLabel = "failed-attempt";
+                }
+
+                foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
+                {
+                    entry.Entity.Request![0] = 99;
+                    entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
+                }
+            }
+        );
         using var host = _BuildRetryHost(fault);
         var (job, occurrence) = await _SeedOrdinaryRetryAsync(host);
         var newChild = _RetryCandidate();
@@ -54,16 +72,16 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         newChild.CausationId = "original-cause";
         job.Children.Add(newChild);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
-        fault.Armed = true;
+        saves.Armed = true;
 
         var affected = cron
             ? await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken)
             : await store.UpdateTimeJobsAsync([job], AbortToken);
 
         affected.Should().Be(cron ? 1 : 3);
-        fault.Attempts.Should().Be(2);
-        fault.Contexts.Should().HaveCount(2);
-        fault.Entities.Should().OnlyHaveUniqueItems();
+        fault.MatchedCount.Should().Be(2);
+        saves.Contexts.Should().HaveCount(2);
+        saves.Entities.Should().OnlyHaveUniqueItems();
         await using var context = await host
             .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
             .CreateDbContextAsync(AbortToken);
@@ -181,48 +199,4 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             CronJob = definition,
             ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         };
-
-    private sealed class OrdinarySaveFailureInterceptor : SaveChangesInterceptor
-    {
-        public bool Armed { get; set; }
-        public int Attempts { get; private set; }
-        public HashSet<DbContextId> Contexts { get; } = [];
-        public List<object> Entities { get; } = [];
-
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData eventData,
-            int result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (!Armed)
-            {
-                return ValueTask.FromResult(result);
-            }
-
-            var context = eventData.Context!;
-            Contexts.Add(context.ContextId);
-            Entities.AddRange(context.ChangeTracker.Entries().Select(entry => entry.Entity));
-            if (++Attempts == 1)
-            {
-                // Fail after SQL succeeds so retry must undo the whole transaction and rebuild the graph.
-                foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
-                {
-                    entry.Entity.Request![0] = 99;
-                    entry.Entity.RetryIntervals![0] = 99;
-                    entry.Entity.CustomLabel = "failed-attempt";
-                }
-
-                foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
-                {
-                    entry.Entity.Request![0] = 99;
-                    entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
-                }
-
-                throw new KeyedTransientFailureException();
-            }
-
-            return ValueTask.FromResult(result);
-        }
-    }
 }

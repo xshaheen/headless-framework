@@ -1,9 +1,9 @@
 using Headless.AuditLog;
 using Headless.Context;
 using Headless.EntityFramework;
+using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Fixture;
 
@@ -591,7 +591,7 @@ public sealed class AuditLogIntegrationTests : TestBase
         // to the outer save pipeline catch block.
 
         // given
-        var interceptor = new ThrowOnceOnAuditSaveInterceptor();
+        var interceptor = _FailFirstAuditSave();
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
             configure: null,
             configureDbContext: builder => builder.AddInterceptors(interceptor)
@@ -624,7 +624,7 @@ public sealed class AuditLogIntegrationTests : TestBase
         // Sync mirror of save_changes_discards_audit_entries_when_audit_commit_throws.
 
         // given
-        var interceptor = new ThrowOnceOnAuditSaveInterceptor();
+        var interceptor = _FailFirstAuditSave();
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
             configure: null,
             configureDbContext: builder => builder.AddInterceptors(interceptor)
@@ -806,47 +806,12 @@ public sealed class AuditLogIntegrationTests : TestBase
         count.Should().Be(0);
     }
 
-    private sealed class ThrowOnceOnAuditSaveInterceptor : SaveChangesInterceptor
+    // Fails the first save that carries a pending audit row, before it reaches the database.
+    private static SaveChangesFailureInterceptor<AuditLogEntry> _FailFirstAuditSave()
     {
-        private bool _hasThrown;
-
-        public override InterceptionResult<int> SavingChanges(
-            DbContextEventData eventData,
-            InterceptionResult<int> result
-        )
-        {
-            _ThrowIfAuditSave(eventData.Context);
-            return base.SavingChanges(eventData, result);
-        }
-
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _ThrowIfAuditSave(eventData.Context);
-            return base.SavingChangesAsync(eventData, result, cancellationToken);
-        }
-
-        private void _ThrowIfAuditSave(DbContext? context)
-        {
-            if (_hasThrown || context is null)
-            {
-                return;
-            }
-
-            var hasPendingAuditRow = context
-                .ChangeTracker.Entries<AuditLogEntry>()
-                .Any(entry => entry.State == EntityState.Added);
-
-            if (!hasPendingAuditRow)
-            {
-                return;
-            }
-
-            _hasThrown = true;
-            throw new InvalidOperationException("Simulated audit save failure.");
-        }
+        return new SaveChangesFailureInterceptor<AuditLogEntry>(
+            static _ => new InvalidOperationException("Simulated audit save failure."),
+            static entry => entry.State == EntityState.Added
+        );
     }
 }

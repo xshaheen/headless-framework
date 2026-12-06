@@ -2,7 +2,6 @@
 
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -17,13 +16,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task seeded_cron_insert_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
-        var fault = new FirstSaveFailureInterceptor();
-        using var host = _BuildRetryHost(fault);
+        var saves = new ArmedSaves();
+        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
         var definitions = new[] { _ReplayDefinition("replay-insert-a"), _ReplayDefinition("replay-insert-b") };
         var anchors = new List<DateTime>();
-        fault.Armed = true;
+        saves.Armed = true;
 
         var result = await store.InsertCronJobsAsync(
             definitions,
@@ -39,7 +38,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             AbortToken
         );
 
-        fault.Contexts.Should().HaveCount(2);
+        saves.Contexts.Should().HaveCount(2);
         anchors.Should().HaveCount(4, "each attempt seeds both definitions from its own store anchor");
         result.AffectedRows.Should().Be(2);
         result.StoreUtcNow.Should().Be(anchors[^1]);
@@ -62,8 +61,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task cron_resume_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
-        var fault = new FirstSaveFailureInterceptor();
-        using var host = _BuildRetryHost(fault);
+        var saves = new ArmedSaves();
+        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
         var definition = _ReplayDefinition("replay-resume");
@@ -71,7 +70,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         definition.ScheduleRevision = 3;
         await _SeedReplayRowsAsync(host, definition);
         var built = new List<CronJobOccurrenceEntity<CronJobEntity>>();
-        fault.Armed = true;
+        saves.Armed = true;
 
         var resumed = await store.ResumeCronJobAsync(
             definition.Id,
@@ -81,7 +80,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             AbortToken
         );
 
-        fault.Contexts.Should().HaveCount(2);
+        saves.Contexts.Should().HaveCount(2);
         built.Should().HaveCount(2, "each attempt builds its occurrence from its own anchor");
         resumed.Should().NotBeNull();
         resumed!.IsPaused.Should().BeFalse();
@@ -100,8 +99,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task cron_schedule_edit_replays_whole_after_a_transient_fault()
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
-        var fault = new FirstSaveFailureInterceptor();
-        using var host = _BuildRetryHost(fault);
+        var saves = new ArmedSaves();
+        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
         var stored = _ReplayDefinition("replay-edit");
@@ -117,7 +116,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         edited.Expression = "0 */10 * * * *";
         edited.ScheduleRevision = 5;
         var built = new List<CronJobOccurrenceEntity<CronJobEntity>>();
-        fault.Armed = true;
+        saves.Armed = true;
 
         var result = await store.UpdateCronJobsAtomicallyAsync(
             [
@@ -131,7 +130,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             AbortToken
         );
 
-        fault.Contexts.Should().HaveCount(2);
+        saves.Contexts.Should().HaveCount(2);
         built.Should().HaveCount(2);
         result.Should().NotBeNull();
         result![0].Should().BeSameAs(edited);
@@ -205,27 +204,5 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             .ChangeTracker.Entries<CronJobEntity>()
             .Should()
             .OnlyContain(entry => entry.State == EntityState.Unchanged);
-    }
-
-    private sealed class FirstSaveFailureInterceptor : SaveChangesInterceptor
-    {
-        public bool Armed { get; set; }
-
-        public HashSet<DbContextId> Contexts { get; } = [];
-
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData eventData,
-            int result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            // Fail only the first attempt, after its rows were written inside the transaction.
-            if (Armed && Contexts.Add(eventData.Context!.ContextId) && Contexts.Count == 1)
-            {
-                throw new KeyedTransientFailureException();
-            }
-
-            return ValueTask.FromResult(result);
-        }
     }
 }

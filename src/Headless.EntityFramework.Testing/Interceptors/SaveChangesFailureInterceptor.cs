@@ -20,6 +20,11 @@ namespace Headless.EntityFramework.Testing;
 /// <param name="skipMatches">
 /// Number of matching saves to let succeed before failing. Must be at least 0. Defaults to 0.
 /// </param>
+/// <param name="faultPoint">
+/// Whether to throw before the save reaches the database or after its commands executed. Defaults to
+/// <see cref="DbFaultPoint.BeforeExecution"/>. After execution, <paramref name="shouldFire"/> sees the change tracker
+/// as the save left it, so entries are no longer <c>Added</c> or <c>Modified</c>.
+/// </param>
 /// <exception cref="ArgumentNullException"><paramref name="exceptionFactory"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
@@ -29,13 +34,15 @@ public class SaveChangesFailureInterceptor(
     Func<DbContext, Exception> exceptionFactory,
     Func<DbContext, bool>? shouldFire = null,
     int maxFailures = 1,
-    int skipMatches = 0
+    int skipMatches = 0,
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
 ) : SaveChangesInterceptor
 {
     private readonly Func<DbContext, Exception> _exceptionFactory = Argument.IsNotNull(exceptionFactory);
     private readonly Func<DbContext, bool>? _shouldFire = shouldFire;
     private readonly int _maxFailures = Argument.IsPositive(maxFailures);
     private readonly int _skipMatches = Argument.IsPositiveOrZero(skipMatches);
+    private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);
     private int _matchedCount;
     private int _failureCount;
 
@@ -58,7 +65,7 @@ public class SaveChangesFailureInterceptor(
     /// <inheritdoc />
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
-        _MaybeThrow(eventData.Context);
+        _MaybeThrow(eventData.Context, DbFaultPoint.BeforeExecution);
         return result;
     }
 
@@ -69,13 +76,31 @@ public class SaveChangesFailureInterceptor(
         CancellationToken cancellationToken = default
     )
     {
-        _MaybeThrow(eventData.Context);
+        _MaybeThrow(eventData.Context, DbFaultPoint.BeforeExecution);
         return ValueTask.FromResult(result);
     }
 
-    private void _MaybeThrow(DbContext? context)
+    /// <inheritdoc />
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
-        if (context is null || (_shouldFire is not null && !_shouldFire(context)))
+        _MaybeThrow(eventData.Context, DbFaultPoint.AfterExecution);
+        return result;
+    }
+
+    /// <inheritdoc />
+    public override ValueTask<int> SavedChangesAsync(
+        SaveChangesCompletedEventData eventData,
+        int result,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _MaybeThrow(eventData.Context, DbFaultPoint.AfterExecution);
+        return ValueTask.FromResult(result);
+    }
+
+    private void _MaybeThrow(DbContext? context, DbFaultPoint point)
+    {
+        if (point != _faultPoint || context is null || (_shouldFire is not null && !_shouldFire(context)))
         {
             return;
         }
@@ -126,18 +151,40 @@ public class SaveChangesFailureInterceptor(
 /// <param name="skipMatches">
 /// Number of matching saves to let succeed before failing. Must be at least 0. Defaults to 0.
 /// </param>
+/// <param name="faultPoint">
+/// Whether to throw before the save reaches the database or after its commands executed. Defaults to
+/// <see cref="DbFaultPoint.BeforeExecution"/>. After execution the default filter matches any tracked
+/// <typeparamref name="TEntity"/> entry, because a completed save has already reset entry states.
+/// </param>
 [PublicAPI]
 public sealed class SaveChangesFailureInterceptor<TEntity>(
     Func<DbContext, Exception> exceptionFactory,
     Func<EntityEntry<TEntity>, bool>? entryFilter = null,
     int maxFailures = 1,
-    int skipMatches = 0
-) : SaveChangesFailureInterceptor(exceptionFactory, _CreatePredicate(entryFilter), maxFailures, skipMatches)
+    int skipMatches = 0,
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
+)
+    : SaveChangesFailureInterceptor(
+        exceptionFactory,
+        _CreatePredicate(entryFilter, faultPoint),
+        maxFailures,
+        skipMatches,
+        faultPoint
+    )
     where TEntity : class
 {
-    private static Func<DbContext, bool> _CreatePredicate(Func<EntityEntry<TEntity>, bool>? entryFilter)
+    private static Func<DbContext, bool> _CreatePredicate(
+        Func<EntityEntry<TEntity>, bool>? entryFilter,
+        DbFaultPoint faultPoint
+    )
     {
-        var filter = entryFilter ?? (static entry => entry.State is EntityState.Added or EntityState.Modified);
+        var filter =
+            entryFilter
+            ?? (
+                faultPoint == DbFaultPoint.AfterExecution
+                    ? static _ => true
+                    : static entry => entry.State is EntityState.Added or EntityState.Modified
+            );
 
         return context => context.ChangeTracker.Entries<TEntity>().Any(filter);
     }
