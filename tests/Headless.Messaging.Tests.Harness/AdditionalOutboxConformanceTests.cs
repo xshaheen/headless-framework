@@ -45,6 +45,13 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
 
     protected abstract void UseDatabase(DbContextOptionsBuilder options, string connectionString);
 
+    /// <summary>
+    /// Returns the connection string a host uses for a database the test takes away. Override it when the client
+    /// would hold a connection attempt to a missing database open to try it again, so a poll of the database fails as
+    /// soon as the server refuses it.
+    /// </summary>
+    protected virtual string ForDatabaseTakenAway(string connectionString) => connectionString;
+
     protected abstract void UsePrimaryStorage<TContext>(MessagingSetupBuilder setup)
         where TContext : DbContext;
 
@@ -206,7 +213,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             },
             services =>
                 services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, shipping.ConnectionString)
+                    UseDatabase(options, ForDatabaseTakenAway(shipping.ConnectionString))
                 )
         );
         await _InitializeAllOutboxesAsync(host);
@@ -259,7 +266,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             },
             services =>
                 services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, shipping.ConnectionString)
+                    UseDatabase(options, ForDatabaseTakenAway(shipping.ConnectionString))
                 ),
             setupResources: false
         );
