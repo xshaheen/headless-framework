@@ -953,8 +953,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 ### Design constraints
 
 - Basic authentication validates the password through `SignInManager.CheckPasswordSignInAsync(..., lockoutOnFailure: true)`, so Identity lockout policies apply to failed Basic credentials.
-- **Credential cache.** `BasicAuthenticationOptions.CredentialCacheDuration` and `ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration` default to `null` (off), and every request runs the full check: the user or key lookup, the Basic password hash (PBKDF2, about 35 ms of CPU per request), the sign-in and lockout checks, and the claims and role queries. Set a lifetime per scheme (above zero, at most one hour) to answer a repeated credential from an in-process cache with no store call.
-  - The cost is revocation delay. Until its entry expires, a revoked or deactivated key, an old password, and a user who was locked out, disabled, or had roles or claims changed keep authenticating with the principal the first request built.
+- **Credential cache.** `BasicAuthenticationOptions.CredentialCacheDuration` and `ApiKeyAuthenticationSchemeOptions.CredentialCacheDuration` default to `null` (off). With a positive lifetime of at most one hour, the handler reads the user's version from a shared store on every attempt with a credential that host has cached. A matching local entry skips the credential lookup, the Basic password hash, the sign-in and lockout checks, and the claims and role queries. [Set up credential cache invalidation](identity.md#invalidate-cached-credentials).
   - A Basic cache hit skips the reset of the user's failed-attempt count, so failures from elsewhere add up toward lockout until the next full check.
   - Only successes are cached. A failed credential always runs the full check, so it still counts toward lockout.
   - Entries expire a fixed time after the request that created them. Hits do not extend them. Each scheme holds at most `CredentialCacheMaxEntries` (default 1000) in a private cache, not the application's `IMemoryCache`. The cache never holds the secret and empties on restart. Each request gets its own copy of the cached principal, so claims a request changes do not reach the next cache hit. Expiry follows the registered `TimeProvider`.
@@ -983,7 +982,7 @@ builder.Services
 
 **Verify:** a request with a valid `Authorization: Basic` header reaches an endpoint that requires the `Basic` scheme, and the same endpoint answers 401 to a wrong password. An invalid `CredentialCacheDuration` fails host start.
 
-To skip the store and the password hash for a client that repeats the same credential, opt a scheme into the credential cache. A revoked credential keeps working until its entry expires, so keep the lifetime short:
+To skip the full credential check for repeated requests, [configure a shared version store](identity.md#invalidate-cached-credentials) and set the lifetime on each scheme you want to cache.
 
 ```csharp
 builder.Services
@@ -1001,7 +1000,7 @@ API keys are read from the configured header. Query-string keys are routed and a
 - `AddHeadless()` registers none of these services.
 - `AddHeadlessLookupNormalizer()` removes any earlier `ILookupNormalizer` registration, so it wins before or after `AddIdentityCore`.
 - `AddApiKey()` and `AddBasicSchema()` set `IdentityOptions.ClaimsIdentity.UserIdClaimType` to `user_id` (`UserClaimTypes.UserId`) and `RoleClaimType` to `role` (`UserClaimTypes.Roles`), so a Basic or API-key principal carries the user ID and roles that `ICurrentUser` reads (idempotency scoping, permission grants, audit actor). They replace only Identity's defaults. A claim type you set explicitly is kept in either order, and then `ICurrentUser` does not see that claim. The setting is global to Identity, so cookie sign-ins through the same `SignInManager` carry the same claim types.
-- `AddApiKey()` and `AddBasicSchema()` validate their scheme's options at start: a negative or over-one-hour `CredentialCacheDuration`, or a `CredentialCacheMaxEntries` below 1, fails the host. They register `TimeProvider.System` when no `TimeProvider` is registered.
+- `AddApiKey()` and `AddBasicSchema()` validate their scheme's options at start: a negative or over-one-hour `CredentialCacheDuration`, a positive one without `AddCredentialCacheInvalidation`, or a `CredentialCacheMaxEntries` below 1, fails the host. They register `TimeProvider.System` when no `TimeProvider` is registered.
 - `AddApiKey()` and `AddBasicSchema()` replace ASP.NET Core's `AuthenticationSchemeProvider` with `DynamicAuthenticationSchemeProvider` and register `IHttpContextAccessor`. A scheme provider you registered yourself is kept, in either order. A host that uses only a bearer scheme keeps ASP.NET Core's provider and selects the scheme through `AddAuthentication(defaultScheme)`.
 - `DynamicAuthenticationSchemeProvider` selects a scheme by the handler it was registered with, so a custom name works like the canonical one:
   - An API key in the header (or, when that scheme allows it, the query parameter) of an `AddApiKey()` scheme selects that scheme. Each scheme matches its own `ApiKeyHeaderName` and `ApiKeyParamName`, so `AddApiKey("PartnerKey", configureOptions: o => o.ApiKeyHeaderName = "X-Partner-Key")` beside the default `ApiKey` scheme routes each header to its own scheme. This check runs first.
