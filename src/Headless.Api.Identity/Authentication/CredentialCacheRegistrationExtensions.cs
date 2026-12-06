@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.Hosting;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -29,11 +28,9 @@ public static class CredentialCacheRegistrationExtensions
         Argument.IsNotNullOrWhiteSpace(keyPrefix);
         Argument.IsPortableKey(keyPrefix);
 
-        services.AddHeadlessGuidGenerator();
         services.TryAddSingleton(provider => new CredentialCacheInvalidator(
             provider.GetService<IDistributedCache>(),
             keyPrefix,
-            provider.GetRequiredService<IGuidGenerator>(),
             provider.GetRequiredService<ILogger<CredentialCacheInvalidator>>()
         ));
 

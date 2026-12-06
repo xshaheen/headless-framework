@@ -343,6 +343,37 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_reuse_a_first_result_whose_check_outlasted_its_users_version()
+    {
+        // given — a first check starts before the user's revocation and finishes over an hour later
+        await using var host = _BuildProvider(_Duration);
+        var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+        _apiKeyStore
+            .GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => new ValueTask<CacheUser?>(FinishAfterRevocationAsync()),
+                _ => ValueTask.FromResult<CacheUser?>(null)
+            );
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        // the version expires from the store, so its read now matches an entry filled under no version
+        await _versionStore.RemoveAsync(_UserVersionKey, AbortToken);
+
+        // when
+        var result = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // then
+        result.None.Should().BeTrue();
+
+        async Task<CacheUser?> FinishAfterRevocationAsync()
+        {
+            await invalidator.InvalidateAsync(_UserId, AbortToken);
+            _time.Advance(TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+            return _user;
+        }
+    }
+
+    [Fact]
     public async Task should_run_the_full_check_when_an_entry_outlives_the_longest_lifetime_on_a_stalled_wall_clock()
     {
         // given — the wall clock that expires entries stands still while an hour passes

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Cryptography;
 using Headless.Checks;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Logging;
@@ -15,20 +16,17 @@ public sealed partial class CredentialCacheInvalidator
 
     private readonly IDistributedCache? _store;
     private readonly string _keyPrefix;
-    private readonly IGuidGenerator _guidGenerator;
     private readonly ILogger<CredentialCacheInvalidator> _logger;
     private int _reportedReadFailure;
 
     internal CredentialCacheInvalidator(
         IDistributedCache? store,
         string keyPrefix,
-        IGuidGenerator guidGenerator,
         ILogger<CredentialCacheInvalidator> logger
     )
     {
         _store = store;
         _keyPrefix = keyPrefix;
-        _guidGenerator = guidGenerator;
         _logger = logger;
     }
 
@@ -57,7 +55,8 @@ public sealed partial class CredentialCacheInvalidator
 
         return store.SetAsync(
             _Key(userId),
-            _guidGenerator.Create().ToByteArray(),
+            // Random rather than a replaceable generator: a repeated value would make an old entry match again.
+            RandomNumberGenerator.GetBytes(16),
             new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = VersionLifetime },
             cancellationToken
         );

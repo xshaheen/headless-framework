@@ -70,6 +70,8 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
             return default;
         }
 
+        // An entry's age counts from before its check, so a check that outlasts a version cannot outlive it.
+        var startedTimestamp = timeProvider.GetTimestamp();
         var hash = ComputeKey(scheme, credential);
 
         if (
@@ -80,7 +82,7 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
             || timeProvider.GetElapsedTime(entry.FilledTimestamp) > MaxDuration
         )
         {
-            return (new CacheKey(hash, UserId: null, Version: null), null);
+            return (new CacheKey(hash, UserId: null, Version: null, startedTimestamp), null);
         }
 
         // Read before the full check so a request overlapping revocation cannot cache an old result under the new version.
@@ -91,7 +93,7 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
             return default;
         }
 
-        var key = new CacheKey(hash, entry.UserId, read.Version);
+        var key = new CacheKey(hash, entry.UserId, read.Version, startedTimestamp);
 
         return entry.Version == read.Version ? (key, _Copy(entry.Principal)) : (key, null);
     }
@@ -143,7 +145,7 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
         var version = string.Equals(key.UserId, userId, StringComparison.Ordinal) ? key.Version : null;
 
         // Store a copy: the caller hands the original to its request, which may add claims to it.
-        var entry = new Entry(userId, version, _Copy(principal), timeProvider.GetTimestamp());
+        var entry = new Entry(userId, version, _Copy(principal), key.StartedTimestamp);
 
         _GetOrCreate(scheme, options)
             .Set(
@@ -190,8 +192,11 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
         return new ClaimsPrincipal(principal.Identities.Select(static identity => identity.Clone()));
     }
 
-    /// <summary>A credential's hash with the user and version its last lookup read, when it had a user to read for.</summary>
-    public readonly record struct CacheKey(string Hash, string? UserId, Guid? Version);
+    /// <summary>
+    /// A credential's hash, the user and version its lookup read when it had a user to read for, and when the lookup
+    /// started.
+    /// </summary>
+    public readonly record struct CacheKey(string Hash, string? UserId, Guid? Version, long StartedTimestamp);
 
     private sealed record Entry(string UserId, Guid? Version, ClaimsPrincipal Principal, long FilledTimestamp);
 
