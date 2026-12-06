@@ -14,13 +14,13 @@ public sealed partial class CredentialCacheInvalidator
     // A version must outlive every entry filled before it, with room for clock drift between a host and the store.
     internal static readonly TimeSpan VersionLifetime = CredentialAuthenticationCache.MaxDuration * 2;
 
-    private readonly IDistributedCache? _store;
+    private readonly IDistributedCache _store;
     private readonly string _keyPrefix;
     private readonly ILogger<CredentialCacheInvalidator> _logger;
     private int _reportedReadFailure;
 
     internal CredentialCacheInvalidator(
-        IDistributedCache? store,
+        IDistributedCache store,
         string keyPrefix,
         ILogger<CredentialCacheInvalidator> logger
     )
@@ -43,17 +43,12 @@ public sealed partial class CredentialCacheInvalidator
     /// an entry filled before it.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="userId"/> is empty or white space.</exception>
-    /// <exception cref="InvalidOperationException">No distributed cache is registered.</exception>
     /// <exception cref="OperationCanceledException">The write was canceled.</exception>
     public Task InvalidateAsync(string userId, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNullOrWhiteSpace(userId);
 
-        var store =
-            _store
-            ?? throw new InvalidOperationException("Register IDistributedCache for credential cache invalidation.");
-
-        return store.SetAsync(
+        return _store.SetAsync(
             _Key(userId),
             // Random rather than a replaceable generator: a repeated value would make an old entry match again.
             RandomNumberGenerator.GetBytes(16),
@@ -64,12 +59,6 @@ public sealed partial class CredentialCacheInvalidator
 
     internal async ValueTask<VersionRead> ReadVersionAsync(string userId, CancellationToken cancellationToken)
     {
-        if (_store is null)
-        {
-            _ReportReadFailure();
-            return default;
-        }
-
         try
         {
             var bytes = await _store.GetAsync(_Key(userId), cancellationToken).ConfigureAwait(false);

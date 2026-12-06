@@ -3,6 +3,7 @@
 using System.Security.Claims;
 using System.Text;
 using Headless.Api.Identity;
+using Headless.Hosting;
 using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
@@ -411,28 +412,114 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         await _userStore.Received(1).GetPasswordHashAsync(_user, Arg.Any<CancellationToken>());
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_keep_checking_credentials_when_version_storage_is_not_configured(bool registerInvalidator)
+    [Fact]
+    public async Task should_fail_validation_when_caching_is_on_without_an_invalidator()
     {
+        // given
+        await using var host = _BuildProvider(_Duration, registerInvalidator: false);
+
+        // when
+        var basic = () =>
+            host.GetRequiredService<IOptionsMonitor<BasicAuthenticationOptions>>()
+                .Get(BasicAuthenticationOptions.DefaultScheme);
+        var apiKey = () =>
+            host.GetRequiredService<IOptionsMonitor<ApiKeyAuthenticationSchemeOptions>>()
+                .Get(ApiKeyAuthenticationSchemeOptions.DefaultScheme);
+
+        // then
+        basic.Should().Throw<OptionsValidationException>().WithMessage("*AddCredentialCacheInvalidation*");
+        apiKey.Should().Throw<OptionsValidationException>().WithMessage("*AddCredentialCacheInvalidation*");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public async Task should_accept_a_cache_that_is_off_without_an_invalidator(int? minutes)
+    {
+        // given
         await using var host = _BuildProvider(
-            _Duration,
-            registerInvalidator: registerInvalidator,
-            registerVersionStore: false
+            minutes is null ? null : TimeSpan.FromMinutes(minutes.Value),
+            registerInvalidator: false
         );
-        await _WarmApiKeyAsync(host, _ApiKey);
-        _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns((CacheUser?)null);
+        _apiKeyStore.ClearReceivedCalls();
 
-        (await _AuthenticateApiKeyAsync(host, _ApiKey)).None.Should().BeTrue();
+        // when
+        (await _AuthenticateApiKeyAsync(host, _ApiKey))
+            .Succeeded.Should()
+            .BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        // then
         await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
 
-        if (registerInvalidator)
-        {
-            var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
-            Func<Task> invalidate = () => invalidator.InvalidateAsync(_UserId, AbortToken);
-            await invalidate.Should().ThrowAsync<InvalidOperationException>();
-        }
+    [Fact]
+    public async Task should_fail_startup_validation_when_no_store_is_registered()
+    {
+        // given
+        await using var host = _BuildProvider(_Duration, registerVersionStore: false);
+
+        // when
+        var validate = () => _RunStartupValidatorsAsync(host);
+
+        // then
+        await validate.Should().ThrowAsync<InvalidOperationException>().WithMessage("*shared IDistributedCache*");
+    }
+
+    [Fact]
+    public async Task should_fail_startup_validation_when_the_store_factory_returns_null()
+    {
+        // given
+        await using var host = _BuildProvider(_Duration, storeFactory: _ => null!);
+
+        // when
+        var validate = () => _RunStartupValidatorsAsync(host);
+
+        // then
+        await validate.Should().ThrowAsync<InvalidOperationException>().WithMessage("*store factory*returned null*");
+    }
+
+    [Fact]
+    public async Task should_pass_startup_validation_without_contacting_the_store()
+    {
+        // given
+        var versionStore = Substitute.For<IDistributedCache>();
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+
+        // when
+        await _RunStartupValidatorsAsync(host);
+
+        // then
+        versionStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_revoke_across_hosts_through_the_store_the_factory_returns_when_the_default_is_local()
+    {
+        // given: each host's default IDistributedCache is its own process-local memory cache
+        var firstLocal = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        var secondLocal = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        await using var firstHost = _BuildProvider(
+            _Duration,
+            versionStore: firstLocal,
+            storeFactory: _ => _versionStore
+        );
+        await using var secondHost = _BuildProvider(
+            _Duration,
+            versionStore: secondLocal,
+            storeFactory: _ => _versionStore
+        );
+        await _WarmBasicAsync(secondHost, _Password);
+        _userStore.ClearReceivedCalls();
+
+        // when
+        await firstHost.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeTrue();
+
+        // then
+        await _userStore.Received(1).GetPasswordHashAsync(_user, Arg.Any<CancellationToken>());
+        (await _versionStore.GetAsync(_UserVersionKey, AbortToken)).Should().NotBeNull();
+        (await firstLocal.GetAsync(_UserVersionKey, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -664,7 +751,8 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         IDistributedCache? versionStore = null,
         bool registerInvalidator = true,
         bool registerVersionStore = true,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        Func<IServiceProvider, IDistributedCache>? storeFactory = null
     )
     {
         var services = new ServiceCollection();
@@ -674,9 +762,13 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
             services.AddSingleton(versionStore ?? _versionStore);
         }
 
-        if (registerInvalidator)
+        if (registerInvalidator && storeFactory is null)
         {
             services.AddCredentialCacheInvalidation(_KeyPrefix);
+        }
+        else if (registerInvalidator)
+        {
+            services.AddCredentialCacheInvalidation(_KeyPrefix, storeFactory!);
         }
 
         services.AddSingleton(timeProvider ?? _time);
@@ -698,6 +790,14 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         services.AddSingleton(_apiKeyStore);
 
         return services.BuildServiceProvider();
+    }
+
+    private static async Task _RunStartupValidatorsAsync(IServiceProvider provider)
+    {
+        foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
+        {
+            await validator.ValidateAsync(AbortToken);
+        }
     }
 
     private static async Task _WarmBasicAsync(IServiceProvider provider, string password)

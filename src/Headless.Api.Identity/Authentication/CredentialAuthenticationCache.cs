@@ -63,13 +63,8 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
         string credential
     )
     {
-        var invalidator = context.RequestServices.GetService<CredentialCacheInvalidator>();
-
-        if (invalidator is null)
-        {
-            return default;
-        }
-
+        // Options validation refuses a positive duration without an invalidator, so one is always registered here.
+        var invalidator = context.RequestServices.GetRequiredService<CredentialCacheInvalidator>();
         // An entry's age counts from before its check, so a check that outlasts a version cannot outlive it.
         var startedTimestamp = timeProvider.GetTimestamp();
         var hash = ComputeKey(scheme, credential);

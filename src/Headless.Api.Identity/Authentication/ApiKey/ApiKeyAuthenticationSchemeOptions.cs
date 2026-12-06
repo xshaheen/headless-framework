@@ -4,6 +4,7 @@ using FluentValidation;
 using Headless.Http;
 using Headless.Security;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api.Identity;
 
@@ -57,7 +58,9 @@ public sealed class ApiKeyAuthenticationSchemeOptions
     /// expires a fixed time after the request that created it; hits do not extend it.
     /// </para>
     /// <para>
-    /// Register <see cref="CredentialCacheRegistrationExtensions.AddCredentialCacheInvalidation"/> to enable caching.
+    /// Caching requires
+    /// <see cref="CredentialCacheRegistrationExtensions.AddCredentialCacheInvalidation(IServiceCollection, string)"/>:
+    /// a positive duration without it fails host startup.
     /// Each request with a cached credential reads its user's shared version, and runs the full check when the
     /// version changed or cannot be read.
     /// After a key revocation, sign-in eligibility, role, or claim change commits, call
@@ -106,8 +109,8 @@ public sealed class ApiKeyAuthenticationSchemeOptions
 
 internal sealed class ApiKeyAuthenticationSchemeOptionsValidator : AbstractValidator<ApiKeyAuthenticationSchemeOptions>
 {
-    public ApiKeyAuthenticationSchemeOptionsValidator()
+    public ApiKeyAuthenticationSchemeOptionsValidator(IServiceProviderIsService services)
     {
-        Include(new CredentialCacheOptionsValidator());
+        Include(new CredentialCacheOptionsValidator(services));
     }
 }
