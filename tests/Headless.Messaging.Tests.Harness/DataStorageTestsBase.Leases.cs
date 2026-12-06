@@ -37,10 +37,9 @@ public abstract partial class DataStorageTestsBase
         bool published
     )
     {
-        // given: one claim leases two rows for a ten-second batch lease. The store stamps the lease on its own clock,
-        // and the reserve below has to reach the store while that lease is live, so the lease is sized for a loaded
-        // machine: the slowest recorded run took 6 s longer than a healthy one, and the reserve here keeps 7 s of
-        // slack.
+        // given: one claim leases two rows for a ten-second batch lease. A relational store stamps the lease on its
+        // own clock while the wait before the reserve is real time, so the lease is sized for a loaded machine: the
+        // slowest recorded run took 6 s longer than a healthy one, and the reserve here keeps 7 s of slack.
         var dispatchTimeout = TimeSpan.FromSeconds(10);
         var lateBy = TimeSpan.FromSeconds(3);
         if (!TrySetDispatchTimeout(dispatchTimeout))
@@ -57,11 +56,9 @@ public abstract partial class DataStorageTestsBase
         var lateRow = claimed.Single(m => m.StorageId == late.StorageId);
         var batchLease = lateRow.Lease.ExpiresAt!.Value;
 
-        // when: the rows before it use part of the batch lease, then the late row reserves its attempt. The claimer's
-        // copy of the lease follows a stored deadline that moved back, so a reservation that restamped nothing would
-        // still show the batch lease.
-        batchLease -= await _ElapseForRowsAsync(published, lateBy, early.StorageId, late.StorageId);
-        lateRow.Lease = lateRow.Lease with { ExpiresAt = batchLease };
+        // when: the rows before it use part of the batch lease, then the late row reserves its attempt. This wait is
+        // real time: the restamp has to come from a clock that moved, not from a stored deadline that was moved for it.
+        await _ElapseAsync(lateBy);
         lateRow.InlineAttempts++;
         var reserved = published
             ? await storage.ReservePublishAttemptAsync(lateRow, originalInlineAttempts: 0, AbortToken)
@@ -359,8 +356,8 @@ public abstract partial class DataStorageTestsBase
         var storage = GetStorage();
         var waiting = await _StoreRetryDueAsync(storage, published: false, "defer-dispatch-waiting");
 
-        // when: the delay is long enough that the pickup right after it lands inside it on a loaded machine
-        var deferred = await storage.DeferReceivedDispatchAsync(waiting, TimeSpan.FromSeconds(20), AbortToken);
+        // when
+        var deferred = await storage.DeferReceivedDispatchAsync(waiting, TimeSpan.FromSeconds(2), AbortToken);
 
         // then: pickup leaves it alone until the delay has passed
         deferred.Should().BeTrue();
@@ -368,7 +365,7 @@ public abstract partial class DataStorageTestsBase
             .Should()
             .NotContain(m => m.StorageId == waiting.StorageId);
 
-        await _ElapseForRowsAsync(published: false, TimeSpan.FromSeconds(21), waiting.StorageId);
+        await _ElapseForRowsAsync(published: false, TimeSpan.FromSeconds(3), waiting.StorageId);
         (await _PickUpRetriesAsync(storage, published: false)).Should().Contain(m => m.StorageId == waiting.StorageId);
     }
 

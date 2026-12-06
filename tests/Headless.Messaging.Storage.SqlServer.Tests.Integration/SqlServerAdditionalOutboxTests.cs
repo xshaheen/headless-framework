@@ -79,8 +79,8 @@ public sealed class SqlServerAdditionalOutboxTests(SqlServerTestFixture fixture)
         options.UseSqlServer(connectionString);
 
     // SqlClient treats a missing database as transient: it holds the connection attempt open for its retry interval,
-    // ten seconds by default, and logs in once more. The relay and the deploy step come back to the database by
-    // themselves, so the first refusal is the answer these tests wait for.
+    // ten seconds by default, and logs in once more. The deploy step and the relay of the host that starts while the
+    // database is down come back to it by themselves, so the first refusal is the answer that test waits for.
     protected override string ForDatabaseTakenAway(string connectionString) =>
         new SqlConnectionStringBuilder(connectionString) { ConnectRetryCount = 0 }.ConnectionString;
 
