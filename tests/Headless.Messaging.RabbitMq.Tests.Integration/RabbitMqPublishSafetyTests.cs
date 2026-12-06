@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -411,23 +412,11 @@ public sealed class RabbitMqPublishSafetyTests(RabbitMqFixture fixture) : TestBa
     }
 
     // Dead-lettering is asynchronous to the reject, so the count is read until it arrives or the wait ends.
-    private async Task _WaitForMessageCountAsync(string queueName, uint expected)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
-        uint count;
-        while ((count = await _MessageCountAsync(queueName)) != expected && !timeout.IsCancellationRequested)
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException) when (!AbortToken.IsCancellationRequested)
-            {
-                // The wait ended; the assertion below reports the last count.
-            }
-        }
-
-        count.Should().Be(expected);
-    }
+    private Task _WaitForMessageCountAsync(string queueName, uint expected) =>
+        Eventually.UntilAsync(
+            _ => _MessageCountAsync(queueName),
+            count => count == expected,
+            _Wait,
+            TimeSpan.FromMilliseconds(100)
+        );
 }

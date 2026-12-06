@@ -9,6 +9,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -2513,43 +2514,36 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         }
     }
 
-    private static async Task _WaitForAdvisoryLockWaiterAsync(
+    private static Task _WaitForAdvisoryLockWaiterAsync(
         NpgsqlConnection connection,
         int lockClassId,
         int lockObjectId,
         CancellationToken cancellationToken
-    )
-    {
-        var started = TimeProvider.System.GetTimestamp();
-        while (TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromSeconds(10))
-        {
-            var hasWaiter = await connection.ExecuteScalarAsync<bool>(
-                new CommandDefinition(
-                    """
-                    SELECT EXISTS (
-                        SELECT 1
-                        FROM pg_locks
-                        WHERE locktype = 'advisory'
-                          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                          AND classid::bigint = @LockClassId
-                          AND objid::bigint = @LockObjectId
-                          AND NOT granted
-                    );
-                    """,
-                    new { LockClassId = lockClassId, LockObjectId = lockObjectId },
-                    cancellationToken: cancellationToken
-                )
-            );
-            if (hasWaiter)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(25), TimeProvider.System, cancellationToken);
-        }
-
-        throw new TimeoutException("The delayed-claim COMMIT did not reach the deferred advisory lock.");
-    }
+    ) =>
+        Eventually.UntilAsync(
+            token =>
+                connection.ExecuteScalarAsync<bool>(
+                    new CommandDefinition(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_locks
+                            WHERE locktype = 'advisory'
+                              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                              AND classid::bigint = @LockClassId
+                              AND objid::bigint = @LockObjectId
+                              AND NOT granted
+                        );
+                        """,
+                        new { LockClassId = lockClassId, LockObjectId = lockObjectId },
+                        cancellationToken: token
+                    )
+                ),
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(25),
+            cancellationToken: cancellationToken,
+            conditionExpression: "the delayed-claim COMMIT to reach the deferred advisory lock"
+        );
 
     private sealed class DelayedClaimState
     {

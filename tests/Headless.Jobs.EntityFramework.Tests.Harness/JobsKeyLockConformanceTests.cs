@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -70,12 +71,12 @@ public abstract class JobsKeyLockConformanceTests(Action<DbContextOptionsBuilder
         {
             try
             {
-                var elapsed = Stopwatch.StartNew();
-                while (await _CanAcquireRunAsync(ids[0]))
-                {
-                    elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-                }
+                await Eventually.UntilAsync(
+                    _ => _CanAcquireRunAsync(ids[0]),
+                    acquirable => !acquirable,
+                    TimeSpan.FromSeconds(10),
+                    TimeSpan.FromMilliseconds(50)
+                );
 
                 (await _CanAcquireRunAsync(ids[2])).Should().BeTrue();
             }

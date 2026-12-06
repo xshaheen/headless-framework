@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -88,12 +89,20 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider
             .GetRequiredService<IBus>()
             .PublishAsync(new PriceChanged("sku-1"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => probe.Consumed.Count == 1);
+        await Eventually.UntilAsync(
+            () => probe.Consumed.Count == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
 
         // then
         probe.Consumed.Should().Equal("sku-1");
         storage.ReceivedWrites.Should().BeEmpty("an every-instance delivery keeps no inbox or received row");
-        await _WaitUntilAsync(() => factory.Commits(PriceCache.Identity) == 1);
+        await Eventually.UntilAsync(
+            () => factory.Commits(PriceCache.Identity) == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
         factory.Rejects(PriceCache.Identity).Should().Be(0);
     }
 
@@ -120,8 +129,10 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // when
         await bus.PublishAsync(new PriceChanged(PriceCache.FailingSku), cancellationToken: AbortToken);
         await bus.PublishAsync(new PriceChanged("sku-2"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() =>
-            probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2
+        await Eventually.UntilAsync(
+            () => probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
 
         // then
@@ -295,8 +306,12 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the attachment starts its own client, and the subscription whose hook made it is not rebuilt again
-        await _WaitUntilAsync(() =>
-            registry.GetDescriptors() is [var attached] && factory.SubscribedClients(attached.SubscriptionName) == 1
+        await Eventually.UntilAsync(
+            () =>
+                registry.GetDescriptors() is [var attached]
+                && factory.SubscribedClients(attached.SubscriptionName) == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
         probe.Established.Select(x => x.Generation).Should().Equal(1, 2);
     }
@@ -332,14 +347,17 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the hook's own subscription attaches once the first one releases the lock
-        await _WaitUntilAsync(() =>
-            registry.GetDescriptors().Count == 2
-            && registry
-                .GetDescriptors()
-                .Any(x =>
-                    string.Equals(x.HandlerId, "tests.hook-attached", StringComparison.Ordinal)
-                    && factory.SubscribedClients(x.SubscriptionName) == 1
-                )
+        await Eventually.UntilAsync(
+            () =>
+                registry.GetDescriptors().Count == 2
+                && registry
+                    .GetDescriptors()
+                    .Any(x =>
+                        string.Equals(x.HandlerId, "tests.hook-attached", StringComparison.Ordinal)
+                        && factory.SubscribedClients(x.SubscriptionName) == 1
+                    ),
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
         );
         probe.Established.Select(x => x.Generation).Should().Equal(1, 2);
     }
@@ -569,7 +587,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider
             .GetRequiredService<IBus>()
             .PublishAsync(new PriceChanged("sku-9"), cancellationToken: AbortToken);
-        await _WaitUntilAsync(() => received.Count == 1);
+        await Eventually.UntilAsync(() => received.Count == 1, TimeSpan.FromSeconds(10), cancellationToken: AbortToken);
 
         // then
         received.Should().Equal("sku-9");
@@ -608,7 +626,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await provider.GetRequiredService<IConsumerRegister>().ReStartAsync(force: true, AbortToken);
 
         // then
-        await _WaitUntilAsync(() => probe.Established.Count == 2);
+        await Eventually.UntilAsync(
+            () => probe.Established.Count == 2,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
         probe.Established[1].IsReconnect.Should().BeTrue();
         probe.Established[1].Generation.Should().Be(2);
 
@@ -782,16 +804,6 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         );
         listener.Start();
         return listener;
-    }
-
-    private static async Task _WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(20, timeout.Token);
-        }
     }
 
     /// <summary>Records every consumer client request and wraps each client so a test can count settlements.</summary>

@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.Core;
@@ -307,23 +308,13 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         ack.EnsureSuccess();
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
-
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting until {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string description) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            _Wait,
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: description
+        );
 
     // Every test owns a subject root of its own: JetStream refuses two streams with overlapping subjects on one server.
     private sealed record TestScope(string Root, string MessageName, string Stream)

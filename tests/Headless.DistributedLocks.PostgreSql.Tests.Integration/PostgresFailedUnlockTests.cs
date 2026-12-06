@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Npgsql;
 
@@ -46,24 +47,14 @@ public sealed class PostgresFailedUnlockTests(PostgreSqlDistributedLockFixture f
 
         // then
         await release.Should().ThrowAsync<InvalidOperationException>();
-        (await _WaitUntilFreeAsync(resource)).Should().BeTrue("the session holding the failed lock must be ended");
-    }
-
-    private async Task<bool> _WaitUntilFreeAsync(string resource)
-    {
-        var started = TimeProvider.System.GetTimestamp();
-
-        while (TimeProvider.System.GetElapsedTime(started) < _FreeWithin)
-        {
-            if (!await _IsHeldAsync(resource))
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-        }
-
-        return !await _IsHeldAsync(resource);
+        // The session holding the failed lock must be ended, which frees the lock.
+        await Eventually.UntilAsync(
+            _ => _IsHeldAsync(resource),
+            held => !held,
+            _FreeWithin,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
     }
 
     private async Task<bool> _IsHeldAsync(string resource)

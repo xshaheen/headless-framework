@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -23,26 +25,36 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
     /// undispatched for longer than any fixed number of yields, and a wait that gave up then fails an assertion the
     /// code was about to meet.
     /// </remarks>
-    protected static Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken = default)
-    {
-        return WaitUntilAsync(() => Task.FromResult(condition()), cancellationToken);
-    }
+    protected static Task WaitUntilAsync(
+        Func<bool> condition,
+        CancellationToken cancellationToken = default,
+        [CallerArgumentExpression(nameof(condition))] string? conditionExpression = null
+    ) =>
+        Eventually.UntilAsync(
+            condition,
+            _WaitBound,
+            TimeSpan.FromMilliseconds(1),
+            cancellationToken: cancellationToken,
+            conditionExpression: conditionExpression
+        );
 
     /// <summary>
     /// Waits on the wall clock until <paramref name="condition"/> returns <see langword="true"/>, calling it every
     /// millisecond, so a condition can also drive time forward between checks. Throws
     /// <see cref="TimeoutException"/> when it still does not hold after the wait bound.
     /// </summary>
-    protected static async Task WaitUntilAsync(
+    protected static Task WaitUntilAsync(
         Func<Task<bool>> condition,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if (!await EventuallyAsync(condition, _WaitBound, TimeSpan.FromMilliseconds(1), cancellationToken))
-        {
-            throw new TimeoutException($"The condition did not hold within {_WaitBound}.");
-        }
-    }
+        CancellationToken cancellationToken = default,
+        [CallerArgumentExpression(nameof(condition))] string? conditionExpression = null
+    ) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            _WaitBound,
+            TimeSpan.FromMilliseconds(1),
+            cancellationToken: cancellationToken,
+            conditionExpression: conditionExpression
+        );
 
     /// <summary>Advances time one second at a time until <paramref name="lostToken"/> fires.</summary>
     /// <remarks>
@@ -72,7 +84,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
     /// Gives queued background work a short, bounded chance to run, stopping early once <paramref name="condition"/>
     /// holds. Use it only to let work settle or before asserting that something did <em>not</em> happen; the budget is
     /// a fixed number of scheduler turns, so it can end before slow work finishes. To wait for something that must
-    /// happen, use <see cref="WaitUntilAsync(Func{bool}, CancellationToken)"/>.
+    /// happen, use <see cref="WaitUntilAsync(Func{bool}, CancellationToken, string?)"/>.
     /// </summary>
     protected static async Task DrainUntilAsync(Func<bool> condition, CancellationToken cancellationToken = default)
     {
@@ -86,39 +98,6 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
             {
                 await Task.Yield();
             }
-        }
-    }
-
-    /// <summary>
-    /// Polls <paramref name="predicate"/> on the wall clock until it returns <see langword="true"/> or the deadline elapses.
-    /// Used by wall-clock leaves (Redis) to absorb scheduling jitter when waiting for an asynchronous effect
-    /// (e.g. the writer-waiting marker becoming visible). On fake-clock leaves (InMemory) the predicate already
-    /// holds because <see cref="AdvanceTimeAsync"/> drains the thread pool, so it converges on the first probe.
-    /// </summary>
-    protected static async Task<bool> EventuallyAsync(
-        Func<Task<bool>> predicate,
-        TimeSpan? deadline = null,
-        TimeSpan? pollInterval = null,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var effectiveDeadline = deadline ?? TimeSpan.FromSeconds(5);
-        var effectivePollInterval = pollInterval ?? TimeSpan.FromMilliseconds(25);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        while (true)
-        {
-            if (await predicate())
-            {
-                return true;
-            }
-
-            if (sw.Elapsed >= effectiveDeadline)
-            {
-                return false;
-            }
-
-            await TimeProvider.System.Delay(effectivePollInterval, cancellationToken);
         }
     }
 

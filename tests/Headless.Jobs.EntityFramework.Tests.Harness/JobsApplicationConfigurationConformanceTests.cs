@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -310,20 +311,12 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     {
         // The background scheduler completes the job on its own loop, so the test observes the row until it reaches
         // the expected status or the budget runs out and the last status is reported.
-        var deadline = TimeProvider.System.GetUtcNow().AddSeconds(30);
-        var status = -1;
-        while (TimeProvider.System.GetUtcNow() < deadline)
-        {
-            (status, _) = await fixture.ReadTimeJobAsync(jobId, AbortToken);
-            if (status == (int)expected)
-            {
-                break;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-        }
-
-        return status;
+        return await Eventually.UntilAsync(
+            async cancellationToken => (await fixture.ReadTimeJobAsync(jobId, cancellationToken)).Status,
+            status => status == (int)expected,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100)
+        );
     }
 
     private async Task _ShareTransactionAsync<TContext>(Action<IServiceCollection> registerContext, bool commit)

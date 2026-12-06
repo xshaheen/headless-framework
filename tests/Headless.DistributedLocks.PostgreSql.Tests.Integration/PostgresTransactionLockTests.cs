@@ -5,6 +5,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Npgsql;
 
@@ -454,20 +455,16 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
     {
         await using var connection = await _OpenAsync();
 
-        while (true)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText =
-                "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE pid = @pid AND locktype = 'advisory' AND NOT granted";
-            command.Parameters.AddWithValue("pid", backendId);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM pg_catalog.pg_locks WHERE pid = @pid AND locktype = 'advisory' AND NOT granted";
+        command.Parameters.AddWithValue("pid", backendId);
 
-            if ((long)(await command.ExecuteScalarAsync(AbortToken))! > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
+        await Eventually.UntilAsync(
+            async cancellationToken => (long)(await command.ExecuteScalarAsync(cancellationToken))!,
+            ungrantedAdvisoryLocks => ungrantedAdvisoryLocks > 0,
+            interval: TimeSpan.FromMilliseconds(50)
+        );
     }
 
     private string _CreateResourceName()

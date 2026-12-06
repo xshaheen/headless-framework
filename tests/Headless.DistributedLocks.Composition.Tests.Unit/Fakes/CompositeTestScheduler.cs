@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
+using Headless.Testing;
+
 namespace Tests.Fakes;
 
 /// <summary>Scheduling helpers for composite-acquisition tests. Shared by the mutex, reader-writer, and semaphore suites.</summary>
@@ -9,7 +12,7 @@ internal static class CompositeTestScheduler
     private static readonly TimeSpan _DrainTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Yields until <paramref name="condition"/> holds, then asserts it. The coordinator's formation-renewal loop runs
+    /// Polls until <paramref name="condition"/> holds, and times out naming it otherwise. The coordinator's formation-renewal loop runs
     /// as detached continuations, so advancing a <c>FakeTimeProvider</c> only queues its next step — the test still has
     /// to let the scheduler drain before the effect is observable.
     /// </summary>
@@ -20,15 +23,14 @@ internal static class CompositeTestScheduler
     /// is indistinguishable from a real regression while depending on nothing but machine load, so it is worth spending
     /// idle time to rule out.
     /// </remarks>
-    internal static async Task DrainUntilAsync(Func<bool> condition)
-    {
-        var start = TimeProvider.System.GetTimestamp();
-
-        while (!condition() && TimeProvider.System.GetElapsedTime(start) < _DrainTimeout)
-        {
-            await Task.Yield();
-        }
-
-        condition().Should().BeTrue();
-    }
+    internal static Task DrainUntilAsync(
+        Func<bool> condition,
+        [CallerArgumentExpression(nameof(condition))] string? conditionExpression = null
+    ) =>
+        Eventually.UntilAsync(
+            condition,
+            _DrainTimeout,
+            TimeSpan.FromMilliseconds(1),
+            conditionExpression: conditionExpression
+        );
 }

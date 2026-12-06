@@ -13,6 +13,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -702,18 +703,14 @@ public static partial class JobsCoordinationFixtureExtensions
     public static async Task WaitForStampOwnerAsync(IHost host, CancellationToken cancellationToken)
     {
         var ownerIdentity = host.Services.GetRequiredService<IJobsOwnerIdentity>();
-        var timeout = TimeSpan.FromSeconds(30);
-        var stopwatch = Stopwatch.StartNew();
 
-        while (!ownerIdentity.TryGetStampOwner(out _))
-        {
-            if (stopwatch.Elapsed >= timeout)
-            {
-                throw new TimeoutException($"The node did not hold a stamp owner within {timeout}.");
-            }
-
-            await Task.Delay(HeartbeatInterval / 4, cancellationToken);
-        }
+        await Eventually.UntilAsync(
+            () => ownerIdentity.TryGetStampOwner(out _),
+            TimeSpan.FromSeconds(30),
+            HeartbeatInterval / 4,
+            cancellationToken: cancellationToken,
+            conditionExpression: "the node to hold a stamp owner"
+        );
     }
 
     /// <summary>Creates tables for a custom mapped Jobs DbContext.</summary>

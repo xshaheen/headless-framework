@@ -214,7 +214,10 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
             AbortToken
         );
 
-        await _PollUntilAsync(() => _storage.AcquireCount == 1);
+        await DistributedLockTestSupport.WaitUntilAsync(
+            () => _storage.AcquireCount == 1,
+            cancellationToken: AbortToken
+        );
 
         // The jittered delay is always in [80ms, 120ms), so no second storage attempt is allowed
         // strictly before the lower bound.
@@ -224,7 +227,10 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
 
         // Crossing the upper bound must complete the real polling signal and re-probe storage.
         _timeProvider.Advance(TimeSpan.FromMilliseconds(40) + TimeSpan.FromTicks(1));
-        await _PollUntilAsync(() => _storage.AcquireCount == 2);
+        await DistributedLockTestSupport.WaitUntilAsync(
+            () => _storage.AcquireCount == 2,
+            cancellationToken: AbortToken
+        );
 
         await using var handle = await acquire.Bounded();
         handle.Should().NotBeNull();
@@ -463,7 +469,10 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
 
         // First acquirer blocks as the single allowed waiter.
         var first = provider.TryAcquireAsync(resource, acquireOptions, AbortToken);
-        await _PollUntilAsync(() => blockingSignal.ActiveWaiters >= 1);
+        await DistributedLockTestSupport.WaitUntilAsync(
+            () => blockingSignal.ActiveWaiters >= 1,
+            cancellationToken: AbortToken
+        );
 
         // Second acquirer on the same resource overflows the per-resource cap.
         var act = async () => await provider.TryAcquireAsync(resource, acquireOptions, AbortToken);
@@ -492,7 +501,10 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         var acquireOptions = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMinutes(10) };
 
         var first = provider.TryAcquireAsync(Faker.Random.AlphaNumeric(12), acquireOptions, AbortToken);
-        await _PollUntilAsync(() => blockingSignal.ActiveWaiters >= 1);
+        await DistributedLockTestSupport.WaitUntilAsync(
+            () => blockingSignal.ActiveWaiters >= 1,
+            cancellationToken: AbortToken
+        );
 
         var act = async () => await provider.TryAcquireAsync(Faker.Random.AlphaNumeric(12), acquireOptions, AbortToken);
 
@@ -570,15 +582,6 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
             );
 
         await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
-    }
-
-    private async Task _PollUntilAsync(Func<bool> condition)
-    {
-        while (!condition())
-        {
-            AbortToken.ThrowIfCancellationRequested();
-            await Task.Yield();
-        }
     }
 
     private ConnectionScopedDistributedLock _CreateProvider(

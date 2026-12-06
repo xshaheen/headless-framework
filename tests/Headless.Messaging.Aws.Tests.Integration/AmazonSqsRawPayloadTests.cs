@@ -8,6 +8,7 @@ using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -69,12 +70,22 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         delivery.MessageId.Should().Be($"sqs:{sent.MessageId}");
 
         // then: the redelivery reached the core under the same SQS id, and the inbox did not run the handler again
-        await _WaitUntilAsync(() =>
-            Task.FromResult(
-                receives.Where(id => string.Equals(id, sent.MessageId, StringComparison.Ordinal)).Take(3).Count() == 2
-            )
+        await Eventually.UntilAsync(
+            _ =>
+                Task.FromResult(
+                    receives.Where(id => string.Equals(id, sent.MessageId, StringComparison.Ordinal)).Take(3).Count()
+                        == 2
+                ),
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
         );
-        await _WaitUntilAsync(async () => await _PendingAsync(sqs, queueUrl) == 0);
+        await Eventually.UntilAsync(
+            async _ => await _PendingAsync(sqs, queueUrl) == 0,
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
 
         // The redelivery was received before this send, so a handler run it caused would land ahead of the sentinel.
         await sqs.SendMessageAsync(
@@ -92,8 +103,18 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
 
         // then: it is stored as poisoned, deleted, and never handled
         var storage = provider.GetRequiredService<IDataStorage>();
-        await _WaitUntilAsync(async () => await _CountFailedAsync(storage, name) == 1);
-        await _WaitUntilAsync(async () => await _PendingAsync(sqs, queueUrl) == 0);
+        await Eventually.UntilAsync(
+            async _ => await _CountFailedAsync(storage, name) == 1,
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
+        await Eventually.UntilAsync(
+            async _ => await _PendingAsync(sqs, queueUrl) == 0,
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
         await sqs.SendMessageAsync(
             new SendMessageRequest { QueueUrl = queueUrl, MessageBody = """{"value":"sentinel-after-poison"}""" },
             AbortToken
@@ -197,7 +218,11 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
     private async Task _ForceRedeliveryAsync(IAmazonSQS sqs, string queueUrl, string receiptHandle)
     {
         await sqs.ChangeMessageVisibilityAsync(queueUrl, receiptHandle, 0, AbortToken);
-        await _WaitUntilAsync(async () => await _CountAsync(sqs, queueUrl, "ApproximateNumberOfMessages") == 0);
+        await Eventually.UntilAsync(
+            async _ => await _CountAsync(sqs, queueUrl, "ApproximateNumberOfMessages") == 0,
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromMilliseconds(100)
+        );
     }
 
     private IAmazonSQS _CreateSqsClient() => AwsClientFactory.CreateSqsClient(_Options());
@@ -228,16 +253,6 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
             );
 
         return page.TotalItems;
-    }
-
-    private async Task _WaitUntilAsync(Func<Task<bool>> condition)
-    {
-        using var timeout = TimeSpan.FromSeconds(20).ToCancellationTokenSource(AbortToken);
-
-        while (!await condition())
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-        }
     }
 
     public sealed record QueueProbe(string Value);

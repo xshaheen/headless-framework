@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -458,24 +459,21 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                SELECT COUNT(*) FROM sys.dm_tran_locks
-                WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND request_session_id = @sessionId
-                """;
-            command.Parameters.AddWithValue("sessionId", sessionId);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT COUNT(*) FROM sys.dm_tran_locks
+            WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND request_session_id = @sessionId
+            """;
+        command.Parameters.AddWithValue("sessionId", sessionId);
 
-            if (Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(25), AbortToken);
-        }
-
-        throw new TimeoutException("The contender never started waiting on an application lock.");
+        // 200 probes 25 ms apart was the old bound; the contender must start waiting on an application lock within it.
+        await Eventually.UntilAsync(
+            async cancellationToken =>
+                Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture),
+            waitingApplicationLocks => waitingApplicationLocks > 0,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromMilliseconds(25)
+        );
     }
 
     private ServiceProvider _BuildProvider()

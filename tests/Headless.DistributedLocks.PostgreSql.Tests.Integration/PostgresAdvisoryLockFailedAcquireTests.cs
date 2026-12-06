@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Npgsql;
 
@@ -116,20 +117,13 @@ public sealed class PostgresAdvisoryLockFailedAcquireTests(PostgreSqlDistributed
         await _WaitUntilAcquirableOnAnotherSessionAsync(strategy, resourceName);
     }
 
-    private async Task _WaitUntilAcquirableOnAnotherSessionAsync(PostgresAdvisoryLock strategy, string resourceName)
-    {
-        var started = TimeProvider.System.GetTimestamp();
-
-        while (!await _TryAcquireExclusiveOnAnotherSessionAsync(strategy, resourceName))
-        {
-            if (TimeProvider.System.GetElapsedTime(started) > TimeSpan.FromSeconds(30))
-            {
-                throw new TimeoutException("The advisory lock was still held 30 s after its session died.");
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-        }
-    }
+    private Task _WaitUntilAcquirableOnAnotherSessionAsync(PostgresAdvisoryLock strategy, string resourceName) =>
+        Eventually.UntilAsync(
+            _ => _TryAcquireExclusiveOnAnotherSessionAsync(strategy, resourceName),
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(20),
+            conditionExpression: "the advisory lock to be free after its session died"
+        );
 
     [Fact]
     public async Task should_report_not_acquired_when_a_bounded_wait_hits_its_lock_timeout()

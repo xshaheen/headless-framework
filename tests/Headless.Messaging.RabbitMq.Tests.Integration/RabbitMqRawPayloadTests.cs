@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RabbitMq;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
@@ -240,23 +241,13 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         return row!;
     }
 
-    private static async Task _WaitUntilAsync(Func<Task<bool>> condition, string description)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_Wait);
-
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting until {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition, string description) =>
+        Eventually.UntilAsync(
+            _ => condition(),
+            _Wait,
+            TimeSpan.FromMilliseconds(100),
+            conditionExpression: description
+        );
 
     private sealed class RawHost(
         ServiceProvider services,

@@ -4,6 +4,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -358,21 +359,15 @@ public sealed class JobsDurableRetryTests : TestBase
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid id,
         Func<TimeJobEntity, bool> condition
-    )
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        budget.CancelAfter(_RunBound);
-
-        while (true)
-        {
-            if (await store.GetTimeJobByIdAsync(id, budget.Token) is { } row && condition(row))
-            {
-                return row;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), budget.Token);
-        }
-    }
+    ) =>
+        (
+            await Eventually.UntilAsync(
+                cancellationToken => store.GetTimeJobByIdAsync(id, cancellationToken),
+                row => row is not null && condition(row),
+                _RunBound,
+                TimeSpan.FromMilliseconds(20)
+            )
+        )!;
 
     private sealed class HandlerFixture : IAsyncDisposable
     {

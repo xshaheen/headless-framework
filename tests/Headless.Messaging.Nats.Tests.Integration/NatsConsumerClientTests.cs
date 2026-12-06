@@ -1586,21 +1586,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         };
     }
 
-    private static async Task _WaitUntilAsync(Func<bool> condition, string description)
-    {
-        using var bound = TimeSpan.FromSeconds(10).ToCancellationTokenSource(AbortToken);
-        while (!condition())
-        {
-            try
-            {
-                await Task.Delay(20, bound.Token);
-            }
-            catch (OperationCanceledException e) when (!AbortToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Timed out waiting for {description}.", e);
-            }
-        }
-    }
+    private static Task _WaitUntilAsync(Func<bool> condition, string description) =>
+        Eventually.UntilAsync(
+            condition,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(20),
+            conditionExpression: description
+        );
 
     private static async Task _StopListeningAsync(Task listeningTask, CancellationTokenSource cts)
     {
