@@ -18,32 +18,30 @@ using Microsoft.Extensions.Time.Testing;
 #pragma warning disable xUnit1045 // The rows are notification object graphs; these theories do not need per-row enumeration in Test Explorer.
 namespace Tests;
 
-public sealed class ApnsCertificateAuthTests : TestBase
+public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates)
+    : TestBase,
+        IClassFixture<ApnsCertificateFixture>
 {
-    private const string _Password = "p12-test-password";
+    private const string _Password = ApnsCertificateFixture.Password;
     private const string _DeviceToken = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-    private X509Certificate2 _serverCertificate = null!;
-    private X509Certificate2 _clientCertificate = null!;
-    private string _clientPkcs12 = null!;
+    private readonly X509Certificate2 _serverCertificate = certificates.Server;
+    private readonly X509Certificate2 _clientCertificate = certificates.Client;
+    private readonly string _clientPkcs12 = certificates.ClientPkcs12;
     private FakeApnsServer _server = null!;
 
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
 
-        var now = DateTimeOffset.UtcNow;
-        _serverCertificate = TestCertificates.CreateServer(now.AddDays(-1), now.AddDays(30));
-        _clientCertificate = TestCertificates.CreateClient(now.AddDays(-1), now.AddDays(300));
-        _clientPkcs12 = TestCertificates.ToPkcs12Base64(_clientCertificate, _Password);
+        // Each test gets its own server, so the requests it records, its responder, and the client certificates it
+        // accepts never come from another test.
         _server = await FakeApnsServer.StartTlsAsync(_serverCertificate, _clientCertificate.Thumbprint, AbortToken);
     }
 
     protected override async ValueTask DisposeAsyncCore()
     {
         await _server.DisposeAsync();
-        _serverCertificate.Dispose();
-        _clientCertificate.Dispose();
         await base.DisposeAsyncCore();
     }
 
@@ -441,15 +439,15 @@ public sealed class ApnsCertificateAuthTests : TestBase
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
-        using var expired = TestCertificates.CreateClient(
-            clock.GetUtcNow().AddDays(-300),
-            clock.GetUtcNow().AddDays(-1)
-        );
+        // Only the expired scenario presents this certificate, so only it generates the key pair.
+        using var expired = string.Equals(scenario, "expired", StringComparison.Ordinal)
+            ? TestCertificates.CreateClient(clock.GetUtcNow().AddDays(-300), clock.GetUtcNow().AddDays(-1))
+            : null;
         const string renewedPassword = "renewed-password";
         var renewed = scenario switch
         {
             "expired" => _CertificateOptions(
-                TestCertificates.ToPkcs12Base64(expired, renewedPassword),
+                TestCertificates.ToPkcs12Base64(expired!, renewedPassword),
                 renewedPassword
             ),
             "wrong_password" => _CertificateOptions(_clientPkcs12, renewedPassword),
@@ -873,6 +871,38 @@ public sealed class ApnsCertificateAuthTests : TestBase
     }
 
     #endregion
+}
+
+/// <summary>
+/// The server and client certificates the tests share, generated once for the class: generating an RSA key pair and
+/// importing it costs far more than a test that only presents the certificate, and no test changes either one.
+/// </summary>
+public sealed class ApnsCertificateFixture : IDisposable
+{
+    public const string Password = "p12-test-password";
+
+    public ApnsCertificateFixture()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Server = TestCertificates.CreateServer(now.AddDays(-1), now.AddDays(30));
+        Client = TestCertificates.CreateClient(now.AddDays(-1), now.AddDays(300));
+        ClientPkcs12 = TestCertificates.ToPkcs12Base64(Client, Password);
+    }
+
+    /// <summary>The TLS certificate each test's server presents.</summary>
+    public X509Certificate2 Server { get; }
+
+    /// <summary>The client certificate each test's server accepts.</summary>
+    public X509Certificate2 Client { get; }
+
+    /// <summary><see cref="Client"/> with its private key as a base64 PKCS#12 file protected by <see cref="Password"/>.</summary>
+    public string ClientPkcs12 { get; }
+
+    public void Dispose()
+    {
+        Server.Dispose();
+        Client.Dispose();
+    }
 }
 
 /// <summary>Self-signed certificates generated in process, so no certificate file or secret is committed.</summary>
