@@ -8,13 +8,12 @@ namespace Headless.Search.PostgreSql;
 
 /// <summary>
 /// Opt-in readiness health check for PostgreSQL search, verifying UTF-8-aware <c>pg_trgm</c> trigram generation and
-/// (when configured) the search normalization function. Registered by
+/// any configured SQL normalization functions. Registered by
 /// <see cref="PostgreSqlSearchHealthChecksExtensions.AddPostgreSqlSearch" />.
 /// </summary>
 internal sealed class PostgreSqlSearchHealthCheck(
     IOptions<PostgreSqlSearchOptions> options,
-    ArabicSearchVersion? version,
-    bool requireTrigrams
+    PostgreSqlSearch.ReadinessPlan plan
 ) : IHealthCheck
 {
     internal const string OptionsResolutionFailedDescription =
@@ -58,13 +57,7 @@ internal sealed class PostgreSqlSearchHealthCheck(
         try
         {
             var failure = await PostgreSqlSearch
-                .CheckReadinessAsync(
-                    settings.ConnectionString,
-                    version,
-                    settings.Schema,
-                    requireTrigrams,
-                    cancellationToken
-                )
+                .CheckReadinessAsync(settings.ConnectionString, plan, settings.Schema, cancellationToken)
                 .ConfigureAwait(false);
 
             return failure is { } error

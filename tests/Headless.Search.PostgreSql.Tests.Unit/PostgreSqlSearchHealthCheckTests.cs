@@ -29,15 +29,19 @@ public sealed class PostgreSqlSearchHealthCheckTests : TestBase
     }
 
     [Fact]
-    public async Task should_register_check_with_custom_name_failure_status_tags_and_timeout()
+    public async Task should_register_check_with_custom_name_configure_failure_status_tags_and_timeout()
     {
         var services = new ServiceCollection();
         services
             .AddHealthChecks()
             .AddPostgreSqlSearch(
                 name: "trigram-search",
-                version: null,
-                requireTrigrams: true,
+                configure: options =>
+                {
+                    options.Schema = "search";
+                    options.RequireArabicSearch();
+                    options.RequireFunction("custom_norm", "Café", "cafe", schema: "app");
+                },
                 failureStatus: HealthStatus.Degraded,
                 tags: ["ready", "database"],
                 timeout: TimeSpan.FromSeconds(5)
@@ -61,13 +65,16 @@ public sealed class PostgreSqlSearchHealthCheckTests : TestBase
 
         var nullBuilder = () => PostgreSqlSearchHealthChecksExtensions.AddPostgreSqlSearch(null!);
         var blankName = () => builder.AddPostgreSqlSearch(name: "  ");
-        var invalidVersion = () => builder.AddPostgreSqlSearch(version: (ArabicSearchVersion)999);
-        var nothingEnabled = () => builder.AddPostgreSqlSearch(version: null, requireTrigrams: false);
+        var blankSchema = () => builder.AddPostgreSqlSearch(configure: o => o.Schema = "  ");
+        var invalidArabicVersion = () =>
+            builder.AddPostgreSqlSearch(configure: o => o.RequireArabicSearch((ArabicSearchVersion)999));
+        var nothingEnabled = () => builder.AddPostgreSqlSearch(configure: o => o.RequireTrigrams = false);
 
         nullBuilder.Should().Throw<ArgumentNullException>().WithParameterName("builder");
         blankName.Should().Throw<ArgumentException>().WithParameterName("name");
-        invalidVersion.Should().Throw<ArgumentOutOfRangeException>();
-        nothingEnabled.Should().Throw<ArgumentException>().WithParameterName("requireTrigrams");
+        blankSchema.Should().Throw<ArgumentException>();
+        invalidArabicVersion.Should().Throw<ArgumentOutOfRangeException>();
+        nothingEnabled.Should().Throw<ArgumentException>().WithParameterName("configure");
     }
 
     [Fact]

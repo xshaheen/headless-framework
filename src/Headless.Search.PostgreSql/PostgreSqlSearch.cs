@@ -14,7 +14,7 @@ namespace Headless.Search.PostgreSql;
 /// <summary>
 /// Runtime helpers for PostgreSQL trigram and normalized-key search: setting the session's <c>pg_trgm</c>
 /// word-similarity threshold and verifying that a database has <c>pg_trgm</c> (with a UTF-8-aware <c>LC_CTYPE</c>)
-/// and any configured search function ready.
+/// and any configured search normalization functions ready.
 /// </summary>
 [PublicAPI]
 public static partial class PostgreSqlSearch
@@ -30,11 +30,9 @@ public static partial class PostgreSqlSearch
     /// </remarks>
     public const double DefaultWordSimilarityThreshold = 0.5;
 
-    private const string _ArabicNormalizationProbeInput = "أحمد";
-
-    // A pure non-ASCII UTF-8 word: under libc LC_CTYPE = 'C', pg_trgm ignores all non-ASCII letters and produces 0
+    // Pure non-ASCII UTF-8 letters: under libc LC_CTYPE = 'C', pg_trgm ignores all non-ASCII letters and produces 0
     // trigrams (whereas a partially-ASCII word like "café" would still emit ASCII trigrams and mask the misconfiguration).
-    private const string _Utf8TrigramProbeInput = "محمد";
+    private const string _Utf8TrigramProbeInput = "éàüö";
 
     /// <summary>
     /// Returns <paramref name="connectionString" /> with PostgreSQL's startup <c>Options</c> parameter setting
@@ -82,143 +80,128 @@ public static partial class PostgreSqlSearch
     }
 
     /// <summary>
-    /// Verifies that the database named by <paramref name="connectionString" /> is ready for PostgreSQL search: that
-    /// <c>pg_trgm</c> is installed and produces trigrams for non-ASCII UTF-8 text (catching a misconfigured
-    /// <c>LC_CTYPE = 'C'</c> database), and when <paramref name="version" /> is supplied, that its Arabic normalization
-    /// function is installed in <paramref name="schema" /> and returns the expected key.
+    /// Verifies that the database named by <paramref name="connectionString" /> has <c>pg_trgm</c> installed and
+    /// produces trigrams for non-ASCII UTF-8 text (catching a misconfigured <c>LC_CTYPE = 'C'</c> database).
     /// </summary>
     /// <param name="connectionString">The Npgsql connection string.</param>
-    /// <param name="version">
-    /// The Arabic search rule version to verify, or <see langword="null" /> to check only <c>pg_trgm</c> and UTF-8
-    /// trigram support without requiring an <c>ar_norm</c> function. Defaults to <see cref="ArabicSearchVersion.V1" />.
-    /// </param>
-    /// <param name="schema">
-    /// The schema holding the search function when <paramref name="version" /> is not <see langword="null" />. Defaults
-    /// to <see cref="HeadlessStorageDefaults.Schema" />.
-    /// </param>
-    /// <param name="requireTrigrams">
-    /// When <see langword="true" /> (the default), verifies that <c>pg_trgm</c> is installed on the <c>search_path</c>
-    /// and produces trigrams for non-ASCII UTF-8 text. Set to <see langword="false" /> when the database does not use
-    /// <c>pg_trgm</c>.
-    /// </param>
     /// <param name="cancellationToken">Cancels the probe.</param>
-    /// <exception cref="ArgumentException">
-    /// <paramref name="connectionString" /> is blank, <paramref name="schema" /> is blank when
-    /// <paramref name="version" /> is specified, or both <paramref name="version" /> is <see langword="null" /> and
-    /// <paramref name="requireTrigrams" /> is <see langword="false" />.
-    /// </exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="version" /> is not a defined version.</exception>
+    /// <exception cref="ArgumentException"><paramref name="connectionString" /> is blank.</exception>
     /// <exception cref="InvalidOperationException">
-    /// A required search function is missing or returns an unexpected key, <c>pg_trgm</c> is missing, or <c>pg_trgm</c>
-    /// produces zero trigrams for non-ASCII UTF-8 text.
+    /// <c>pg_trgm</c> is missing or produces zero trigrams for non-ASCII UTF-8 text.
     /// </exception>
-    public static async Task EnsureReadyAsync(
-        string connectionString,
-        ArabicSearchVersion? version = ArabicSearchVersion.V1,
-        string schema = HeadlessStorageDefaults.Schema,
-        bool requireTrigrams = true,
-        CancellationToken cancellationToken = default
-    )
+    public static Task EnsureReadyAsync(string connectionString, CancellationToken cancellationToken = default)
     {
-        Argument.IsNotNullOrWhiteSpace(connectionString);
-        ValidateProbeArguments(version, schema, requireTrigrams);
-
-        var failure = await CheckReadinessAsync(connectionString, version, schema, requireTrigrams, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (failure is { } error)
-        {
-            throw new InvalidOperationException(error.Message, error.Exception);
-        }
+        return _EnsureReadyAsync(connectionString, BuildPlan(configure: null), cancellationToken);
     }
 
     /// <summary>
-    /// Verifies on <paramref name="connection" /> that PostgreSQL search is ready: that <c>pg_trgm</c> is installed and
-    /// produces trigrams for non-ASCII UTF-8 text (catching a misconfigured <c>LC_CTYPE = 'C'</c> database), and when
-    /// <paramref name="version" /> is supplied, that its Arabic normalization function is installed in
-    /// <paramref name="schema" /> and returns the expected key.
+    /// Verifies that the database named by <paramref name="connectionString" /> satisfies the readiness checks
+    /// configured by <paramref name="configure" />: <c>pg_trgm</c> UTF-8 trigram support and any configured SQL
+    /// normalization functions.
     /// </summary>
-    /// <param name="connection">The PostgreSQL database connection. Opened and closed only if not already open.</param>
-    /// <param name="version">
-    /// The Arabic search rule version to verify, or <see langword="null" /> to check only <c>pg_trgm</c> and UTF-8
-    /// trigram support without requiring an <c>ar_norm</c> function. Defaults to <see cref="ArabicSearchVersion.V1" />.
-    /// </param>
-    /// <param name="schema">
-    /// The schema holding the search function when <paramref name="version" /> is not <see langword="null" />. Defaults
-    /// to <see cref="HeadlessStorageDefaults.Schema" />.
-    /// </param>
-    /// <param name="requireTrigrams">
-    /// When <see langword="true" /> (the default), verifies that <c>pg_trgm</c> is installed on the <c>search_path</c>
-    /// and produces trigrams for non-ASCII UTF-8 text. Set to <see langword="false" /> when the database does not use
-    /// <c>pg_trgm</c>.
-    /// </param>
+    /// <param name="connectionString">The Npgsql connection string.</param>
+    /// <param name="configure">Configures the readiness checks to run.</param>
     /// <param name="cancellationToken">Cancels the probe.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="schema" /> is blank when <paramref name="version" /> is specified, or both
-    /// <paramref name="version" /> is <see langword="null" /> and <paramref name="requireTrigrams" /> is
-    /// <see langword="false" />.
+    /// <paramref name="connectionString" /> is blank, the configured schema is blank, or no readiness checks are enabled.
     /// </exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="version" /> is not a defined version.</exception>
     /// <exception cref="InvalidOperationException">
-    /// A required search function is missing or returns an unexpected key, <c>pg_trgm</c> is missing, or <c>pg_trgm</c>
-    /// produces zero trigrams for non-ASCII UTF-8 text.
+    /// A configured search function is missing or returns an unexpected key, <c>pg_trgm</c> is missing, or
+    /// <c>pg_trgm</c> produces zero trigrams for non-ASCII UTF-8 text.
     /// </exception>
-    public static async Task EnsureReadyAsync(
-        DbConnection connection,
-        ArabicSearchVersion? version = ArabicSearchVersion.V1,
-        string schema = HeadlessStorageDefaults.Schema,
-        bool requireTrigrams = true,
+    public static Task EnsureReadyAsync(
+        string connectionString,
+        Action<PostgreSqlSearchReadinessOptions> configure,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(connection);
-        ValidateProbeArguments(version, schema, requireTrigrams);
+        Argument.IsNotNull(configure);
 
-        var failure = await CheckReadinessAsync(connection, version, schema, requireTrigrams, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (failure is { } error)
-        {
-            throw new InvalidOperationException(error.Message, error.Exception);
-        }
+        return _EnsureReadyAsync(connectionString, BuildPlan(configure), cancellationToken);
     }
 
-    internal static void ValidateProbeArguments(ArabicSearchVersion? version, string schema, bool requireTrigrams)
+    /// <summary>
+    /// Verifies on <paramref name="connection" /> that <c>pg_trgm</c> is installed and produces trigrams for non-ASCII
+    /// UTF-8 text (catching a misconfigured <c>LC_CTYPE = 'C'</c> database).
+    /// </summary>
+    /// <param name="connection">The PostgreSQL database connection. Opened and closed only if not already open.</param>
+    /// <param name="cancellationToken">Cancels the probe.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="connection" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <c>pg_trgm</c> is missing or produces zero trigrams for non-ASCII UTF-8 text.
+    /// </exception>
+    public static Task EnsureReadyAsync(DbConnection connection, CancellationToken cancellationToken = default)
     {
-        if (version is { } definedVersion)
+        return _EnsureReadyAsync(connection, BuildPlan(configure: null), cancellationToken);
+    }
+
+    /// <summary>
+    /// Verifies on <paramref name="connection" /> that PostgreSQL satisfies the readiness checks configured by
+    /// <paramref name="configure" />: <c>pg_trgm</c> UTF-8 trigram support and any configured SQL normalization
+    /// functions.
+    /// </summary>
+    /// <param name="connection">The PostgreSQL database connection. Opened and closed only if not already open.</param>
+    /// <param name="configure">Configures the readiness checks to run.</param>
+    /// <param name="cancellationToken">Cancels the probe.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="connection" /> or <paramref name="configure" /> is <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// The configured schema is blank, or no readiness checks are enabled.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// A configured search function is missing or returns an unexpected key, <c>pg_trgm</c> is missing, or
+    /// <c>pg_trgm</c> produces zero trigrams for non-ASCII UTF-8 text.
+    /// </exception>
+    public static Task EnsureReadyAsync(
+        DbConnection connection,
+        Action<PostgreSqlSearchReadinessOptions> configure,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(configure);
+
+        return _EnsureReadyAsync(connection, BuildPlan(configure), cancellationToken);
+    }
+
+    internal static ReadinessPlan BuildPlan(Action<PostgreSqlSearchReadinessOptions>? configure)
+    {
+        var options = new PostgreSqlSearchReadinessOptions();
+        configure?.Invoke(options);
+
+        if (options.Schema is not null)
         {
-            Argument.IsNotNullOrWhiteSpace(schema);
-            _ = ArabicSearchRuleSet.For(definedVersion);
+            Argument.IsNotNullOrWhiteSpace(options.Schema);
         }
-        else if (!requireTrigrams)
+
+        if (!options.RequireTrigrams && options.Functions.Count == 0)
         {
             throw new ArgumentException(
-                "At least one readiness check must be enabled: specify a search version or set requireTrigrams to true.",
-                nameof(requireTrigrams)
+                "At least one readiness check must be enabled: keep RequireTrigrams enabled or register at least one function probe.",
+                nameof(configure)
             );
         }
+
+        return new ReadinessPlan(options.Schema, options.RequireTrigrams, [.. options.Functions]);
     }
 
     internal static async Task<ReadinessFailure?> CheckReadinessAsync(
         string connectionString,
-        ArabicSearchVersion? version,
-        string schema,
-        bool requireTrigrams,
+        ReadinessPlan plan,
+        string fallbackSchema,
         CancellationToken cancellationToken
     )
     {
         await using var connection = PostgreSqlDialect.Instance.CreateConnection(connectionString);
 
-        return await CheckReadinessAsync(connection, version, schema, requireTrigrams, cancellationToken)
-            .ConfigureAwait(false);
+        return await CheckReadinessAsync(connection, plan, fallbackSchema, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<ReadinessFailure?> CheckReadinessAsync(
         DbConnection connection,
-        ArabicSearchVersion? version,
-        string schema,
-        bool requireTrigrams,
+        ReadinessPlan plan,
+        string fallbackSchema,
         CancellationToken cancellationToken
     )
     {
@@ -232,23 +215,44 @@ public static partial class PostgreSqlSearch
 
         try
         {
-            var qualifiedName = version is { } v ? PostgreSqlArabicSearchFunction.QualifiedName(schema, v) : null;
-            var expectedKey = version is { } v2
-                ? ArabicSearchNormalizer.Normalize(_ArabicNormalizationProbeInput, v2)
-                : null;
+            var resolved = new List<ResolvedFunctionProbe>(plan.Functions.Count);
+            var projections = new List<string>(plan.Functions.Count + (plan.RequireTrigrams ? 1 : 0));
+
+            await using var command = connection.CreateCommand();
+
+            for (var i = 0; i < plan.Functions.Count; i++)
+            {
+                var probe = plan.Functions[i];
+                var schema = probe.Schema ?? plan.DefaultSchema ?? fallbackSchema;
+                Argument.IsNotNullOrWhiteSpace(schema);
+
+                var qualifiedName =
+                    $"{PostgreSqlDialect.Instance.Quote(schema)}.{PostgreSqlDialect.Instance.Quote(probe.FunctionName)}";
+                var paramName = string.Create(CultureInfo.InvariantCulture, $"p{i}");
+
+                resolved.Add(new ResolvedFunctionProbe(qualifiedName, schema, probe));
+                projections.Add($"{qualifiedName}(@{paramName})");
+
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = paramName;
+                parameter.Value = probe.SampleInput;
+                command.Parameters.Add(parameter);
+            }
+
+            if (plan.RequireTrigrams)
+            {
+                projections.Add("cardinality(show_trgm(@trgm))");
+
+                var trgmParameter = command.CreateParameter();
+                trgmParameter.ParameterName = "trgm";
+                trgmParameter.Value = _Utf8TrigramProbeInput;
+                command.Parameters.Add(trgmParameter);
+            }
 
             try
             {
-                await using var command = connection.CreateCommand();
-#pragma warning disable CA2100 // False positive: schema is identifier-quoted by PostgreSqlDialect, function name comes from ArabicSearchVersion, and probe literals are compile-time constants.
-                command.CommandText = (qualifiedName, requireTrigrams) switch
-                {
-                    (not null, true) =>
-                        $"SELECT {qualifiedName}('{_ArabicNormalizationProbeInput}'), cardinality(show_trgm('{_Utf8TrigramProbeInput}'))",
-                    (not null, false) => $"SELECT {qualifiedName}('{_ArabicNormalizationProbeInput}')",
-                    (null, true) => $"SELECT cardinality(show_trgm('{_Utf8TrigramProbeInput}'))",
-                    _ => throw new InvalidOperationException("No readiness probe selected."),
-                };
+#pragma warning disable CA2100 // Schema and function identifiers are identifier-quoted by PostgreSqlDialect; all probe inputs are bound as SQL parameters.
+                command.CommandText = $"SELECT {string.Join(", ", projections)}";
 #pragma warning restore CA2100
 
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -258,28 +262,26 @@ public static partial class PostgreSqlSearch
                     return new ReadinessFailure("PostgreSQL search readiness probe returned no rows.", Exception: null);
                 }
 
-                var trigramOrdinal = 0;
-
-                if (qualifiedName is not null)
+                for (var i = 0; i < resolved.Count; i++)
                 {
-                    var normalized = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false)
+                    var item = resolved[i];
+                    var normalized = await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false)
                         ? null
-                        : reader.GetString(0);
+                        : reader.GetString(i);
 
-                    if (!string.Equals(normalized, expectedKey, StringComparison.Ordinal))
+                    if (!string.Equals(normalized, item.Probe.ExpectedOutput, StringComparison.Ordinal))
                     {
                         return new ReadinessFailure(
-                            $"PostgreSQL search function {qualifiedName} returned '{normalized ?? "<null>"}' for "
-                                + $"'{_ArabicNormalizationProbeInput}', expected '{expectedKey}'.",
+                            $"PostgreSQL search function {item.QualifiedName} returned '{normalized ?? "<null>"}' for "
+                                + $"'{item.Probe.SampleInput}', expected '{item.Probe.ExpectedOutput}'.",
                             Exception: null
                         );
                     }
-
-                    trigramOrdinal = 1;
                 }
 
-                if (requireTrigrams)
+                if (plan.RequireTrigrams)
                 {
+                    var trigramOrdinal = resolved.Count;
                     var trigramCount = await reader
                         .IsDBNullAsync(trigramOrdinal, cancellationToken)
                         .ConfigureAwait(false)
@@ -304,8 +306,8 @@ public static partial class PostgreSqlSearch
             {
                 return await _DiagnoseMissingObjectAsync(
                         connection,
-                        qualifiedName,
-                        requireTrigrams,
+                        resolved,
+                        plan.RequireTrigrams,
                         ex,
                         cancellationToken
                     )
@@ -321,15 +323,54 @@ public static partial class PostgreSqlSearch
         }
     }
 
+    private static async Task _EnsureReadyAsync(
+        string connectionString,
+        ReadinessPlan plan,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(connectionString);
+
+        var failure = await CheckReadinessAsync(
+                connectionString,
+                plan,
+                HeadlessStorageDefaults.Schema,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (failure is { } error)
+        {
+            throw new InvalidOperationException(error.Message, error.Exception);
+        }
+    }
+
+    private static async Task _EnsureReadyAsync(
+        DbConnection connection,
+        ReadinessPlan plan,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(connection);
+
+        var failure = await CheckReadinessAsync(connection, plan, HeadlessStorageDefaults.Schema, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (failure is { } error)
+        {
+            throw new InvalidOperationException(error.Message, error.Exception);
+        }
+    }
+
     private static async Task<ReadinessFailure> _DiagnoseMissingObjectAsync(
         DbConnection connection,
-        string? qualifiedName,
+        List<ResolvedFunctionProbe> resolved,
         bool requireTrigrams,
         PostgresException exception,
         CancellationToken cancellationToken
     )
     {
-        if (qualifiedName is null)
+        if (resolved.Count == 0)
         {
             return new ReadinessFailure(
                 "PostgreSQL extension 'pg_trgm' is not installed on the search_path. "
@@ -338,41 +379,72 @@ public static partial class PostgreSqlSearch
             );
         }
 
-        if (string.Equals(exception.SqlState, "3F000", StringComparison.Ordinal))
+        // Locale-independent lookup: avoids parsing localized PostgreSQL error messages and handles missing schemas
+        // without throwing (to_regprocedure / to_regnamespace return NULL when the object or schema does not exist).
+        await using var lookup = connection.CreateCommand();
+        var checks = new List<string>((resolved.Count * 2) + 1);
+
+        for (var i = 0; i < resolved.Count; i++)
         {
-            return new ReadinessFailure(
-                $"PostgreSQL search function {qualifiedName} is missing (schema does not exist). "
-                    + "Run 'resources provision' or apply the exported Headless schema script.",
-                exception
-            );
+            var fnParamName = string.Create(CultureInfo.InvariantCulture, $"fn{i}");
+            var nsParamName = string.Create(CultureInfo.InvariantCulture, $"ns{i}");
+
+            checks.Add($"to_regprocedure(@{fnParamName}) IS NOT NULL");
+            checks.Add($"to_regnamespace(@{nsParamName}) IS NOT NULL");
+
+            var fnParam = lookup.CreateParameter();
+            fnParam.ParameterName = fnParamName;
+            fnParam.Value = $"{resolved[i].QualifiedName}(text)";
+            lookup.Parameters.Add(fnParam);
+
+            var nsParam = lookup.CreateParameter();
+            nsParam.ParameterName = nsParamName;
+            nsParam.Value = PostgreSqlDialect.Instance.Quote(resolved[i].Schema);
+            lookup.Parameters.Add(nsParam);
         }
 
-        // Locale-independent lookup: avoids parsing localized PostgreSQL error messages.
-        await using var lookup = connection.CreateCommand();
-        lookup.CommandText = "SELECT to_regprocedure(@fn) IS NOT NULL, to_regprocedure('show_trgm(text)') IS NOT NULL";
+        checks.Add("to_regprocedure('show_trgm(text)') IS NOT NULL");
 
-        var fnParam = lookup.CreateParameter();
-        fnParam.ParameterName = "fn";
-        fnParam.Value = $"{qualifiedName}(text)";
-        lookup.Parameters.Add(fnParam);
+#pragma warning disable CA2100 // Projection list contains only internally generated parameter placeholders.
+        lookup.CommandText = $"SELECT {string.Join(", ", checks)}";
+#pragma warning restore CA2100
 
         await using var reader = await lookup.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
         if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            var hasFunction =
-                !await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) && reader.GetBoolean(0);
-            var hasTrgm =
-                !await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) && reader.GetBoolean(1);
-
-            if (!hasFunction)
+            for (var i = 0; i < resolved.Count; i++)
             {
-                return new ReadinessFailure(
-                    $"PostgreSQL search function {qualifiedName} is missing. "
-                        + "Run 'resources provision' or apply the exported Headless schema script.",
-                    exception
-                );
+                var hasFunction =
+                    !await reader.IsDBNullAsync(i * 2, cancellationToken).ConfigureAwait(false)
+                    && reader.GetBoolean(i * 2);
+                var hasSchema =
+                    !await reader.IsDBNullAsync((i * 2) + 1, cancellationToken).ConfigureAwait(false)
+                    && reader.GetBoolean((i * 2) + 1);
+
+                if (!hasSchema)
+                {
+                    return new ReadinessFailure(
+                        $"PostgreSQL search function {resolved[i].QualifiedName} is missing (schema does not exist). "
+                            + "Run 'resources provision' or apply the exported Headless schema script.",
+                        exception
+                    );
+                }
+
+                if (!hasFunction)
+                {
+                    return new ReadinessFailure(
+                        $"PostgreSQL search function {resolved[i].QualifiedName} is missing. "
+                            + "Run 'resources provision' or apply the exported Headless schema script.",
+                        exception
+                    );
+                }
             }
+
+            var trgmOrdinal = resolved.Count * 2;
+            var hasTrgm =
+                !await reader.IsDBNullAsync(trgmOrdinal, cancellationToken).ConfigureAwait(false)
+                && reader.GetBoolean(trgmOrdinal);
 
             if (requireTrigrams && !hasTrgm)
             {
@@ -384,7 +456,10 @@ public static partial class PostgreSqlSearch
             }
         }
 
-        return new ReadinessFailure($"PostgreSQL search readiness check failed for {qualifiedName}.", exception);
+        return new ReadinessFailure(
+            $"PostgreSQL search readiness check failed for {string.Join(", ", resolved.Select(static r => r.QualifiedName))}.",
+            exception
+        );
     }
 
     [GeneratedRegex(
@@ -394,5 +469,17 @@ public static partial class PostgreSqlSearch
     )]
     private static partial Regex WordSimilarityThresholdOptionRegex { get; }
 
+    internal sealed record ReadinessPlan(
+        string? DefaultSchema,
+        bool RequireTrigrams,
+        IReadOnlyList<PostgreSqlSearchFunctionProbe> Functions
+    );
+
     internal readonly record struct ReadinessFailure(string Message, Exception? Exception);
+
+    private readonly record struct ResolvedFunctionProbe(
+        string QualifiedName,
+        string Schema,
+        PostgreSqlSearchFunctionProbe Probe
+    );
 }

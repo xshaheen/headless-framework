@@ -326,17 +326,19 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
     [Fact]
     public async Task should_verify_readiness_and_diagnose_missing_function_missing_pg_trgm_and_c_locale()
     {
-        // 1. Missing schema (3F000) and trigram-only missing pg_trgm (42883)
+        // 1. Default check (trigrams only) fails naming pg_trgm; RequireArabicSearch fails naming missing schema/function.
         var emptyDb = await fixture.CreateDatabaseAsync(AbortToken);
-        var missingSchema = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
-        await missingSchema.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*missing*");
-
-        var trigramOnlyMissing = () =>
-            PostgreSqlSearch.EnsureReadyAsync(emptyDb, version: null, cancellationToken: AbortToken);
-        await trigramOnlyMissing
+        var defaultMissingTrgm = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, AbortToken);
+        await defaultMissingTrgm
             .Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*pg_trgm*not installed*");
+
+        var missingSchema = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, o => o.RequireArabicSearch(), AbortToken);
+        await missingSchema
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*ar_norm_v1*missing*schema does not exist*");
 
         // 2. Schema exists, function missing (42883)
         await using (var conn = new NpgsqlConnection(emptyDb))
@@ -345,7 +347,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             await _ExecuteAsync(conn, "CREATE SCHEMA headless");
         }
 
-        var missingFunction = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        var missingFunction = () =>
+            PostgreSqlSearch.EnsureReadyAsync(emptyDb, o => o.RequireArabicSearch(), AbortToken);
         await missingFunction.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*missing*");
 
         // 3. Function provisioned, pg_trgm missing (42883)
@@ -354,26 +357,64 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             await host.Services.ProvisionResourcesAsync(AbortToken);
         }
 
-        var missingTrgm = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        var missingTrgm = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, o => o.RequireArabicSearch(), AbortToken);
         await missingTrgm.Should().ThrowAsync<InvalidOperationException>().WithMessage("*pg_trgm*not installed*");
 
-        // Without requireTrigrams, the provisioned function alone is ready.
-        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, requireTrigrams: false, cancellationToken: AbortToken);
+        // Without RequireTrigrams, the provisioned function alone is ready.
+        await PostgreSqlSearch.EnsureReadyAsync(
+            emptyDb,
+            o =>
+            {
+                o.RequireTrigrams = false;
+                o.RequireArabicSearch();
+            },
+            AbortToken
+        );
 
-        // 4. Function + pg_trgm on UTF-8 database -> both full and trigram-only readiness + health check report Healthy.
+        // 4. pg_trgm + custom function + Arabic function on UTF-8 database -> all readiness checks + health checks report Healthy.
         await using (var conn = new NpgsqlConnection(emptyDb))
         {
             await conn.OpenAsync(AbortToken);
-            await _ExecuteAsync(conn, "CREATE EXTENSION pg_trgm");
+            await _ExecuteAsync(
+                conn,
+                """
+                CREATE EXTENSION pg_trgm;
+                CREATE SCHEMA custom;
+                CREATE FUNCTION custom.lower_trim(value text) RETURNS text
+                    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+                    RETURN btrim(lower(value));
+                """
+            );
         }
 
-        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
-        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, version: null, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(
+            emptyDb,
+            o => o.RequireArabicSearch().RequireFunction("lower_trim", "  Café  ", "café", schema: "custom"),
+            AbortToken
+        );
 
-        var healthyReport = await _RunHealthCheckAsync(emptyDb);
-        healthyReport.Status.Should().Be(HealthStatus.Healthy);
+        var wrongCustomOutput = () =>
+            PostgreSqlSearch.EnsureReadyAsync(
+                emptyDb,
+                o => o.RequireFunction("lower_trim", "  Café  ", "wrong", schema: "custom"),
+                AbortToken
+            );
+        await wrongCustomOutput
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*lower_trim*expected 'wrong'*");
 
-        // 5. Function + pg_trgm on LC_CTYPE = 'C' database -> fails naming LC_CTYPE, health check Unhealthy.
+        var healthyDefault = await _RunHealthCheckAsync(emptyDb);
+        healthyDefault.Status.Should().Be(HealthStatus.Healthy);
+
+        var healthyWithFunctions = await _RunHealthCheckAsync(
+            emptyDb,
+            o => o.RequireArabicSearch().RequireFunction("lower_trim", "  Café  ", "café", schema: "custom")
+        );
+        healthyWithFunctions.Status.Should().Be(HealthStatus.Healthy);
+
+        // 5. pg_trgm + function on LC_CTYPE = 'C' database -> fails naming LC_CTYPE, health check Unhealthy.
         var cLocaleDb = await fixture.CreateDatabaseAsync(AbortToken, lcCtype: "C");
         using (var host = PostgreSqlSearchFixture.CreateHost(cLocaleDb))
         {
@@ -386,19 +427,27 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             await _ExecuteAsync(conn, "CREATE EXTENSION pg_trgm");
         }
 
-        var cLocaleCheck = () => PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, cancellationToken: AbortToken);
-        await cLocaleCheck.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
+        var cLocaleDefault = () => PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, AbortToken);
+        await cLocaleDefault.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
 
-        var cLocaleTrigramOnly = () =>
-            PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, version: null, cancellationToken: AbortToken);
-        await cLocaleTrigramOnly
+        var cLocaleWithArabic = () =>
+            PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, o => o.RequireArabicSearch(), AbortToken);
+        await cLocaleWithArabic
             .Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*zero trigrams*LC_CTYPE*");
 
-        await PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, requireTrigrams: false, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(
+            cLocaleDb,
+            o =>
+            {
+                o.RequireTrigrams = false;
+                o.RequireArabicSearch();
+            },
+            AbortToken
+        );
 
-        var unhealthyReport = await _RunHealthCheckAsync(cLocaleDb);
+        var unhealthyReport = await _RunHealthCheckAsync(cLocaleDb, o => o.RequireArabicSearch());
         unhealthyReport.Status.Should().Be(HealthStatus.Unhealthy);
         unhealthyReport
             .Entries[PostgreSqlSearchHealthChecksExtensions.DefaultName]
@@ -406,12 +455,15 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             .Contain("LC_CTYPE");
     }
 
-    private static async Task<HealthReport> _RunHealthCheckAsync(string connectionString)
+    private static async Task<HealthReport> _RunHealthCheckAsync(
+        string connectionString,
+        Action<PostgreSqlSearchReadinessOptions>? configure = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
-        services.AddHealthChecks().AddPostgreSqlSearch();
+        services.AddHealthChecks().AddPostgreSqlSearch(configure: configure);
 
         await using var provider = services.BuildServiceProvider();
 

@@ -119,73 +119,104 @@ public sealed class PostgreSqlSearchTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_invalid_arguments_for_ensure_ready()
+    public async Task should_reject_invalid_arguments_for_ensure_ready_and_probes()
     {
-        var nullConnection = () =>
-            PostgreSqlSearch.EnsureReadyAsync((DbConnection)null!, cancellationToken: AbortToken);
-        var blankConnectionString = () => PostgreSqlSearch.EnsureReadyAsync("  ", cancellationToken: AbortToken);
-        var blankSchema = () =>
-            PostgreSqlSearch.EnsureReadyAsync(_ConnectionString, schema: "  ", cancellationToken: AbortToken);
-        var invalidVersion = () =>
+        var nullConnection = () => PostgreSqlSearch.EnsureReadyAsync((DbConnection)null!, AbortToken);
+        var nullConfigureOnString = () =>
+            PostgreSqlSearch.EnsureReadyAsync(_ConnectionString, configure: null!, AbortToken);
+        var nullConfigureOnConnection = async () =>
+        {
+            await using var conn = new FakeDbConnection(ConnectionState.Open, []);
+            await PostgreSqlSearch.EnsureReadyAsync(conn, configure: null!, AbortToken);
+        };
+        var blankConnectionString = () => PostgreSqlSearch.EnsureReadyAsync("  ", AbortToken);
+        var blankSchema = () => PostgreSqlSearch.EnsureReadyAsync(_ConnectionString, o => o.Schema = "  ", AbortToken);
+        var invalidArabicVersion = () =>
             PostgreSqlSearch.EnsureReadyAsync(
                 _ConnectionString,
-                version: (ArabicSearchVersion)999,
-                cancellationToken: AbortToken
+                o => o.RequireArabicSearch((ArabicSearchVersion)999),
+                AbortToken
             );
         var nothingEnabled = () =>
-            PostgreSqlSearch.EnsureReadyAsync(
-                _ConnectionString,
-                version: null,
-                requireTrigrams: false,
-                cancellationToken: AbortToken
-            );
+            PostgreSqlSearch.EnsureReadyAsync(_ConnectionString, o => o.RequireTrigrams = false, AbortToken);
+        var blankFunctionName = () => new PostgreSqlSearchFunctionProbe("  ", "in", "out");
+        var nullSampleInput = () => new PostgreSqlSearchFunctionProbe("fn", null!, "out");
+        var nullExpectedOutput = () => new PostgreSqlSearchFunctionProbe("fn", "in", null!);
+        var blankProbeSchema = () => new PostgreSqlSearchFunctionProbe("fn", "in", "out", schema: "  ");
+        var nullProbe = () => new PostgreSqlSearchReadinessOptions().RequireFunction(null!);
+        var nullOptionsArabic = () =>
+            PostgreSqlArabicSearchReadinessExtensions.RequireArabicSearch(null!, ArabicSearchVersion.V1);
 
         await nullConnection.Should().ThrowAsync<ArgumentNullException>().WithParameterName("connection");
+        await nullConfigureOnString.Should().ThrowAsync<ArgumentNullException>().WithParameterName("configure");
+        await nullConfigureOnConnection.Should().ThrowAsync<ArgumentNullException>().WithParameterName("configure");
         await blankConnectionString.Should().ThrowAsync<ArgumentException>().WithParameterName("connectionString");
-        await blankSchema.Should().ThrowAsync<ArgumentException>().WithParameterName("schema");
-        await invalidVersion.Should().ThrowAsync<ArgumentOutOfRangeException>();
-        await nothingEnabled.Should().ThrowAsync<ArgumentException>().WithParameterName("requireTrigrams");
+        await blankSchema.Should().ThrowAsync<ArgumentException>();
+        await invalidArabicVersion.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await nothingEnabled.Should().ThrowAsync<ArgumentException>().WithParameterName("configure");
+        blankFunctionName.Should().Throw<ArgumentException>().WithParameterName("functionName");
+        nullSampleInput.Should().Throw<ArgumentNullException>().WithParameterName("sampleInput");
+        nullExpectedOutput.Should().Throw<ArgumentNullException>().WithParameterName("expectedOutput");
+        blankProbeSchema.Should().Throw<ArgumentException>().WithParameterName("schema");
+        nullProbe.Should().Throw<ArgumentNullException>().WithParameterName("probe");
+        nullOptionsArabic.Should().Throw<ArgumentNullException>().WithParameterName("options");
     }
 
     [Fact]
-    public async Task should_open_and_close_a_closed_connection_when_probing_readiness()
+    public async Task should_probe_only_trigrams_by_default_and_open_and_close_a_closed_connection()
     {
         await using var connection = new FakeDbConnection(
             ConnectionState.Closed,
-            [
-                ["احمد", 5],
-            ]
-        );
-
-        await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
-
-        connection.OpenCount.Should().Be(1);
-        connection.CloseCount.Should().Be(1);
-        connection.State.Should().Be(ConnectionState.Closed);
-        connection
-            .LastCommandText.Should()
-            .Be("SELECT \"headless\".ar_norm_v1('أحمد'), cardinality(show_trgm('محمد'))");
-    }
-
-    [Fact]
-    public async Task should_probe_only_trigrams_when_version_is_null()
-    {
-        await using var connection = new FakeDbConnection(
-            ConnectionState.Open,
             [
                 [5],
             ]
         );
 
-        await PostgreSqlSearch.EnsureReadyAsync(connection, version: null, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(connection, AbortToken);
 
-        connection.OpenCount.Should().Be(0);
-        connection.CloseCount.Should().Be(0);
-        connection.LastCommandText.Should().Be("SELECT cardinality(show_trgm('محمد'))");
+        connection.OpenCount.Should().Be(1);
+        connection.CloseCount.Should().Be(1);
+        connection.State.Should().Be(ConnectionState.Closed);
+        connection.LastCommandText.Should().Be("SELECT cardinality(show_trgm(@trgm))");
+        connection.LastParameters.Should().ContainKey("trgm").WhoseValue.Should().Be("éàüö");
     }
 
     [Fact]
-    public async Task should_leave_an_already_open_connection_open_when_probing_readiness()
+    public async Task should_probe_configured_functions_and_trigrams_in_one_parameterized_round_trip()
+    {
+        await using var connection = new FakeDbConnection(
+            ConnectionState.Open,
+            [
+                ["احمد", "cafe", 5],
+            ]
+        );
+
+        await PostgreSqlSearch.EnsureReadyAsync(
+            connection,
+            options =>
+            {
+                options.Schema = "search";
+                options.RequireArabicSearch();
+                options.RequireFunction("latin_norm_v1", "Café", "cafe", schema: "custom");
+            },
+            AbortToken
+        );
+
+        connection.OpenCount.Should().Be(0);
+        connection.CloseCount.Should().Be(0);
+        connection.State.Should().Be(ConnectionState.Open);
+        connection
+            .LastCommandText.Should()
+            .Be(
+                "SELECT \"search\".\"ar_norm_v1\"(@p0), \"custom\".\"latin_norm_v1\"(@p1), cardinality(show_trgm(@trgm))"
+            );
+        connection.LastParameters["p0"].Should().Be("أحمد");
+        connection.LastParameters["p1"].Should().Be("Café");
+        connection.LastParameters["trgm"].Should().Be("éàüö");
+    }
+
+    [Fact]
+    public async Task should_probe_only_configured_functions_when_trigrams_are_disabled()
     {
         await using var connection = new FakeDbConnection(
             ConnectionState.Open,
@@ -196,15 +227,22 @@ public sealed class PostgreSqlSearchTests : TestBase
 
         await PostgreSqlSearch.EnsureReadyAsync(
             connection,
-            schema: "search",
-            requireTrigrams: false,
-            cancellationToken: AbortToken
+            options =>
+            {
+                options.RequireTrigrams = false;
+                options.RequireArabicSearch(schema: "search");
+            },
+            AbortToken
         );
 
         connection.OpenCount.Should().Be(0);
         connection.CloseCount.Should().Be(0);
-        connection.State.Should().Be(ConnectionState.Open);
-        connection.LastCommandText.Should().Be("SELECT \"search\".ar_norm_v1('أحمد')");
+        connection.LastCommandText.Should().Be("SELECT \"search\".\"ar_norm_v1\"(@p0)");
+        connection
+            .LastParameters.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new KeyValuePair<string, object?>("p0", "أحمد"));
     }
 
     [Fact]
@@ -212,7 +250,7 @@ public sealed class PostgreSqlSearchTests : TestBase
     {
         await using var connection = new FakeDbConnection(ConnectionState.Open, []);
 
-        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*returned no rows*");
     }
@@ -229,7 +267,8 @@ public sealed class PostgreSqlSearchTests : TestBase
             ]
         );
 
-        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () =>
+            await PostgreSqlSearch.EnsureReadyAsync(connection, o => o.RequireArabicSearch(), AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*expected 'احمد'*");
     }
@@ -242,11 +281,11 @@ public sealed class PostgreSqlSearchTests : TestBase
         await using var connection = new FakeDbConnection(
             ConnectionState.Open,
             [
-                ["احمد", trigramCount],
+                [trigramCount],
             ]
         );
 
-        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
     }
@@ -260,6 +299,9 @@ public sealed class PostgreSqlSearchTests : TestBase
         public int CloseCount { get; private set; }
 
         public string? LastCommandText { get; private set; }
+
+        public IReadOnlyDictionary<string, object?> LastParameters { get; private set; } =
+            new Dictionary<string, object?>(StringComparer.Ordinal);
 
         [AllowNull]
         public override string ConnectionString { get; set; } = string.Empty;
@@ -320,14 +362,40 @@ public sealed class PostgreSqlSearchTests : TestBase
 
             public override void Prepare() { }
 
-            protected override DbParameter CreateDbParameter() => throw new NotSupportedException();
+            protected override DbParameter CreateDbParameter() => new FakeDbParameter();
 
             protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
             {
                 connection.LastCommandText = CommandText;
+                connection.LastParameters = _parameters
+                    .Cast<DbParameter>()
+                    .ToDictionary(static p => p.ParameterName, static p => p.Value, StringComparer.Ordinal);
 
                 return new FakeDbDataReader(rows);
             }
+        }
+
+        private sealed class FakeDbParameter : DbParameter
+        {
+            public override DbType DbType { get; set; }
+
+            public override ParameterDirection Direction { get; set; } = ParameterDirection.Input;
+
+            public override bool IsNullable { get; set; }
+
+            [AllowNull]
+            public override string ParameterName { get; set; } = string.Empty;
+
+            public override int Size { get; set; }
+
+            [AllowNull]
+            public override string SourceColumn { get; set; } = string.Empty;
+
+            public override bool SourceColumnNullMapping { get; set; }
+
+            public override object? Value { get; set; }
+
+            public override void ResetDbType() { }
         }
 
         private sealed class FakeParameterCollection : DbParameterCollection

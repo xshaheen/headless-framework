@@ -18,18 +18,17 @@ public static class PostgreSqlSearchHealthChecksExtensions
     /// <summary>
     /// Registers an opt-in readiness health check that probes the database configured by
     /// <c>AddHeadlessSearch(setup =&gt; setup.UsePostgreSql(...))</c> to verify that <c>pg_trgm</c> produces trigrams
-    /// for non-ASCII UTF-8 text (catching a misconfigured <c>LC_CTYPE = 'C'</c> database) and, when
-    /// <paramref name="version" /> is supplied, that its search function is installed and returning the expected key.
+    /// for non-ASCII UTF-8 text (catching a misconfigured <c>LC_CTYPE = 'C'</c> database) and any SQL normalization
+    /// functions added via <paramref name="configure" />.
     /// </summary>
     /// <param name="builder">The <see cref="IHealthChecksBuilder" /> to add the check to.</param>
     /// <param name="name">The health check name; defaults to <see cref="DefaultName" />.</param>
-    /// <param name="version">
-    /// The Arabic search rule version to verify, or <see langword="null" /> to verify only <c>pg_trgm</c> and UTF-8
-    /// trigram support without requiring an <c>ar_norm</c> function. Defaults to <see cref="ArabicSearchVersion.V1" />.
-    /// </param>
-    /// <param name="requireTrigrams">
-    /// When <see langword="true" /> (the default), verifies that <c>pg_trgm</c> is installed and produces trigrams for
-    /// non-ASCII UTF-8 text. Set to <see langword="false" /> when the database does not use <c>pg_trgm</c>.
+    /// <param name="configure">
+    /// Optional callback configuring <see cref="PostgreSqlSearchReadinessOptions" /> (for example calling
+    /// <see cref="PostgreSqlSearchReadinessOptions.RequireFunction(string, string, string, string?)" /> or
+    /// <see cref="PostgreSqlArabicSearchReadinessExtensions.RequireArabicSearch" />, or toggling
+    /// <see cref="PostgreSqlSearchReadinessOptions.RequireTrigrams" />). When omitted, verifies UTF-8 <c>pg_trgm</c>
+    /// support only.
     /// </param>
     /// <param name="failureStatus">
     /// The <see cref="HealthStatus" /> reported when the probe fails; <see langword="null" /> means
@@ -40,15 +39,12 @@ public static class PostgreSqlSearchHealthChecksExtensions
     /// <returns>The <paramref name="builder" /> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="builder" /> is <see langword="null" />.</exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="name" /> is <see langword="null" /> or whitespace, or both <paramref name="version" /> is
-    /// <see langword="null" /> and <paramref name="requireTrigrams" /> is <see langword="false" />.
+    /// <paramref name="name" /> is blank, the configured schema is blank, or no readiness checks are enabled.
     /// </exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="version" /> is not a defined version.</exception>
     public static IHealthChecksBuilder AddPostgreSqlSearch(
         this IHealthChecksBuilder builder,
         string name = DefaultName,
-        ArabicSearchVersion? version = ArabicSearchVersion.V1,
-        bool requireTrigrams = true,
+        Action<PostgreSqlSearchReadinessOptions>? configure = null,
         HealthStatus? failureStatus = null,
         IEnumerable<string>? tags = null,
         TimeSpan? timeout = null
@@ -56,15 +52,15 @@ public static class PostgreSqlSearchHealthChecksExtensions
     {
         Argument.IsNotNull(builder);
         Argument.IsNotNullOrWhiteSpace(name);
-        PostgreSqlSearch.ValidateProbeArguments(version, "headless", requireTrigrams);
+
+        var plan = PostgreSqlSearch.BuildPlan(configure);
 
         return builder.Add(
             new HealthCheckRegistration(
                 name,
                 provider => new PostgreSqlSearchHealthCheck(
                     provider.GetRequiredService<IOptions<PostgreSqlSearchOptions>>(),
-                    version,
-                    requireTrigrams
+                    plan
                 ),
                 failureStatus,
                 tags,
