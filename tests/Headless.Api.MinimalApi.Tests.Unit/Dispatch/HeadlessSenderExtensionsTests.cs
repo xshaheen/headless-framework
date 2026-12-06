@@ -261,6 +261,94 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         responses.Single(response => response.StatusCode == 200).Type.Should().Be<ItemView>();
     }
 
+    [Fact]
+    public async Task should_dispatch_commands_for_ok_no_content_created_and_accepted()
+    {
+        // given
+        var sender = Substitute.For<ISender>();
+        var create = new CreateItemCommand("Pen");
+        var archive = new ArchiveItemCommand("a1");
+        sender.Send(create, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+        sender.Send(archive, AbortToken).Returns(ApiResult.Ok());
+
+        // when
+        var ok = await sender.DispatchAsync(create, AbortToken);
+        var noContent = await sender.DispatchAsync(archive, AbortToken);
+        var created = await sender.DispatchCreatedAsync(create, item => $"/items/{item.Id}", AbortToken);
+        var acceptedValued = await sender.DispatchAcceptedAsync(create, AbortToken);
+        var acceptedValuedLocated = await sender.DispatchAcceptedAsync(create, item => $"/jobs/{item.Id}", AbortToken);
+        var acceptedUnit = await sender.DispatchAcceptedAsync(archive, AbortToken);
+        var acceptedUnitLocated = await sender.DispatchAcceptedAsync(archive, "/jobs/a1", AbortToken);
+
+        // then
+        ((IStatusCodeHttpResult)ok)
+            .StatusCode.Should()
+            .Be(StatusCodes.Status200OK);
+        ((IValueHttpResult)ok).Value.Should().Be(new ItemView("a1", "Pen"));
+        ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status204NoContent);
+        ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status201Created);
+        created.Location.Should().Be("/items/a1");
+        ((IStatusCodeHttpResult)acceptedValued).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        acceptedValued.Location.Should().BeNull();
+        ((IStatusCodeHttpResult)acceptedValuedLocated).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        acceptedValuedLocated.Location.Should().Be("/jobs/a1");
+        ((IStatusCodeHttpResult)acceptedUnit).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        acceptedUnit.Location.Should().BeNull();
+        ((IStatusCodeHttpResult)acceptedUnitLocated).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        acceptedUnitLocated.Location.Should().Be("/jobs/a1");
+    }
+
+    [Fact]
+    public async Task should_answer_400_without_sending_when_a_command_is_null()
+    {
+        // given
+        var sender = Substitute.For<ISender>();
+
+        // when
+        var ok = await sender.DispatchAsync((CreateItemCommand?)null, AbortToken);
+        var noContent = await sender.DispatchAsync((ArchiveItemCommand?)null, AbortToken);
+        var created = await sender.DispatchCreatedAsync((CreateItemCommand?)null, item => item.Id, AbortToken);
+        var acceptedValued = await sender.DispatchAcceptedAsync((CreateItemCommand?)null, AbortToken);
+        var acceptedUnit = await sender.DispatchAcceptedAsync((ArchiveItemCommand?)null, "/jobs/x", AbortToken);
+
+        // then
+        ((IStatusCodeHttpResult)ok)
+            .StatusCode.Should()
+            .Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)acceptedValued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)acceptedUnit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItemCommand)!, AbortToken);
+        await sender.DidNotReceiveWithAnyArgs().Send(default(ArchiveItemCommand)!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_dispatch_queries_for_ok_no_content_and_null()
+    {
+        // given
+        var sender = Substitute.For<ISender>();
+        var get = new GetItemQuery("a1");
+        var check = new CheckItemQuery("a1");
+        sender.Send(get, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+        sender.Send(check, AbortToken).Returns(ApiResult.Ok());
+
+        // when
+        var ok = await sender.DispatchAsync(get, AbortToken);
+        var noContent = await sender.DispatchAsync(check, AbortToken);
+        var nullValued = await sender.DispatchAsync((GetItemQuery?)null, AbortToken);
+        var nullUnit = await sender.DispatchAsync((CheckItemQuery?)null, AbortToken);
+
+        // then
+        ((IStatusCodeHttpResult)ok)
+            .StatusCode.Should()
+            .Be(StatusCodes.Status200OK);
+        ((IValueHttpResult)ok).Value.Should().Be(new ItemView("a1", "Pen"));
+        ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status204NoContent);
+        ((IStatusCodeHttpResult)nullValued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)nullUnit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+    }
+
     private static ValueTask<ApiResultHttpResult<ItemView>> _DispatchEndpoint() => throw new NotSupportedException();
 
     public sealed record ItemView(string Id, string Name);
@@ -270,4 +358,12 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
     public sealed record CreateItem(string Name) : IRequest<ApiResult<ItemView>>;
 
     public sealed record ArchiveItem(string Id) : IRequest<ApiResult>;
+
+    public sealed record CreateItemCommand(string Name) : ICommand<ApiResult<ItemView>>;
+
+    public sealed record ArchiveItemCommand(string Id) : ICommand<ApiResult>;
+
+    public sealed record GetItemQuery(string Id) : IQuery<ApiResult<ItemView>>;
+
+    public sealed record CheckItemQuery(string Id) : IQuery<ApiResult>;
 }
