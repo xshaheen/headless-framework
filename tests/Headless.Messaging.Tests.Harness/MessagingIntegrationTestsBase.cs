@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -262,43 +263,52 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
     )
     {
         var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(15));
-        var pause = retryInterval ?? TimeSpan.FromMilliseconds(250);
         var lastMessageId = string.Empty;
 
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            subscriber.Clear();
+            await Eventually.UntilAsync(
+                async ct =>
+                {
+                    subscriber.Clear();
 
-            var probe = new TestMessage
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Name = "ReadinessProbe",
-                Payload = "probe",
-            };
+                    var probe = new TestMessage
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Name = "ReadinessProbe",
+                        Payload = "probe",
+                    };
 
-            lastMessageId = probe.Id;
+                    lastMessageId = probe.Id;
 
-            await PublishOnLaneAsync(probe, messageName);
+                    await PublishOnLaneAsync(probe, messageName);
 
-            var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(1), AbortToken);
-            if (
-                received
-                && subscriber.ReceivedMessages.Any(message =>
-                    string.Equals(message.Id, probe.Id, StringComparison.Ordinal)
-                )
-            )
-            {
-                subscriber.Clear();
-                return;
-            }
+                    var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(1), ct);
+                    if (
+                        received
+                        && subscriber.ReceivedMessages.Any(message =>
+                            string.Equals(message.Id, probe.Id, StringComparison.Ordinal)
+                        )
+                    )
+                    {
+                        subscriber.Clear();
+                        return true;
+                    }
 
-            await Task.Delay(pause, AbortToken);
+                    return false;
+                },
+                timeout: timeout ?? TimeSpan.FromSeconds(15),
+                interval: retryInterval ?? TimeSpan.FromMilliseconds(250),
+                cancellationToken: AbortToken
+            );
         }
-
-        throw new TimeoutException(
-            $"Timed out waiting for test subscriber readiness on messageName '{messageName}'. Last probe id: '{lastMessageId}'."
-        );
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException(
+                $"Timed out waiting for test subscriber readiness on messageName '{messageName}'. Last probe id: '{lastMessageId}'.",
+                ex
+            );
+        }
     }
 
     /// <summary>Publishes <paramref name="message"/> on <see cref="Lane"/>, through the test-owned scope.</summary>

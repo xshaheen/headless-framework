@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -110,17 +111,16 @@ public abstract class TransportConnectivityTestsBase : TestBase
 
     private static async Task _WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string because)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        deadline.CancelAfter(timeout);
-
         try
         {
-            while (!condition())
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
-            }
+            await Eventually.UntilAsync(
+                condition,
+                timeout: timeout,
+                interval: TimeSpan.FromMilliseconds(250),
+                cancellationToken: AbortToken
+            );
         }
-        catch (OperationCanceledException) when (!AbortToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
             condition().Should().BeTrue($"{because}, and {timeout} passed without the host reporting it");
         }

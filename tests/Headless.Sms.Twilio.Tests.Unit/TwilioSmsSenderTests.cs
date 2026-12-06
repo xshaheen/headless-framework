@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Twilio;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -88,7 +89,7 @@ public sealed class TwilioSmsSenderTests : TestBase
     public async Task should_authenticate_with_api_key_credentials_when_configured()
     {
         HttpRequestMessage? captured = null;
-        using var handler = new ScriptedHandler(req =>
+        using var handler = new StubHttpMessageHandler(req =>
         {
             captured = req;
 
@@ -260,7 +261,7 @@ public sealed class TwilioSmsSenderTests : TestBase
     public async Task should_capture_http_status_and_avoid_retry_when_edge_returns_html_502()
     {
         // Non-JSON 502 from Twilio's edge causes the SDK to throw with Status == 0 and the raw HTML in Message.
-        using var handler = new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway)
+        using var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway)
         {
             Content = new StringContent($"<html><body>Bad gateway for +44{_LocalNumber}</body></html>"),
         });
@@ -269,7 +270,7 @@ public sealed class TwilioSmsSenderTests : TestBase
 
         var response = await provider.GetRequiredService<ISmsSender>().SendAsync(_Request(), AbortToken);
 
-        handler.Calls.Should().Be(1);
+        handler.CallCount.Should().Be(1);
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(SmsFailureKind.Transient);
         response.FailureError.Should().Be("twilio:http-502");
@@ -280,8 +281,8 @@ public sealed class TwilioSmsSenderTests : TestBase
     [Fact]
     public async Task should_classify_connection_refused_through_sdk_pipeline_as_transient()
     {
-        using var handler = new ScriptedHandler(_ =>
-            throw new HttpRequestException(
+        using var handler = StubHttpMessageHandler.FromException(
+            new HttpRequestException(
                 HttpRequestError.ConnectionError,
                 "Connection refused",
                 new SocketException((int)SocketError.ConnectionRefused)
@@ -291,7 +292,7 @@ public sealed class TwilioSmsSenderTests : TestBase
 
         var response = await provider.GetRequiredService<ISmsSender>().SendAsync(_Request(), AbortToken);
 
-        handler.Calls.Should().Be(1);
+        handler.CallCount.Should().Be(1);
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(SmsFailureKind.Transient);
         response.FailureError.Should().Be("twilio:connection");
@@ -300,14 +301,14 @@ public sealed class TwilioSmsSenderTests : TestBase
     [Fact]
     public async Task should_classify_http_timeout_through_sdk_pipeline_as_unknown()
     {
-        using var handler = new ScriptedHandler(_ =>
-            throw new TaskCanceledException("The request timed out.", new TimeoutException())
+        using var handler = StubHttpMessageHandler.FromException(
+            new TaskCanceledException("The request timed out.", new TimeoutException())
         );
         await using var provider = _BuildHttpHost(handler);
 
         var response = await provider.GetRequiredService<ISmsSender>().SendAsync(_Request(), AbortToken);
 
-        handler.Calls.Should().Be(1);
+        handler.CallCount.Should().Be(1);
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(SmsFailureKind.Unknown);
         response.FailureError.Should().Be("twilio:connection");
@@ -316,14 +317,16 @@ public sealed class TwilioSmsSenderTests : TestBase
     [Fact]
     public async Task should_capture_http_status_independently_for_named_twilio_instances()
     {
-        using var otpHandler = new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-        {
-            Content = new StringContent("<html>Service Unavailable</html>"),
-        });
-        using var alertsHandler = new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
-        {
-            Content = new StringContent("<html>Too Many Requests</html>"),
-        });
+        using var otpHandler = new StubHttpMessageHandler(
+            HttpStatusCode.ServiceUnavailable,
+            "<html>Service Unavailable</html>",
+            "text/html"
+        );
+        using var alertsHandler = new StubHttpMessageHandler(
+            HttpStatusCode.TooManyRequests,
+            "<html>Too Many Requests</html>",
+            "text/html"
+        );
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -427,7 +430,10 @@ public sealed class TwilioSmsSenderTests : TestBase
         );
     }
 
-    private static ServiceProvider _BuildHttpHost(ScriptedHandler handler, ILoggerProvider? loggerProvider = null)
+    private static ServiceProvider _BuildHttpHost(
+        StubHttpMessageHandler handler,
+        ILoggerProvider? loggerProvider = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging(logging =>
@@ -477,23 +483,6 @@ public sealed class TwilioSmsSenderTests : TestBase
             return _exception is null
                 ? Task.FromResult(_response!)
                 : Task.FromException<TwilioHttp.Response>(_exception);
-        }
-    }
-
-    private sealed class ScriptedHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
-    {
-        private int _calls;
-
-        public int Calls => _calls;
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken
-        )
-        {
-            Interlocked.Increment(ref _calls);
-
-            return Task.FromResult(answer(request));
         }
     }
 

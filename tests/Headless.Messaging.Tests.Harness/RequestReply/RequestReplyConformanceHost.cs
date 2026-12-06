@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Sdk;
 using MessagingHeaders = Headless.Messaging.Headers;
@@ -288,16 +289,16 @@ internal static class RequestReplyConformanceWait
         CancellationToken cancellationToken
     )
     {
-        using var bound = _Bound.ToCancellationTokenSource(cancellationToken);
-
         try
         {
-            while (!await condition(bound.Token))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(20), bound.Token);
-            }
+            await Eventually.UntilAsync(
+                async ct => await condition(ct),
+                timeout: _Bound,
+                interval: TimeSpan.FromMilliseconds(20),
+                cancellationToken: cancellationToken
+            );
         }
-        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException e)
         {
             throw new XunitException($"Gave up after {_Bound} waiting until {what}.", e);
         }

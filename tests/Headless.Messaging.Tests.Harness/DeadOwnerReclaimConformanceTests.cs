@@ -4,6 +4,7 @@ using Headless.Context;
 using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -470,19 +471,21 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
 
     private async Task<bool> _BecomesRetriableAsync(IDataStorage storage, Guid storageId, bool published)
     {
-        var deadline = DateTimeOffset.UtcNow + _PositiveTimeout;
-
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            if (await _IsRetriableAsync(storage, storageId, published))
-            {
-                return true;
-            }
+            await Eventually.UntilAsync(
+                _ => _IsRetriableAsync(storage, storageId, published),
+                timeout: _PositiveTimeout,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: AbortToken
+            );
 
-            await Task.Delay(25, AbortToken);
+            return true;
         }
-
-        return await _IsRetriableAsync(storage, storageId, published);
+        catch (TimeoutException)
+        {
+            return await _IsRetriableAsync(storage, storageId, published);
+        }
     }
 
     private async Task<bool> _IsRetriableAsync(IDataStorage storage, Guid storageId, bool published)

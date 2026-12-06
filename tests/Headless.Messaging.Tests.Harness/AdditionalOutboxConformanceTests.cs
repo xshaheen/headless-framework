@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -236,14 +237,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         // Proof the shipping relay really polled the missing database meanwhile. A client can still be retrying
         // its login when the others deliver (SqlClient treats a missing database as transient), so wait for it.
         var retryProcessor = host.Services.GetRequiredService<MessageNeedToRetryProcessor>();
-        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken))
-        {
-            timeout.CancelAfter(_DeliveryTimeout);
-            while (retryProcessor.GetPickupFailureCountForTest(MessageType.Publish, MessageLane.Bus, outbox: 2) == 0)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(200), timeout.Token);
-            }
-        }
+        await Eventually.UntilAsync(
+            () => retryProcessor.GetPickupFailureCountForTest(MessageType.Publish, MessageLane.Bus, outbox: 2) > 0,
+            timeout: _DeliveryTimeout,
+            interval: TimeSpan.FromMilliseconds(200),
+            cancellationToken: AbortToken
+        );
 
         await host.StopAsync(AbortToken);
     }
@@ -511,22 +510,20 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         );
     }
 
-    private async Task _WaitForStatusAsync(string connectionString, string marker, string status)
+    private Task _WaitForStatusAsync(string connectionString, string marker, string status)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_DeliveryTimeout);
-        while (true)
-        {
-            var rows = await ReadPublishedAsync(connectionString);
-            if (
-                rows.Any(row => row.Contains(marker) && string.Equals(row.StatusName, status, StringComparison.Ordinal))
-            )
+        return Eventually.UntilAsync(
+            async _ =>
             {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), timeout.Token);
-        }
+                var rows = await ReadPublishedAsync(connectionString);
+                return rows.Any(row =>
+                    row.Contains(marker) && string.Equals(row.StatusName, status, StringComparison.Ordinal)
+                );
+            },
+            timeout: _DeliveryTimeout,
+            interval: TimeSpan.FromMilliseconds(200),
+            cancellationToken: AbortToken
+        );
     }
 
     private async Task<TestDatabase> _CreateDatabaseAsync(string role)
