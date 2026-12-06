@@ -27,6 +27,7 @@ namespace Headless.Idempotency;
 internal sealed partial class IdempotencyMiddleware(
     IOptionsMonitor<HttpIdempotencyOptions> optionsMonitor,
     IIdempotentOperations operations,
+    IIdempotencyAdmissionAccessor admissionAccessor,
     ICurrentTenant currentTenant,
     ICurrentUser currentUser,
     IOptions<HttpTenantResolutionOptions> tenancyOptions,
@@ -421,6 +422,7 @@ internal sealed partial class IdempotencyMiddleware(
 
             try
             {
+                using var admissionScope = admissionAccessor.Change(admission);
                 await next(context).ConfigureAwait(false);
             }
             catch (Exception handlerEx)

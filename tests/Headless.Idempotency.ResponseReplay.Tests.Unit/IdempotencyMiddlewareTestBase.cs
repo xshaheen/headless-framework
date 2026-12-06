@@ -29,6 +29,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
     internal IdempotencyMiddleware CreateMiddleware(
         IOptionsMonitor<HttpIdempotencyOptions>? options = null,
         IIdempotentOperations? operations = null,
+        IIdempotencyAdmissionAccessor? admissionAccessor = null,
         ICurrentTenant? currentTenant = null,
         ICurrentUser? currentUser = null,
         IOptions<HttpTenantResolutionOptions>? tenancyOptions = null,
@@ -40,6 +41,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
     {
         options ??= Monitor(new HttpIdempotencyOptions());
         operations ??= CreateAdmittingOperations();
+        admissionAccessor ??= AsyncLocalIdempotencyAdmissionAccessor.Instance;
 
         // Default test identity: tenant "t1" + authenticated user "u1". A real user is the
         // default because HttpIdempotencyOptions.RequireUserIdentity defaults to true — anonymous
@@ -72,6 +74,7 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
         return new IdempotencyMiddleware(
             options,
             operations,
+            admissionAccessor,
             currentTenant,
             currentUser,
             tenancyOptions,

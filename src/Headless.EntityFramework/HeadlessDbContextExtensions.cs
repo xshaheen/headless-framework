@@ -105,21 +105,25 @@ public static class HeadlessDbContextExtensions
         Argument.IsNotNull(conflicts);
 
         return context.SaveChangesOrConflictAsync(
-            violation => conflicts.TryGetValue(violation.ConstraintName, out var conflict) ? conflict : null,
+            violation =>
+                violation.ConstraintName is not null
+                && conflicts.TryGetValue(violation.ConstraintName, out var conflict)
+                    ? conflict
+                    : null,
             cancellationToken
         );
     }
 
     /// <summary>
-    /// Saves the context's changes and turns a unique-key or foreign-key violation for which
+    /// Saves the context's changes and turns a unique-key, foreign-key, or CHECK constraint violation for which
     /// <paramref name="describe" /> returns an <see cref="ErrorDescriptor" /> into a <see cref="ConflictException" />.
     /// </summary>
     /// <remarks>
     /// Use this overload when the conflict error is built from the failed save itself, such as naming the duplicate
     /// value held by one of <see cref="ConstraintViolation.Entries" /> or matching constraints dynamically by name and
-    /// <see cref="ConstraintViolation.Kind" />. A violation for which <paramref name="describe" /> returns
-    /// <see langword="null" />, a violation whose engine reported no constraint name, and any other failure propagate
-    /// unchanged.
+    /// <see cref="ConstraintViolation.Kind" /> (including unnamed violations where
+    /// <see cref="ConstraintViolation.ConstraintName" /> is <see langword="null" />). A violation for which
+    /// <paramref name="describe" /> returns <see langword="null" /> and any other failure propagate unchanged.
     /// </remarks>
     /// <param name="context">The context to save.</param>
     /// <param name="describe">
@@ -129,7 +133,7 @@ public static class HeadlessDbContextExtensions
     /// <param name="cancellationToken">The token to cancel the save.</param>
     /// <returns>The number of state entries written to the database.</returns>
     /// <exception cref="ConflictException">
-    /// The save violated a named unique or foreign-key constraint and <paramref name="describe" /> returned an error.
+    /// The save violated a unique, foreign-key, or CHECK constraint and <paramref name="describe" /> returned an error.
     /// </exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
     public static async Task<int> SaveChangesOrConflictAsync(
@@ -161,7 +165,7 @@ public static class HeadlessDbContextExtensions
         [NotNullWhen(true)] out ConstraintViolation? violation
     )
     {
-        if (RelationalFaults.IsUniqueViolation(exception, out var constraintName) && constraintName is not null)
+        if (RelationalFaults.IsUniqueViolation(exception, out var constraintName))
         {
             violation = new ConstraintViolation(
                 constraintName,
@@ -172,11 +176,22 @@ public static class HeadlessDbContextExtensions
             return true;
         }
 
-        if (RelationalFaults.IsReferenceViolation(exception, out constraintName) && constraintName is not null)
+        if (RelationalFaults.IsReferenceViolation(exception, out constraintName))
         {
             violation = new ConstraintViolation(
                 constraintName,
                 ConstraintViolationKind.Reference,
+                exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
+            );
+
+            return true;
+        }
+
+        if (RelationalFaults.IsCheckViolation(exception, out constraintName))
+        {
+            violation = new ConstraintViolation(
+                constraintName,
+                ConstraintViolationKind.Check,
                 exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
             );
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -96,11 +97,13 @@ public static class SetupHttpIdempotency
 
         private IServiceCollection _AddIdempotencyCore()
         {
-            services.AddHttpContextAccessor();
-            services.TryAddSingleton<IIdempotencyAdmissionAccessor, HttpIdempotencyAdmissionAccessor>();
+            services.TryAddSingleton<IIdempotencyAdmissionAccessor>(AsyncLocalIdempotencyAdmissionAccessor.Instance);
             services.TryAddScoped<IdempotencyMiddleware>();
             services.TryAddScoped<IHttpIdempotencyLookup, HttpIdempotencyLookup>();
             services.TryAddSingleton(TimeProvider.System);
+            services.TryAddEnumerable(
+                ServiceDescriptor.Transient<IConfigureOptions<MvcOptions>, ConfigureHttpIdempotencyMvcOptions>()
+            );
 
             // The middleware admits, completes, and releases through the durable store, and this package references
             // only its abstractions: the implementation ships in a provider package the host installs. Without it

@@ -4,6 +4,9 @@ using Headless.Api;
 using Headless.Http;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ActionConstraints;
+using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -62,8 +65,14 @@ internal static class HttpIdempotencyContract
         }
 
         var contract = Create(appOptions.HeaderName, options);
-        endpoint.Metadata.Add(contract);
-        endpoint.Metadata.Add(new AttachedContract(contract));
+        AttachToMetadata(endpoint.Metadata, contract);
+    }
+
+    /// <summary>Attaches <paramref name="contract"/> and its tracking marker to <paramref name="metadata"/>.</summary>
+    internal static void AttachToMetadata(IList<object> metadata, HttpContractMetadata contract)
+    {
+        metadata.Add(contract);
+        metadata.Add(new AttachedContract(contract));
     }
 
     /// <summary>Describes the contract of an endpoint running with <paramref name="options"/>.</summary>
@@ -140,4 +149,110 @@ internal static class HttpIdempotencyContract
 
     // Tells the contract this feature attached apart from any other HttpContractMetadata on the endpoint.
     private sealed record AttachedContract(HttpContractMetadata Contract);
+}
+
+/// <summary>
+/// Registers <see cref="RequireIdempotencyKeyContractConvention"/> on MVC options so actions decorated with
+/// <see cref="RequireIdempotencyKeyAttribute"/> get their OpenAPI <see cref="HttpContractMetadata"/> automatically.
+/// </summary>
+internal sealed class ConfigureHttpIdempotencyMvcOptions(IOptionsMonitor<HttpIdempotencyOptions> optionsMonitor)
+    : IConfigureOptions<MvcOptions>
+{
+    public void Configure(MvcOptions options)
+    {
+        options.Conventions.Add(new RequireIdempotencyKeyContractConvention(optionsMonitor));
+    }
+}
+
+/// <summary>
+/// Attaches idempotency <see cref="HttpContractMetadata"/> to MVC controller actions carrying
+/// <see cref="RequireIdempotencyKeyAttribute"/> (unless opted out with <see cref="DisableResponseReplayAttribute"/>
+/// or restricted to HTTP methods outside <see cref="HttpIdempotencyOptions.Methods"/>).
+/// </summary>
+internal sealed class RequireIdempotencyKeyContractConvention(IOptionsMonitor<HttpIdempotencyOptions> optionsMonitor)
+    : IApplicationModelConvention
+{
+    public void Apply(ApplicationModel application)
+    {
+        var appOptions = optionsMonitor.CurrentValue;
+
+        foreach (var controller in application.Controllers)
+        {
+            if (controller.Attributes.OfType<DisableResponseReplayAttribute>().Any())
+            {
+                continue;
+            }
+
+            var controllerRequiresKey = controller.Attributes.OfType<RequireIdempotencyKeyAttribute>().Any();
+
+            foreach (var action in controller.Actions)
+            {
+                if (action.Attributes.OfType<DisableResponseReplayAttribute>().Any())
+                {
+                    continue;
+                }
+
+                if (!controllerRequiresKey && !action.Attributes.OfType<RequireIdempotencyKeyAttribute>().Any())
+                {
+                    continue;
+                }
+
+                var options = appOptions.WithEndpointMetadata([.. controller.Attributes, .. action.Attributes]);
+                var contract = HttpIdempotencyContract.Create(appOptions.HeaderName, options);
+
+                foreach (var selector in action.Selectors)
+                {
+                    if (!_MatchesIdempotencyMethods(selector, options.Methods))
+                    {
+                        continue;
+                    }
+
+                    HttpIdempotencyContract.AttachToMetadata(selector.EndpointMetadata, contract);
+                }
+            }
+        }
+    }
+
+    private static bool _MatchesIdempotencyMethods(SelectorModel selector, ISet<string> allowedMethods)
+    {
+        var sawMethods = false;
+
+        foreach (var constraint in selector.ActionConstraints)
+        {
+            if (constraint is not HttpMethodActionConstraint httpMethodConstraint)
+            {
+                continue;
+            }
+
+            foreach (var method in httpMethodConstraint.HttpMethods)
+            {
+                sawMethods = true;
+
+                if (allowedMethods.Contains(method))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var metadata in selector.EndpointMetadata)
+        {
+            if (metadata is not IHttpMethodMetadata httpMethodMetadata)
+            {
+                continue;
+            }
+
+            foreach (var method in httpMethodMetadata.HttpMethods)
+            {
+                sawMethods = true;
+
+                if (allowedMethods.Contains(method))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return !sawMethods;
+    }
 }

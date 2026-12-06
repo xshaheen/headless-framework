@@ -11,4 +11,7 @@ public enum ConstraintViolationKind
 
     /// <summary>A foreign key refused an insert, update, or delete that would break referential integrity.</summary>
     Reference = 1,
+
+    /// <summary>A CHECK constraint refused a column value.</summary>
+    Check = 2,
 }

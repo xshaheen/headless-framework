@@ -76,35 +76,20 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
     }
 
     [Fact]
-    public async Task should_expose_active_admission_through_http_idempotency_admission_accessor()
+    public async Task should_expose_active_admission_through_ambient_accessor_and_restore_after_handler()
     {
         // given
         var operations = CreateAdmittingOperations();
-        var middleware = CreateMiddleware(operations: operations);
+        var admissionAccessor = AsyncLocalIdempotencyAdmissionAccessor.Instance;
+        var middleware = CreateMiddleware(operations: operations, admissionAccessor: admissionAccessor);
         var context = CreateContext(idempotencyKey: "accessor-key");
-        var httpContextAccessor = new HttpContextAccessor { HttpContext = context };
-        IIdempotencyAdmissionAccessor admissionAccessor = new HttpIdempotencyAdmissionAccessor(httpContextAccessor);
         IdempotentAdmission? observedInsideHandler = null;
 
-        // Before admission (and when HttpContext is null), Admission is null.
         admissionAccessor.Admission.Should().BeNull();
-        new HttpIdempotencyAdmissionAccessor(new HttpContextAccessor()).Admission.Should().BeNull();
 
         // when
         await middleware.InvokeAsync(
             context,
-            static ctx =>
-            {
-                ctx.Response.StatusCode = StatusCodes.Status200OK;
-                return Task.CompletedTask;
-            }
-        );
-
-        // Also capture inside the handler while the feature is attached.
-        var context2 = CreateContext(idempotencyKey: "accessor-key-2");
-        httpContextAccessor.HttpContext = context2;
-        await middleware.InvokeAsync(
-            context2,
             ctx =>
             {
                 observedInsideHandler = admissionAccessor.Admission;
@@ -115,7 +100,85 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
 
         // then
         observedInsideHandler.Should().NotBeNull();
-        observedInsideHandler.Should().BeSameAs(context2.GetHttpIdempotencyContext()!.Admission);
+        observedInsideHandler.Should().BeSameAs(context.GetHttpIdempotencyContext()!.Admission);
+        admissionAccessor.Admission.Should().BeNull("ambient scope is restored once the handler exits");
+    }
+
+    [Fact]
+    public void should_attach_openapi_contract_automatically_for_mvc_actions_with_require_idempotency_key_attribute()
+    {
+        // given
+        var convention = new RequireIdempotencyKeyContractConvention(Monitor(new HttpIdempotencyOptions()));
+        var controllerType = System.Reflection.IntrospectionExtensions.GetTypeInfo(typeof(ProbeIdempotentController));
+        var controller = new Microsoft.AspNetCore.Mvc.ApplicationModels.ControllerModel(controllerType, []);
+
+        var postAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.Create),
+            [new RequireIdempotencyKeyAttribute()],
+            HttpMethods.Post
+        );
+        var getAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.Read),
+            [new RequireIdempotencyKeyAttribute()],
+            HttpMethods.Get
+        );
+        var disabledAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.OptedOut),
+            [new RequireIdempotencyKeyAttribute(), new DisableResponseReplayAttribute()],
+            HttpMethods.Post
+        );
+        controller.Actions.Add(postAction);
+        controller.Actions.Add(getAction);
+        controller.Actions.Add(disabledAction);
+
+        var app = new Microsoft.AspNetCore.Mvc.ApplicationModels.ApplicationModel();
+        app.Controllers.Add(controller);
+
+        // when
+        convention.Apply(app);
+
+        // then
+        var contract = postAction
+            .Selectors[0]
+            .EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>()
+            .Should()
+            .ContainSingle()
+            .Subject;
+        contract.RequestHeaders.Should().ContainSingle().Which.Required.Should().BeTrue();
+        getAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
+        disabledAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
+    }
+
+    private static Microsoft.AspNetCore.Mvc.ApplicationModels.ActionModel _CreateActionModel(
+        Microsoft.AspNetCore.Mvc.ApplicationModels.ControllerModel controller,
+        string methodName,
+        IReadOnlyList<object> attributes,
+        string httpMethod
+    )
+    {
+        var method = typeof(ProbeIdempotentController).GetMethod(methodName)!;
+        var action = new Microsoft.AspNetCore.Mvc.ApplicationModels.ActionModel(method, attributes)
+        {
+            Controller = controller,
+        };
+        var selector = new Microsoft.AspNetCore.Mvc.ApplicationModels.SelectorModel();
+        selector.ActionConstraints.Add(
+            new Microsoft.AspNetCore.Mvc.ActionConstraints.HttpMethodActionConstraint([httpMethod])
+        );
+        action.Selectors.Add(selector);
+        return action;
+    }
+
+    private sealed class ProbeIdempotentController
+    {
+        public void Create() { }
+
+        public void Read() { }
+
+        public void OptedOut() { }
     }
 
     [Theory]

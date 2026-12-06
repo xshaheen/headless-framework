@@ -14,9 +14,8 @@ namespace Headless.Idempotency;
 /// <see cref="DisableResponseReplayAttribute" /> still takes precedence over this attribute on the same endpoint.
 /// </para>
 /// <para>
-/// To also attach OpenAPI contract metadata for MVC actions decorated with this attribute, apply
-/// <c>controllers.WhereMetadata&lt;RequireIdempotencyKeyAttribute&gt;().RequireIdempotencyKey()</c> when mapping
-/// controllers.
+/// <c>AddHeadlessHttpIdempotency(...)</c> automatically attaches OpenAPI <see cref="Headless.Api.HttpContractMetadata" />
+/// for decorated MVC actions whose HTTP method is in <see cref="HttpIdempotencyOptions.Methods" />.
 /// </para>
 /// </remarks>
 [PublicAPI]

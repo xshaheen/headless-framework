@@ -48,12 +48,59 @@ public sealed class EndpointConventionBuilderFilteringExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_apply_conventions_only_when_metadata_predicate_matches()
+    {
+        var inner = new ProbeEndpointConventionBuilder();
+
+        inner
+            .WhereMetadata<TaggedAttribute>(static tag => string.Equals(tag.Scope, "billing", StringComparison.Ordinal))
+            .WithMetadata(new AppliedTag("billing-only"));
+
+        var billing = new ProbeEndpointBuilder();
+        billing.Metadata.Add(new TaggedAttribute("billing"));
+        var catalog = new ProbeEndpointBuilder();
+        catalog.Metadata.Add(new TaggedAttribute("catalog"));
+        var untagged = new ProbeEndpointBuilder();
+
+        inner.RunOn(billing);
+        inner.RunOn(catalog);
+        inner.RunOn(untagged);
+
+        billing.Metadata.OfType<AppliedTag>().Should().ContainSingle().Which.Name.Should().Be("billing-only");
+        catalog.Metadata.OfType<AppliedTag>().Should().BeEmpty();
+        untagged.Metadata.OfType<AppliedTag>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_exclude_endpoints_carrying_metadata_with_without_metadata()
+    {
+        var inner = new ProbeEndpointConventionBuilder();
+
+        inner.WithoutMetadata<MarkerAttribute>().WithMetadata(new AppliedTag("included"));
+
+        var excluded = new ProbeEndpointBuilder();
+        excluded.Metadata.Add(new MarkerAttribute());
+        var included = new ProbeEndpointBuilder();
+
+        inner.RunOn(excluded);
+        inner.RunOn(included);
+
+        excluded.Metadata.OfType<AppliedTag>().Should().BeEmpty();
+        included.Metadata.OfType<AppliedTag>().Should().ContainSingle().Which.Name.Should().Be("included");
+    }
+
+    [Fact]
     public void should_reject_null_arguments()
     {
         var inner = new ProbeEndpointConventionBuilder();
 
         var nullBuilderMetadata = () =>
             EndpointConventionBuilderFilteringExtensions.WhereMetadata<MarkerAttribute>(null!);
+        var nullBuilderMetadataPredicate = () =>
+            EndpointConventionBuilderFilteringExtensions.WhereMetadata<TaggedAttribute>(null!, static _ => true);
+        var nullMetadataPredicate = () => inner.WhereMetadata<TaggedAttribute>(null!);
+        var nullBuilderWithoutMetadata = () =>
+            EndpointConventionBuilderFilteringExtensions.WithoutMetadata<MarkerAttribute>(null!);
         var nullBuilderPredicate = () =>
             EndpointConventionBuilderFilteringExtensions.WhereEndpoint(null!, static _ => true);
         var nullPredicate = () => inner.WhereEndpoint(null!);
@@ -61,6 +108,9 @@ public sealed class EndpointConventionBuilderFilteringExtensionsTests : TestBase
         var nullFinally = () => inner.WhereMetadata<MarkerAttribute>().Finally(null!);
 
         nullBuilderMetadata.Should().Throw<ArgumentNullException>().WithParameterName("builder");
+        nullBuilderMetadataPredicate.Should().Throw<ArgumentNullException>().WithParameterName("builder");
+        nullMetadataPredicate.Should().Throw<ArgumentNullException>().WithParameterName("predicate");
+        nullBuilderWithoutMetadata.Should().Throw<ArgumentNullException>().WithParameterName("builder");
         nullBuilderPredicate.Should().Throw<ArgumentNullException>().WithParameterName("builder");
         nullPredicate.Should().Throw<ArgumentNullException>().WithParameterName("predicate");
         nullAdd.Should().Throw<ArgumentNullException>().WithParameterName("convention");
@@ -69,6 +119,12 @@ public sealed class EndpointConventionBuilderFilteringExtensionsTests : TestBase
 
     [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
     private sealed class MarkerAttribute : Attribute;
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+    private sealed class TaggedAttribute(string scope) : Attribute
+    {
+        public string Scope { get; } = scope;
+    }
 
     private sealed record AppliedTag(string Name);
 
