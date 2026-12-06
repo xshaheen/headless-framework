@@ -155,6 +155,44 @@ public interface IPermissionManager
     );
 
     /// <summary>
+    /// Removes the grant or explicit prohibition recorded for a single permission on the given provider target,
+    /// returning it to its undefined (inherited) state.
+    /// </summary>
+    /// <exception cref="Headless.ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
+    /// </exception>
+    Task UnsetAsync(
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return UnsetAsync([permissionName], providerName, providerKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the grants or explicit prohibitions recorded for <paramref name="permissionNames"/> on the given
+    /// provider target, returning only those permissions to their undefined (inherited) state while leaving other
+    /// grants intact.
+    /// </summary>
+    /// <exception cref="Headless.ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="permissionNames"/> is empty, or <paramref name="providerName"/> or <paramref name="providerKey"/>
+    /// is text some provider would not keep unchanged as a key.
+    /// </exception>
+    Task UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not implement selective permission unset.");
+    }
+
+    /// <summary>
     /// Removes every permission grant (both grants and explicit prohibitions) recorded for the given provider
     /// target. Typically called when a user or role itself is deleted.
     /// </summary>

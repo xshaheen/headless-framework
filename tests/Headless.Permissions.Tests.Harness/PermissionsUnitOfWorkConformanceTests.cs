@@ -149,6 +149,56 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync()).Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_selectively_unset_one_permission_without_removing_other_grants_and_respect_rollback()
+    {
+        // given — grant two permissions to the role
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        await manager.SetAsync(
+            ["Users.Create", "Users.Delete"],
+            PermissionGrantProviderNames.Role,
+            "admin",
+            isGranted: true,
+            AbortToken
+        );
+        (await _CountGrantsAsync()).Should().Be(2);
+
+        // when — unset one permission inside a rolled-back unit of work
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using (var rolledBack = await _BeginAsync(host, connection))
+        {
+            await rolledBack.Permissions.UnsetForRoleAsync("Users.Create", "admin", AbortToken);
+            await rolledBack.RollbackAsync();
+        }
+
+        // then — rollback leaves both rows intact
+        (await _CountGrantsAsync())
+            .Should()
+            .Be(2);
+
+        // when — commit the selective unset of Users.Create only
+        await using (var committed = await _BeginAsync(host, connection))
+        {
+            await committed.Permissions.UnsetForRoleAsync("Users.Create", "admin", AbortToken);
+            await committed.CompleteAsync(AbortToken);
+        }
+
+        // then — only Users.Delete remains
+        (await _CountGrantsAsync())
+            .Should()
+            .Be(1);
+
+        // when — unset the remaining permission via IPermissionManager.UnsetAsync (and unsetting an already-absent name is a no-op)
+        await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
+        await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
+
+        // then — all rows removed cleanly
+        (await _CountGrantsAsync())
+            .Should()
+            .Be(0);
+    }
+
     private async Task<IHost> _StartHostAsync()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);

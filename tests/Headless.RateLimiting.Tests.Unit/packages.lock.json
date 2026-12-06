@@ -529,7 +529,8 @@
         "dependencies": {
           "Headless.Caching.Abstractions": "[1.0.0, )",
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )"
+          "Headless.Hosting": "[1.0.0, )",
+          "System.Threading.RateLimiting": "[10.0.15, )"
         }
       },
       "headless.serializer.abstractions": {
@@ -709,6 +710,12 @@
         "dependencies": {
           "System.Diagnostics.DiagnosticSource": "11.0.0"
         }
+      },
+      "System.Threading.RateLimiting": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "3hkp+OP+GMUhMx77aPz1t40ClF3Prmh/NklskUy1KkZHfqriOdXBFRu8j9mDhp42GhB3yKnSfXaYunoUy/kADw=="
       },
       "xunit.v3.assert": {
         "type": "CentralTransitive",

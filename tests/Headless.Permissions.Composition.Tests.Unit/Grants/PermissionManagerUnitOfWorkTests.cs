@@ -195,6 +195,61 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _afterCommit.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_unset_autonomously_and_inside_a_unit_announcing_only_removed_names()
+    {
+        // given
+        var create = _CreatePermission("Users.Create");
+        var delete = _CreatePermission("Users.Delete");
+        _definitionManager.FindAsync("Users.Create", AbortToken).Returns(create);
+        _definitionManager.FindAsync("Users.Delete", AbortToken).Returns(delete);
+        _grantStore
+            .UnsetAsync(
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Create"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(["Users.Create"]);
+        _grantStore
+            .UnsetEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Delete"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(["Users.Delete"]);
+
+        // when — autonomous unset publishes immediately
+        await _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+
+        // then
+        await _bus.Received(1)
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Create"),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+
+        // when — enlisted unset defers publication until commit
+        await _sut.UnsetAsync(_unit, "Users.Delete", _ProviderName, _ProviderKey, AbortToken);
+        await _bus.DidNotReceive()
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
+
+        await _CommitAsync();
+        await _bus.Received(1)
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
     private async Task _CommitAsync()
     {
         foreach (var work in _afterCommit)
