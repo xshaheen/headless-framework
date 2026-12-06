@@ -91,6 +91,7 @@ public static class SetupTus
         // after this call, and a store that keeps uploads per tenant asks on every call.
         services.AddSingleton<TusTenantScope>();
         services.AddSingleton<TusUploadBinding>();
+        services.AddSingleton<TusUploadLifecycle>();
         services.AddSingleton<TusUploadAuthorizer>();
         services.AddSingleton<TusUploadRemover>();
         services.AddSingleton<TusContentCheck>();

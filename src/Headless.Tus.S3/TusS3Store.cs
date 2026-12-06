@@ -50,7 +50,8 @@ public sealed partial class TusS3Store
         ITusExpirationStore,
         ITusReadableStore,
         ITusConcatenationStore,
-        ITusRequestSnapshotStore
+        ITusRequestSnapshotStore,
+        ITusUploadLifecycleStore
 {
     private static readonly GuidFileIdProvider _DefaultFileIdProvider = new();
 

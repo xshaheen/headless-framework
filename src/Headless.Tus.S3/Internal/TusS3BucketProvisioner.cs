@@ -147,6 +147,10 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
 
         await _ForEachPageAsync(_prefix + TusS3Keys.WorkingSetFolder, _DeleteKeysAsync, cancellationToken)
             .ConfigureAwait(false);
+
+        // The markers of finished uploads that carry a removal deadline: empty objects that name uploads now gone.
+        await _ForEachPageAsync(_prefix + TusS3Keys.ExpiringFolder, _DeleteKeysAsync, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _ForEachPageAsync(

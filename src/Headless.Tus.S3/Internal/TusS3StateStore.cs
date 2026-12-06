@@ -188,6 +188,62 @@ internal sealed class TusS3StateStore(
     }
 
     /// <summary>
+    /// Reads a completed upload's record straight from storage with the ETag that fences its next write, or returns
+    /// <see langword="null"/> when no record exists.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The stored record is not one this build can read.</exception>
+    public async Task<(TusS3CompletedRecord Record, string ETag)?> ReadCompletedAsync(
+        TusS3Keys keys,
+        string fileId,
+        CancellationToken cancellationToken
+    )
+    {
+        var record = await _TryGetAsync(keys.CompletedRecord(fileId), cancellationToken).ConfigureAwait(false);
+
+        return record is null ? null : (TusS3CompletedRecord.FromJson(record.Value.Content), record.Value.ETag);
+    }
+
+    /// <summary>
+    /// Rewrites a completed upload's record, only if storage still holds the version <paramref name="etag"/> names.
+    /// </summary>
+    /// <returns>the ETag of the record as written</returns>
+    /// <exception cref="AmazonS3Exception">Another writer changed or deleted the record first (see <see cref="IsStaleWrite"/>).</exception>
+    public async Task<string> UpdateCompletedRecordAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3CompletedRecord record,
+        string etag,
+        CancellationToken cancellationToken
+    )
+    {
+        // Whatever this request remembered is older than the write, whether or not the write succeeds.
+        memo.Remove(_MemoKey(keys, fileId));
+
+        return await _PutAsync(
+                keys.CompletedRecord(fileId),
+                record.ToJson(),
+                PutCondition.Match(etag),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Writes an empty object at <paramref name="key"/>, replacing any object already there.</summary>
+    public Task PutMarkerAsync(string key, CancellationToken cancellationToken)
+    {
+        return _PutAsync(key, [], PutCondition.None, cancellationToken);
+    }
+
+    /// <summary>Deletes the object at <paramref name="key"/>; one that does not exist is already deleted.</summary>
+    public Task DeleteKeyAsync(string key, CancellationToken cancellationToken)
+    {
+        return s3.DeleteObjectAsync(
+            new DeleteObjectRequest { BucketName = options.Bucket, Key = key },
+            cancellationToken
+        );
+    }
+
+    /// <summary>
     /// Marks the upload gone, unless another request already moved it on (finished it, or marked it gone itself), in
     /// which case that request meets the same missing parts itself.
     /// </summary>

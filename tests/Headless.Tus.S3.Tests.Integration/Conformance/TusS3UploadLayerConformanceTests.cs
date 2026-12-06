@@ -57,6 +57,10 @@ public sealed class MinioTusS3UploadLayerConformanceTests(TusS3MinioFixture fixt
     [Fact]
     public override Task should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes() =>
         base.should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes();
+
+    [Fact]
+    public override Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it() =>
+        base.should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it();
 }
 
 [Collection<TusS3LocalStackFixture>]
@@ -110,4 +114,8 @@ public sealed class LocalStackTusS3UploadLayerConformanceTests(TusS3LocalStackFi
     [Fact]
     public override Task should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes() =>
         base.should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes();
+
+    [Fact]
+    public override Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it() =>
+        base.should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it();
 }

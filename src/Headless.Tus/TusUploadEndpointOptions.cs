@@ -24,10 +24,37 @@ public sealed class TusUploadEndpointOptions
     /// <summary>How long an incomplete upload stays resumable after its last write.</summary>
     /// <remarks>
     /// Defaults to 24 hours. The window restarts on every write, and an upload that passes it is answered as not
-    /// found and removed by the expired-uploads cleanup. A completed upload never expires. A store that does not
-    /// support expiration ignores the value.
+    /// found and removed by the expired-uploads cleanup. A completed upload does not expire unless
+    /// <see cref="FinishedUploadRetention"/> is set. A store that does not support expiration ignores the value.
     /// </remarks>
     public TimeSpan Expiration { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// How long a finished upload stays in the store before the expired-uploads cleanup removes it, unless the
+    /// application keeps or deletes it first. <see langword="null"/> by default, which never removes a finished
+    /// upload.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Set it when the application is expected to claim every finished upload, so one it never claims (its client
+    /// finished the upload and never submitted the form that names it) does not stay in the store for good. The
+    /// application claims an upload with <see cref="TusUpload.KeepAsync"/>, which clears the deadline, or
+    /// <see cref="TusUpload.DeleteAsync"/> once it copied the content elsewhere.
+    /// </para>
+    /// <para>
+    /// The deadline is recorded on the upload when it finishes, so changing the value applies to the uploads that
+    /// finish afterwards and an upload that finished while it was <see langword="null"/> is never removed. When the
+    /// deadline cannot be recorded the failure is logged and the upload is kept. The cleanup removes an upload on
+    /// its first pass after the deadline, so the store holds it for up to one cleanup interval longer, and nothing
+    /// removes it on a deployment whose cleanup is turned off.
+    /// </para>
+    /// <para>
+    /// The store must implement <see cref="ITusUploadLifecycleStore"/>, as <c>TusS3Store</c> and
+    /// <c>TusAzureStore</c> do. tusdotnet's disk store does not, and mapping an endpoint that sets a retention
+    /// on such a store fails.
+    /// </para>
+    /// </remarks>
+    public TimeSpan? FinishedUploadRetention { get; set; }
 
     /// <summary>
     /// The content types an upload may declare, such as <c>image/png</c>, compared without regard to letter case.
@@ -131,6 +158,7 @@ internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusU
     {
         RuleFor(x => x.MaxSize).GreaterThan(0);
         RuleFor(x => x.Expiration).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.FinishedUploadRetention).GreaterThan(TimeSpan.Zero);
         RuleForEach(x => x.AllowedContentTypes).NotEmpty();
         RuleForEach(x => x.AllowedFileExtensions).NotEmpty();
         RuleForEach(x => x.RequiredMetadata).NotEmpty();

@@ -97,6 +97,8 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await _PutAsync(_Prefix + ".tus/in-progress/seg/0-abc");
         await _PutAsync(_Prefix + ".tus-completed/done");
         await _PutAsync(_Prefix + "done");
+        await _PutAsync(_Prefix + ".tus-expiring/29990101000000/done");
+        await _PutAsync(_Prefix + ".tus-expiring/29990101000000/.tenants/acme/theirs");
         await _PutAsync(_Prefix + "foreign");
         await _PutAsync("other/kept");
 

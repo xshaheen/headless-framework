@@ -152,6 +152,18 @@ internal sealed class TusS3CompletedRecord
 
     public TusS3ConcatInfo? Concat { get; set; }
 
+    /// <summary>
+    /// The instant after which the sweep removes the upload, or <see langword="null"/> when nothing removes it. The
+    /// marker under the expiring folder only points here: a marker this value does not match is a leftover.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
+    /// <summary>
+    /// When the sweep claimed the upload for removal. From then on the deadline can no longer be cleared, so the
+    /// sweep deletes the upload's objects knowing nobody was told it is kept.
+    /// </summary>
+    public DateTimeOffset? RemovalClaimedAt { get; set; }
+
     public byte[] ToJson()
     {
         return JsonSerializer.SerializeToUtf8Bytes(this, TusS3JsonContext.Default.TusS3CompletedRecord);

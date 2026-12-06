@@ -92,16 +92,28 @@ public sealed partial class TusS3Store
     /// <exception cref="AmazonS3Exception">Storage refused the listing or a read.</exception>
     public async Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
     {
+        var removed = await _RemoveAbandonedUploadsAsync(beforeRemove: null, cancellationToken).ConfigureAwait(false);
+
+        _logger.LogS3ExpiredUploadsRemoved(removed);
+
+        return removed;
+    }
+
+    /// <summary>Removes the abandoned incomplete uploads of every tenant and of none.</summary>
+    private async Task<int> _RemoveAbandonedUploadsAsync(
+        Func<TusExpiredUpload, CancellationToken, ValueTask>? beforeRemove,
+        CancellationToken cancellationToken
+    )
+    {
         var removed = 0;
 
         await _ForEachScopeAsync(
                 async scan =>
-                    removed += await _RemoveAbandonedUploadsAsync(scan, cancellationToken).ConfigureAwait(false),
+                    removed += await _RemoveAbandonedUploadsAsync(scan, beforeRemove, cancellationToken)
+                        .ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
-
-        _logger.LogS3ExpiredUploadsRemoved(removed);
 
         return removed;
     }
@@ -189,7 +201,11 @@ public sealed partial class TusS3Store
 
     /// <summary>Removes what one scan found: its orphan working sets, abandoned uploads, and leaked multipart uploads.</summary>
     /// <returns>the number of uploads removed</returns>
-    private async Task<int> _RemoveAbandonedUploadsAsync(SweepScan scan, CancellationToken cancellationToken)
+    private async Task<int> _RemoveAbandonedUploadsAsync(
+        SweepScan scan,
+        Func<TusExpiredUpload, CancellationToken, ValueTask>? beforeRemove,
+        CancellationToken cancellationToken
+    )
     {
         foreach (var fileId in scan.Orphans)
         {
@@ -200,7 +216,10 @@ public sealed partial class TusS3Store
 
         foreach (var (fileId, upload) in scan.Abandoned)
         {
-            if (await _RemoveAbandonedUploadAsync(scan.Keys, fileId, upload).ConfigureAwait(false))
+            if (
+                await _RemoveAbandonedUploadAsync(scan.Keys, fileId, upload, beforeRemove, cancellationToken)
+                    .ConfigureAwait(false)
+            )
             {
                 removed++;
             }
@@ -329,7 +348,13 @@ public sealed partial class TusS3Store
 
     /// <summary>Claims an abandoned upload as gone, then destroys its objects.</summary>
     /// <returns><see langword="true"/> when the upload was claimed and removed</returns>
-    private async Task<bool> _RemoveAbandonedUploadAsync(TusS3Keys keys, string fileId, TusS3LoadedUpload upload)
+    private async Task<bool> _RemoveAbandonedUploadAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3LoadedUpload upload,
+        Func<TusExpiredUpload, CancellationToken, ValueTask>? beforeRemove,
+        CancellationToken cancellationToken
+    )
     {
         var state = upload.State!;
         state.Status = TusS3UploadStatus.Gone;
@@ -353,7 +378,17 @@ public sealed partial class TusS3Store
             return false;
         }
 
-        // Claimed: every later request on the upload now reads it as gone, so its objects can go.
+        // Claimed: every later request on the upload now reads it as gone, so its objects can go once the caller
+        // has been told. An upload the caller keeps stays claimed, and the next pass offers it again.
+        if (
+            beforeRemove is not null
+            && !await _OfferForRemovalAsync(beforeRemove, fileId, state.Metadata, isFinished: false, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return false;
+        }
+
         try
         {
             if (state.MultipartUploadId is { } uploadId)
