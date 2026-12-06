@@ -44,7 +44,7 @@ public interface ITusUploads
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileId"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when no default upload endpoint is declared, or when the call is made outside an HTTP request, where
-    /// there is no caller to compare with: use <see cref="FindUncheckedAsync"/> there.
+    /// there is no caller to compare with: use <see cref="FindUncheckedAsync(string, CancellationToken)"/> there.
     /// </exception>
     Task<TusUpload?> FindAsync(string fileId, CancellationToken cancellationToken = default);
 
@@ -55,18 +55,19 @@ public interface ITusUploads
     /// <param name="fileId">
     /// The upload's file id, the last segment of the upload's URL, as the client sent it.
     /// </param>
-    /// <param name="endpointName">The name the upload endpoint was declared with.</param>
+    /// <param name="endpointName">
+    /// The name the upload endpoint was declared with, or empty for the default endpoint.
+    /// </param>
     /// <param name="cancellationToken">Cancels the lookup.</param>
     /// <returns><inheritdoc cref="FindAsync(string, CancellationToken)" path="/returns"/></returns>
     /// <remarks><inheritdoc cref="FindAsync(string, CancellationToken)" path="/remarks"/></remarks>
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="fileId"/> or <paramref name="endpointName"/> is <see langword="null"/>.
     /// </exception>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="endpointName"/> is empty or white space.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when no upload endpoint named <paramref name="endpointName"/> is declared, or when the call is made
-    /// outside an HTTP request, where there is no caller to compare with: use <see cref="FindUncheckedAsync"/>
-    /// there.
+    /// outside an HTTP request, where there is no caller to compare with: use
+    /// <see cref="FindUncheckedAsync(string, string, CancellationToken)"/> there.
     /// </exception>
     Task<TusUpload?> FindAsync(string fileId, string endpointName, CancellationToken cancellationToken = default);
 
@@ -89,8 +90,8 @@ public interface ITusUploads
     /// </para>
     /// <para>
     /// With uploads scoped by tenant the lookup stays inside the ambient tenant: wrap the call in
-    /// <c>ICurrentTenant.Change(tenantId)</c> with the tenant the upload belongs to, and use the returned upload
-    /// inside that same scope.
+    /// <c>ICurrentTenant.Change(tenantId)</c> with the tenant the upload belongs to. The returned upload keeps
+    /// that tenant, so it is read and deleted in its own tenant after the scope ends.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileId"/> is <see langword="null"/>.</exception>
@@ -98,4 +99,42 @@ public interface ITusUploads
     /// Thrown when uploads are scoped by tenant and no tenant is ambient.
     /// </exception>
     Task<TusUpload?> FindUncheckedAsync(string fileId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Finds a finished upload of the upload endpoint declared as <paramref name="endpointName"/> by its file id,
+    /// comparing nothing with a caller. It is for trusted server code that runs outside the request that named the
+    /// upload, such as a background job.
+    /// </summary>
+    /// <param name="fileId">The upload's file id.</param>
+    /// <param name="endpointName">
+    /// The name the upload endpoint was declared with, or empty for the default endpoint.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>
+    /// The upload, with the owner, tenant, and endpoint it was created for, or <see langword="null"/> when the id
+    /// is unknown, the upload was created on another endpoint, or it is not finished.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// With uploads scoped by tenant, the lookup stays inside the ambient tenant when one is set. When no tenant is
+    /// ambient, an endpoint declared with <c>AllowTenantless()</c> looks up unscoped uploads created without a
+    /// tenant; any other endpoint throws <see cref="MissingTenantContextException"/>. The returned upload keeps
+    /// the tenant it was found in, so it is read and deleted there whatever tenant is ambient by then.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="fileId"/> or <paramref name="endpointName"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when no upload endpoint named <paramref name="endpointName"/> is declared.
+    /// </exception>
+    /// <exception cref="MissingTenantContextException">
+    /// Thrown when uploads are scoped by tenant, no tenant is ambient, and the endpoint does not allow tenantless
+    /// uploads.
+    /// </exception>
+    Task<TusUpload?> FindUncheckedAsync(
+        string fileId,
+        string endpointName,
+        CancellationToken cancellationToken = default
+    );
 }

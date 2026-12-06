@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Headless.Jobs;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -962,7 +963,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // token. DisposeAsync cancels that token; the resulting OperationCanceledException must
         // not escape the worker's thread-start delegate — an unhandled exception on a manually
         // created thread terminates the whole process.
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var scheduler = new JobsTaskScheduler(maxConcurrency: 2, timeProvider: clock);
         var executed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -980,7 +981,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await executed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
 
         // An idle worker arms one timer when it parks in the backoff delay; the clock is frozen, so it stays parked.
-        await clock.NextTimerAsync(AbortToken).Bounded();
+        await clock.WaitForTimerAsync(AbortToken);
 
         await scheduler.DisposeAsync().AsTask().Bounded();
         scheduler.ActiveWorkers.Should().Be(0);

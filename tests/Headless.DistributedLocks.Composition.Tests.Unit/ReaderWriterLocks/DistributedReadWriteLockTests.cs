@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.InMemory;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -39,7 +40,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
         );
     }
 
-    private static Task<TimeSpan> _WaitForBackoffArmedAsync(TimerRecordingTimeProvider timeProvider)
+    private static Task<TimeSpan> _WaitForBackoffArmedAsync(TimerSignalingFakeTimeProvider timeProvider)
     {
         return timeProvider.WaitForTimerAsync(dueTime => dueTime < TimeSpan.FromSeconds(10), AbortToken);
     }
@@ -48,7 +49,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
     public async Task should_wake_write_waiter_without_advancing_time_when_release_signal_arrives()
     {
         // given - a held write lock and a write waiter sleeping on its backoff
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
         var holder = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
@@ -73,7 +74,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
     public async Task should_wake_read_waiter_without_advancing_time_when_writer_release_signal_arrives()
     {
         // given - a held write lock and a read waiter sleeping on its backoff
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
         var writer = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
@@ -98,7 +99,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
     public async Task should_throw_operation_canceled_when_caller_cancels_during_backoff_wait()
     {
         // given - a write waiter sleeping on its backoff behind a held write lock
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
         await using var holder = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
@@ -123,7 +124,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
     public async Task should_not_enforce_waiter_caps_when_reader_writer_waiters_exceed_them()
     {
         // given - caps of one waiter and one waiting resource, and two readers queued behind a writer
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(
             options: new DistributedLockOptions { MaxWaitersPerResource = 1, MaxConcurrentWaitingResources = 1 },
             timeProvider: timeProvider
@@ -646,7 +647,7 @@ public sealed class DistributedReadWriteLockTests : TestBase
     public async Task should_acquire_write_on_retry_when_first_write_attempt_faults_after_commit()
     {
         // given - the store commits the writer key, then the client sees a transient fault on the first attempt
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var storage = new InMemoryDistributedReadWriteLockStorage(timeProvider);
         var releaseObserver = new ReleaseObservingReaderWriterLockStorage(storage);
         var provider = _CreateProvider(releaseObserver, timeProvider: timeProvider);

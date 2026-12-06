@@ -46,6 +46,17 @@ internal sealed class TusEndpointRegistration(string name)
     /// </summary>
     public List<Type> Validators { get; } = [];
 
+    /// <summary>
+    /// The application's <see cref="ITusUploadAuthorizer"/> types, in the order each non-<c>OPTIONS</c> request runs
+    /// them.
+    /// </summary>
+    public List<Type> Authorizers { get; } = [];
+
+    /// <summary>
+    /// Whether this endpoint allows requests with no ambient tenant when tenant scoping is enabled.
+    /// </summary>
+    public bool AllowsTenantless { get; set; }
+
     /// <summary>The endpoint as a message names it.</summary>
     public string DisplayName => Name.Length == 0 ? "The default upload endpoint" : $"The upload endpoint \"{Name}\"";
 }

@@ -3,6 +3,7 @@
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
@@ -181,7 +182,7 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
     public async Task should_wait_until_future_message_is_due_when_get_consuming_enumerable()
     {
         // given
-        var timeProvider = new TimerArmedSignalClock(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
+        var timeProvider = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
         using var queue = new ScheduledMediumMessageQueue(timeProvider);
         var message = _CreateMediumMessage(7);
         var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
@@ -192,7 +193,7 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
             .TryEnqueue(message, timeProvider.GetUtcNow().Ticks + TimeSpan.FromMilliseconds(200).Ticks)
             .Should()
             .BeTrue();
-        await timeProvider.WaitForArmedTimerAsync();
+        await timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken);
 
         // then
         moveNextTask.IsCompleted.Should().BeFalse();
@@ -212,7 +213,7 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
     public async Task should_reschedule_when_get_consuming_enumerable_earlier_message_is_enqueued()
     {
         // given
-        var timeProvider = new TimerArmedSignalClock(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
+        var timeProvider = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
         using var queue = new ScheduledMediumMessageQueue(timeProvider);
         var late = _CreateMediumMessage(8);
         var early = _CreateMediumMessage(9);
@@ -222,11 +223,11 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
         // Start on an empty queue so each arm signal belongs to the wait the test is about to advance.
         var moveNextTask = enumerator.MoveNextAsync().AsTask();
         queue.TryEnqueue(late, now + TimeSpan.FromSeconds(10).Ticks).Should().BeTrue();
-        await timeProvider.AdvanceWhenArmedAsync(TimeSpan.FromSeconds(1));
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         moveNextTask.IsCompleted.Should().BeFalse();
 
         queue.TryEnqueue(early, now + TimeSpan.FromSeconds(2).Ticks).Should().BeTrue();
-        await timeProvider.AdvanceWhenArmedAsync(TimeSpan.FromSeconds(1));
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         await moveNextTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -234,7 +235,7 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
         queue.Count.Should().Be(1);
 
         var lateMoveNextTask = enumerator.MoveNextAsync().AsTask();
-        await timeProvider.WaitForArmedTimerAsync();
+        await timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken);
         lateMoveNextTask.IsCompleted.Should().BeFalse("the later message is not due yet");
         timeProvider.Advance(TimeSpan.FromSeconds(8));
         await lateMoveNextTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);

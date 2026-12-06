@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Threading.Channels;
+using Headless.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
@@ -66,7 +67,7 @@ internal sealed class PostgreSqlDeadlockInjector(string connectionString, string
     /// armed its delay is lost.
     /// </summary>
     public static async Task AdvanceThroughRetriesAsync(
-        ArmedClock clock,
+        TimerSignalingFakeTimeProvider clock,
         Task call,
         CancellationToken cancellationToken
     )
@@ -81,25 +82,6 @@ internal sealed class PostgreSqlDeadlockInjector(string connectionString, string
             }
 
             clock.Advance(await armed);
-        }
-    }
-
-    /// <summary>A fake clock that reports the due time of each timer the code under test arms.</summary>
-    internal sealed class ArmedClock : FakeTimeProvider
-    {
-        private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
-
-        public Task<TimeSpan> WaitForTimerAsync(CancellationToken cancellationToken)
-        {
-            return _armed.Reader.ReadAsync(cancellationToken).AsTask();
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _armed.Writer.TryWrite(dueTime);
-
-            return timer;
         }
     }
 

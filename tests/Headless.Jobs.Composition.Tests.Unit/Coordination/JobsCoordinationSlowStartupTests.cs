@@ -3,6 +3,7 @@
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Jobs.Coordination;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,7 +23,7 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     public async Task should_keep_membership_through_a_starting_async_longer_than_the_dead_threshold()
     {
         // given
-        var timeProvider = new TimerSignalingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var options = new CoordinationOptions();
         var store = new ClockedMembershipStore(timeProvider, options.DeadThreshold);
         var builder = Host.CreateApplicationBuilder();
@@ -67,19 +68,19 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     /// before stepping again, so every step fires exactly one beat.
     /// </summary>
     private sealed class SlowStartingService(
-        TimerSignalingTimeProvider timeProvider,
+        TimerSignalingFakeTimeProvider timeProvider,
         TimeSpan heartbeatInterval,
         TimeSpan duration
     ) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
-            await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken).Bounded();
+            await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken);
 
             for (var elapsed = TimeSpan.Zero; elapsed < duration; elapsed += heartbeatInterval)
             {
                 timeProvider.Advance(heartbeatInterval);
-                await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken).Bounded();
+                await timeProvider.WaitForTimerAsync(heartbeatInterval, cancellationToken);
             }
         }
 

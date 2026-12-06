@@ -23,12 +23,15 @@ namespace Headless.Tus.Internal;
 /// </remarks>
 internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILogger<TusUploadAuthorizer> logger)
 {
+    private const string _UploadMetadataHeader = "Upload-Metadata";
+
     /// <summary>Lets the request go on, or sets the refusal tusdotnet answers it with.</summary>
     /// <param name="context">tusdotnet's authorization context for the request.</param>
+    /// <param name="endpoint">The endpoint serving the request.</param>
     /// <param name="caller">
     /// The stamp an upload created by this request gets, or <see langword="null"/> when the request has no owner.
     /// </param>
-    public async Task AuthorizeAsync(AuthorizeContext context, TusUploadStamp? caller)
+    public async Task AuthorizeAsync(AuthorizeContext context, TusEndpointRegistration endpoint, TusUploadStamp? caller)
     {
         // The intent, never the HTTP method: a client may send any intent as a POST that overrides its method.
         if (context.Intent == IntentType.GetOptions)
@@ -45,25 +48,37 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
 
         if (context.Intent == IntentType.CreateFile)
         {
-            _AuthorizeCreate(context, caller);
+            if (_AuthorizeCreate(context, endpoint, caller))
+            {
+                await _AuthorizeCustomAsync(
+                        context,
+                        endpoint,
+                        caller,
+                        TusUploadOperation.Create,
+                        fileId: null,
+                        // Read off the request: tusdotnet has not parsed the header yet when it authorizes.
+                        context.HttpContext.Request.Headers[_UploadMetadataHeader].ToString()
+                    )
+                    .ConfigureAwait(false);
+            }
 
             return;
         }
 
-        if (!binding.CanHaveUploads(caller))
+        if (!binding.CanHaveUploads(caller, endpoint.AllowsTenantless))
         {
             _FailAsNotFound(context);
 
             return;
         }
 
-        TusUploadStamp? stamp;
+        string? storedMetadata;
 
         try
         {
-            stamp = TusUploadStamp.Read(
-                await binding.ReadMetadataAsync(context.FileId, context.CancellationToken).ConfigureAwait(false)
-            );
+            storedMetadata = await binding
+                .ReadMetadataAsync(context.FileId, context.CancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -88,9 +103,17 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
             return;
         }
 
-        if (stamp != caller)
+        if (TusUploadStamp.Read(storedMetadata) != caller)
         {
             _FailAsNotFound(context);
+
+            return;
+        }
+
+        if (_MapOperation(context.Intent) is { } operation)
+        {
+            await _AuthorizeCustomAsync(context, endpoint, caller, operation, context.FileId, storedMetadata)
+                .ConfigureAwait(false);
         }
     }
 
@@ -118,7 +141,7 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
         }
     }
 
-    private void _AuthorizeCreate(AuthorizeContext context, TusUploadStamp caller)
+    private bool _AuthorizeCreate(AuthorizeContext context, TusEndpointRegistration endpoint, TusUploadStamp caller)
     {
         if (caller.OwnerKey.Length > TusUploadStamp.MaxOwnerKeyLength)
         {
@@ -131,19 +154,24 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
                 )
             );
 
-            return;
+            return false;
         }
 
         if (!binding.IsScopedByTenant)
         {
-            return;
+            return true;
         }
 
         if (caller.TenantId is null)
         {
+            if (endpoint.AllowsTenantless)
+            {
+                return true;
+            }
+
             TusProtocol.Fail(context, HttpStatusCode.Forbidden, "The request has no tenant.");
 
-            return;
+            return false;
         }
 
         // A store that keeps uploads per tenant would refuse the id as a path segment after tusdotnet has already
@@ -155,7 +183,71 @@ internal sealed partial class TusUploadAuthorizer(TusUploadBinding binding, ILog
                 HttpStatusCode.Forbidden,
                 "The request's tenant id cannot be used to store uploads."
             );
+
+            return false;
         }
+
+        return true;
+    }
+
+    private static async Task _AuthorizeCustomAsync(
+        AuthorizeContext context,
+        TusEndpointRegistration endpoint,
+        TusUploadStamp caller,
+        TusUploadOperation operation,
+        string? fileId,
+        string? rawMetadata
+    )
+    {
+        if (endpoint.Authorizers.Count == 0)
+        {
+            return;
+        }
+
+        var request = new TusUploadAuthorizationRequest
+        {
+            Operation = operation,
+            FileId = fileId,
+            EndpointName = endpoint.Name,
+            TenantId = caller.TenantId,
+            OwnerKey = caller.OwnerKey,
+            Metadata = TusUploadStamp.DecodeClientMetadata(rawMetadata),
+            HttpContext = context.HttpContext,
+        };
+
+        foreach (var authorizerType in endpoint.Authorizers)
+        {
+            var customAuthorizer = (ITusUploadAuthorizer)
+                context.HttpContext.RequestServices.GetRequiredService(authorizerType);
+            var result = await customAuthorizer
+                .AuthorizeAsync(request, context.CancellationToken)
+                .ConfigureAwait(false);
+
+            if (!result.IsAllowed)
+            {
+                var status = (HttpStatusCode)result.StatusCode.Value;
+
+                if (status == HttpStatusCode.NotFound)
+                {
+                    context.HttpContext.Response.Headers[HeaderNames.CacheControl] = "no-store";
+                }
+
+                TusProtocol.Fail(context, status, result.Message);
+
+                return;
+            }
+        }
+    }
+
+    private static TusUploadOperation? _MapOperation(IntentType intent)
+    {
+        return intent switch
+        {
+            IntentType.GetFileInfo => TusUploadOperation.ReadStatus,
+            IntentType.WriteFile => TusUploadOperation.Write,
+            IntentType.DeleteFile => TusUploadOperation.Delete,
+            _ => null,
+        };
     }
 
     /// <summary>

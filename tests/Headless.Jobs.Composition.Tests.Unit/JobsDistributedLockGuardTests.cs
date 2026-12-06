@@ -8,6 +8,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
 using Headless.Jobs.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -386,7 +387,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
     public async Task seed_waits_out_a_lease_released_during_the_wait_and_runs()
     {
         var storage = new InMemoryDistributedLockStorage(TimeProvider.System);
-        var nodeBClock = new TimerSignalingTimeProvider();
+        var nodeBClock = new TimerSignalingFakeTimeProvider();
         var nodeA = _CreateLock(storage);
         var held = await nodeA.TryAcquireAsync(JobsKeys.CronSeedMigrationResource, _HoldOptions, AbortToken);
         held.Should().NotBeNull();
@@ -403,8 +404,8 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         );
 
         // Node B arms its acquire timeout, then its backoff delay once the first attempt found the lock held.
-        await nodeBClock.NextTimerAsync(AbortToken).Bounded();
-        var backoff = await nodeBClock.NextTimerAsync(AbortToken).Bounded();
+        await nodeBClock.WaitForTimerAsync(AbortToken);
+        var backoff = await nodeBClock.WaitForTimerAsync(AbortToken);
         await held!.DisposeAsync();
         nodeBClock.Advance(backoff);
         await seeding.Bounded();

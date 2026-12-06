@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tests.Helpers;
@@ -14,7 +15,11 @@ namespace Tests.Processor;
 public sealed class ClaimedBatchLeaseRenewalTests : TestBase
 {
     private static readonly TimeSpan _Interval = TimeSpan.FromSeconds(10);
-    private readonly TimerArmedSignalClock _clock = new(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+
+    private readonly TimerSignalingFakeTimeProvider _clock = new(
+        new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero)
+    );
+
     private readonly ConcurrentQueue<Guid> _calls = new();
     private readonly Channel<bool> _called = Channel.CreateUnbounded<bool>();
 
@@ -121,7 +126,7 @@ public sealed class ClaimedBatchLeaseRenewalTests : TestBase
     // One renewal pass: advance once the loop has armed its delay, then wait for the pass's renewal calls.
     private async Task _TickAsync(int expectedCalls)
     {
-        await _clock.AdvanceWhenArmedAsync(_Interval);
+        await _clock.AdvanceOnTimerAsync(_Interval, TestContext.Current.CancellationToken);
         for (var call = 0; call < expectedCalls; call++)
         {
             await _called.Reader.ReadAsync(AbortToken).Bounded();

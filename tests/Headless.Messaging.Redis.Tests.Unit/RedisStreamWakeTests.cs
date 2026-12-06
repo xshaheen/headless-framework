@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Redis;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,7 +21,7 @@ public sealed class RedisStreamWakeTests : TestBase
     private readonly IConnectionMultiplexer _multiplexer = Substitute.For<IConnectionMultiplexer>();
     private readonly IDatabase _database = Substitute.For<IDatabase>();
     private readonly ISubscriber _subscriber = Substitute.For<ISubscriber>();
-    private readonly TimerWatchingTimeProvider _timeProvider = new();
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new();
     private Action<RedisChannel, RedisValue>? _onWake;
 
     public RedisStreamWakeTests()
@@ -317,44 +318,6 @@ public sealed class RedisStreamWakeTests : TestBase
 
     // Reports when a timer with a given due time is armed, so a test advances the clock only after the timer it means
     // to fire exists, whichever thread arms it.
-    private sealed class TimerWatchingTimeProvider : FakeTimeProvider
-    {
-        private readonly Lock _lock = new();
-        private readonly List<(TimeSpan DueTime, TaskCompletionSource Armed)> _watchers = [];
-
-        // Call before starting the operation that arms the timer, so a timer armed earlier never matches.
-        public Task WatchForTimer(TimeSpan dueTime)
-        {
-            var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            lock (_lock)
-            {
-                _watchers.Add((dueTime, armed));
-            }
-
-            return armed.Task;
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            // Signal only after the base clock has scheduled the timer, so an advance the watcher triggers fires it.
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-
-            lock (_lock)
-            {
-                for (var i = _watchers.Count - 1; i >= 0; i--)
-                {
-                    if (_watchers[i].DueTime == dueTime)
-                    {
-                        _watchers[i].Armed.TrySetResult();
-                        _watchers.RemoveAt(i);
-                    }
-                }
-            }
-
-            return timer;
-        }
-    }
 
     private RedisStreamWake _CreateWake() =>
         new([_Stream], _connectionPool, _timeProvider, LoggerFactory.CreateLogger<RedisStreamWake>());

@@ -811,7 +811,7 @@ public sealed class ConsumerRegisterTests : TestBase
     [Fact]
     public async Task should_wait_consumer_tasks_using_configured_timeout_not_legacy_two_seconds_when_pulse()
     {
-        var fakeTime = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var fakeTime = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var provider = _CreateProvider(configureServices: services =>
             services.AddSingleton<TimeProvider>(fakeTime)
         );
@@ -850,7 +850,7 @@ public sealed class ConsumerRegisterTests : TestBase
         {
             // Past the legacy hardcoded 2s bound: under the configured 30s budget the wait must
             // still be pending. The old fixed 2s WaitAsync would already have expired here.
-            await fakeTime.WaitForArmedTimerAsync();
+            await fakeTime.WaitForTimerAsync(TestContext.Current.CancellationToken);
             fakeTime.Advance(TimeSpan.FromSeconds(3));
             pulse.IsCompleted.Should().BeFalse("PulseAsync must honor the configured waitTimeout, not the legacy 2s");
 
@@ -1197,7 +1197,7 @@ public sealed class ConsumerRegisterTests : TestBase
         RecordingDataStorage Storage,
         Headless.Messaging.IMessageSerializer Serializer,
         ServiceProvider Provider,
-        TimerArmedSignalClock BackoffClock
+        TimerSignalingFakeTimeProvider BackoffClock
     ) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
@@ -1536,7 +1536,7 @@ public sealed class ConsumerRegisterTests : TestBase
         configureServices?.Invoke(services);
 
         // The admission retries wait on the back-off clock, which the delivery steps through instead of sleeping.
-        var backoffClock = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var backoffClock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock);
 
         var provider = services.BuildServiceProvider();
@@ -3071,7 +3071,7 @@ public sealed class ConsumerRegisterTests : TestBase
     private static async Task _DeliverAsync(
         IConsumerClient client,
         TransportMessage transport,
-        TimerArmedSignalClock clock
+        TimerSignalingFakeTimeProvider clock
     )
     {
         var delivery = client.OnMessageCallback!(transport, null);
@@ -3079,7 +3079,7 @@ public sealed class ConsumerRegisterTests : TestBase
         {
             // Each back-off wait arms its timer after the delivery decides to wait, so an advance only counts once
             // that timer exists; one step past the longest back-off (about 2.5 s) fires it.
-            _ = await Task.WhenAny(delivery, clock.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(delivery, clock.WaitForTimerAsync(TestContext.Current.CancellationToken));
             if (delivery.IsCompleted)
             {
                 break;

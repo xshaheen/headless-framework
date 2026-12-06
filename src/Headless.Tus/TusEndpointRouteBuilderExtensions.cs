@@ -5,6 +5,7 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -138,8 +139,48 @@ public static class TusEndpointRouteBuilderExtensions
         }
 
         var factory = endpoints.ServiceProvider.GetRequiredService<TusConfigurationFactory>();
+        var binding = endpoints.ServiceProvider.GetRequiredService<TusUploadBinding>();
+        var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
 
-        return endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+        var conventionBuilder = endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+
+        conventionBuilder.Add(builder =>
+        {
+            if (builder.RequestDelegate is { } next)
+            {
+                builder.RequestDelegate = context => _HandleRequestAsync(context, next, endpoint, binding, tenantScope);
+            }
+        });
+
+        return conventionBuilder;
+    }
+
+    /// <summary>
+    /// Resolves the request's caller once and names the caller's tenant to the store for the whole request, so the
+    /// stamp an upload carries and the location it is stored under come from the same read of the tenant.
+    /// </summary>
+    private static async Task _HandleRequestAsync(
+        HttpContext context,
+        RequestDelegate next,
+        TusEndpointRegistration endpoint,
+        TusUploadBinding binding,
+        TusTenantScope tenantScope
+    )
+    {
+        var caller = await TusUploadBinding.ResolveCallerAsync(context, endpoint).ConfigureAwait(false);
+
+        TusUploadBinding.RememberCaller(context, caller);
+
+        // A caller who can have no upload is refused before the store is asked, so nothing is bound for one: a
+        // store call that happened anyway would still be refused, not sent to the wrong location.
+        using (
+            caller is not null && binding.CanHaveUploads(caller, endpoint.AllowsTenantless)
+                ? tenantScope.Bind(caller.TenantId)
+                : default
+        )
+        {
+            await next(context).ConfigureAwait(false);
+        }
     }
 
     /// <summary>

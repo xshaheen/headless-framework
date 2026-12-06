@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -21,7 +22,7 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
     [Fact]
     public async Task should_retry_within_five_minutes_after_a_deferred_pass_and_wait_the_interval_after_an_agreed_one()
     {
-        var time = new DelayRecordingTimeProvider();
+        var time = new TimerSignalingFakeTimeProvider();
         var manager = Substitute.For<IInternalJobManager>();
         manager
             .RebaseStaleFingerprintsAsync(
@@ -45,13 +46,13 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
 
         await service.StartAsync(AbortToken);
 
-        (await time.NextDelayAsync(AbortToken)).Should().Be(_Interval, "the first pass waits out the interval");
+        (await time.WaitForTimerAsync(AbortToken)).Should().Be(_Interval, "the first pass waits out the interval");
         time.Advance(_Interval);
-        (await time.NextDelayAsync(AbortToken))
+        (await time.WaitForTimerAsync(AbortToken))
             .Should()
             .Be(TimeSpan.FromMinutes(5), "a deferred pass retries soon so rebases resume once the fleet agrees");
         time.Advance(TimeSpan.FromMinutes(5));
-        (await time.NextDelayAsync(AbortToken)).Should().Be(_Interval, "an agreed pass returns to the interval");
+        (await time.WaitForTimerAsync(AbortToken)).Should().Be(_Interval, "an agreed pass returns to the interval");
 
         await service.StopAsync(AbortToken);
     }
@@ -59,7 +60,7 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
     [Fact]
     public async Task should_retry_within_five_minutes_when_the_startup_drain_deferred()
     {
-        var time = new DelayRecordingTimeProvider();
+        var time = new TimerSignalingFakeTimeProvider();
         var manager = Substitute.For<IInternalJobManager>();
         manager
             .RebaseStaleFingerprintsAsync(
@@ -83,11 +84,11 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
         // The drain ran at startup and deferred: no periodic pass may wait a full interval to retry it.
         barrier.MarkCompleted(drainDeferred: true);
 
-        (await time.NextDelayAsync(AbortToken))
+        (await time.WaitForTimerAsync(AbortToken))
             .Should()
             .Be(TimeSpan.FromMinutes(5), "the first periodic pass is the retry of the deferred drain");
         time.Advance(TimeSpan.FromMinutes(5));
-        (await time.NextDelayAsync(AbortToken)).Should().Be(_Interval, "an agreed pass returns to the interval");
+        (await time.WaitForTimerAsync(AbortToken)).Should().Be(_Interval, "an agreed pass returns to the interval");
 
         await service.StopAsync(AbortToken);
     }
@@ -95,7 +96,7 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
     [Fact]
     public async Task should_restart_from_a_fresh_snapshot_after_a_deferred_pass()
     {
-        var time = new DelayRecordingTimeProvider();
+        var time = new TimerSignalingFakeTimeProvider();
         var cursor = Guid.Parse("00000000-0000-0000-0000-000000000005");
         var snapshot = Guid.Parse("00000000-0000-0000-0000-000000000009");
         var manager = Substitute.For<IInternalJobManager>();
@@ -127,11 +128,11 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
         );
 
         await service.StartAsync(AbortToken);
-        await time.NextDelayAsync(AbortToken);
+        await time.WaitForTimerAsync(AbortToken);
         time.Advance(_Interval);
-        await time.NextDelayAsync(AbortToken);
+        await time.WaitForTimerAsync(AbortToken);
         time.Advance(TimeSpan.FromMinutes(5));
-        await time.NextDelayAsync(AbortToken);
+        await time.WaitForTimerAsync(AbortToken);
         await service.StopAsync(AbortToken);
 
         // First pass: page one, then the deferred page that resumed from its cursor. Second pass: a fresh snapshot.
@@ -153,24 +154,4 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
             HasMore = false,
             DeferralReason = deferral,
         };
-
-    /// <summary>Hands the test every delay the service schedules, in order, so pacing is asserted without racing.</summary>
-    private sealed class DelayRecordingTimeProvider : FakeTimeProvider
-    {
-        private readonly Channel<TimeSpan> _delays = Channel.CreateUnbounded<TimeSpan>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            // Register the timer before handing its delay to the test: the test advances the clock as soon as it reads
-            // the delay, and an advance that lands before the timer exists leaves the timer due after the new "now", so
-            // it never fires and the test waits for a delay the service never schedules.
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _delays.Writer.TryWrite(dueTime);
-
-            return timer;
-        }
-
-        public async Task<TimeSpan> NextDelayAsync(CancellationToken cancellationToken) =>
-            await _delays.Reader.ReadAsync(cancellationToken);
-    }
 }
