@@ -295,15 +295,19 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
                 _ => ValueTask.FromResult<CacheUser?>(_user)
             );
 
-        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
-        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        var olderRequest = await _AuthenticateApiKeyAsync(host, _ApiKey);
+        var nextRequest = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // The older lookup resolves a different user, so its result is visible if it replaces the current entry.
+        olderRequest.Principal!.FindFirst(UserClaimTypes.UserId)!.Value.Should().Be(_otherUser.Id);
+        nextRequest.Principal!.FindFirst(UserClaimTypes.UserId)!.Value.Should().Be(_UserId);
         await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
 
         async Task<CacheUser?> FinishPreInvalidationLookupAsync()
         {
             await invalidator.InvalidateAsync(AbortToken);
             (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
-            return _user;
+            return _otherUser;
         }
     }
 
