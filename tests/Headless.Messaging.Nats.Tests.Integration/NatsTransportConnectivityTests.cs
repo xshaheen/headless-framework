@@ -13,6 +13,12 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
 {
     private readonly FixedPortNatsFixture _broker = new();
 
+    // The NATS client reconnects on its own without ever failing the consume, so the host learns of the outage only
+    // when the listener gives up on a pull that stays silent: after ten missed-heartbeat reports, about 100 seconds,
+    // which this suite waits out on the default settings. Only the rebuild that follows is checked every second: the
+    // Kafka, Amazon, and Redis suites hold the shared check to its 30-second cadence.
+    protected override TimeSpan? TransportCheckInterval => TimeSpan.FromSeconds(1);
+
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync();
@@ -20,15 +26,7 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
 
     protected override void ConfigureTransport(MessagingSetupBuilder setup)
     {
-        setup.UseNats(options =>
-        {
-            options.Servers = _broker.ConnectionString;
-
-            // The NATS client reconnects on its own without ever failing the consume, so the host learns of the outage
-            // only when the listener gives up on a pull that stays silent: after ten missed-heartbeat reports by
-            // default, about 100 seconds. Two reports take the same path, count, give up, rebuild, in about 20.
-            options.MaxConsecutiveConsumeFailures = 2;
-        });
+        setup.UseNats(_broker.ConnectionString);
     }
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken)

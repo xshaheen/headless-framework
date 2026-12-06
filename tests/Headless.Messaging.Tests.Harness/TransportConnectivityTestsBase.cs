@@ -24,11 +24,12 @@ public abstract class TransportConnectivityTestsBase : TestBase
     protected virtual TimeSpan RecoveryTimeout => TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Gets how often the host checks its consumers and rebuilds a stopped one. On a transport whose client does not
-    /// reconnect on its own, each rebuild is one more attempt to reach the broker, so the reported state follows the
-    /// broker at this pace; the 30-second default would only add idle time between the attempts.
+    /// Gets how often the host checks its consumers and rebuilds a stopped one, or <see langword="null"/> to keep the
+    /// host's own 30-second cadence. The default keeps it, so the suite holds detection and recovery to their windows
+    /// at the pace an application runs. A leaf shortens it only where each rebuild is the transport's one way back to
+    /// the broker and a sibling transport already proves the shared check at the host's cadence.
     /// </summary>
-    protected virtual TimeSpan TransportCheckInterval => TimeSpan.FromSeconds(1);
+    protected virtual TimeSpan? TransportCheckInterval => null;
 
     /// <summary>Gets the lane the probe consumer listens on.</summary>
     protected virtual MessageLane ProbeLane => MessageLane.Bus;
@@ -84,7 +85,11 @@ public abstract class TransportConnectivityTestsBase : TestBase
             await using var provider = services.BuildServiceProvider();
             var bootstrapper = provider.GetRequiredService<IBootstrapper>();
             var connectivity = provider.GetRequiredService<TransportConnectivity>();
-            provider.SetTransportCheckInterval(TransportCheckInterval);
+            if (TransportCheckInterval is { } checkInterval)
+            {
+                provider.SetTransportCheckInterval(checkInterval);
+            }
+
             await provider.ProvisionResourcesAsync(AbortToken);
             await bootstrapper.BootstrapAsync(AbortToken);
             connectivity.IsReachable.Should().BeTrue("the host just reached the broker to subscribe");

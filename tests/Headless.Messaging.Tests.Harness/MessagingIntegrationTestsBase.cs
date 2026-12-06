@@ -1334,11 +1334,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         HandlerRuns.OpenGate();
         await StartHostAsync(hostOptions);
 
-        // then
+        // then — within three leases, as the harness's own lease has in its recovery window: a delivery that came
+        // back only after several leases would otherwise pass on the short one
         (
             await HandlerRuns.WaitUntilAsync(
                 runs => backlog.All(id => runs.Completed(id) > 0),
-                _RecoveryTimeout,
+                hostOptions is null ? _RecoveryTimeout : _ShortLeaseRecoveryTimeout,
                 AbortToken
             )
         )
@@ -1372,10 +1373,13 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     // lease every third of it, so the lease lapses under one only when a renewal comes 10s late, longer than a host
     // starved of CPU stalls. A stored row is not picked up before its dispatch grace either, 30s by default, so the
     // grace comes down too and stays under the lease, as it does on the harness's other hosts.
+    private static readonly TimeSpan _ShortLease = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan _ShortLeaseRecoveryTimeout = _ShortLease * 3;
+
     private static void _UseRestartScenarioLease(MessagingSetupBuilder setup)
     {
         setup.Options.TransportPublishTimeout = TimeSpan.FromSeconds(3);
-        setup.Options.RetryPolicy.DispatchTimeout = TimeSpan.FromSeconds(15);
+        setup.Options.RetryPolicy.DispatchTimeout = _ShortLease;
         setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(10);
     }
 

@@ -18,7 +18,8 @@ namespace Tests;
 /// <remarks>
 /// A consumer client that finds its objects missing leaves its subscription degraded, and the transport check rebuilds
 /// it. The scenario runs that check every second instead of every 30, so the recovery it waits for takes as long as
-/// the broker needs and not as long as the cadence; <see cref="RecoveryWindow"/> covers the broker's own join.
+/// the broker needs and not as long as the cadence; <see cref="RecoveryWindow"/> covers the broker's own join. One
+/// caller keeps the host's own cadence, so the recovery is also held to that window at the pace an application runs.
 /// The host's <see cref="ILoggerFactory"/> must be the default one, because the scenario listens on it for the report.
 /// </remarks>
 [PublicAPI]
@@ -40,6 +41,9 @@ public static class StartBeforeProvisioningScenario
     /// <param name="cancellationToken">Cancels the scenario.</param>
     /// <param name="beforeProvisioningAsync">Checks what the started host left on the broker before the deployment ran.</param>
     /// <param name="describe">Describes what the host did, for a recovery that never comes.</param>
+    /// <param name="keepHostCheckInterval">
+    /// Leaves the transport check on the host's own 30-second cadence instead of the scenario's one second.
+    /// </param>
     public static async Task RunAsync(
         IServiceProvider provider,
         string missing,
@@ -47,7 +51,8 @@ public static class StartBeforeProvisioningScenario
         Func<Task> received,
         CancellationToken cancellationToken,
         Func<CancellationToken, Task>? beforeProvisioningAsync = null,
-        Func<string>? describe = null
+        Func<string>? describe = null,
+        bool keepHostCheckInterval = false
     )
     {
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
@@ -64,7 +69,11 @@ public static class StartBeforeProvisioningScenario
         using var topologyMissing = new TopologyMissingSignal();
         provider.GetRequiredService<ILoggerFactory>().AddProvider(topologyMissing);
         var failuresBefore = connectivity.FailureMark;
-        provider.SetTransportCheckInterval(_TransportCheckInterval);
+
+        if (!keepHostCheckInterval)
+        {
+            provider.SetTransportCheckInterval(_TransportCheckInterval);
+        }
 
         // when — the host starts against a reachable broker that lacks its topology
         await bootstrapper.BootstrapAsync(cancellationToken).ConfigureAwait(false);
