@@ -16,8 +16,9 @@ namespace Tests;
 /// without a restart.
 /// </summary>
 /// <remarks>
-/// A consumer client that finds its objects missing leaves its subscription degraded, and the transport check, which
-/// runs every 30 seconds, rebuilds it; <see cref="RecoveryWindow"/> covers several checks and the broker's own join.
+/// A consumer client that finds its objects missing leaves its subscription degraded, and the transport check rebuilds
+/// it. The scenario runs that check every second instead of every 30, so the recovery it waits for takes as long as
+/// the broker needs and not as long as the cadence; <see cref="RecoveryWindow"/> covers the broker's own join.
 /// The host's <see cref="ILoggerFactory"/> must be the default one, because the scenario listens on it for the report.
 /// </remarks>
 [PublicAPI]
@@ -28,6 +29,8 @@ public static class StartBeforeProvisioningScenario
 
     /// <summary>How long a published message may take to reach the rebuilt consumer.</summary>
     public static readonly TimeSpan RecoveryWindow = TimeSpan.FromSeconds(120);
+
+    private static readonly TimeSpan _TransportCheckInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Runs the scenario on <paramref name="provider"/>, a host whose topology the broker does not hold yet.</summary>
     /// <param name="provider">The unstarted host.</param>
@@ -61,6 +64,7 @@ public static class StartBeforeProvisioningScenario
         using var topologyMissing = new TopologyMissingSignal();
         provider.GetRequiredService<ILoggerFactory>().AddProvider(topologyMissing);
         var failuresBefore = connectivity.FailureMark;
+        provider.SetTransportCheckInterval(_TransportCheckInterval);
 
         // when — the host starts against a reachable broker that lacks its topology
         await bootstrapper.BootstrapAsync(cancellationToken).ConfigureAwait(false);

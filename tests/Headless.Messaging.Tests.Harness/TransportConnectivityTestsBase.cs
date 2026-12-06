@@ -23,6 +23,13 @@ public abstract class TransportConnectivityTestsBase : TestBase
     /// <summary>Gets how long the host may take to notice the broker is back, a watchdog rebuild included.</summary>
     protected virtual TimeSpan RecoveryTimeout => TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// Gets how often the host checks its consumers and rebuilds a stopped one. On a transport whose client does not
+    /// reconnect on its own, each rebuild is one more attempt to reach the broker, so the reported state follows the
+    /// broker at this pace; the 30-second default would only add idle time between the attempts.
+    /// </summary>
+    protected virtual TimeSpan TransportCheckInterval => TimeSpan.FromSeconds(1);
+
     /// <summary>Gets the lane the probe consumer listens on.</summary>
     protected virtual MessageLane ProbeLane => MessageLane.Bus;
 
@@ -77,6 +84,7 @@ public abstract class TransportConnectivityTestsBase : TestBase
             await using var provider = services.BuildServiceProvider();
             var bootstrapper = provider.GetRequiredService<IBootstrapper>();
             var connectivity = provider.GetRequiredService<TransportConnectivity>();
+            provider.SetTransportCheckInterval(TransportCheckInterval);
             await provider.ProvisionResourcesAsync(AbortToken);
             await bootstrapper.BootstrapAsync(AbortToken);
             connectivity.IsReachable.Should().BeTrue("the host just reached the broker to subscribe");

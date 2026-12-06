@@ -23,11 +23,17 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
 {
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(20);
 
-    // The transport check runs every 30 seconds; this covers one full interval after any moment of the test.
+    // The transport check runs every 30 seconds unless a test shortens it; this covers one full default interval after
+    // any moment of the test.
     private static readonly TimeSpan _PastTransportCheck = TimeSpan.FromSeconds(45);
 
-    // Longer than one transport-check interval, so a check is certain to run while the circuit holds the consumer.
-    private static readonly TimeSpan _OpenDuration = TimeSpan.FromSeconds(45);
+    // The paused-consumer test checks this often, so several checks run inside one open circuit and each of them has to
+    // leave the consumer alone.
+    private static readonly TimeSpan _FrequentCheckInterval = TimeSpan.FromSeconds(5);
+
+    // Six frequent check intervals. The test asks the broker whether the consumer is still paused only after it saw the
+    // pause and then one more check, which takes two intervals at most, so the circuit stays open for four more.
+    private static readonly TimeSpan _OpenDuration = TimeSpan.FromSeconds(30);
 
     // rabbitmqctl occasionally stalls without answering, so each call is bounded and a polling wait asks again.
     private static readonly TimeSpan _BrokerQueryTimeout = TimeSpan.FromSeconds(10);
@@ -35,8 +41,9 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
     [Fact]
     public async Task should_rebuild_only_the_cancelled_consumer_and_keep_the_other_one_when_the_broker_cancels_it()
     {
-        // given: both consumers are registered on the broker
-        await using var host = await _StartHostAsync(configureCircuit: null);
+        // given: both consumers are registered on the broker. The transport check keeps its default interval: the
+        // snapshot below is taken between two checks, and a short interval would let a check slip in ahead of it.
+        await using var host = await _StartHostAsync(configureCircuit: null, transportCheckInterval: null);
         var cancelledBefore = await _WaitForConsumersAsync(host.CancelledQueue);
         var survivorBefore = await _WaitForConsumersAsync(host.SurvivorQueue);
 
@@ -70,13 +77,16 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
     [Fact]
     public async Task should_not_rebuild_a_consumer_the_circuit_breaker_paused_when_a_transport_check_runs()
     {
-        // given: one failure opens the first consumer's circuit, for longer than one transport-check interval
-        await using var host = await _StartHostAsync(circuit =>
-        {
-            circuit.FailureThreshold = 1;
-            circuit.OpenDuration = _OpenDuration;
-            circuit.MaxOpenDuration = _OpenDuration;
-        });
+        // given: one failure opens the first consumer's circuit, for several transport-check intervals
+        await using var host = await _StartHostAsync(
+            circuit =>
+            {
+                circuit.FailureThreshold = 1;
+                circuit.OpenDuration = _OpenDuration;
+                circuit.MaxOpenDuration = _OpenDuration;
+            },
+            _FrequentCheckInterval
+        );
         var pausedBefore = await _WaitForConsumersAsync(host.CancelledQueue);
         var survivorBefore = await _WaitForConsumersAsync(host.SurvivorQueue);
         host.Cancelled.FailFirstDelivery = true;
@@ -103,7 +113,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         // and: a transport check runs while the circuit still holds the consumer
         await _WaitUntilAsync(
             () => Task.FromResult(host.CountEvents("TransportChecking") > checksBeforePause),
-            _PastTransportCheck,
+            _Wait,
             "a transport check ran during the pause"
         );
         (await _ConsumersOfAsync(host.CancelledQueue)).Should().BeEmpty("the circuit is still open");
@@ -122,7 +132,10 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         (await _ConsumersOfAsync(host.SurvivorQueue)).Should().BeEquivalentTo(survivorBefore);
     }
 
-    private async Task<CancelHost> _StartHostAsync(Action<CircuitBreakerOptions>? configureCircuit)
+    private async Task<CancelHost> _StartHostAsync(
+        Action<CircuitBreakerOptions>? configureCircuit,
+        TimeSpan? transportCheckInterval
+    )
     {
         var cancelledName = $"cancel-x-{Guid.NewGuid():N}";
         var survivorName = $"cancel-y-{Guid.NewGuid():N}";
@@ -165,6 +178,11 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
 
         try
         {
+            if (transportCheckInterval is { } interval)
+            {
+                provider.SetTransportCheckInterval(interval);
+            }
+
             await provider.SetupResourcesAndBootstrapAsync(AbortToken);
             return new CancelHost(
                 provider,

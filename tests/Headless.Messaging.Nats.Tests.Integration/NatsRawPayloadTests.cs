@@ -25,7 +25,11 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 {
     private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(30);
 
-    // Covers one transport check interval, which rebuilds a subscription whose listener stopped, plus the redelivery.
+    // A subscription whose listener stopped comes back at the next transport check. The hosts here check every second
+    // instead of every 30, so a test waits for the rebuild and the redelivery and not for the cadence.
+    private static readonly TimeSpan _TransportCheckInterval = TimeSpan.FromSeconds(1);
+
+    // Covers the rebuild of a subscription whose listener stopped, plus the redelivery, on a busy machine.
     private static readonly TimeSpan _RebuildWait = TimeSpan.FromSeconds(75);
 
     [Fact]
@@ -54,7 +58,7 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 
         // when: the durable is deleted and an operator runs resources provision again, so the consumer binds the new
         // durable, which delivers both stored messages again. A host only binds, so the listener stops on the missing
-        // durable and the transport check (every 30 seconds) rebuilds the subscription once provisioning recreated it.
+        // durable and the transport check rebuilds the subscription once provisioning recreated it.
         var js = new NatsJSContext(await fixture.GetConnectionAsync());
         await js.DeleteConsumerAsync(host.StreamName, host.DurableName, AbortToken);
         await host.Services.ProvisionResourcesAsync(AbortToken);
@@ -148,6 +152,8 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 
         try
         {
+            provider.SetTransportCheckInterval(_TransportCheckInterval);
+
             // No host starts here, so the deployment's provision step runs first.
             await provider.ProvisionResourcesAsync(AbortToken);
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);

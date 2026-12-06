@@ -20,7 +20,15 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
 
     protected override void ConfigureTransport(MessagingSetupBuilder setup)
     {
-        setup.UseNats(_broker.ConnectionString);
+        setup.UseNats(options =>
+        {
+            options.Servers = _broker.ConnectionString;
+
+            // The NATS client reconnects on its own without ever failing the consume, so the host learns of the outage
+            // only when the listener gives up on a pull that stays silent: after ten missed-heartbeat reports by
+            // default, about 100 seconds. Two reports take the same path, count, give up, rebuild, in about 20.
+            options.MaxConsecutiveConsumeFailures = 2;
+        });
     }
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken)
