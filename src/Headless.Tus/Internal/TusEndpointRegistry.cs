@@ -61,6 +61,11 @@ internal sealed class TusEndpointRegistration(string name)
     public List<Type> Observers { get; } = [];
 
     /// <summary>
+    /// The application's <see cref="ITusUploadFinishHandler"/> types, in the order a finishing request calls them.
+    /// </summary>
+    public List<Type> FinishHandlers { get; } = [];
+
+    /// <summary>
     /// Whether this endpoint allows requests with no ambient tenant when tenant scoping is enabled.
     /// </summary>
     public bool AllowsTenantless { get; set; }

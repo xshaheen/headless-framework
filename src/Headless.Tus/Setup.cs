@@ -94,13 +94,15 @@ public static class SetupTus
         services.AddSingleton<TusUploadLifecycle>();
         services.AddSingleton<TusUploadAuthorizer>();
         services.AddSingleton<TusUploadRemover>();
+        services.AddSingleton<TusUploadFinishing>();
         services.AddSingleton<TusContentCheck>();
         services.AddSingleton<TusConfigurationFactory>();
 
         // The lookup compares an upload with the caller of the current request, which it reaches through the
         // accessor.
         services.AddHttpContextAccessor();
-        services.TryAddSingleton<ITusUploads, TusUploads>();
+        services.TryAddSingleton<TusUploads>();
+        services.TryAddSingleton<ITusUploads>(static provider => provider.GetRequiredService<TusUploads>());
 
         // The content check's collaborators. Both are TryAdd, so the ones an application registered are kept, for
         // example an inspector limited to the formats it accepts. The factory defers building the inspector's

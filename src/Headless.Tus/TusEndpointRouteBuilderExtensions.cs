@@ -182,7 +182,21 @@ public static class TusEndpointRouteBuilderExtensions
                 : default
         )
         {
-            await next(context).ConfigureAwait(false);
+            try
+            {
+                await next(context).ConfigureAwait(false);
+            }
+            catch (TusFinishHandlerException) when (!context.Response.HasStarted)
+            {
+                // The handler's failure is already logged. The bytes are stored, so the client's retry finds the
+                // upload complete; the answer only has to look like the server error a tus client retries.
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                context.Response.Headers[TusProtocol.ResumableHeader] = TusProtocol.Version;
+                context.Response.ContentType = "text/plain";
+                await context
+                    .Response.WriteAsync("The upload is stored, but the server could not finish processing it.")
+                    .ConfigureAwait(false);
+            }
         }
     }
 
