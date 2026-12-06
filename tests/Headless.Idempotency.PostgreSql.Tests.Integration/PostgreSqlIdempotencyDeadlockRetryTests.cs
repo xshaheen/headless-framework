@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Idempotency;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -23,7 +24,7 @@ public sealed class PostgreSqlIdempotencyDeadlockRetryTests(PostgreSqlIdempotenc
     public async Task should_wait_on_the_clock_before_retrying_a_deadlocked_purge_then_succeed()
     {
         // given
-        var clock = new PostgreSqlDeadlockInjector.ArmedClock();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var services = await _CreateServicesAsync(clock);
         var injector = _Injector();
         await injector.ArmAsync(failures: 1, AbortToken);
@@ -50,7 +51,7 @@ public sealed class PostgreSqlIdempotencyDeadlockRetryTests(PostgreSqlIdempotenc
     public async Task should_stop_after_three_attempts_and_throw_the_deadlock_when_every_attempt_deadlocks()
     {
         // given
-        var clock = new PostgreSqlDeadlockInjector.ArmedClock();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var services = await _CreateServicesAsync(clock);
         var injector = _Injector();
         await injector.ArmAsync(failures: long.MaxValue, AbortToken);

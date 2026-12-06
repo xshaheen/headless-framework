@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -1195,7 +1196,7 @@ public sealed class MessageSenderTests : TestBase
         {
             RetryPolicy = { MaxPersistedRetries = 1, LeaseRenewalInterval = renewalInterval },
         };
-        var clock = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var backoffClock = new FakeTimeProvider();
         var sender = _CreateSender(
             storage,
@@ -1213,7 +1214,11 @@ public sealed class MessageSenderTests : TestBase
         await stopping.CancelAsync();
         while (!renewedAfterStop.Task.IsCompleted)
         {
-            _ = await Task.WhenAny(renewedAfterStop.Task, send, clock.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(
+                renewedAfterStop.Task,
+                send,
+                clock.WaitForTimerAsync(TestContext.Current.CancellationToken)
+            );
             send.IsCompleted.Should().BeFalse("shutdown alone must not end a send the transport already holds");
             clock.Advance(renewalInterval);
         }
@@ -1987,7 +1992,7 @@ public sealed class MessageSenderTests : TestBase
                 await twoRenewals.Task.Bounded();
                 return OperateResult.Success;
             });
-        var clock = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var sender = _CreateSender(
             storage,
             serializer,
@@ -2000,7 +2005,7 @@ public sealed class MessageSenderTests : TestBase
         var sending = sender.SendAsync(_CreateMediumMessage());
         while (!sending.IsCompleted)
         {
-            _ = await Task.WhenAny(sending, clock.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(sending, clock.WaitForTimerAsync(TestContext.Current.CancellationToken));
             if (sending.IsCompleted)
             {
                 break;

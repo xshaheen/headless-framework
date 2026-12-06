@@ -9,6 +9,7 @@ using Headless.Messaging.Processor;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -2226,7 +2227,7 @@ public sealed class DispatcherTests : TestBase
                 await release.Task.ConfigureAwait(false);
                 return OperateResult.Success;
             });
-        var timeProvider = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var options = Options.Create(
             new MessagingOptions
             {
@@ -2257,7 +2258,7 @@ public sealed class DispatcherTests : TestBase
         {
             // The shutdown wait arms its timer after it reads its remaining budget, so one advance can land between
             // the two; each armed timer gets an advance past the whole budget until the dispose returns.
-            _ = await Task.WhenAny(firstDispose, timeProvider.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(firstDispose, timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken));
             if (firstDispose.IsCompleted)
             {
                 break;

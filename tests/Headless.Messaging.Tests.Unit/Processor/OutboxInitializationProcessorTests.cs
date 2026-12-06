@@ -2,6 +2,7 @@
 
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -16,7 +17,7 @@ namespace Tests.Processor;
 /// </summary>
 public sealed class OutboxInitializationProcessorTests : TestBase
 {
-    private readonly TimerArmedSignalClock _timeProvider = new(DateTimeOffset.UnixEpoch);
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new(DateTimeOffset.UnixEpoch);
     private readonly CancellationTokenSource _stopping = new();
     private readonly OutboxInitializationProcessor _sut = new(NullLogger<OutboxInitializationProcessor>.Instance);
 
@@ -84,7 +85,7 @@ public sealed class OutboxInitializationProcessorTests : TestBase
     {
         while (!condition())
         {
-            await _timeProvider.WaitForArmedTimerAsync();
+            await _timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken);
             _timeProvider.Advance(OutboxInitializationProcessor.MaxRetryDelay * 2);
         }
     }

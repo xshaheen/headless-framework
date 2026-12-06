@@ -3,6 +3,7 @@ using Headless.Checks;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -192,7 +193,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     [Fact]
     public async Task restart_timeout_does_not_overlap_the_previous_consumer_generation()
     {
-        var timeProvider = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var factory = new RestartRaceConsumerClientFactory(blockInitialListenerShutdown: true);
         await using var provider = _CreateProvider(consumerClientFactory: factory, timeProvider: timeProvider);
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
@@ -225,7 +226,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // 30-second health check, until the restart observes its deadline.
         for (var advanced = 0; advanced < 10 && !restartTask.IsCompleted; advanced++)
         {
-            _ = await Task.WhenAny(restartTask, timeProvider.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(restartTask, timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken));
             if (restartTask.IsCompleted)
             {
                 break;
@@ -250,7 +251,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     [Fact]
     public async Task full_restart_timeout_does_not_overlap_the_previous_consumer_generation()
     {
-        var timeProvider = new TimerArmedSignalClock(DateTimeOffset.UnixEpoch);
+        var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         var factory = new RestartRaceConsumerClientFactory(blockInitialListenerShutdown: true);
         await using var provider = _CreateProvider(consumerClientFactory: factory, timeProvider: timeProvider);
         var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
@@ -277,7 +278,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // As above: advance each time a timer is armed until the restart observes its deadline.
         for (var advanced = 0; advanced < 10 && !restartTask.IsCompleted; advanced++)
         {
-            _ = await Task.WhenAny(restartTask, timeProvider.WaitForArmedTimerAsync());
+            _ = await Task.WhenAny(restartTask, timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken));
             if (restartTask.IsCompleted)
             {
                 break;

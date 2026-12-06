@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Tus;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,27 +28,11 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     /// Advances fake time by one interval once the service has armed its interval timer, then waits for the signal.
     /// An advance that lands before the timer exists is lost, because the timer is created against the later time.
     /// </summary>
-    private static async Task _AdvanceUntilAsync(TimerArmedTimeProvider timeProvider, Task signal)
+    private static async Task _AdvanceUntilAsync(TimerSignalingFakeTimeProvider timeProvider, Task signal)
     {
-        await timeProvider.TimerArmed.Bounded();
+        await timeProvider.WhenTimersCreated(1).Bounded();
         timeProvider.Advance(_Interval);
         await signal.Bounded();
-    }
-
-    /// <summary>A fake clock that reports when the service creates its periodic timer.</summary>
-    private sealed class TimerArmedTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _timerArmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task TimerArmed => _timerArmed.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _timerArmed.TrySetResult();
-
-            return timer;
-        }
     }
 
     private static TusExpiredUploadsCleanupService _CreateService(
@@ -214,7 +199,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
                 return 3;
             });
 
-        var timeProvider = new TimerArmedTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         using var service = _CreateService(store, timeProvider);
 
         // when
@@ -249,7 +234,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
                 return 0;
             });
 
-        var timeProvider = new TimerArmedTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         using var service = _CreateService(store, timeProvider);
 
         // when
@@ -265,7 +250,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     public async Task should_keep_a_disk_upload_completed_after_selection()
     {
         var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         await using var host = await _StartDiskHostAsync(clock, gate, fileIds: fileIds);
         byte[] content = [1, 2, 3];
@@ -279,7 +264,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         };
 
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         var upload = await host.Services.GetRequiredService<ITusUploads>().FindUncheckedAsync(fileId, AbortToken);
         upload.Should().NotBeNull();
@@ -293,7 +278,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     public async Task should_keep_a_disk_upload_refreshed_after_selection()
     {
         var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         await using var host = await _StartDiskHostAsync(clock, gate, fileIds: fileIds);
         var location = await host.CreateUploadAsync(uploadLength: 3);
@@ -302,7 +287,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         fileIds.AfterSelection = id => host.Store.SetExpirationAsync(id, DateTimeOffset.MaxValue, AbortToken);
 
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         using var response = await host.HeadAsync(location);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -314,7 +299,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     [InlineData(3L)]
     public async Task should_remove_an_expired_incomplete_disk_upload(long? length)
     {
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         await using var host = await _StartDiskHostAsync(clock, gate);
         var location = await host.CreateUploadAsync(length);
@@ -324,7 +309,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         await host.Store.SetExpirationAsync(fileId, expiredAt, AbortToken);
 
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
@@ -335,7 +320,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     public async Task should_share_the_endpoint_lock_and_retry_a_busy_disk_upload(bool registerLockProvider)
     {
         var provider = registerLockProvider ? new NamespacedLockProvider() : InMemoryFileLockProvider.Instance;
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         var log = new CleanupLog();
         await using var host = await _StartDiskHostAsync(clock, gate, log, registerLockProvider ? provider : null);
@@ -351,7 +336,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             await host.Store.SetExpirationAsync(fileId, DateTimeOffset.UnixEpoch, AbortToken);
 
             gate.Resume();
-            await clock.TimerArmed.WaitAsync(AbortToken);
+            await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
             (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
         }
@@ -369,7 +354,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     public async Task should_skip_a_disk_upload_removed_after_selection()
     {
         var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         var log = new CleanupLog();
         await using var host = await _StartDiskHostAsync(clock, gate, log, fileIds: fileIds);
@@ -379,7 +364,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         fileIds.AfterSelection = id => host.Store.DeleteFileAsync(id, AbortToken);
 
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         (await host.Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
         log.Removed.IsCompleted.Should().BeFalse();
@@ -390,7 +375,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     public async Task should_release_the_disk_upload_lock_when_the_store_fails()
     {
         var fileIds = new AfterSelectionFileIdProvider();
-        var clock = new TimerArmedTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var gate = new PausedCleanupGate();
         var log = new CleanupLog();
         await using var host = await _StartDiskHostAsync(clock, gate, log, fileIds: fileIds);
@@ -401,7 +386,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         fileIds.AfterSelection = _ => Task.FromException(failure);
 
         gate.Resume();
-        await clock.TimerArmed.WaitAsync(AbortToken);
+        await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         log.Failure.Should().BeSameAs(failure);
         await host.Store.SetExpirationAsync(fileId, DateTimeOffset.MaxValue, AbortToken);
@@ -410,7 +395,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     }
 
     private static Task<TusEndpointTestHost> _StartDiskHostAsync(
-        TimerArmedTimeProvider clock,
+        TimerSignalingFakeTimeProvider clock,
         PausedCleanupGate gate,
         CleanupLog? log = null,
         ITusFileLockProvider? lockProvider = null,

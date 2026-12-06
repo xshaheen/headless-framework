@@ -4,6 +4,7 @@ using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -208,9 +209,9 @@ public sealed class MessagingModuleStreamTests : TestBase
     // window on a timer the publisher arms only once the change arrives.
     private async Task _AdvanceOneChangeIntervalAsync()
     {
-        await _time.WhenTimerArmed(_ChangeInterval).Bounded();
+        await _time.WhenTimerCreated(_ChangeInterval).Bounded();
         _time.Advance(_ChangeInterval);
-        await _time.WhenTimerArmed(_CoalesceWindow).Bounded();
+        await _time.WhenTimerCreated(_CoalesceWindow).Bounded();
         _time.Advance(_CoalesceWindow);
     }
 

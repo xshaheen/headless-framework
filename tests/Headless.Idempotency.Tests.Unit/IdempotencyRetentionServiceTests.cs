@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Headless.Idempotency;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -22,7 +23,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
     };
 
     private readonly IIdempotencyRecordStore _store = Substitute.For<IIdempotencyRecordStore>();
-    private readonly ArmedTimerTimeProvider _time = new();
+    private readonly TimerSignalingFakeTimeProvider _time = new();
 
     // Every loop round reads the options first, so a read proves ExecuteAsync is running. BackgroundService starts it
     // through Task.Run with the stopping token, and a stop that lands before the thread pool picks it up ends
@@ -54,7 +55,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // when
         await service.StartAsync(AbortToken);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
         await shortBatch.Task.Bounded();
         await service.StopAsync(AbortToken);
@@ -85,9 +86,9 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // when
         await service.StartAsync(AbortToken);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
         await retried.Task.Bounded();
         await service.StopAsync(AbortToken);
@@ -121,11 +122,11 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // when
         await service.StartAsync(AbortToken);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
 
         // The next re-check delay is armed only after the loop read the options again.
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
 
         // then — a disabled purge keeps re-checking on a fixed cadence instead of exiting the hosted service
         _store.ReceivedCalls().Should().BeEmpty();
@@ -152,15 +153,15 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // when — still disabled: the re-check tick alone must not purge anything
         await service.StartAsync(AbortToken);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _store.ReceivedCalls().Should().BeEmpty("the interval is still null");
 
         // and then the option reloads back to a value on the already-running service
         _options.PurgeInterval = _Interval;
         _time.Advance(_Interval);
-        await _time.WaitForTimerAsync();
+        await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
         await purged.Task.Bounded();
         await service.StopAsync(AbortToken);
@@ -188,18 +189,4 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
     // The service's loop runs on its own thread, so its next delay may not exist when the test advances the clock, and
     // an advance made before the timer is armed is lost. The tests advance only after this reports the armed timer.
-    private sealed class ArmedTimerTimeProvider : FakeTimeProvider
-    {
-        private readonly Channel<bool> _armed = Channel.CreateUnbounded<bool>();
-
-        public Task WaitForTimerAsync() => _armed.Reader.ReadAsync(AbortToken).Bounded();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _armed.Writer.TryWrite(true);
-
-            return timer;
-        }
-    }
 }

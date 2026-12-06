@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,7 +25,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
     private static readonly TimeSpan _RenewalInterval = TimeSpan.FromSeconds(10);
     private static readonly IServiceProvider _EmptyScope = new ServiceCollection().BuildServiceProvider();
 
-    private readonly TimerArmedSignalClock _clock = new(DateTimeOffset.UnixEpoch);
+    private readonly TimerSignalingFakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly TaskCompletionSource _firstRenewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IDataStorage _storage = Substitute.For<IDataStorage>();
     private readonly ISubscribeInvoker _invoker = Substitute.For<ISubscribeInvoker>();
@@ -309,7 +310,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
     {
         while (!condition())
         {
-            var armed = _clock.WaitForArmedTimerAsync();
+            Task armed = _clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
             await (wakeOn is null ? armed : Task.WhenAny(armed, wakeOn));
             if (condition())
             {

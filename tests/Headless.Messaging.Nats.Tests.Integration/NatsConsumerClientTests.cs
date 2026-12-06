@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -178,7 +179,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
                 }
             }
         );
-        var clock = new DropWindowTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         var options = Options.Create(
             new NatsMessagingOptions
             {
@@ -229,7 +230,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             // The clock is fake, so the coalescing window stays open until it is advanced: a signal per drop would
             // already have reported a gap by the time the burst has two drops.
             await burstDropped.Task.Bounded();
-            await clock.WindowArmed.Bounded();
+            await clock.WhenTimerCreated(NatsEveryInstanceListener.DropSignalCoalesceWindow).Bounded();
             Volatile.Read(ref gaps).Should().Be(0, "the gap is reported when the coalescing window closes");
 
             clock.Advance(NatsEveryInstanceListener.DropSignalCoalesceWindow);
@@ -1612,30 +1613,6 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             // Normal shutdown.
-        }
-    }
-
-    /// <summary>
-    /// A fake clock that reports when the every-instance listener opens its drop-coalescing window, so the test
-    /// advances time only after the timer it means to fire exists.
-    /// </summary>
-    private sealed class DropWindowTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _windowArmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task WindowArmed => _windowArmed.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            // Signaled only after the clock has scheduled the timer, so the advance it triggers fires it.
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-
-            if (dueTime == NatsEveryInstanceListener.DropSignalCoalesceWindow)
-            {
-                _windowArmed.TrySetResult();
-            }
-
-            return timer;
         }
     }
 }

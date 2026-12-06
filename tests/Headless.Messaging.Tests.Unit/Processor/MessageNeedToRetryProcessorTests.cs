@@ -11,6 +11,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -361,7 +362,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         // given: one pickup claims three rows for 30 s, and the first row's dispatch outlasts that claim
         var dispatchTimeout = TimeSpan.FromSeconds(30);
         var renewalInterval = TimeSpan.FromSeconds(10);
-        var clock = new TimerArmedSignalClock(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
         var claimedUntil = clock.GetUtcNow() + dispatchTimeout;
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
         storage
@@ -468,7 +469,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await slowDispatchStarted.Task.Bounded();
         for (var tick = 0; tick < 4; tick++)
         {
-            await clock.AdvanceWhenArmedAsync(renewalInterval);
+            await clock.AdvanceOnTimerAsync(renewalInterval, TestContext.Current.CancellationToken);
 
             // One pass renews the two rows waiting behind the slow one.
             await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
