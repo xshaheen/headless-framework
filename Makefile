@@ -273,6 +273,24 @@ AFFECTED_PREPARE = $(ASSERT_RESTORED); $(MARK_RESTORED); prepare() { \
 	git rev-parse --verify -q "$(AFFECTED_BASE)^{commit}" >/dev/null || { printf 'ERROR: AFFECTED_BASE=%s does not resolve to a commit. Fetch it, or pass AFFECTED_BASE=<ref>.\n' "$(AFFECTED_BASE)" >&2; return 2; }; \
 	$(PROOF) prune --root "$${1%/*}" --keep "$(PROOF_KEEP)" --starting "$$1"; \
 	rm -rf "$$1"; $(GRAPH) affected --base "$(AFFECTED_BASE)" $(AFFECTED_SCOPE_ARGS) --out-dir "$$1"; }; prepare
+# Coverage answers for the changed src/ projects the settings measure (their rows in the summary and the unit floor)
+# and for the changed src/ lines outside the unmeasured packages (the changed-line floors). A change that edits neither
+# (test projects, the Headless.Testing packages) has no floor a report could hold it to, so verify-affected collects
+# none, as test-affected-integration does when no edited package owns an integration project. On a change that selects
+# every unit module that is ~25 s of instrumented test time and an ~18 s merge. The coverage-gate row still runs and
+# reports that no changed line is executable; the summary's list of assembly coverage, which judged nothing for such a
+# change, goes with the report. Only exit 3 turns coverage off: any other failure of the question (an unreadable
+# bundle, a base git cannot resolve, a failed git call) stops the gate, because a failure that read as "not needed"
+# would pass a change with its lines unjudged.
+AFFECTED_COVERAGE_NEEDED_STAGE = uncollected=0; \
+	if [ "$$coverage" = true ]; then needed=0; $(PROOF) coverage-needed --dir "$$run" || needed=$$?; \
+		if [ "$$needed" = 3 ]; then coverage=false; uncollected=1; \
+		elif [ "$$needed" != 0 ]; then printf 'ERROR: proof.py coverage-needed failed with exit %s; the gate cannot tell whether to collect coverage.\n' "$$needed" >&2; exit "$$needed"; fi; \
+	fi;
+AFFECTED_COVERAGE_UNCOLLECTED_NOTE = if [ "$$uncollected" = 1 ]; then \
+		$(PROOF) skip --dir "$$run" --name coverage-merge --reason "the change edits no src/ code the coverage settings measure, so no report was collected"; \
+	fi;
+
 # Restore is asserted, not repeated: the solution-filter restore runs only when a selected project's
 # assets are missing or older than Directory.Packages.props or its lock file.
 AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
@@ -1352,6 +1370,7 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-verify"; \
 	run="$(PROOF_RUN)-verify"; status=0; coverage="$(VERIFY_COVERAGE)"; \
 	$(PROOF_REUSE_STAGE) \
+	$(AFFECTED_COVERAGE_NEEDED_STAGE) \
 	$(AFFECTED_MODULE_REUSE_STAGE) \
 	$(AFFECTED_FORMAT_STAGE) \
 	$(AFFECTED_TEST_DISCIPLINE_STAGE) \
@@ -1359,6 +1378,7 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_COVERAGE_MERGE_STAGE) \
+	$(AFFECTED_COVERAGE_UNCOLLECTED_NOTE) \
 	$(AFFECTED_DASHBOARD_STAGE) \
 	$(PROOF) summarize --dir "$$run" --input-key "$$key" $(if $(filter true,$(VERIFY_COVERAGE)),--coverage-gate unit $(COVERAGE_FLOOR_ARGS),) > /dev/null || status=1; \
 	$(PROOF_REPORT) "$$run"; exit $$status
