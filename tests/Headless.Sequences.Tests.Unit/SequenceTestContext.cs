@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.MultiTenancy;
 using Headless.Sequences;
+using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -40,7 +41,7 @@ internal sealed class SequenceTestContext
 
     public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 10, 8, 9, 0, 0, TimeSpan.Zero));
 
-    public MutableCurrentTenant Tenant { get; } = new();
+    public TestCurrentTenant Tenant { get; } = new();
 
     public ISequenceStore Store { get; } = Substitute.For<ISequenceStore>();
 
@@ -72,27 +73,5 @@ internal sealed class SequenceTestContext
         unit.Resource.Returns(resource);
 
         return (unit, resource);
-    }
-}
-
-internal sealed class MutableCurrentTenant : ICurrentTenant
-{
-    public bool IsAvailable => Id is not null;
-
-    public string? Id { get; set; }
-
-    public string? Name => null;
-
-    public IDisposable Change(string? id, string? name = null)
-    {
-        var previous = Id;
-        Id = id;
-
-        return new Restore(this, previous);
-    }
-
-    private sealed class Restore(MutableCurrentTenant tenant, string? previous) : IDisposable
-    {
-        public void Dispose() => tenant.Id = previous;
     }
 }

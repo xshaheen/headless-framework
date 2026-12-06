@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.Idempotency;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
 
@@ -38,7 +39,7 @@ internal sealed class IdempotencyTestContext
 
     public IdempotentOperationsOptions Options { get; } = new();
 
-    public MutableCurrentTenant Tenant { get; } = new();
+    public TestCurrentTenant Tenant { get; } = new();
 
     public IIdempotencyRecordStore Store { get; } = Substitute.For<IIdempotencyRecordStore>();
 
@@ -154,26 +155,4 @@ public enum NotOwnedRecord
 
     /// <summary>No record at all.</summary>
     Missing,
-}
-
-internal sealed class MutableCurrentTenant : ICurrentTenant
-{
-    public bool IsAvailable => Id is not null;
-
-    public string? Id { get; set; }
-
-    public string? Name => null;
-
-    public IDisposable Change(string? id, string? name = null)
-    {
-        var previous = Id;
-        Id = id;
-
-        return new Restore(this, previous);
-    }
-
-    private sealed class Restore(MutableCurrentTenant tenant, string? previous) : IDisposable
-    {
-        public void Dispose() => tenant.Id = previous;
-    }
 }
