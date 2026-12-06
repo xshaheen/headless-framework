@@ -42,6 +42,15 @@ public static class CoordinationFixtureExtensions
     // Comfortably past the prune threshold for "retained state has been fully pruned" assertions.
     public static TimeSpan AfterPruneWait => PruneThreshold + (PruneThreshold / 2);
 
+    // Prune threshold of a node made by CreateShortRetentionNodeAsync, for a test that only waits for the node's
+    // retained state to pass the threshold and needs nothing from the node in any band on the way. Such a wait has
+    // no far edge: a stall of any length only ages the node further, so the threshold can be short.
+    public static TimeSpan ShortPruneThreshold => TimeSpan.FromMilliseconds(200);
+
+    // Past ShortPruneThreshold with a 3x margin for the store clock's resolution and for a container clock whose
+    // rate differs slightly from the host's.
+    public static TimeSpan AfterShortPruneWait => ShortPruneThreshold * 3;
+
     public static async ValueTask<CoordinationNodeHandle> CreateNodeAsync(
         this ICoordinationFixture fixture,
         string clusterName,
@@ -58,6 +67,34 @@ public static class CoordinationFixtureExtensions
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a node whose retained state passes the prune threshold <see cref="ShortPruneThreshold"/> after its
+    /// last beat. A node that must still be alive, suspected, or dead-but-retained when the test reads it takes the
+    /// default thresholds instead.
+    /// </summary>
+    public static ValueTask<CoordinationNodeHandle> CreateShortRetentionNodeAsync(
+        this ICoordinationFixture fixture,
+        string clusterName,
+        string nodeId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return fixture.CreateNodeAsync(
+            clusterName,
+            nodeId,
+            MembershipLostBehavior.StopMembershipOnly,
+            schema: null,
+            static options =>
+            {
+                options.HeartbeatInterval = ShortPruneThreshold / 8;
+                options.SuspicionThreshold = ShortPruneThreshold / 4;
+                options.DeadThreshold = ShortPruneThreshold / 2;
+                options.DeadRetentionWindow = ShortPruneThreshold / 2;
+            },
+            cancellationToken
+        );
     }
 
     /// <summary>

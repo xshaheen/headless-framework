@@ -45,7 +45,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     {
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
         var liveKey = _LiveKey(cluster);
@@ -57,10 +57,10 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(firstGeneration);
         (await db.StringGetAsync(genKey)).ToString().Should().Be(firstGeneration);
 
-        // The fixture's RedisKnownNodeRetention (600ms) is clamped up to at least the harness
-        // DeadThreshold + DeadRetentionWindow, so wait past the harness prune threshold for the :known prune.
+        // The fixture's RedisKnownNodeRetention is clamped up to at least the node's
+        // DeadThreshold + DeadRetentionWindow, so wait past the node's prune threshold for the :known prune.
         // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         (await first.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
         (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeFalse();
@@ -68,6 +68,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         (await db.SortedSetScoreAsync(liveKey, firstIdentity.ToString())).Should().BeNull();
         (await db.StringGetAsync(genKey)).ToString().Should().Be(firstGeneration);
 
+        // The successor must still be alive when the live set is read, so it keeps the default thresholds.
         await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
@@ -90,7 +91,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     {
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
         var genKey = _GenKey(cluster, identity.NodeId);
@@ -101,10 +102,10 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(generation);
         (await db.StringGetAsync(genKey)).ToString().Should().Be(generation);
 
-        // The fixture's RedisKnownNodeRetention (600ms) is clamped up to at least the harness
-        // DeadThreshold + DeadRetentionWindow, so wait past the harness prune threshold for the :known prune.
+        // The fixture's RedisKnownNodeRetention is clamped up to at least the node's
+        // DeadThreshold + DeadRetentionWindow, so wait past the node's prune threshold for the :known prune.
         // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         await node.Services.GetRequiredService<RedisMembershipStore>().CleanupAsync(AbortToken);
 
         (await db.HashExistsAsync(knownKey, identity.ToString())).Should().BeFalse();
@@ -336,7 +337,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     {
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
         var knownKey = _KnownKey(cluster);
@@ -344,7 +345,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         // Age past the operational prune window, then read the targeted path FIRST — before any snapshot or
         // cleanup tick could delete the member. The targeted path reports absence (null) without writing.
         // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
 

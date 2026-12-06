@@ -152,13 +152,19 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
     // reclaim still run, which is what would take the job from a node that left too early.
     private IHost _BuildPeer() => fixture.BuildHost("node-b");
 
+    // The job is written straight to the store, which wakes no scheduler, so only the fallback sweep finds it. A short
+    // sweep period starts the job soon after the write; the stop under test begins only once the job is running.
     private IHost _BuildHost(string nodeId, bool stopConcurrently) =>
         fixture.BuildHost(
             nodeId,
             configureJobs: jobs =>
                 jobs.AddModule<ReleasableJobsModule>()
                     .AddModule<GracefulStopJobsModule>()
-                    .ConfigureScheduler(scheduler => scheduler.ShutdownTimeout = TimeSpan.FromSeconds(8)),
+                    .ConfigureScheduler(scheduler =>
+                    {
+                        scheduler.ShutdownTimeout = TimeSpan.FromSeconds(8);
+                        scheduler.FallbackIntervalChecker = TimeSpan.FromSeconds(1);
+                    }),
             runBackgroundServices: true,
             configureServices: services =>
                 services.Configure<HostOptions>(options => options.ServicesStopConcurrently = stopConcurrently)

@@ -39,7 +39,10 @@ public sealed class RedisMembershipFixture
         setup.UseRedis(static options =>
         {
             options.RedisCleanupInterval = TimeSpan.FromMilliseconds(100);
-            options.RedisKnownNodeRetention = TimeSpan.FromMilliseconds(600);
+
+            // Below every DeadThreshold + DeadRetentionWindow a test configures: the store clamps the retention up
+            // to that sum, so a node is pruned at the same age here as on the relational providers.
+            options.RedisKnownNodeRetention = TimeSpan.FromMilliseconds(100);
         });
     }
 }

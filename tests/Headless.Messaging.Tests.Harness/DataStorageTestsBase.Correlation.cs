@@ -166,23 +166,23 @@ public abstract partial class DataStorageTestsBase
     [Fact]
     public virtual async Task should_trace_the_oldest_rows_first_and_one_past_the_limit()
     {
-        // given: 700 published rows of one correlation id
+        // given: 700 published rows of one correlation id. The reads below order the rows by their stored time and id,
+        // never by the order they were stored in, so the rows go in twenty at a time.
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
         var correlationId = $"trace-limit-{Guid.NewGuid():N}";
         var name = $"trace-limit-{Guid.NewGuid():N}";
         var stored = new List<Guid>();
-        for (var i = 0; i < 700; i++)
+        foreach (var batch in Enumerable.Range(0, 700).Chunk(20))
         {
-            stored.Add(
-                (
-                    await storage.StoreMessageAsync(
-                        name,
-                        _CorrelatedMessage(correlationId),
-                        cancellationToken: AbortToken
-                    )
-                ).StorageId
+            var rows = await Task.WhenAll(
+                batch.Select(_ =>
+                    storage
+                        .StoreMessageAsync(name, _CorrelatedMessage(correlationId), cancellationToken: AbortToken)
+                        .AsTask()
+                )
             );
+            stored.AddRange(rows.Select(static row => row.StorageId));
         }
 
         // when

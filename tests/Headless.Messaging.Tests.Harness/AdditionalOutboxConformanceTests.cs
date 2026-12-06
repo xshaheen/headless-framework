@@ -45,6 +45,14 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
 
     protected abstract void UseDatabase(DbContextOptionsBuilder options, string connectionString);
 
+    /// <summary>
+    /// Returns the connection string the host that starts while a database is down uses for that database. Override
+    /// it when the client would hold a connection attempt to a missing database open to try it again, so the deploy
+    /// step and the relay see the refusal as soon as the server gives it. The host that loses a database while it
+    /// relays keeps the provider's default connection string.
+    /// </summary>
+    protected virtual string ForDatabaseTakenAway(string connectionString) => connectionString;
+
     protected abstract void UsePrimaryStorage<TContext>(MessagingSetupBuilder setup)
         where TContext : DbContext;
 
@@ -259,7 +267,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             },
             services =>
                 services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, shipping.ConnectionString)
+                    UseDatabase(options, ForDatabaseTakenAway(shipping.ConnectionString))
                 ),
             setupResources: false
         );
