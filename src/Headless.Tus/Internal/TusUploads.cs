@@ -113,6 +113,15 @@ internal sealed class TusUploads(
         }
     }
 
+    /// <summary>
+    /// The upload the current request has just finished, for its finish handlers. The request holds the upload's
+    /// file lock, so the lock is not taken again. <see langword="null"/> for an upload that carries no stamp.
+    /// </summary>
+    public Task<TusUpload?> FindFinishedByThisRequestAsync(string fileId, CancellationToken cancellationToken)
+    {
+        return _FindFinishedAsync(fileId, static _ => true, cancellationToken, lockHeld: true);
+    }
+
     private string? _AmbientTenantId()
     {
         // Resolved on first use, and only once uploads are scoped: the tenancy setup that turns scoping on
@@ -184,7 +193,8 @@ internal sealed class TusUploads(
     private async Task<TusUpload?> _FindFinishedAsync(
         string fileId,
         Func<TusUploadStamp, bool> isWanted,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool lockHeld = false
     )
     {
         var rawMetadata = await binding.ReadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
@@ -195,7 +205,9 @@ internal sealed class TusUploads(
             return null;
         }
 
-        var length = await _GetFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var length = lockHeld
+            ? await binding.ReadFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false)
+            : await _GetFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
 
         if (length is null)
         {

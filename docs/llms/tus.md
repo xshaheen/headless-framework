@@ -92,6 +92,7 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Drop what the application recorded about an upload it did not delete itself, such as a pending row or a reserved quota, in an `ITusUploadObserver` named with `ObserveWith<TObserver>()`, not in a wrapper around the endpoint. Make it idempotent: it is called at least once per removal, before the delete ([Removal observers](#removal-observers)).
 - Do not treat a file id as a secret and do not add a log redactor for it by default. It grants nothing without its owner's sign-in. Mask it only when your logging policy treats every opaque identifier as private ([File ids in logs](#file-ids-in-logs)).
 - Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
+- To link a finished upload to its record in the request that finished it, or to hand the client a header such as the new record's id, use an `ITusUploadFinishHandler` named with `OnFinishWith<THandler>()`, not a wrapper around the endpoint. Keep the client's call to your own API with `ITusUploads.FindAsync` as the fallback: a handler that throws answers `500` and is not called again ([Finish handlers](#finish-handlers)).
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
 - In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3` and `UseAzure` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
 - Behind a reverse proxy that strips a path prefix before forwarding, have the proxy send `X-Forwarded-Prefix` and enable `ForwardedHeaders.XForwardedPrefix`. Do not rewrite `Location` in middleware of your own. Without the prefix the creation `Location` lacks it, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
@@ -345,7 +346,7 @@ No list may hold a blank entry. The options are read on every request and are no
 #### Upload endpoints
 
 - **Declare.** `tus.AddUploadEndpoint(options => ...)` declares the default endpoint, `tus.AddUploadEndpoint("videos", options => ...)` a named one. Each takes an `IConfiguration` section, an `Action<TusUploadEndpointOptions>`, or an `Action<TusUploadEndpointOptions, IServiceProvider>`. Names compare by ordinal. Declaring one twice throws `InvalidOperationException`.
-- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()`, `AuthorizeWith<TAuthorizer>()`, and `ObserveWith<TObserver>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An observer resolves from a scope created for each call ([Removal observers](#removal-observers)). An unregistered validator, authorizer, or observer type is registered as scoped.
+- **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()`, `AuthorizeWith<TAuthorizer>()`, `ObserveWith<TObserver>()`, and `OnFinishWith<THandler>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An observer or a finish handler resolves from a scope created for each call ([Removal observers](#removal-observers), [Finish handlers](#finish-handlers)). An unregistered validator, authorizer, observer, or finish handler type is registered as scoped.
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
 - **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, the endpoint has no `OwnedBy` and no `ICurrentUser` is registered, or the endpoint sets `FinishedUploadRetention` on a store that does not implement `ITusUploadLifecycleStore`.
 - **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation and any the endpoint's options turn off. A request with `Upload-Concat` gets `404`.
@@ -478,7 +479,7 @@ A creating request is checked before the store creates anything, in this order. 
 
 #### Finished uploads
 
-An upload is finished once every byte of its declared length is stored. The layer runs nothing then. The client names the file id, the last segment of the upload's URL, in a request of the application's own.
+An upload is finished once every byte of its declared length is stored. The client names the file id, the last segment of the upload's URL, in a request of the application's own. To act inside the request that finished it instead, add a [finish handler](#finish-handlers).
 
 | Member | Returns |
 | --- | --- |
@@ -538,6 +539,42 @@ await upload.KeepAsync(cancellationToken);
 - **The store must implement `ITusUploadLifecycleStore`.** `TusS3Store` and `TusAzureStore` do. On `TusDiskStore`, or a store of your own without it, `MapHeadlessTus` throws `InvalidOperationException` for an endpoint that sets the option.
 - **Raw `MapTus` uploads get no deadline.**
 
+#### Finish handlers
+
+An `ITusUploadFinishHandler` runs inside the request that stored an upload's last byte, before tusdotnet answers it. Use it to link the upload to the record it belongs to, to copy it out, or to hand the client what you created in a response header, so the client needs no second request.
+
+```csharp
+using Headless.Tus;
+
+public sealed class VideoFinishHandler(IVideoCatalog catalog) : ITusUploadFinishHandler
+{
+    public async ValueTask OnFinishedAsync(TusFinishedUpload finished, CancellationToken cancellationToken)
+    {
+        var upload = finished.Upload;
+
+        // Keyed on the file id, so the client's own claim of the same upload later finds it attached.
+        var video = await catalog.AttachAsync(upload.FileId, upload.OwnerKey, upload.FileName, cancellationToken);
+
+        // Kept as the video's file: clear the retention deadline the endpoint gave it.
+        await upload.KeepAsync(cancellationToken);
+
+        finished.HttpContext.Response.Headers["Video-Id"] = video.Id;
+    }
+}
+
+tus.AddUploadEndpoint("videos", options => options.MaxSize = 2L * 1024 * 1024 * 1024)
+    .OnFinishWith<VideoFinishHandler>();
+```
+
+**Verify:** send the `PATCH` that carries an upload's last byte and assert the `204` carries your header. In a test host, assert the record the handler wrote.
+
+- **When.** Once per upload, in the request that finished it: a `PATCH`, a creating request that carried every byte (the header comes with its `201`), or a creating request for an empty upload. Handlers run in declaration order, after the endpoint gave the upload its [retention deadline](#finished-upload-retention), so `ExpiresAt` shows it and `KeepAsync` clears it.
+- **What it gets.** `TusFinishedUpload.Upload` is the `TusUpload` that `ITusUploads` returns: `OpenContentAsync`, `KeepAsync`, and `DeleteAsync` work on it. `TusFinishedUpload.HttpContext` is the finishing request. Add response headers to it. Do not write the body or change the status: tusdotnet answers after the handler returns, and sets only its own headers.
+- **No refusal.** The bytes are stored before the handler runs. To reject the content, check it at creation with a [validator](#validation), or delete the upload with `DeleteAsync`. A client told nothing then finds it gone on its next request.
+- **At most once.** An exception that leaves a handler answers the request `500` with `Tus-Resumable` and a plain-text reason, logs an `Error` naming the handler, and skips the handlers after it. It never reaches your exception handling. The upload stays finished, so the client's retry sends nothing and no handler runs again. Keep the client's call to your API with `ITusUploads.FindAsync` as the path that recovers, and make the handler's write safe to repeat from there.
+- **Scope and tenant.** Each call gets a new service scope, and `ICurrentTenant` is the upload's tenant. The token is not tied to the request: a client that disconnects does not cancel the handler.
+- **Cost.** The client waits for it. Keep it to the writes that must land before the answer, and hand slow work, such as transcoding, to a job.
+
 #### Removal observers
 
 An `ITusUploadObserver` is told before an upload is removed by anything but the application's own `TusUpload.DeleteAsync`. Use it to drop what the application recorded when the upload was created, such as a pending row or a quota reservation a validator made.
@@ -571,7 +608,7 @@ tus.AddUploadEndpoint("videos", options => options.MaxSize = 2L * 1024 * 1024 * 
 - **The removal.** `TusUploadRemoval` carries `FileId`, `Reason`, `EndpointName`, `TenantId`, `OwnerKey`, and the client's decoded `Metadata` without the stamp, which is unverified client input.
 - **Before the delete, at least once.** The upload is deleted only after every observer of its endpoint returned, in declaration order. The delete can still fail, and a later removal then calls the observer again. On the S3 and Azure stores a client that resumes an expired upload at the same instant can win, and the upload lives on after the call. Make the observer idempotent, and never treat the call as proof the upload is gone or as exactly-once delivery.
 - **An observer cannot keep an upload.** Throwing only delays the removal and logs an `Error` each time. Do not call `KeepAsync` from an observer. Decide to keep an upload in the request that takes it.
-- **Not raised for** the application's own `TusUpload.DeleteAsync`, an upload with no stamp (raw `MapTus`), an upload whose endpoint is no longer declared, or a `DELETE` an authorizer or the finished-upload rule refused. There is no event for an upload that finishes: the client names it in a request of the application's own.
+- **Not raised for** the application's own `TusUpload.DeleteAsync`, an upload with no stamp (raw `MapTus`), an upload whose endpoint is no longer declared, or a `DELETE` an authorizer or the finished-upload rule refused. An upload that finishes raises a [finish handler](#finish-handlers), not an observer.
 - **Scope and tenant.** Each call gets a new service scope, so the observer may use scoped services such as a `DbContext`, and it shares none with the request. `ICurrentTenant` is the upload's tenant for the call, whatever the caller had, and none for a tenantless upload. A cleanup pass has no `HttpContext` and no `ICurrentUser`: read `OwnerKey`.
 - **Reading the upload.** Inside a `RetentionExpired` call, `ITusUploads.FindUncheckedAsync(removal.FileId, removal.EndpointName)` returns the upload and its content. For every other reason it returns `null`, because the upload is unfinished. Carry what the observer needs in the upload's metadata or your own record.
 - **Cancellation.** The token is cancelled when the host stops during a cleanup pass. A removal an endpoint decided is not cancelled when its client disconnects.
@@ -646,7 +683,7 @@ Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A re
 | `423` | Another request holds the upload's lock; the store failed while a status request was authorized. |
 | `503` | The store failed while a write or delete was authorized. |
 
-A validator or an authorizer can answer any status from 400 to 599. A validator or authorizer exception answers `500` unless your exception handling says otherwise. A client `DELETE` whose [observer](#removal-observers) throws answers `500` with `The upload could not be deleted.`, and the upload stays. tusdotnet's protocol errors keep their statuses.
+A validator or an authorizer can answer any status from 400 to 599. A validator or authorizer exception answers `500` unless your exception handling says otherwise. A client `DELETE` whose [observer](#removal-observers) throws answers `500` with `The upload could not be deleted.`, and the upload stays. A request whose [finish handler](#finish-handlers) throws answers `500` with `The upload is stored, but the server could not finish processing it.`, and the upload stays finished. tusdotnet's protocol errors keep their statuses.
 
 #### Raw MapTus
 
