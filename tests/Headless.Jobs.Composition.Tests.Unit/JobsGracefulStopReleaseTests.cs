@@ -157,10 +157,13 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
             renewed.Should().Be(1);
             clock.Advance(TimeSpan.FromMinutes(4));
             await store.ReclaimStalledTimeJobsAsync(AbortToken);
-            var reclaimed = await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
+            await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
 
+            // The host's own fallback pass runs on this clock too and may take the lapsed claim before the call
+            // above does, which then returns nothing. Either way the stored row carries the outcome.
             queued.Status.Should().Be(JobStatus.Queued);
-            var freshClaim = reclaimed.Should().ContainSingle(x => x.Id == waiting).Subject;
+            var freshClaim = (await store.GetTimeJobByIdAsync(waiting, AbortToken))!;
+            freshClaim.Status.Should().Be(JobStatus.Queued);
             freshClaim.Lease.Generation.Should().BeGreaterThan(queued.Lease.Generation);
             freshClaim.RetryCount.Should().Be(0);
             probe.Invocations.Should().Be(1);
