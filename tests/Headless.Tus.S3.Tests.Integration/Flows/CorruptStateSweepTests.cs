@@ -39,6 +39,9 @@ public abstract class CorruptStateSweepTestsBase(IS3TestBackend backend) : TestB
         await base.DisposeAsyncCore();
     }
 
+    [Theory]
+    [InlineData("""{"schemaVersion":1,"partSize":""")]
+    [InlineData("""{"schemaVersion":1,"partSize":5242880,"status":"Paused"}""")]
     public virtual async Task should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(string content)
     {
         // given - two expired uploads, one of whose state objects no longer parses
@@ -79,22 +82,8 @@ public abstract class CorruptStateSweepTestsBase(IS3TestBackend backend) : TestB
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioCorruptStateSweepTests(TusS3MinioFixture fixture) : CorruptStateSweepTestsBase(fixture)
-{
-    [Theory]
-    [InlineData("""{"schemaVersion":1,"partSize":""")]
-    [InlineData("""{"schemaVersion":1,"partSize":5242880,"status":"Paused"}""")]
-    public override Task should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(string content) =>
-        base.should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(content);
-}
+public sealed class MinioCorruptStateSweepTests(TusS3MinioFixture fixture) : CorruptStateSweepTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCorruptStateSweepTests(TusS3LocalStackFixture fixture)
-    : CorruptStateSweepTestsBase(fixture)
-{
-    [Theory]
-    [InlineData("""{"schemaVersion":1,"partSize":""")]
-    [InlineData("""{"schemaVersion":1,"partSize":5242880,"status":"Paused"}""")]
-    public override Task should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(string content) =>
-        base.should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(content);
-}
+    : CorruptStateSweepTestsBase(fixture);

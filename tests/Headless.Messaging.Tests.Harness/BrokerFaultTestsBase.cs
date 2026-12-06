@@ -64,6 +64,7 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
         throw new NotSupportedException($"{GetType().Name} does not supply a read fault.");
     }
 
+    [Fact]
     public virtual async Task should_resume_delivery_once_after_consumer_pause()
     {
         RequireSupport(TransportConformanceScenario.ConsumerPauseRecovery);
@@ -92,6 +93,7 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
     /// either, and the first delivery must not be replayed.
     /// </summary>
     [Guarantee("MSG-CONN-01")]
+    [Fact]
     public virtual async Task should_resume_delivery_once_after_broker_restart()
     {
         RequireSupport(TransportConformanceScenario.BrokerInterruptionRecovery);
@@ -124,6 +126,7 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
     /// an ended listener as a failed subscription and rebuilds it; a client that swallows the fault leaves a
     /// subscription that looks alive and consumes nothing. The rebuilt subscription must then consume again.
     /// </summary>
+    [Fact]
     public virtual async Task should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription()
     {
         RequireSupport(TransportConformanceScenario.ReadFaultEndsListening);

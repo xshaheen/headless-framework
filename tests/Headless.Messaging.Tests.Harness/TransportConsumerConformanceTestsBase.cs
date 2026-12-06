@@ -624,6 +624,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     /// </summary>
     protected virtual TimeSpan MessageTimeToLive => TimeSpan.FromSeconds(1);
 
+    [Fact]
     public virtual async Task should_match_production_runtime_capabilities()
     {
         var services = new ServiceCollection();
@@ -645,6 +646,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
             .BeEmpty("the broker-backed manifest must describe the shipped provider descriptor exactly");
     }
 
+    [Fact]
     public virtual async Task should_round_trip_queue_message_body_and_headers()
     {
         RequireSupport(TransportConformanceScenario.QueueRoundTrip);
@@ -671,6 +673,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_dispatch_empty_message_body()
     {
         RequireSupport(TransportConformanceScenario.EmptyBodyDispatch);
@@ -688,6 +691,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     }
 
     [Guarantee("MSG-SETTLE-03")]
+    [Fact]
     public virtual async Task should_commit_real_delivery_and_prevent_redelivery()
     {
         RequireSupport(TransportConformanceScenario.CommitSettlement);
@@ -729,6 +733,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     }
 
     [Guarantee("MSG-SETTLE-03")]
+    [Fact]
     public virtual async Task should_reject_real_delivery_and_observe_redelivery()
     {
         RequireSupport(TransportConformanceScenario.RejectRedelivery);
@@ -757,6 +762,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     /// delivery tag or offset can otherwise acknowledge a different in-flight delivery when the stale value is replayed.
     /// </summary>
     [Guarantee("MSG-SETTLE-04")]
+    [Fact]
     public virtual async Task should_not_settle_another_delivery_when_a_settled_value_is_used_again()
     {
         RequireSupport(TransportConformanceScenario.StaleSettlement);
@@ -801,6 +807,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     /// listener must keep consuming; a lost delivery or a dead receive loop shows only as silence.
     /// </summary>
     [Guarantee("MSG-SETTLE-05")]
+    [Fact]
     public virtual async Task should_keep_the_delivery_and_the_listener_when_the_callback_throws()
     {
         RequireSupport(TransportConformanceScenario.HandlerFailureRedelivery);
@@ -833,6 +840,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.Consumer.CommitAsync(probeDelivery.SettlementValue, AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_isolate_unique_destinations()
     {
         RequireSupport(TransportConformanceScenario.QueueRoundTrip);
@@ -858,6 +866,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     }
 
     [Guarantee("MSG-SHUT-03")]
+    [Fact]
     public virtual async Task should_shutdown_idle_consumer_within_bound()
     {
         RequireSupport(TransportConformanceScenario.BoundedGracefulShutdown);
@@ -891,6 +900,7 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
     }
 
     [Guarantee("MSG-SHUT-03")]
+    [Fact]
     public virtual async Task should_bound_shutdown_while_handler_is_active()
     {
         RequireSupport(TransportConformanceScenario.BoundedGracefulShutdown);

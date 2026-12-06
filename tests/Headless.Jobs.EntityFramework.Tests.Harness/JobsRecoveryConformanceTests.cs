@@ -21,6 +21,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     where TFixture : class, IJobsCoordinationFixture
 {
     /// <summary>Coalesce over a multi-occurrence outage produces one run reporting the earliest missed instant.</summary>
+    [Fact]
     public virtual async Task coalesce_materializes_one_run_stamped_with_the_earliest_missed_instant()
     {
         var ct = AbortToken;
@@ -66,6 +67,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             .BeCloseTo(_RecoveryInstant(seeded), TimeSpan.FromMicroseconds(1), "the backlog is never reconsidered");
     }
 
+    [Fact]
     public virtual async Task recovery_that_read_before_a_rebase_changes_nothing_after_it()
     {
         var ct = AbortToken;
@@ -112,6 +114,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         (await persistence.GetCronJobByIdAsync(cronId, ct))!.EvaluationFingerprint.Should().Be("fingerprint-rebased");
     }
 
+    [Fact]
     public virtual async Task committed_recovery_stamps_the_evaluation_fingerprint()
     {
         var ct = AbortToken;
@@ -145,6 +148,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     }
 
     /// <summary>Skip produces no run and still carries the watermark to the recovery instant.</summary>
+    [Fact]
     public virtual async Task skip_materializes_nothing_and_still_advances_the_watermark()
     {
         var ct = AbortToken;
@@ -176,6 +180,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     }
 
     /// <summary>AE15: a queued occurrence repurposed by coalesce has its ownership revoked and carries the stamp.</summary>
+    [Fact]
     public virtual async Task coalesce_repurposes_a_queued_occurrence_and_revokes_ownership()
     {
         var ct = AbortToken;
@@ -231,6 +236,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     /// for that instant only. The rest of the backlog still gets its one run, materialized at the next
     /// unaccounted-for missed instant — not abandoned wholesale.
     /// </summary>
+    [Fact]
     public virtual async Task coalesce_steps_past_an_occupied_earliest_instant_to_the_next_missed_instant()
     {
         var ct = AbortToken;
@@ -282,6 +288,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         rows.Single(x => x.Id == finishedId).Status.Should().Be(JobStatus.Succeeded, "left undisturbed");
     }
 
+    [Fact]
     public virtual async Task saturated_coalesce_preserves_an_unexamined_idle_n_plus_one_for_the_next_pass()
     {
         var ct = AbortToken;
@@ -366,6 +373,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         secondPass.CoalescedRun!.Id.Should().Be(nPlusOneId);
     }
 
+    [Fact]
     public virtual async Task fingerprint_keyset_progress_survives_provider_recreation()
     {
         var ct = AbortToken;
@@ -423,6 +431,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         second.Candidates.Select(x => x.CronJobId).Should().Equal(ids[1], ids[2]);
     }
 
+    [Fact]
     public virtual async Task fingerprint_wrap_returns_low_id_after_exactly_full_forward_page()
     {
         var ct = AbortToken;
@@ -506,6 +515,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         };
 
     /// <summary>An occurrence another node is executing is left alone and its instant is not duplicated.</summary>
+    [Fact]
     public virtual async Task recovery_leaves_an_executing_occurrence_untouched()
     {
         var ct = AbortToken;
@@ -553,6 +563,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     }
 
     /// <summary>AE10: an occurrence that already completed is not executed a second time.</summary>
+    [Fact]
     public virtual async Task recovery_does_not_re_execute_a_completed_occurrence()
     {
         var ct = AbortToken;
@@ -595,6 +606,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             .Be(JobStatus.Succeeded);
     }
 
+    [Fact]
     public virtual async Task direct_claim_preserves_the_recovery_stamp()
     {
         var ct = AbortToken;
@@ -636,6 +648,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         await host.StopAsync(ct);
     }
 
+    [Fact]
     public virtual async Task fallback_claim_preserves_the_recovery_stamp()
     {
         var ct = AbortToken;
@@ -672,6 +685,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         await host.StopAsync(ct);
     }
 
+    [Fact]
     public virtual async Task concurrent_recovery_of_one_backlog_produces_exactly_one_winner()
     {
         var ct = AbortToken;

@@ -49,24 +49,6 @@ public sealed class AmazonSqsBrokerFaultTests(LocalStackTestFixture fixture) : B
         }
     }
 
-    [Fact]
-    public override Task should_resume_delivery_once_after_consumer_pause()
-    {
-        return base.should_resume_delivery_once_after_consumer_pause();
-    }
-
-    [Fact]
-    public override Task should_resume_delivery_once_after_broker_restart()
-    {
-        return base.should_resume_delivery_once_after_broker_restart();
-    }
-
-    [Fact]
-    public override Task should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription()
-    {
-        return base.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription();
-    }
-
     // LocalStack keeps its queues in memory, so the queues are noted before the stop and created again after the start,
     // as a real SQS outage would leave them.
     private static async Task _RestartAsync(FixedPortLocalStackFixture broker, CancellationToken cancellationToken)

@@ -12,6 +12,7 @@ public abstract partial class DataStorageTestsBase
     /// row's pre-entry count in one fenced write. The count must survive that write and come back with every received
     /// row the store hands to dispatch, or a fault that never clears would reschedule forever.
     /// </summary>
+    [Fact]
     public virtual async Task should_keep_the_pre_entry_failure_count_across_reschedule_pickup_and_readmission()
     {
         // given: an admitted inbox row whose first attempt is reserved

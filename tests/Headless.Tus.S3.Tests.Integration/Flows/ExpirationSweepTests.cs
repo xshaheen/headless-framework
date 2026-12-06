@@ -49,6 +49,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_remove_only_the_expired_upload_and_never_read_a_completed_one()
     {
         // given - an expired upload holding a part and a tail segment, a live upload, and a completed upload
@@ -86,6 +87,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         (await _raw.ReadFinishedObjectAsync(completed, AbortToken)).Should().Equal(completedContent);
     }
 
+    [Fact]
     public virtual async Task should_keep_an_upload_a_patch_commits_to_after_the_sweep_read_it()
     {
         // given - an upload with a learned sliding window, and a sweep whose clock is past its expiry
@@ -125,6 +127,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("2000");
     }
 
+    [Fact]
     public virtual async Task should_remove_a_gone_upload_whatever_its_expiry()
     {
         // given - an upload the provider lost the parts of, with an expiry a day away
@@ -143,6 +146,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         (await _ListKeysAsync(_raw.Keys.WorkingSet(gone))).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_leave_a_completing_upload_until_its_pre_completion_expiry_passes()
     {
         // given - two completing uploads, one whose expiry from before completing is still ahead and one whose
@@ -204,6 +208,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         (await _ListMultipartUploadIdsAsync(foreignKey)).Should().Equal(foreign);
     }
 
+    [Fact]
     public virtual async Task should_remove_a_working_set_folder_whose_state_object_is_gone()
     {
         // given - tail segments left behind with no state object
@@ -219,6 +224,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         (await _ListKeysAsync(_raw.Keys.WorkingSet(fileId))).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_never_move_an_absolute_expiry()
     {
         // given
@@ -245,6 +251,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         state.SlidingExpirationWindow.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_fold_the_sliding_refresh_into_the_append_after_the_first_patch()
     {
         // given - a first PATCH, after which tusdotnet's refresh shows the 30-minute window
@@ -280,6 +287,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         second.ExpiresAt.Should().BeCloseTo(reported, TimeSpan.FromSeconds(2));
     }
 
+    [Fact]
     public virtual async Task should_remove_an_expired_upload_through_the_registered_cleanup_job()
     {
         // given - an expired upload, and a host wired as an application wires the store and the cleanup job
@@ -446,77 +454,15 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
 [Collection<TusS3MinioFixture>]
 public sealed class MinioExpirationSweepTests(TusS3MinioFixture fixture) : ExpirationSweepTestsBase(fixture)
 {
-    [Fact]
-    public override Task should_remove_only_the_expired_upload_and_never_read_a_completed_one() =>
-        base.should_remove_only_the_expired_upload_and_never_read_a_completed_one();
-
-    [Fact]
-    public override Task should_keep_an_upload_a_patch_commits_to_after_the_sweep_read_it() =>
-        base.should_keep_an_upload_a_patch_commits_to_after_the_sweep_read_it();
-
-    [Fact]
-    public override Task should_remove_a_gone_upload_whatever_its_expiry() =>
-        base.should_remove_a_gone_upload_whatever_its_expiry();
-
-    [Fact]
-    public override Task should_leave_a_completing_upload_until_its_pre_completion_expiry_passes() =>
-        base.should_leave_a_completing_upload_until_its_pre_completion_expiry_passes();
-
     // No leak scenario here: MinIO lists multipart uploads only under an exact object key, so the sweep's listing
     // over the whole prefix finds none and leaves leaks to the bucket's own abort rule. Termination lists the exact
     // key and still aborts them.
-
-    [Fact]
-    public override Task should_remove_a_working_set_folder_whose_state_object_is_gone() =>
-        base.should_remove_a_working_set_folder_whose_state_object_is_gone();
-
-    [Fact]
-    public override Task should_never_move_an_absolute_expiry() => base.should_never_move_an_absolute_expiry();
-
-    [Fact]
-    public override Task should_fold_the_sliding_refresh_into_the_append_after_the_first_patch() =>
-        base.should_fold_the_sliding_refresh_into_the_append_after_the_first_patch();
-
-    [Fact]
-    public override Task should_remove_an_expired_upload_through_the_registered_cleanup_job() =>
-        base.should_remove_an_expired_upload_through_the_registered_cleanup_job();
 }
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackExpirationSweepTests(TusS3LocalStackFixture fixture) : ExpirationSweepTestsBase(fixture)
 {
     [Fact]
-    public override Task should_remove_only_the_expired_upload_and_never_read_a_completed_one() =>
-        base.should_remove_only_the_expired_upload_and_never_read_a_completed_one();
-
-    [Fact]
-    public override Task should_keep_an_upload_a_patch_commits_to_after_the_sweep_read_it() =>
-        base.should_keep_an_upload_a_patch_commits_to_after_the_sweep_read_it();
-
-    [Fact]
-    public override Task should_remove_a_gone_upload_whatever_its_expiry() =>
-        base.should_remove_a_gone_upload_whatever_its_expiry();
-
-    [Fact]
-    public override Task should_leave_a_completing_upload_until_its_pre_completion_expiry_passes() =>
-        base.should_leave_a_completing_upload_until_its_pre_completion_expiry_passes();
-
-    [Fact]
     public override Task should_abort_only_an_old_multipart_upload_its_upload_does_not_record() =>
         base.should_abort_only_an_old_multipart_upload_its_upload_does_not_record();
-
-    [Fact]
-    public override Task should_remove_a_working_set_folder_whose_state_object_is_gone() =>
-        base.should_remove_a_working_set_folder_whose_state_object_is_gone();
-
-    [Fact]
-    public override Task should_never_move_an_absolute_expiry() => base.should_never_move_an_absolute_expiry();
-
-    [Fact]
-    public override Task should_fold_the_sliding_refresh_into_the_append_after_the_first_patch() =>
-        base.should_fold_the_sliding_refresh_into_the_append_after_the_first_patch();
-
-    [Fact]
-    public override Task should_remove_an_expired_upload_through_the_registered_cleanup_job() =>
-        base.should_remove_an_expired_upload_through_the_registered_cleanup_job();
 }

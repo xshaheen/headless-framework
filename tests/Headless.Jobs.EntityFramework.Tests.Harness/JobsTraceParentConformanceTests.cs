@@ -21,6 +21,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
     private const string _Requeued = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     /// <summary>The stored context survives insert, an ordinary update, and the immediate claim.</summary>
+    [Fact]
     public virtual async Task time_job_trace_parent_survives_insert_update_and_claim()
     {
         var ct = AbortToken;
@@ -64,6 +65,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
     }
 
     /// <summary>A requeue is the new cause: it replaces the stored context on a time job and an occurrence.</summary>
+    [Fact]
     public virtual async Task requeue_replaces_the_stored_trace_parent()
     {
         var ct = AbortToken;
@@ -122,6 +124,7 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
     /// An on-demand occurrence keeps the context its creator stamped through the immediate claim, while an occurrence
     /// the claim strategy materializes from the definition carries none.
     /// </summary>
+    [Fact]
     public virtual async Task on_demand_occurrence_keeps_its_trace_parent_and_a_materialized_one_has_none()
     {
         var ct = AbortToken;

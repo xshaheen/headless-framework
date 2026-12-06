@@ -27,6 +27,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     /// A node reclaims its own row after the lease lapsed. The reclaim takes a new generation, so the earlier attempt's
     /// completion is refused even though it names the same owner, and the new attempt's completion is accepted.
     /// </summary>
+    [Fact]
     public virtual async Task same_owner_reclaim_of_an_expired_row_refuses_the_earlier_attempts_completion()
     {
         foreach (var useNativeClaims in (bool[])[true, false])
@@ -36,6 +37,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     /// <summary>Cancelling an idle row its claim still holds revokes the lease with the cancel.</summary>
+    [Fact]
     public virtual async Task cancel_of_a_claimed_idle_row_refuses_the_attempts_completion()
     {
         var ct = AbortToken;
@@ -67,6 +69,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     /// <summary>Deleting a running row leaves its attempt nothing to complete.</summary>
+    [Fact]
     public virtual async Task delete_of_a_running_row_refuses_the_attempts_completion()
     {
         var ct = AbortToken;
@@ -97,6 +100,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     /// Editing a claimed but not started row puts it back to idle and revokes the claim, so the claimed attempt cannot
     /// complete the edited row.
     /// </summary>
+    [Fact]
     public virtual async Task edit_of_a_claimed_queued_row_refuses_the_attempts_completion()
     {
         var ct = AbortToken;
@@ -143,6 +147,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     /// The dead-node sweep ends the dead attempt's lease with each policy's transition, so a falsely dead node that is
     /// still running cannot overwrite the released or failed row.
     /// </summary>
+    [Fact]
     public virtual async Task dead_node_sweep_refuses_the_swept_attempts_time_job_completion()
     {
         var ct = AbortToken;
@@ -179,6 +184,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     /// <summary>The stalled reclaim ends the lapsed attempt's lease with each policy's transition.</summary>
+    [Fact]
     public virtual async Task stalled_reclaim_refuses_the_lapsed_attempts_time_job_completion()
     {
         var ct = AbortToken;
@@ -214,6 +220,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     /// <summary>The dead-node sweep of cron occurrences fences the swept attempt the same way.</summary>
+    [Fact]
     public virtual async Task dead_node_sweep_refuses_the_swept_attempts_occurrence_completion()
     {
         var ct = AbortToken;
@@ -233,6 +240,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     /// <summary>The stalled reclaim of cron occurrences fences the lapsed attempt the same way.</summary>
+    [Fact]
     public virtual async Task stalled_reclaim_refuses_the_lapsed_attempts_occurrence_completion()
     {
         var ct = AbortToken;

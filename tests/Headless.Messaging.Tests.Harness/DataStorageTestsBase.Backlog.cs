@@ -23,6 +23,7 @@ public abstract partial class DataStorageTestsBase
         CancellationToken cancellationToken
     );
 
+    [Fact]
     public virtual async Task should_count_only_pending_rows_when_reading_the_backlog()
     {
         if (!Capabilities.SupportsMonitoringApi)
@@ -108,6 +109,7 @@ public abstract partial class DataStorageTestsBase
         backlog.OldestReceivedPendingAge.Value.Should().BeLessThan(_BacklogClockTolerance);
     }
 
+    [Fact]
     public virtual async Task should_age_the_oldest_pending_row_on_the_store_clock_when_reading_the_backlog()
     {
         if (!Capabilities.SupportsMonitoringApi)
@@ -146,6 +148,7 @@ public abstract partial class DataStorageTestsBase
             .And.BeGreaterThanOrEqualTo(TimeSpan.FromMinutes(90));
     }
 
+    [Fact]
     public virtual async Task should_age_a_delayed_row_from_its_publish_time_when_it_comes_due()
     {
         if (!Capabilities.SupportsMonitoringApi || !Capabilities.SupportsDelayedScheduling)

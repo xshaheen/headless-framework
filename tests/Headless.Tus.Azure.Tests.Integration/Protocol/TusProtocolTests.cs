@@ -220,40 +220,4 @@ public sealed class TusProtocolTests(TusAzureFixture fixture) : TusProtocolConfo
 
         return await StartHostAsync(store);
     }
-
-    [Fact]
-    public override Task head_echoes_metadata_verbatim_and_reports_length_and_offset()
-    {
-        return base.head_echoes_metadata_verbatim_and_reports_length_and_offset();
-    }
-
-    [Fact]
-    public override Task defer_length_upload_reports_defer_header_until_length_is_declared()
-    {
-        return base.defer_length_upload_reports_defer_header_until_length_is_declared();
-    }
-
-    [Fact]
-    public override Task patch_declaring_length_below_offset_is_rejected_and_keeps_length_deferred()
-    {
-        return base.patch_declaring_length_below_offset_is_rejected_and_keeps_length_deferred();
-    }
-
-    [Fact]
-    public override Task patch_advances_offset_and_reports_expiration()
-    {
-        return base.patch_advances_offset_and_reports_expiration();
-    }
-
-    [Fact]
-    public override Task patch_with_wrong_offset_conflicts_without_modifying_the_upload()
-    {
-        return base.patch_with_wrong_offset_conflicts_without_modifying_the_upload();
-    }
-
-    [Fact]
-    public override Task delete_terminates_the_upload()
-    {
-        return base.delete_terminates_the_upload();
-    }
 }

@@ -49,6 +49,7 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_store_a_tail_only_patch_in_three_requests()
     {
         // given
@@ -65,6 +66,7 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
         _client.Gate.Count(S3Operation.PutObject).Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_write_one_part_from_a_single_segment_in_the_planned_requests()
     {
         // given - 1 MiB already in a tail segment
@@ -106,39 +108,12 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioPatchRequestCountTests(TusS3MinioFixture fixture) : PatchRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_a_tail_only_patch_in_three_requests() =>
-        base.should_store_a_tail_only_patch_in_three_requests();
-
-    [Fact]
-    public override Task should_write_one_part_from_a_single_segment_in_the_planned_requests() =>
-        base.should_write_one_part_from_a_single_segment_in_the_planned_requests();
-}
+public sealed class MinioPatchRequestCountTests(TusS3MinioFixture fixture) : PatchRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackPatchRequestCountTests(TusS3LocalStackFixture fixture)
-    : PatchRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_a_tail_only_patch_in_three_requests() =>
-        base.should_store_a_tail_only_patch_in_three_requests();
-
-    [Fact]
-    public override Task should_write_one_part_from_a_single_segment_in_the_planned_requests() =>
-        base.should_write_one_part_from_a_single_segment_in_the_planned_requests();
-}
+    : PatchRequestCountTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
-public sealed class R2PatchRequestCountTests(TusS3R2Fixture fixture) : PatchRequestCountTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_store_a_tail_only_patch_in_three_requests() =>
-        base.should_store_a_tail_only_patch_in_three_requests();
-
-    [Fact]
-    public override Task should_write_one_part_from_a_single_segment_in_the_planned_requests() =>
-        base.should_write_one_part_from_a_single_segment_in_the_planned_requests();
-}
+public sealed class R2PatchRequestCountTests(TusS3R2Fixture fixture) : PatchRequestCountTestsBase(fixture);

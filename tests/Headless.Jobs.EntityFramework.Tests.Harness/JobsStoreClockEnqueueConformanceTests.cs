@@ -34,11 +34,13 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     // Well inside the 30-second fallback sweep, so a job found Succeeded by then went through the immediate path.
     private static readonly TimeSpan _ImmediateDispatchBound = TimeSpan.FromSeconds(10);
 
+    [Fact]
     public virtual Task run_now_enqueue_from_a_host_ahead_of_the_store_is_stamped_by_the_store_and_runs_immediately()
     {
         return _RunNowIsStampedByTheStoreAndRunsImmediatelyAsync("run-now-ahead", _Skew);
     }
 
+    [Fact]
     public virtual Task run_now_enqueue_from_a_host_behind_the_store_is_stamped_by_the_store_and_runs_immediately()
     {
         return _RunNowIsStampedByTheStoreAndRunsImmediatelyAsync("run-now-behind", -_Skew);
@@ -49,6 +51,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// must be the statement's instant, not the transaction's start (PostgreSQL's <c>now()</c>), and the post-commit
     /// worker must still take the job on the immediate path after the slow commit.
     /// </summary>
+    [Fact]
     public virtual async Task coordinated_run_now_enqueue_is_stamped_at_the_write_and_runs_immediately_after_a_slow_commit()
     {
         var ct = AbortToken;
@@ -106,6 +109,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task run_now_batch_roots_share_one_store_instant_and_an_absolute_root_is_kept()
     {
         var ct = AbortToken;
@@ -148,6 +152,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task idempotent_run_now_enqueue_is_stamped_by_the_store_and_a_repeat_writes_nothing()
     {
         var ct = AbortToken;
@@ -188,6 +193,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// transaction that opened seconds earlier. The stamp must be the write statement's instant, not the transaction's
     /// start or the skewed node clock, and a repeat with the same key in a later unit of work writes nothing.
     /// </summary>
+    [Fact]
     public virtual Task coordinated_idempotent_run_now_enqueue_is_stamped_at_the_write_and_a_repeat_writes_nothing()
     {
         return _CoordinatedIdempotentIsStampedAtTheWriteAsync(
@@ -207,6 +213,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// <summary>
     /// The delayed form of the coordinated idempotent enqueue: due at the write statement's instant plus the delay.
     /// </summary>
+    [Fact]
     public virtual Task coordinated_idempotent_delayed_schedule_is_due_at_the_write_plus_the_delay_and_a_repeat_writes_nothing()
     {
         return _CoordinatedIdempotentIsStampedAtTheWriteAsync(
@@ -222,6 +229,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     }
 
     /// <summary>A write whose due times are all absolute has nothing for the store to resolve, so it reads no clock.</summary>
+    [Fact]
     public virtual async Task absolute_only_enqueue_reads_no_store_clock()
     {
         var ct = AbortToken;
@@ -245,16 +253,19 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             );
     }
 
+    [Fact]
     public virtual Task delayed_schedule_from_a_host_ahead_of_the_store_is_due_at_the_store_instant_plus_the_delay()
     {
         return _DelayedIsDueAtTheStoreInstantPlusTheDelayAsync("delayed-ahead", _Skew);
     }
 
+    [Fact]
     public virtual Task delayed_schedule_from_a_host_behind_the_store_is_due_at_the_store_instant_plus_the_delay()
     {
         return _DelayedIsDueAtTheStoreInstantPlusTheDelayAsync("delayed-behind", -_Skew);
     }
 
+    [Fact]
     public virtual async Task idempotent_delayed_schedule_is_due_at_the_store_instant_plus_the_delay()
     {
         var ct = AbortToken;
@@ -285,6 +296,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     }
 
     /// <summary>A zero delay is a run-now enqueue: stamped by the store and taken by the immediate path.</summary>
+    [Fact]
     public virtual async Task zero_delay_schedule_from_a_host_behind_the_store_runs_immediately()
     {
         var ct = AbortToken;
@@ -318,6 +330,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task delay_that_overflows_the_store_instant_throws_and_writes_no_row()
     {
         var ct = AbortToken;
@@ -345,6 +358,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// An overflowing delay inside a unit of work fails before its insert, so the caller's transaction stays usable and
     /// commits the rest of its work.
     /// </summary>
+    [Fact]
     public virtual async Task coordinated_overflowing_delay_throws_and_leaves_the_caller_transaction_usable()
     {
         var ct = AbortToken;
@@ -385,6 +399,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// occurrence for the fallback sweep to claim once a slot frees. Stamped from a host two minutes ahead, the sweep
     /// would skip it until the database caught up; stamped by the store, it is claimable as soon as it is overdue.
     /// </summary>
+    [Fact]
     public virtual async Task run_now_cron_occurrence_from_a_host_ahead_of_the_store_is_stamped_by_the_store_and_claimed_without_waiting()
     {
         var ct = AbortToken;

@@ -10,6 +10,7 @@ namespace Tests;
 public abstract partial class DataStorageTestsBase
 {
     [Guarantee("MSG-DASH-03")]
+    [Fact]
     public virtual async Task should_requeue_only_a_published_row_that_failed_for_good_with_a_fresh_retry_budget()
     {
         // given: a row that failed for good, a row that succeeded, and a row still waiting for a retry

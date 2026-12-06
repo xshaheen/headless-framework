@@ -12,6 +12,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
     // The injected scheduler never enlists: a definition it writes while a unit is open is its own commit, so the
     // unit's rollback discards the unit's domain write and leaves the definition in place.
+    [Fact]
     public virtual Task recurring_definition_through_the_injected_scheduler_survives_the_outer_rollback() =>
         _WithHostAsync(async host =>
         {
@@ -32,6 +33,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             (await fixture.CountCronJobsAsync(AbortToken)).Should().Be(1);
         });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task enlisted_recurring_definition_shares_the_outer_commit_or_rollback(bool commit) =>
         _WithHostAsync(async host =>
         {

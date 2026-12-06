@@ -9,6 +9,7 @@ namespace Tests;
 // every chunk applies the search again, so a row is acted on only while it still matches.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_scope_a_published_operation_to_the_rows_a_search_matches()
     {
         // given: three failures for good under one name: one holding the order number, one carrying the correlation
@@ -51,6 +52,7 @@ public abstract partial class DataStorageTestsBase
         correlationTargets.Should().NotContain(target => target.StorageId == mentions.StorageId);
     }
 
+    [Fact]
     public virtual async Task should_scope_an_inbox_operation_to_the_generations_a_content_search_matches()
     {
         // given: two terminal failures of one consumer, one holding the order number

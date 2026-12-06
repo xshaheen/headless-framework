@@ -32,6 +32,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
     private static JobOptions _Options(string key, TimeSpan? ttl = null) =>
         new() { IdempotencyKey = key, IdempotencyTtl = ttl ?? _Ttl };
 
+    [Fact]
     public virtual async Task same_key_inside_ttl_dedups_to_first_job()
     {
         var ct = AbortToken;
@@ -59,6 +60,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task expired_reservation_is_replaced_by_exactly_one_new_job()
     {
         var ct = AbortToken;
@@ -107,6 +109,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task different_descriptor_or_scope_does_not_dedup()
     {
         var ct = AbortToken;
@@ -152,6 +155,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task job_terminal_state_and_retention_delete_do_not_release_key()
     {
         var ct = AbortToken;
@@ -182,6 +186,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task coordinated_rollback_discards_reservation_and_job_together()
     {
         var ct = AbortToken;
@@ -242,6 +247,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task sweep_deletes_expired_reservations_and_keeps_live_ones()
     {
         var ct = AbortToken;
@@ -280,6 +286,7 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         }
     }
 
+    [Fact]
     public virtual async Task expired_reservation_replacement_survives_a_concurrent_sweep()
     {
         var ct = AbortToken;

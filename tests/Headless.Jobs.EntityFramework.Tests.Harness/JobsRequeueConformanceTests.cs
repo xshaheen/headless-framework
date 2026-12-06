@@ -20,6 +20,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMinutes(1);
 
     /// <summary>A failed standalone time job returns to Idle due now and the main peek claims it.</summary>
+    [Fact]
     public virtual async Task failed_time_job_returns_to_idle_due_now_and_is_claimed_by_the_main_peek()
     {
         var ct = AbortToken;
@@ -63,6 +64,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>The due time comes from the database clock, so a node whose clock runs ahead does not delay the run.</summary>
+    [Fact]
     public virtual async Task time_job_requeue_stamps_the_database_clock_not_the_node_clock()
     {
         var ct = AbortToken;
@@ -82,6 +84,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A row that is not Failed is refused and left unchanged; an unknown id is not found.</summary>
+    [Fact]
     public virtual async Task time_job_that_is_not_failed_is_refused_and_unchanged()
     {
         var ct = AbortToken;
@@ -113,6 +116,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A chain parent and a chain child are refused.</summary>
+    [Fact]
     public virtual async Task chain_parent_and_chain_child_are_refused()
     {
         var ct = AbortToken;
@@ -138,6 +142,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>The current keyed generation is requeued; a superseded one is refused.</summary>
+    [Fact]
     public virtual async Task current_keyed_generation_is_requeued_and_a_superseded_one_is_refused()
     {
         var ct = AbortToken;
@@ -167,6 +172,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Concurrent requeues of one time job move it exactly once.</summary>
+    [Fact]
     public virtual async Task concurrent_time_job_requeues_move_the_row_once()
     {
         var ct = AbortToken;
@@ -191,6 +197,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A failed occurrence returns to Idle, keeps its instant, and the fallback claims it.</summary>
+    [Fact]
     public virtual async Task failed_occurrence_returns_to_idle_keeps_its_instant_and_is_claimed_by_the_fallback()
     {
         var ct = AbortToken;
@@ -235,6 +242,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     /// A cancelled or skipped time job and occurrence are requeued, through the plain write and the Operation's
     /// compare-and-set alike, and none of them is an actionable failure.
     /// </summary>
+    [Fact]
     public virtual async Task cancelled_and_skipped_runs_are_requeued_but_are_not_actionable_failures()
     {
         var ct = AbortToken;
@@ -287,6 +295,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>An occurrence that is not Failed is refused; an unknown id is not found.</summary>
+    [Fact]
     public virtual async Task occurrence_that_is_not_failed_is_refused()
     {
         var ct = AbortToken;
@@ -310,6 +319,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Skip overlap refuses while another occurrence runs; Allow requeues beside it.</summary>
+    [Fact]
     public virtual async Task overlap_policy_decides_a_requeue_next_to_a_running_occurrence()
     {
         var ct = AbortToken;
@@ -338,6 +348,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Skip overlap accepts the requeue once no other occurrence is unfinished.</summary>
+    [Fact]
     public virtual async Task skip_overlap_requeues_when_no_other_occurrence_is_unfinished()
     {
         var ct = AbortToken;
@@ -355,6 +366,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>A live row already holding the occurrence's instant refuses the requeue instead of violating the index.</summary>
+    [Fact]
     public virtual async Task occurrence_whose_instant_is_held_by_a_live_row_is_refused()
     {
         var ct = AbortToken;
@@ -377,6 +389,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>Concurrent requeues of one occurrence move it exactly once.</summary>
+    [Fact]
     public virtual async Task concurrent_occurrence_requeues_move_the_row_once()
     {
         var ct = AbortToken;

@@ -22,6 +22,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
     private const string _CrashedNode = "cluster-crashed-node";
     private const int _Limit = 2;
 
+    [Fact]
     public virtual async Task three_nodes_never_lease_a_limited_job_past_its_cluster_limit()
     {
         var ct = AbortToken;
@@ -72,6 +73,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task crashed_node_runs_stop_counting_once_their_leases_lapse()
     {
         var ct = AbortToken;
@@ -117,6 +119,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task scheduler_peek_skips_a_limited_job_with_no_free_slot()
     {
         var ct = AbortToken;
@@ -158,6 +161,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task cron_occurrences_share_the_limit_with_time_jobs()
     {
         var ct = AbortToken;
@@ -195,6 +199,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task fallback_sweeps_on_two_nodes_lease_overdue_occurrences_up_to_the_limit()
     {
         var ct = AbortToken;
@@ -232,6 +237,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task immediate_acquire_leaves_a_limited_job_to_the_scheduler_claim()
     {
         var ct = AbortToken;
@@ -258,6 +264,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task optimistic_claim_fallback_refuses_a_cluster_limit()
     {
         var ct = AbortToken;
@@ -276,6 +283,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
     public virtual async Task a_limited_job_due_later_holds_no_slot_after_every_claim_path()
     {
         var ct = AbortToken;

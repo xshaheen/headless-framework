@@ -23,6 +23,9 @@ namespace Tests;
 public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task reseeding_after_restart_preserves_the_stored_payload_contract(bool changeExpression)
     {
         var ct = AbortToken;
@@ -99,6 +102,9 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         (await restartedProvider.GetCronJobOccurrenceRequestAsync(occurrence.Id, ct)).Should().Equal(1, 2, 3);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("replacement-lineage")]
     public virtual async Task ordinary_job_edits_preserve_captured_lineage(string? incomingLineage)
     {
         var ct = AbortToken;
@@ -193,6 +199,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task cron_materialization_ignores_stale_caller_tuple_and_restart_claims_its_snapshot()
     {
         var ct = AbortToken;
@@ -318,6 +325,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task contract_columns_preserve_ordinal_case_and_reject_invalid_new_writes()
     {
         var ct = AbortToken;
@@ -451,6 +459,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task materialized_cron_request_survives_parent_payload_edit_and_provider_restart()
     {
         var ct = AbortToken;
@@ -525,6 +534,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task synchronized_workers_claim_disjoint_time_job_roots_and_complete_descendant_stamps()
     {
         var ct = AbortToken;
@@ -608,6 +618,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// due-now jobs, and each candidate binds its id and version token, so a single grant statement for 1100 rows would
     /// exceed SQL Server's 2100 parameters per request and fail after the batch was committed.
     /// </summary>
+    [Fact]
     public virtual async Task immediate_acquire_takes_a_batch_larger_than_one_statement_can_bind()
     {
         const int batchSize = 1100;
@@ -663,6 +674,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task synchronized_workers_claim_disjoint_fallback_cron_occurrences()
     {
         var ct = AbortToken;
@@ -715,6 +727,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task expired_existing_cron_claim_reclaims_under_every_node_death_policy()
     {
         var ct = AbortToken;
@@ -768,6 +781,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task direct_cron_claim_applies_the_full_acquire_predicate_matrix()
     {
         var ct = AbortToken;
@@ -896,6 +910,9 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// clock; the node's clock runs five seconds ahead here, so a row it alone thinks is due must still be refused.
     /// Both strategies must hold the same contract.
     /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task direct_time_job_claim_applies_the_full_acquire_predicate_matrix(bool useNativeClaims)
     {
         var ct = AbortToken;
@@ -1068,6 +1085,9 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// the claim re-checks the due time on the database clock. An untouched due root in the same sweep is still
     /// claimed.
     /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task cas_fallback_does_not_claim_a_root_rescheduled_after_the_peek(bool lowerStamp)
     {
         var ct = AbortToken;
@@ -1122,6 +1142,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         activeHolder.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task expired_fallback_claim_reclaims_an_unstarted_row_under_every_node_death_policy()
     {
         var ct = AbortToken;
@@ -1192,6 +1213,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task fallback_cron_sweep_leaves_occurrences_of_a_paused_definition_untouched()
     {
         var ct = AbortToken;
@@ -1281,6 +1303,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task many_synchronized_workers_claim_each_fallback_cron_occurrence_once()
     {
         var ct = AbortToken;
@@ -1325,6 +1348,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task incompatible_native_model_falls_back_to_ef_cas_through_production_registration()
     {
         var ct = AbortToken;
@@ -1362,6 +1386,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task compatibility_fallback_claims_at_most_one_native_sized_batch_per_sweep()
     {
         var ct = AbortToken;
@@ -1464,6 +1489,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task cron_graph_projection_uses_distinct_dates_and_storage_side_status_aggregation()
     {
         var ct = AbortToken;
@@ -1539,6 +1565,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// The per-definition daily counts aggregate in storage and count only that definition, over the same inclusive
     /// UTC day window as the all-definitions overload.
     /// </summary>
+    [Fact]
     public virtual async Task cron_daily_status_counts_aggregate_in_storage_with_and_without_a_definition_filter()
     {
         var ct = AbortToken;
@@ -1625,6 +1652,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task concurrent_missing_cron_occurrence_creation_is_deduplicated()
     {
         var ct = AbortToken;
@@ -1659,6 +1687,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task deleting_a_chain_root_removes_the_whole_descendant_tree()
     {
         // The self-referential parent FK is DeleteBehavior.NoAction, so the previous root-only RemoveRange threw
@@ -1689,6 +1718,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
     }
 
+    [Fact]
     public virtual async Task concurrent_cas_claims_of_one_row_have_exactly_one_winner()
     {
         // Adversarial repro for the portable CAS strategy: its optimistic gate is expressed as a subquery over the
@@ -1842,6 +1872,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// in the natives, a batched projection probe in the portable CAS path), and only the natives used to override
     /// this scenario — so the portable path violated the contract silently for as long as it has existed.
     /// </remarks>
+    [Fact]
     public virtual async Task a_migration_retired_occurrence_re_fires_while_an_edit_replaced_one_does_not()
     {
         var ct = AbortToken;
@@ -1967,6 +1998,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             OnNodeDeath = NodeDeathPolicy.Retry,
         };
 
+    [Fact]
     public virtual async Task long_cron_claim_transaction_publishes_a_fresh_lease()
     {
         var ct = AbortToken;
@@ -2014,6 +2046,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// two parameters per job, so it stays far from SQL Server's 2,100-parameter limit. Each claim takes one batch;
     /// repeating it over the still-idle rows claims every job exactly once.
     /// </summary>
+    [Fact]
     public virtual async Task direct_claim_of_a_full_candidate_page_claims_every_job_once()
     {
         var ct = AbortToken;
@@ -2069,6 +2102,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// The expected order is read back with the store's own ORDER BY because each engine sorts its uuid type
     /// differently from <see cref="Guid" />.
     /// </summary>
+    [Fact]
     public virtual async Task peek_returns_at_most_one_candidate_page_in_store_order()
     {
         var ct = AbortToken;
@@ -2128,6 +2162,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// stamps must both be refused: every id and every stored stamp appears in the request, which is all two
     /// independent lists (ids, stamps) would check, but never in the same row.
     /// </summary>
+    [Fact]
     public virtual async Task direct_claim_does_not_match_a_stamp_from_another_candidate()
     {
         var ct = AbortToken;

@@ -47,6 +47,7 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part()
     {
         // given - two appends of one part and 1 MiB each, both holding the empty upload's state
@@ -85,6 +86,7 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.ReadDurableBytesAsync(fileId, AbortToken)).Should().Equal(winner);
     }
 
+    [Fact]
     public virtual async Task should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412()
     {
         // given - the reservation of the upload's first part lands, but is answered with a 412, as an SDK retry of a
@@ -119,6 +121,7 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
         (await _raw.ReadDurableBytesAsync(fileId, AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_reject_the_stale_commit_of_two_tail_only_appends()
     {
         // given - two tail-only appends that both read the empty upload
@@ -179,50 +182,11 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
 }
 
 [Collection<TusS3MinioFixture>]
-public sealed class MinioS3StaleWriterTests(TusS3MinioFixture fixture) : S3StaleWriterTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part() =>
-        base.should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part();
-
-    [Fact]
-    public override Task should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412() =>
-        base.should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412();
-
-    [Fact]
-    public override Task should_reject_the_stale_commit_of_two_tail_only_appends() =>
-        base.should_reject_the_stale_commit_of_two_tail_only_appends();
-}
+public sealed class MinioS3StaleWriterTests(TusS3MinioFixture fixture) : S3StaleWriterTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
-public sealed class LocalStackS3StaleWriterTests(TusS3LocalStackFixture fixture) : S3StaleWriterTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part() =>
-        base.should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part();
-
-    [Fact]
-    public override Task should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412() =>
-        base.should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412();
-
-    [Fact]
-    public override Task should_reject_the_stale_commit_of_two_tail_only_appends() =>
-        base.should_reject_the_stale_commit_of_two_tail_only_appends();
-}
+public sealed class LocalStackS3StaleWriterTests(TusS3LocalStackFixture fixture) : S3StaleWriterTestsBase(fixture);
 
 // Cloudflare R2 through a gated client; skips without R2 credentials.
 [Collection<TusS3R2Fixture>]
-public sealed class R2S3StaleWriterTests(TusS3R2Fixture fixture) : S3StaleWriterTestsBase(fixture)
-{
-    [Fact]
-    public override Task should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part() =>
-        base.should_let_one_of_two_part_reservations_win_and_fail_the_other_before_any_part();
-
-    [Fact]
-    public override Task should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412() =>
-        base.should_keep_the_multipart_upload_when_a_landed_reservation_is_answered_with_412();
-
-    [Fact]
-    public override Task should_reject_the_stale_commit_of_two_tail_only_appends() =>
-        base.should_reject_the_stale_commit_of_two_tail_only_appends();
-}
+public sealed class R2S3StaleWriterTests(TusS3R2Fixture fixture) : S3StaleWriterTestsBase(fixture);

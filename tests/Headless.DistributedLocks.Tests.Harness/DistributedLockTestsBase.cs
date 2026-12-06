@@ -30,6 +30,7 @@ public abstract class DistributedLockTestsBase : TestBase
         );
     }
 
+    [Fact]
     public virtual async Task should_lock_with_try_acquire()
     {
         var lockProvider = GetLockProvider();
@@ -44,6 +45,7 @@ public abstract class DistributedLockTestsBase : TestBase
         handle.TimeWaitedForLock.Should().BePositive();
     }
 
+    [Fact]
     public virtual async Task should_lock_with_acquire()
     {
         var lockProvider = GetLockProvider();
@@ -57,6 +59,7 @@ public abstract class DistributedLockTestsBase : TestBase
         handle.TimeWaitedForLock.Should().BePositive();
     }
 
+    [Fact]
     public virtual async Task should_not_acquire_when_already_locked()
     {
         var lockProvider = GetLockProvider();
@@ -84,6 +87,7 @@ public abstract class DistributedLockTestsBase : TestBase
         });
     }
 
+    [Fact]
     public virtual async Task should_throw_timeout_with_acquire_when_already_locked()
     {
         var lockProvider = GetLockProvider();
@@ -104,6 +108,7 @@ public abstract class DistributedLockTestsBase : TestBase
         assertion.Which.Resource.Should().Be(resource);
     }
 
+    [Fact]
     public virtual async Task should_obtain_multiple_locks()
     {
         var lockProvider = GetLockProvider();
@@ -122,6 +127,7 @@ public abstract class DistributedLockTestsBase : TestBase
         });
     }
 
+    [Fact]
     public virtual async Task should_acquire_composite_in_canonical_order_and_deduplicate()
     {
         var lockProvider = GetLockProvider();
@@ -143,6 +149,7 @@ public abstract class DistributedLockTestsBase : TestBase
         (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_acquire_opposite_composite_orders_sequentially()
     {
         var lockProvider = GetLockProvider();
@@ -170,6 +177,7 @@ public abstract class DistributedLockTestsBase : TestBase
         await secondHandle!.DisposeAsync();
     }
 
+    [Fact]
     public virtual async Task should_release_earlier_composite_children_when_later_resource_is_contended()
     {
         var lockProvider = GetLockProvider();
@@ -187,6 +195,7 @@ public abstract class DistributedLockTestsBase : TestBase
         (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_renew_and_release_composite_lease()
     {
         var lockProvider = GetLockProvider();
@@ -208,6 +217,7 @@ public abstract class DistributedLockTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_dispatch_composite_renew_and_release_through_provider()
     {
         var lockProvider = GetLockProvider();
@@ -233,6 +243,7 @@ public abstract class DistributedLockTestsBase : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_keep_composite_resources_when_disposed_without_release()
     {
         var lockProvider = GetLockProvider();
@@ -254,6 +265,7 @@ public abstract class DistributedLockTestsBase : TestBase
         (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_release_lock_multiple_times()
     {
         var locker = GetLockProvider();
@@ -295,6 +307,7 @@ public abstract class DistributedLockTestsBase : TestBase
         (await locker.IsLockedAsync(resource)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_keep_lock_when_disposed_with_release_on_dispose_false()
     {
         var locker = GetLockProvider();
@@ -318,6 +331,7 @@ public abstract class DistributedLockTestsBase : TestBase
         await locker.ReleaseAsync(resource, handle.LeaseId);
     }
 
+    [Fact]
     public virtual async Task should_release_explicitly_when_release_on_dispose_false()
     {
         var locker = GetLockProvider();
@@ -343,6 +357,7 @@ public abstract class DistributedLockTestsBase : TestBase
     /// A held lease renews through both the provider and the handle. Connection-scoped providers extend nothing, but
     /// they must still report ownership the same way TTL providers do.
     /// </summary>
+    [Fact]
     public virtual async Task should_renew_held_lease()
     {
         var locker = GetLockProvider();
@@ -362,6 +377,7 @@ public abstract class DistributedLockTestsBase : TestBase
     /// The renew contract: a released lease reports <see langword="false"/> through both the provider and the handle,
     /// so a caller that stops on a failed renewal behaves the same on every backend.
     /// </summary>
+    [Fact]
     public virtual async Task should_not_renew_released_lease()
     {
         var locker = GetLockProvider();
@@ -379,6 +395,7 @@ public abstract class DistributedLockTestsBase : TestBase
     }
 
     /// <summary>A lease id that does not hold the resource never renews, and the real holder keeps the lock.</summary>
+    [Fact]
     public virtual async Task should_not_renew_unknown_lease_id()
     {
         var locker = GetLockProvider();
@@ -432,6 +449,7 @@ public abstract class DistributedLockTestsBase : TestBase
         testLock.Should().NotBeNull();
     }
 
+    [Fact]
     public virtual async Task should_acquire_and_release_locks_async()
     {
         var locker = GetLockProvider();
@@ -471,6 +489,7 @@ public abstract class DistributedLockTestsBase : TestBase
         (await locker.IsLockedAsync(resource)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_acquire_one_at_a_time_parallel()
     {
         var locker = GetLockProvider();
@@ -498,6 +517,7 @@ public abstract class DistributedLockTestsBase : TestBase
         counter.Should().Be(count);
     }
 
+    [Fact]
     public virtual async Task should_acquire_locks_in_sync()
     {
         var locker = GetLockProvider();
@@ -536,6 +556,7 @@ public abstract class DistributedLockTestsBase : TestBase
         used.Should().HaveCount(count);
     }
 
+    [Fact]
     public virtual async Task should_acquire_locks_in_parallel()
     {
         var locker = GetLockProvider();
@@ -581,6 +602,7 @@ public abstract class DistributedLockTestsBase : TestBase
         used.Should().HaveCount(count);
     }
 
+    [Fact]
     public virtual async Task should_lock_one_at_a_time_async()
     {
         var locker = GetLockProvider();
@@ -683,6 +705,7 @@ public abstract class DistributedLockTestsBase : TestBase
         expiration!.Value.Should().BeCloseTo(ttl, TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
     public virtual async Task should_return_null_expiration_when_not_locked()
     {
         var locker = GetLockProvider();
@@ -714,6 +737,7 @@ public abstract class DistributedLockTestsBase : TestBase
         info.TimeToLive!.Value.Should().BeCloseTo(ttl, TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
     public virtual async Task should_return_null_lock_info_when_not_locked()
     {
         var locker = GetLockProvider();
@@ -724,6 +748,7 @@ public abstract class DistributedLockTestsBase : TestBase
         info.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_list_active_locks()
     {
         var locker = GetLockProvider();
@@ -742,6 +767,7 @@ public abstract class DistributedLockTestsBase : TestBase
         locks.Should().Contain(l => l.Resource == resource2);
     }
 
+    [Fact]
     public virtual async Task should_get_active_locks_count()
     {
         var locker = GetLockProvider();
@@ -760,6 +786,7 @@ public abstract class DistributedLockTestsBase : TestBase
     /// Released locks must leave no trace that reads as held. The check is scoped to this test's resource
     /// because shared stores may carry other tests' locks, so the global count is not a stable signal here.
     /// </summary>
+    [Fact]
     public virtual async Task should_drop_released_lock_from_active_locks()
     {
         var locker = GetLockProvider();
@@ -782,6 +809,7 @@ public abstract class DistributedLockTestsBase : TestBase
     /// A fencing token protects downstream writes only if every later grant outranks every earlier one,
     /// including grants made after the resource was released and its storage entry possibly dropped.
     /// </summary>
+    [Fact]
     public virtual async Task should_issue_greater_fencing_token_after_release_than_any_before()
     {
         var locker = GetLockProvider();
@@ -805,6 +833,7 @@ public abstract class DistributedLockTestsBase : TestBase
 
     #region Lease Monitoring Tests
 
+    [Fact]
     public virtual async Task should_expose_none_handle_lost_token_without_monitoring()
     {
         var locker = GetLockProvider();
@@ -822,6 +851,7 @@ public abstract class DistributedLockTestsBase : TestBase
     /// token uncancelled — otherwise every successful <c>await using</c> raises a spurious loss alarm.
     /// Every provider that can observe loss owes this behavior, so it is pinned here rather than per provider.
     /// </summary>
+    [Fact]
     public virtual async Task should_not_fire_handle_lost_token_on_clean_release()
     {
         var locker = GetLockProvider();
@@ -854,6 +884,7 @@ public abstract class DistributedLockTestsBase : TestBase
         lostToken.IsCancellationRequested.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_keep_lock_alive_when_auto_extend_is_enabled_smoke()
     {
         // Provider-level smoke test using real timers with a generous budget so wall-clock jitter

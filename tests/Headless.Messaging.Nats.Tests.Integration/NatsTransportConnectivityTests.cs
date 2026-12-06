@@ -13,12 +13,6 @@ public sealed class NatsTransportConnectivityTests : TransportConnectivityTestsB
 {
     private readonly FixedPortNatsFixture _broker = new();
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
-
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync();

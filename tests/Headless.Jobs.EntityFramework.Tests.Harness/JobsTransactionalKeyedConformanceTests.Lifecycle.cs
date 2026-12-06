@@ -14,6 +14,10 @@ namespace Tests;
 
 public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 {
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
     public virtual Task preflight_rejects_owned_or_different_configured_connections_without_touching_caller(
         bool onConfiguring,
         bool owned
@@ -94,6 +98,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
         });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task same_database_on_configuring_override_borrows_exact_caller_handles(bool keyed) =>
         _WithHostAsync(async host =>
         {
@@ -168,6 +175,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
         });
 
+    [Fact]
     public virtual Task post_commit_restart_failure_keeps_deadline_recoverable_by_polling()
     {
         var scheduler = new ThrowingRestartScheduler();
@@ -209,6 +217,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
         );
     }
 
+    [Fact]
     public virtual Task keyed_due_eligibility_and_claim_lease_use_store_time_under_node_skew() =>
         _WithHostAsync(
             async host =>

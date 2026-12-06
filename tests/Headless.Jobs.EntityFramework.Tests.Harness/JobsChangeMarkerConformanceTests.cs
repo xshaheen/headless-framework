@@ -24,6 +24,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
 
     #region Stamp
 
+    [Fact]
     public virtual async Task completion_write_stamps_the_database_clock_and_raises_the_marker()
     {
         await _RunAsync(
@@ -54,6 +55,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task back_to_back_writes_to_one_row_produce_strictly_increasing_markers()
     {
         await _RunAsync(
@@ -84,6 +86,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task write_after_the_clock_steps_back_still_raises_the_marker()
     {
         await _RunAsync(
@@ -114,6 +117,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task time_job_add_and_claims_stamp_the_marker()
     {
         await _RunAsync(
@@ -140,6 +144,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task cron_occurrence_claims_stamp_the_marker()
     {
         await _RunAsync(
@@ -187,6 +192,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task progress_writes_stamp_the_marker()
     {
         await _RunAsync(
@@ -227,6 +233,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task retry_success_and_failure_writes_stamp_the_marker()
     {
         await _RunAsync(
@@ -279,6 +286,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task cancel_and_requeue_stamp_the_marker()
     {
         await _RunAsync(
@@ -338,6 +346,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task deleting_a_child_stamps_the_surviving_parent()
     {
         await _RunAsync(
@@ -358,6 +367,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task editing_a_time_job_stamps_the_marker()
     {
         await _RunAsync(
@@ -379,6 +389,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task cron_add_pause_and_resume_stamp_the_definition_marker()
     {
         await _RunAsync(
@@ -427,6 +438,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
 
     #region Read
 
+    [Fact]
     public virtual async Task change_read_returns_rows_in_marker_order_with_the_next_cursor()
     {
         await _RunAsync(
@@ -463,6 +475,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task writes_committed_out_of_stamp_order_are_both_read()
     {
         await _RunAsync(
@@ -531,6 +544,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task a_burst_larger_than_a_page_inside_the_overlap_does_not_hide_a_later_write()
     {
         await _RunAsync(
@@ -563,6 +577,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         );
     }
 
+    [Fact]
     public virtual async Task enlisted_time_job_held_open_past_the_window_reaches_another_nodes_change_read()
     {
         var ct = AbortToken;

@@ -66,6 +66,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region List / Round-trip
 
+    [Fact]
     public virtual async Task can_get_empty_file_list_on_missing_directory()
     {
         await using var storage = GetStorage();
@@ -77,6 +78,7 @@ public abstract class BlobStorageTestsBase : TestBase
         list.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task can_get_file_list_for_single_folder()
     {
         await using var storage = GetStorage();
@@ -109,6 +111,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(_Loc("q", "new.txt"), AbortToken)).Should().Be("new");
     }
 
+    [Fact]
     public virtual async Task can_get_file_list_for_single_file()
     {
         await using var storage = GetStorage();
@@ -132,6 +135,7 @@ public abstract class BlobStorageTestsBase : TestBase
         list[0].Created.Should().BeAfter(DateTimeOffset.MinValue);
     }
 
+    [Fact]
     public virtual async Task can_get_file_info()
     {
         await using var storage = GetStorage();
@@ -188,6 +192,7 @@ public abstract class BlobStorageTestsBase : TestBase
             );
     }
 
+    [Fact]
     public virtual async Task can_get_non_existent_file_info()
     {
         await using var storage = GetStorage();
@@ -197,6 +202,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobInfoAsync(_Loc(Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task can_manage_files()
     {
         await using var storage = GetStorage();
@@ -217,6 +223,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobsListAsync(Container)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task can_move_files()
     {
         await using var storage = GetStorage();
@@ -237,6 +244,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(2);
     }
 
+    [Fact]
     public virtual async Task can_round_trip_seekable_stream()
     {
         await using var storage = GetStorage();
@@ -264,6 +272,7 @@ public abstract class BlobStorageTestsBase : TestBase
         actual.ToString(SaveOptions.DisableFormatting).Should().Be(element.ToString(SaveOptions.DisableFormatting));
     }
 
+    [Fact]
     public virtual async Task will_reset_stream_position()
     {
         await using var storage = GetStorage();
@@ -288,6 +297,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(location, AbortToken)).Should().Be(content);
     }
 
+    [Fact]
     public virtual async Task can_save_over_existing_stored_content()
     {
         await using var storage = GetStorage();
@@ -309,6 +319,7 @@ public abstract class BlobStorageTestsBase : TestBase
             .BeEquivalentTo(shortIdPost);
     }
 
+    [Fact]
     public virtual async Task failed_overwrite_keeps_the_previous_blob_and_metadata()
     {
         await using var storage = GetStorage();
@@ -336,6 +347,7 @@ public abstract class BlobStorageTestsBase : TestBase
             .Equal("kept/report.txt");
     }
 
+    [Fact]
     public virtual async Task can_concurrently_manage_files()
     {
         await using var storage = GetStorage();
@@ -412,6 +424,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Token Paging
 
+    [Fact]
     public virtual async Task token_paging_round_trips_across_serialization()
     {
         await using var storage = GetStorage();
@@ -494,6 +507,7 @@ public abstract class BlobStorageTestsBase : TestBase
         seen.Should().Equal(keys.Order(StringComparer.Ordinal));
     }
 
+    [Fact]
     public virtual async Task list_rejects_malformed_continuation_token()
     {
         await using var storage = GetStorage();
@@ -518,6 +532,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Delete by prefix / glob
 
+    [Fact]
     public virtual async Task delete_by_prefix_removes_only_matching_blobs()
     {
         await using var storage = GetStorage();
@@ -553,6 +568,7 @@ public abstract class BlobStorageTestsBase : TestBase
         remaining[0].BlobKey.Should().Be("keep/a.txt");
     }
 
+    [Fact]
     public virtual async Task can_delete_entire_folder()
     {
         await using var storage = GetStorage();
@@ -567,6 +583,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobsListAsync(Container)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task can_delete_entire_folder_with_wildcard()
     {
         await using var storage = GetStorage();
@@ -585,6 +602,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobsListAsync(Container)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task can_delete_folder_with_multi_folder_wildcards()
     {
         await using var storage = GetStorage();
@@ -628,6 +646,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(2 * 11 * filesPerMonth);
     }
 
+    [Fact]
     public virtual async Task can_delete_specific_files()
     {
         await using var storage = GetStorage();
@@ -651,6 +670,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.ExistsAsync(_Loc("x", "nested", "world.csv"), AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task can_delete_nested_folder()
     {
         await using var storage = GetStorage();
@@ -671,6 +691,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.ExistsAsync(_Loc("x", "nested", "world.csv"), AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task can_delete_specific_files_in_nested_folder()
     {
         await using var storage = GetStorage();
@@ -702,6 +723,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Metadata / Move with metadata
 
+    [Fact]
     public virtual async Task metadata_round_trips_and_sidecar_is_hidden()
     {
         await using var storage = GetStorage();
@@ -768,6 +790,7 @@ public abstract class BlobStorageTestsBase : TestBase
             .BeTrue("re-uploading without metadata must not resurrect the deleted sidecar");
     }
 
+    [Fact]
     public virtual async Task list_metadata_is_opt_in()
     {
         await using var storage = GetStorage();
@@ -815,6 +838,7 @@ public abstract class BlobStorageTestsBase : TestBase
         streamed.Should().OnlyContain(blob => blob.Metadata != null && blob.Metadata!["author"] == "blake");
     }
 
+    [Fact]
     public virtual async Task move_relocates_blob_and_metadata()
     {
         await using var storage = GetStorage();
@@ -860,6 +884,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Normalization round-trip
 
+    [Fact]
     public virtual async Task normalization_round_trips_through_bulk_and_info()
     {
         await using var storage = GetStorage();
@@ -889,6 +914,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Bulk operations
 
+    [Fact]
     public virtual async Task bulk_upload_reports_per_blob_results()
     {
         await using var storage = GetStorage();
@@ -913,6 +939,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(_Loc("two.txt"), AbortToken)).Should().Be("two");
     }
 
+    [Fact]
     public virtual async Task bulk_upload_failure_does_not_abort_batch()
     {
         await using var storage = GetStorage();
@@ -1004,6 +1031,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Container management capability
 
+    [Fact]
     public virtual async Task container_management_capability_matches_support_flag()
     {
         await using var storage = GetStorage();
@@ -1029,6 +1057,7 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(_Loc("ensure.txt"), AbortToken)).Should().Be("ok");
     }
 
+    [Fact]
     public virtual async Task container_manager_rejects_traversal_container()
     {
         if (!SupportsContainerManagement)
@@ -1049,6 +1078,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await delete.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task requires_container_provisioning_reflects_backend_reality()
     {
         await using var storage = GetStorage();
@@ -1078,6 +1108,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Empty / missing container (no throw)
 
+    [Fact]
     public virtual async Task can_call_delete_all_async_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1091,6 +1122,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_delete_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1104,6 +1136,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_bulk_Delete_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1118,6 +1151,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_move_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1132,6 +1166,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_copy_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1146,6 +1181,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_exists_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1159,6 +1195,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_download_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1172,6 +1209,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_get_blob_info_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1185,6 +1223,7 @@ public abstract class BlobStorageTestsBase : TestBase
         await action.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task can_call_list_with_empty_container()
     {
         await using var storage = GetStorage();
@@ -1202,6 +1241,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     #region Path Traversal & Construction Security Tests
 
+    [Fact]
     public virtual async Task bulk_delete_with_traversal_path_reports_failure()
     {
         await using var storage = GetStorage();

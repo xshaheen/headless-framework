@@ -11,6 +11,7 @@ namespace Tests;
 // leave in a shared store must never reach its assertions.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_match_a_correlation_id_ordinally_in_the_list_filter()
     {
         // given: three ids that differ only by case and a trailing space, on both tables
@@ -77,6 +78,7 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
     public virtual async Task should_trace_a_correlation_id_ordinally()
     {
         // given: three ids that differ only by case and a trailing space, on both tables
@@ -114,6 +116,7 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
     public virtual async Task should_trace_a_published_message_and_every_generation_delivered_from_it()
     {
         // given: a published message and a received one that a replay then followed with a second generation
@@ -160,6 +163,7 @@ public abstract partial class DataStorageTestsBase
         trace.Received.Should().OnlyContain(row => row.MessageId == messageId && row.CausationId == causationId);
     }
 
+    [Fact]
     public virtual async Task should_trace_the_oldest_rows_first_and_one_past_the_limit()
     {
         // given: 700 published rows of one correlation id
@@ -200,6 +204,7 @@ public abstract partial class DataStorageTestsBase
         limited.Received.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_not_trace_a_correlation_id_longer_than_the_column_and_still_store_the_message()
     {
         // given: a received and a published message whose correlation id is one character over what a column holds,
@@ -273,6 +278,7 @@ public abstract partial class DataStorageTestsBase
         (await listAsync(MessageType.Publish, prefix)).Items.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_not_trace_a_row_on_a_lane_the_store_does_not_recognize()
     {
         // given: a row on an unrecognized lane that carries the correlation id, beside a Bus row that carries it too
@@ -326,6 +332,7 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
     public virtual async Task should_report_a_trace_rows_status_and_due_time()
     {
         // given: a delayed published row, a normal one, and a received one, all of one correlation id
@@ -376,6 +383,7 @@ public abstract partial class DataStorageTestsBase
         receivedRow.DueAt.Should().Be(received.NextRetryAt);
     }
 
+    [Fact]
     public virtual async Task should_set_the_correlation_columns_when_a_stored_row_is_redelivered()
     {
         // given: a received row stored with no correlation id, as one written before the columns existed would be
@@ -429,6 +437,7 @@ public abstract partial class DataStorageTestsBase
         trace.Received[0].CausationId.Should().Be(causationId);
     }
 
+    [Fact]
     public virtual async Task should_not_find_a_correlation_id_that_only_the_body_holds()
     {
         // given: a row whose body holds the header's exact text under another correlation id

@@ -22,6 +22,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
     private const string _DigestKey = "headless.jobs.cron-rules-digest";
     private const string _SweepKey = "headless.jobs.fingerprint-sweep";
 
+    [Fact]
     public virtual async Task a_stale_definition_stays_unrebased_while_a_sweeping_peer_publishes_other_rules()
     {
         var (result, fingerprint) = await _SweepWithPeerAsync(peerDigest: "digest-of-other-rules");
@@ -31,6 +32,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
         fingerprint.Should().Be("stale");
     }
 
+    [Fact]
     public virtual async Task a_stale_definition_is_rebased_once_when_every_sweeping_node_publishes_the_same_rules()
     {
         var (result, fingerprint) = await _SweepWithPeerAsync(peerDigest: null);

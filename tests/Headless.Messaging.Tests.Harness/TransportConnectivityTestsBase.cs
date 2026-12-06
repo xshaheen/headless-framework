@@ -44,6 +44,7 @@ public abstract class TransportConnectivityTestsBase : TestBase
     /// <summary>Releases the isolated broker.</summary>
     protected abstract ValueTask StopBrokerAsync();
 
+    [Fact]
     public virtual async Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
     {
         await StartBrokerAsync(AbortToken);

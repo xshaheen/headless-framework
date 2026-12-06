@@ -17,6 +17,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         return new DefaultSqlCurrentConnection(GetFactory());
     }
 
+    [Fact]
     public virtual Task should_return_connection_string()
     {
         // given
@@ -31,6 +32,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         return Task.CompletedTask;
     }
 
+    [Fact]
     public virtual async Task should_create_new_connection()
     {
         // given
@@ -44,6 +46,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         connection.State.Should().Be(ConnectionState.Open);
     }
 
+    [Fact]
     public virtual async Task should_get_open_connection()
     {
         // given
@@ -57,6 +60,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         connection.State.Should().Be(ConnectionState.Open);
     }
 
+    [Fact]
     public virtual async Task should_dispose_connection()
     {
         // given
@@ -70,6 +74,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         connection.State.Should().Be(ConnectionState.Closed);
     }
 
+    [Fact]
     public virtual async Task should_get_open_connection_concurrently()
     {
         // given
@@ -104,6 +109,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
     /// <summary>
     /// Verifies all providers return connection in Open state.
     /// </summary>
+    [Fact]
     public virtual async Task should_return_open_connection_for_all_providers()
     {
         // given
@@ -121,6 +127,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
     /// <summary>
     /// Verifies factory is thread-safe for concurrent connection creation.
     /// </summary>
+    [Fact]
     public virtual async Task should_support_concurrent_connection_creation()
     {
         // given
@@ -153,6 +160,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
     /// <summary>
     /// Verifies same connection is reused across multiple operations within same scope.
     /// </summary>
+    [Fact]
     public virtual async Task should_reuse_connection_across_operations()
     {
         // given
@@ -171,6 +179,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
     /// <summary>
     /// Verifies AsyncLock prevents race conditions with parallel access.
     /// </summary>
+    [Fact]
     public virtual async Task should_handle_parallel_access_correctly()
     {
         // given
@@ -198,6 +207,7 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
     /// <summary>
     /// Verifies connection is recreated after manual close.
     /// </summary>
+    [Fact]
     public virtual async Task should_reconnect_after_connection_drop()
     {
         // given

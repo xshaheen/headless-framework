@@ -14,6 +14,9 @@ namespace Tests;
 /// </summary>
 public abstract partial class DataStorageTestsBase
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_restamp_the_lease_when_an_attempt_is_reserved_late_in_a_claimed_batch(
         bool published
     )
@@ -77,6 +80,9 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_leave_the_counter_and_the_lease_unchanged_when_a_reservation_is_refused(
         bool published
     )
@@ -118,6 +124,9 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-LEASE-02")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_renew_only_the_live_lease_generation_the_caller_holds(bool published)
     {
         // given: an attempt holds a two-second lease
@@ -156,6 +165,9 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-LEASE-02")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_not_renew_a_lease_that_lapsed_and_another_node_took(bool published)
     {
         // given: an attempt's lease lapsed and another node took the row
@@ -220,6 +232,9 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-LEASE-02")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task should_refuse_every_write_from_a_holder_whose_lease_was_granted_again(bool published)
     {
         // given: holder A's lease lapsed and holder B leased the row again

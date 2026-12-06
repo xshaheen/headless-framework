@@ -45,6 +45,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Grant
 
+    [Fact]
     public virtual async Task should_grant_generation_one_to_a_fresh_row_and_store_the_lease_on_it()
     {
         var id = await InsertAsync("pending");
@@ -70,6 +71,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         stored.Lease.Should().Be(new RowLeaseSnapshot(1, RowLeaseState.Active, granted.ExpiresAt, "node-a", 0));
     }
 
+    [Fact]
     public virtual async Task should_return_null_and_insert_nothing_when_no_row_has_the_key()
     {
         var missing = Guid.NewGuid();
@@ -81,6 +83,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await TryReadAsync(missing)).Should().BeNull("the helper never inserts the consumer's row");
     }
 
+    [Fact]
     public virtual async Task should_hand_back_the_live_attempt_unchanged_when_the_same_holder_grants_again()
     {
         var id = await InsertAsync("pending");
@@ -113,6 +116,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be(new RowLeaseSnapshot(1, RowLeaseState.Active, first.ExpiresAt, "node-a", 0));
     }
 
+    [Fact]
     public virtual async Task should_report_the_live_holder_and_change_nothing_when_the_row_is_held()
     {
         var id = await InsertAsync("pending");
@@ -159,6 +163,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(id)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_take_over_an_expired_attempt_count_it_and_refuse_the_older_generation()
     {
         var id = await InsertAsync("pending");
@@ -197,6 +202,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be(LeaseSettlementStatus.Stale);
     }
 
+    [Fact]
     public virtual async Task should_report_an_expired_attempt_and_change_nothing_when_the_grant_waits_for_the_sweep()
     {
         var id = await InsertAsync("pending");
@@ -225,6 +231,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Claim
 
+    [Fact]
     public virtual async Task should_claim_only_grantable_rows_each_under_its_own_next_generation()
     {
         var tag = Tag();
@@ -278,6 +285,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         await transaction.CommitAsync(AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_claim_only_what_an_open_claim_left_once_it_commits()
     {
         var tag = Tag();
@@ -317,6 +325,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Renew, settle, release, revoke
 
+    [Fact]
     public virtual async Task should_renew_a_live_generation_and_report_why_any_other_is_refused()
     {
         var id = await InsertAsync("pending");
@@ -347,6 +356,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be(LeaseRenewalStatus.Settled);
     }
 
+    [Fact]
     public virtual async Task should_settle_once_and_report_the_settlement_to_a_retry_or_a_release()
     {
         var id = await InsertAsync("pending");
@@ -370,6 +380,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(id)).Should().Be(settled, "the retries write nothing");
     }
 
+    [Fact]
     public virtual async Task should_release_once_and_let_the_next_grant_proceed_at_once()
     {
         var id = await InsertAsync("pending");
@@ -393,6 +404,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         next.Row!.Generation.Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_settlement_of_an_expired_or_replaced_generation()
     {
         var id = await InsertAsync("pending");
@@ -418,6 +430,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be(LeaseSettlementStatus.Stale);
     }
 
+    [Fact]
     public virtual async Task should_revoke_the_active_attempt_live_or_expired_and_report_revoked_to_its_verbs()
     {
         var live = await InsertAsync("pending");
@@ -464,6 +477,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         next.TakeoverCount.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_release_tokens_of_different_generations_in_one_call_each_judged_on_its_own()
     {
         var x = await InsertAsync("pending");
@@ -495,6 +509,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be((await ReadAsync(y)).Lease with { Generation = 2, State = RowLeaseState.Released });
     }
 
+    [Fact]
     public virtual async Task should_land_the_consumers_write_on_each_row_a_batch_release_ends()
     {
         var x = await InsertAsync("pending");
@@ -527,6 +542,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Composed writes
 
+    [Fact]
     public virtual async Task should_apply_a_composed_settle_and_refuse_it_after_a_takeover()
     {
         var mine = await InsertAsync("pending");
@@ -555,6 +571,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         taken.Lease.Should().Be(taken.Lease with { Generation = 2, State = RowLeaseState.Active, Holder = "node-b" });
     }
 
+    [Fact]
     public virtual async Task should_write_while_current_and_tell_a_refused_condition_from_a_lost_lease()
     {
         var id = await InsertAsync("pending");
@@ -606,6 +623,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         stored.Lease.State.Should().Be(RowLeaseState.Active, "a fenced write keeps the lease active");
     }
 
+    [Fact]
     public virtual async Task should_renew_the_lease_with_a_write_that_applies_and_leave_it_when_the_write_is_refused()
     {
         var id = await InsertAsync("pending");
@@ -682,6 +700,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(id)).Lease.ExpiresAt.Should().Be(expiredAt);
     }
 
+    [Fact]
     public virtual async Task should_end_under_a_condition_read_columns_back_and_tell_a_refused_condition_from_a_lost_lease()
     {
         var settled = await InsertAsync("pending");
@@ -773,6 +792,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(released)).Lease.State.Should().Be(RowLeaseState.Released);
     }
 
+    [Fact]
     public virtual async Task should_claim_through_a_scope_only_rows_the_lease_lets_a_new_attempt_take()
     {
         var tag = Tag();
@@ -821,6 +841,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Be(LeaseFenceStatus.Current);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_composed_write_whose_row_lock_was_held_past_the_expiry()
     {
         // Long enough to stay live through opening the holder's connection and fencing on a loaded container, and
@@ -867,6 +888,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(id)).Status.Should().Be("pending");
     }
 
+    [Fact]
     public virtual async Task should_grant_a_subtree_the_roots_deadline_with_a_generation_per_child()
     {
         var root = await InsertAsync("pending");
@@ -961,6 +983,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
     /// must keep two writes apart: the assignments, the transition, and the columns read back, compared by value even
     /// when the caller reuses and changes one list between calls.
     /// </summary>
+    [Fact]
     public virtual async Task should_run_each_distinct_composed_write_as_its_own_statement()
     {
         var id = await InsertAsync("pending");
@@ -1033,6 +1056,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Fence, status, sweep
 
+    [Fact]
     public virtual async Task should_fence_inside_the_callers_transaction_and_judge_every_other_generation()
     {
         var id = await InsertAsync("pending");
@@ -1062,6 +1086,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         }
     }
 
+    [Fact]
     public virtual async Task should_read_each_status_by_the_database_clock_without_a_transaction_or_a_write()
     {
         var id = await InsertAsync("pending");
@@ -1087,6 +1112,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         connection.State.Should().Be(System.Data.ConnectionState.Closed, "the helper closes a connection it opened");
     }
 
+    [Fact]
     public virtual async Task should_abandon_only_expired_active_attempts_and_count_each_as_a_takeover()
     {
         var expired = await InsertAsync("pending");
@@ -1141,6 +1167,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         next.TakeoverCount.Should().Be(1, "the sweep's takeover still counts until the next attempt settles");
     }
 
+    [Fact]
     public virtual async Task should_hand_the_abandoned_row_to_the_callers_transaction_and_restore_it_on_rollback()
     {
         var tag = Tag();
@@ -1178,6 +1205,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await FencedRows.AbandonExpiredAsync(_table, connection, null, 1, sweep, AbortToken)).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_land_the_consumers_write_only_on_rows_a_revocation_or_a_sweep_ends()
     {
         var tag = Tag();
@@ -1260,6 +1288,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(expired)).Status.Should().Be("swept");
     }
 
+    [Fact]
     public virtual async Task should_revoke_only_active_attempts_the_listed_holders_hold_and_land_the_write()
     {
         var tag = Tag();
@@ -1339,6 +1368,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Guards and generation source
 
+    [Fact]
     public virtual async Task should_throw_for_a_token_another_table_issued_before_any_statement()
     {
         var id = await InsertAsync("pending");
@@ -1357,6 +1387,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(id)).Lease.State.Should().Be(RowLeaseState.Active);
     }
 
+    [Fact]
     public virtual async Task should_throw_when_a_write_binds_a_reserved_parameter_or_a_settle_takes_a_condition()
     {
         var id = await InsertAsync("pending");
@@ -1388,6 +1419,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         stored.Lease.State.Should().Be(RowLeaseState.Active, "the refused writes rolled back with nothing applied");
     }
 
+    [Fact]
     public virtual async Task should_draw_store_wide_increasing_generations_from_the_sequence()
     {
         var tag = Tag();
@@ -1416,6 +1448,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         (await ReadAsync(a)).Lease.Generation.Should().Be(third.Generation);
     }
 
+    [Fact]
     public virtual async Task should_grant_and_settle_on_a_table_and_a_sequence_named_without_a_schema()
     {
         var unqualified = FencedRowTable<Guid>.Create(
@@ -1455,6 +1488,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #endregion
 
+    [Fact]
     public virtual async Task should_give_up_waiting_on_a_held_row_after_the_tables_command_timeout()
     {
         var bounded = FencedRowTable<Guid>.Create(
@@ -1666,6 +1700,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
 
     #region Per-table holder limit
 
+    [Fact]
     public virtual async Task should_hold_a_holder_to_the_limit_its_table_was_created_with()
     {
         var table = FencedRowTable<Guid>.Create(

@@ -34,16 +34,4 @@ public partial class SqlServerStorageTests
             )
         );
     }
-
-    [Fact]
-    public override Task should_count_only_pending_rows_when_reading_the_backlog() =>
-        base.should_count_only_pending_rows_when_reading_the_backlog();
-
-    [Fact]
-    public override Task should_age_the_oldest_pending_row_on_the_store_clock_when_reading_the_backlog() =>
-        base.should_age_the_oldest_pending_row_on_the_store_clock_when_reading_the_backlog();
-
-    [Fact]
-    public override Task should_age_a_delayed_row_from_its_publish_time_when_it_comes_due() =>
-        base.should_age_a_delayed_row_from_its_publish_time_when_it_comes_due();
 }

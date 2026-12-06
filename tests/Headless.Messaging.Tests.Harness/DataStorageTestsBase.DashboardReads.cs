@@ -10,6 +10,7 @@ namespace Tests;
 // or fingerprint of its own, so rows other cases leave in a shared store never reach its assertions.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_page_a_keyset_list_without_gaps_or_repeats_while_rows_change_between_pages()
     {
         // given: 250 published rows of one name
@@ -57,6 +58,7 @@ public abstract partial class DataStorageTestsBase
         pages.Should().Be(7);
     }
 
+    [Fact]
     public virtual async Task should_return_the_cap_and_capped_when_a_count_exceeds_the_cap()
     {
         // given: five scheduled published rows of one name
@@ -96,6 +98,7 @@ public abstract partial class DataStorageTestsBase
         terminalFailed.Should().Be(new MessageCount(0, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_group_terminal_failures_by_fingerprint_and_consumer_bytes()
     {
         // given: two same-cause failures of one consumer, one of a second consumer, and one of a consumer whose
@@ -129,6 +132,7 @@ public abstract partial class DataStorageTestsBase
         oneConsumer[0].Count.Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_group_published_failures_by_fingerprint_without_a_consumer()
     {
         // given: two published failures with one cause and one still waiting for a retry
@@ -184,6 +188,7 @@ public abstract partial class DataStorageTestsBase
         }
     }
 
+    [Fact]
     public virtual async Task should_freeze_an_operation_scope_at_its_high_water_mark_and_never_re_execute_a_message_twice()
     {
         // given: two terminal failures of one consumer, then the mark the operator confirmed at, then a third failure
@@ -242,6 +247,7 @@ public abstract partial class DataStorageTestsBase
             );
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_chunk_write_over_a_generation_another_node_already_re_executed()
     {
         // given: one node and another both read the same chunk
@@ -269,6 +275,7 @@ public abstract partial class DataStorageTestsBase
         chunk.Next.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_leave_a_held_generation_out_of_a_delete_scope()
     {
         // given: two terminal generations, one of them held
@@ -302,6 +309,7 @@ public abstract partial class DataStorageTestsBase
         targets.Should().ContainSingle().Which.IncarnationId.Should().Be(deletable.InboxGeneration!.IncarnationId);
     }
 
+    [Fact]
     public virtual async Task should_read_the_ledger_newest_first_filtered_by_actor_including_refused_interventions()
     {
         // given: one operator's applied hold, then a refused repeat of it, and another operator's hold
@@ -396,6 +404,7 @@ public abstract partial class DataStorageTestsBase
         scheduledOnly.Items.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_accept_an_empty_reason_for_a_single_hold_and_store_it_as_null()
     {
         // given
@@ -443,6 +452,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().ContainSingle().Which.Reason.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_read_every_generation_of_one_message_by_its_id_and_name_the_replays_parent()
     {
         // given: a terminal generation re-executed once, and another message of the same consumer
@@ -491,6 +501,7 @@ public abstract partial class DataStorageTestsBase
         padded.Items.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_serve_reads_to_a_viewer_without_a_named_operator_and_refuse_its_writes()
     {
         // given: a held generation, and a viewer authenticated without an operator name

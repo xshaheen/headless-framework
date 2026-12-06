@@ -11,6 +11,7 @@ namespace Tests;
 // assertions.
 public abstract partial class DataStorageTestsBase
 {
+    [Fact]
     public virtual async Task should_record_a_published_receipt_with_a_null_reason_for_a_single_resend()
     {
         // given: two published rows that failed for good
@@ -79,6 +80,7 @@ public abstract partial class DataStorageTestsBase
         inboxOnly.Items.Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_delete_a_published_row_with_a_receipt_and_record_a_refused_delete_of_a_missing_row()
     {
         // given: a published row that succeeded
@@ -136,6 +138,7 @@ public abstract partial class DataStorageTestsBase
             .Be(InboxOperationOutcome.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_leave_a_failure_written_after_confirm_out_of_a_published_scope()
     {
         // given: two failures for good and one still waiting for a retry, then the mark, then a late failure
@@ -176,6 +179,7 @@ public abstract partial class DataStorageTestsBase
             .BeEquivalentTo([first.StorageId, second.StorageId, late.StorageId]);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_chunk_write_over_a_row_re_sent_and_failed_again_after_the_read()
     {
         // given: two failures for good in a confirmed re-send scope, and a chunk one node read
@@ -253,6 +257,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().HaveCount(3);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_write_without_a_named_operator()
     {
         // given: a published row that failed for good, and a viewer authenticated without an operator name
@@ -300,6 +305,7 @@ public abstract partial class DataStorageTestsBase
         throw new NotSupportedException("This storage cannot seed a published send lease.");
     }
 
+    [Fact]
     public virtual async Task should_leave_a_published_row_with_a_pending_retry_untouched()
     {
         // given: a published row that failed with a retry still pending
@@ -329,6 +335,7 @@ public abstract partial class DataStorageTestsBase
         (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_leave_a_published_row_with_a_live_send_lease_untouched()
     {
         // given: a published row that failed for good while a sender still holds its lease
@@ -355,6 +362,7 @@ public abstract partial class DataStorageTestsBase
         (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_refuse_to_resend_a_published_row_that_succeeded()
     {
         // given: a published row that succeeded
@@ -377,6 +385,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().ContainSingle().Which.Outcome.Should().Be(InboxOperationOutcome.StateConflict);
     }
 
+    [Fact]
     public virtual async Task should_replay_a_repeated_published_request_with_one_receipt()
     {
         // given: a published row that failed for good
@@ -404,6 +413,7 @@ public abstract partial class DataStorageTestsBase
         ledger.Items.Should().ContainSingle().Which.OperationId.Should().Be(request.OperationId);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_operation_id_reused_by_a_different_request()
     {
         // given: one failed row re-sent under an operation id, and another failed row
@@ -453,6 +463,7 @@ public abstract partial class DataStorageTestsBase
         receipt.Outcome.Should().Be(InboxOperationOutcome.Applied);
     }
 
+    [Fact]
     public virtual async Task should_record_an_additional_outbox_receipt_once_and_refuse_its_operation_id_for_another_outbox()
     {
         // given: a change an additional outbox applied to a row this ledger does not hold
@@ -493,6 +504,7 @@ public abstract partial class DataStorageTestsBase
         receipt.OutboxName.Should().Be("billing");
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_published_write_without_a_receipt_on_the_store_that_holds_the_ledger()
     {
         // given: a failed row on the store that holds the operator ledger
@@ -520,6 +532,7 @@ public abstract partial class DataStorageTestsBase
         (await _PublishedSnapshotAsync(storage, message.StorageId)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_scope_a_published_delete_to_both_terminal_statuses_and_a_resend_to_failures()
     {
         // given: a success, a failure for good, and a failure still waiting for a retry
@@ -558,6 +571,7 @@ public abstract partial class DataStorageTestsBase
         resendTargets.Should().OnlyContain(static target => target.Status == StatusName.Failed);
     }
 
+    [Fact]
     public virtual async Task should_scope_a_published_operation_by_lane_message_id_and_added_time()
     {
         // given: failures for good under one name, one of them on the queue lane

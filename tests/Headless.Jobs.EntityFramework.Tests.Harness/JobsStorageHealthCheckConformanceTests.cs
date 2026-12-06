@@ -24,6 +24,7 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
 {
     protected static readonly string CheckName = "jobs-storage-" + typeof(JobsDbContext).FullName;
 
+    [Fact]
     public virtual async Task storage_check_reports_healthy_when_the_store_can_connect()
     {
         using var host = BuildHost(fixture.ConnectionString);
@@ -33,6 +34,7 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
         entry.Status.Should().Be(HealthStatus.Healthy);
     }
 
+    [Fact]
     public virtual async Task storage_check_reports_unhealthy_when_the_database_cannot_be_opened()
     {
         // The server is up but the database does not exist, so every connection the store opens is refused.

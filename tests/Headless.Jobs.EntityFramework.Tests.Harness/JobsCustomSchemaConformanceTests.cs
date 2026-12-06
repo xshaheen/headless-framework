@@ -22,6 +22,7 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
     private const string _TimeJobsTable = "TimeJobs";
     private const string _ReservationsTable = "TimeJobIdempotencyReservations";
 
+    [Fact]
     public virtual async Task configured_schema_holds_every_jobs_table_including_the_reservation_table()
     {
         var ct = AbortToken;

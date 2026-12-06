@@ -66,12 +66,6 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
     }
 
     [Fact]
-    public override Task should_discover_consumers_from_di()
-    {
-        return base.should_discover_consumers_from_di();
-    }
-
-    [Fact]
     public override Task should_invoke_consumer_handler_on_message()
     {
         return base.should_invoke_consumer_handler_on_message();
@@ -117,12 +111,6 @@ public sealed class RabbitMqPostgreSqlMessagingIntegrationTests(RabbitMqPostgreS
     public override Task should_publish_delayed_message()
     {
         return base.should_publish_delayed_message();
-    }
-
-    [Fact]
-    public override Task should_bootstrap_messaging_system()
-    {
-        return base.should_bootstrap_messaging_system();
     }
 
     [Fact]

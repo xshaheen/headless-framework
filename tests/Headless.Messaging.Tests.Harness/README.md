@@ -294,18 +294,8 @@ public sealed class <Provider>TransportTests(<Provider>Fixture fixture) : Transp
         // Create and return configured transport using fixture.ConnectionString
     }
 
-    // Expose base tests as [Fact] methods
-    [Fact]
-    public override Task should_send_message_successfully() => base.should_send_message_successfully();
-
-    [Fact]
-    public override Task should_have_valid_broker_address() => base.should_have_valid_broker_address();
-
-    [Fact]
-    public override Task should_accept_message_with_application_headers() =>
-        base.should_accept_message_with_application_headers();
-
-    // ... expose all relevant base tests
+    // No forwarding overrides: a base scenario that carries [Fact] or [Theory] runs on this leaf as it is.
+    // A base scenario without one is not run by every provider; opt in with a [Fact] override that calls base.
 }
 ```
 
@@ -359,14 +349,8 @@ public sealed class PostgreSqlStorageTests(PostgreSqlFixture fixture) : DataStor
         // Count received rows for the message and consumer identity
     }
 
-    // Expose base tests
-    [Fact]
-    public override Task should_initialize_schema() => base.should_initialize_schema();
-
-    [Fact]
-    public override Task should_store_published_message() => base.should_store_published_message();
-
-    // ... expose all relevant base tests
+    // No forwarding overrides: a base scenario that carries [Fact] or [Theory] runs on this leaf as it is.
+    // A base scenario without one is not run by every provider; opt in with a [Fact] override that calls base.
 }
 ```
 

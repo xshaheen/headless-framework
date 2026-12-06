@@ -46,6 +46,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     }
 
     /// <summary>Covers SC2: one slot of each named semaphore, whatever their individual capacities.</summary>
+    [Fact]
     public virtual async Task should_acquire_composite_slots_across_differently_sized_semaphores()
     {
         var provider = GetSemaphoreProvider();
@@ -76,6 +77,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Covers SC3: maxCount is a property of the semaphore, not of the acquisition, so one resource cannot carry two
     /// capacities. The set is rejected before any semaphore is created, so nothing is acquired.
     /// </summary>
+    [Fact]
     public virtual async Task should_reject_conflicting_max_count_for_one_resource()
     {
         var provider = GetSemaphoreProvider();
@@ -95,6 +97,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Out-of-order and duplicated input collapses to the canonical ordinal set: one slot per distinct resource, and
     /// the composite identity is the plain ordinal join.
     /// </summary>
+    [Fact]
     public virtual async Task should_acquire_composite_slots_in_canonical_order_and_deduplicate()
     {
         var provider = GetSemaphoreProvider();
@@ -129,6 +132,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// Rollback proof by observable effect: the earlier slot is taken, the later semaphore is saturated, and the
     /// failed composite leaves no residue behind — neither its own slot nor the blocker's.
     /// </summary>
+    [Fact]
     public virtual async Task should_release_earlier_slots_when_later_semaphore_is_saturated()
     {
         var provider = GetSemaphoreProvider();
@@ -156,6 +160,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     }
 
     /// <summary>Renew and release fan out over every child slot.</summary>
+    [Fact]
     public virtual async Task should_renew_and_release_composite_slot_lease()
     {
         var provider = GetSemaphoreProvider();
@@ -188,6 +193,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// A canonical set naming one resource is not a composite: the semaphore's own slot lease is returned, keeping
     /// its bare resource name and its real fencing token (a composite's is <see langword="null"/>).
     /// </summary>
+    [Fact]
     public virtual async Task should_return_child_lease_for_single_canonical_semaphore_resource()
     {
         var provider = GetSemaphoreProvider();
@@ -231,6 +237,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     /// lives in the unit tests.
     /// </para>
     /// </remarks>
+    [Fact]
     public virtual async Task should_not_deadlock_when_two_callers_request_opposite_semaphore_orders_concurrently()
     {
         var provider = GetSemaphoreProvider();

@@ -45,6 +45,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
 {
     private sealed record CapstoneMessage(Guid JobId);
 
+    [Fact]
     public virtual async Task coordinated_save_hooks_isolate_tracked_entries_per_context()
     {
         var ct = AbortToken;
@@ -143,6 +144,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task domain_message_and_job_commit_atomically()
     {
         var ct = AbortToken;
@@ -174,6 +176,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task rollback_discards_domain_message_and_job()
     {
         var ct = AbortToken;
@@ -211,6 +214,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task domain_write_and_enqueue_commit_atomically()
     {
         var ct = AbortToken;
@@ -276,6 +280,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task rollback_discards_enqueue_and_domain_write()
     {
         var ct = AbortToken;
@@ -331,6 +336,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
 
     // Two independent AddAsync calls co-commit atomically (count == 2). Cross-call ordering is caller-determined, not
     // a guarantee of this seam; insertion order within one write is asserted at the unit level on the seam array.
+    [Fact]
     public virtual async Task two_enqueues_in_one_scope_both_commit()
     {
         var ct = AbortToken;
@@ -358,6 +364,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     }
 
     // A batched AddBatchAsync writes every row inside the caller's transaction and commits with it.
+    [Fact]
     public virtual async Task batch_enqueue_commits_atomically()
     {
         var ct = AbortToken;
@@ -385,6 +392,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     }
 
     // Rollback: the whole batch discards with the caller's transaction — no partial commit, no stranded rows.
+    [Fact]
     public virtual async Task batch_enqueue_rolls_back()
     {
         var ct = AbortToken;
@@ -417,6 +425,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task enqueue_without_coordinator_inserts_directly()
     {
         var ct = AbortToken;
@@ -438,6 +447,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task cron_enqueue_commits_atomically()
     {
         var ct = AbortToken;
@@ -462,6 +472,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task cron_enqueue_rolls_back()
     {
         var ct = AbortToken;
@@ -495,6 +506,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     }
 
     // Batch rollback: the whole cron batch discards with the caller's transaction — no partial commit, no stranded rows.
+    [Fact]
     public virtual async Task cron_batch_enqueue_rolls_back()
     {
         var ct = AbortToken;

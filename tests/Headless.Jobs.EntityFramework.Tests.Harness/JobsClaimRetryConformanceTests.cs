@@ -33,6 +33,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     /// <summary>Returns whether <paramref name="exception" /> is the failure <see cref="CreateTransientClaimFailure" /> made.</summary>
     protected abstract bool IsInjectedFailure(Exception exception);
 
+    [Fact]
     public virtual async Task transient_fault_before_commit_is_retried_and_commits_correct_durable_state()
     {
         var ct = AbortToken;
@@ -77,6 +78,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
     public virtual async Task transient_retries_are_bounded_and_the_driver_exception_propagates()
     {
         var ct = AbortToken;
@@ -123,6 +125,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
     public virtual async Task transient_fault_from_the_commit_is_not_retried_and_the_driver_exception_propagates()
     {
         var ct = AbortToken;

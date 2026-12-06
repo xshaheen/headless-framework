@@ -31,6 +31,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     where TFixture : class, IJobsCoordinationFixture
 {
     // Single, direct: a direct enqueue with an explicit entity tenant (direct-entity-API parity) persists it.
+    [Fact]
     public virtual async Task direct_single_enqueue_persists_explicit_tenant()
     {
         var ct = AbortToken;
@@ -53,6 +54,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     // Batch, direct: every row in a direct batch carries its own explicit tenant.
+    [Fact]
     public virtual async Task direct_batch_enqueue_persists_explicit_tenants()
     {
         var ct = AbortToken;
@@ -77,6 +79,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     // Single, coordinated: the tenant column commits inside the caller's transaction alongside the domain write.
+    [Fact]
     public virtual async Task coordinated_single_enqueue_persists_explicit_tenant_atomically()
     {
         var ct = AbortToken;
@@ -108,6 +111,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     // Batch, coordinated: a batched enqueue commits every row's tenant with the caller's transaction.
+    [Fact]
     public virtual async Task coordinated_batch_enqueue_persists_explicit_tenants_atomically()
     {
         var ct = AbortToken;
@@ -141,6 +145,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     // Via the IJobScheduler surface: JobOptions.TenantId is copied onto the entity and persisted coordinated.
+    [Fact]
     public virtual async Task coordinated_scheduler_enqueue_persists_options_tenant()
     {
         var ct = AbortToken;
@@ -176,6 +181,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
 
     // With the seam propagating and an ambient tenant set via ICurrentTenant.Change, an enqueue that supplies no
     // explicit tenant captures the ambient tenant and persists it in the same write — end-to-end capture proof.
+    [Fact]
     public virtual async Task coordinated_ambient_enqueue_captures_and_persists_tenant()
     {
         var ct = AbortToken;
@@ -216,6 +222,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
 
     // Regression guard (RetryCount-class): a timed-out row re-materialized through the EF pickup projection
     // (ForQueueTimeJobs) must carry TenantId, or a job restored after a lease timeout silently runs system scope.
+    [Fact]
     public virtual async Task pickup_after_lease_timeout_rematerializes_tenant()
     {
         var ct = AbortToken;
@@ -250,6 +257,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
     // A chain persists a per-node tenant — an unset descendant inherits the root's resolved tenant, a descendant
     // that carries its own explicit tenant keeps it. The chain walk lives in JobsManager (the middleware sees only the
     // BaseJobEntity root), so this is the integration-grade proof it runs before persistence on every backend.
+    [Fact]
     public virtual async Task chain_descendants_persist_resolved_tenants()
     {
         var ct = AbortToken;
@@ -298,6 +306,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
 
     // Rollback: a coordinated enqueue carrying a tenant discards with the caller's transaction — a stranded direct-path
     // capture would have auto-committed the row and left it behind, so both writes must be gone.
+    [Fact]
     public virtual async Task coordinated_rollback_with_tenant_leaves_no_row()
     {
         var ct = AbortToken;
@@ -334,6 +343,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
 
     // Regression guard: the generic update API must never clear a stored tenant — dashboard-style update payloads
     // omit TenantId, and a full-row update would silently downgrade the job to system scope on its next run.
+    [Fact]
     public virtual async Task update_preserves_stored_tenant_when_the_payload_omits_it()
     {
         var ct = AbortToken;

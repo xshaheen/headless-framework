@@ -26,6 +26,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
     private const string _ForeignOwner = "other-node@9";
     private static readonly TimeSpan _ClockTolerance = TimeSpan.FromSeconds(30);
 
+    [Fact]
     public virtual async Task time_job_progress_is_fenced_to_the_owning_node_and_read_back_by_any_node()
     {
         var ct = AbortToken;
@@ -91,6 +92,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task cron_occurrence_progress_is_fenced_to_the_owning_node_and_read_back_by_any_node()
     {
         var ct = AbortToken;
@@ -159,6 +161,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task progress_writes_stamp_the_database_clock_not_the_node_clock()
     {
         var ct = AbortToken;
@@ -196,6 +199,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task progress_fences_on_the_claim_owner_after_the_node_identity_is_gone()
     {
         var ct = AbortToken;
@@ -232,6 +236,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         (await store.GetTimeJobByIdAsync(reclaimed, ct))!.ProgressPercent.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task terminal_writes_store_the_report_the_throttle_had_not_written()
     {
         var ct = AbortToken;
@@ -302,6 +307,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task crash_recovery_keeps_progress_and_a_requeue_clears_it()
     {
         var ct = AbortToken;
@@ -364,6 +370,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task frequent_reports_from_a_running_job_cost_at_most_two_progress_writes()
     {
         var ct = AbortToken;
@@ -420,6 +427,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         }
     }
 
+    [Fact]
     public virtual async Task a_requeued_cron_occurrence_clears_its_progress()
     {
         var ct = AbortToken;

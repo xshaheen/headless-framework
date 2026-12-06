@@ -14,21 +14,6 @@ public sealed class PostgreSqlClaimIndexTests(PostgreSqlJobsCoordinationFixture 
 {
     protected override ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-    [Fact]
-    public override Task time_job_peek_reads_the_claimable_index() => base.time_job_peek_reads_the_claimable_index();
-
-    [Fact]
-    public override Task native_fallback_claim_reads_the_claimable_index() =>
-        base.native_fallback_claim_reads_the_claimable_index();
-
-    [Fact]
-    public override Task cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index() =>
-        base.cron_job_last_run_read_takes_the_finished_history_in_order_from_the_last_run_index();
-
-    [Fact]
-    public override Task native_fallback_claim_gates_a_due_chained_child_without_reading_the_finished_history() =>
-        base.native_fallback_claim_gates_a_due_chained_child_without_reading_the_finished_history();
-
     protected override bool Sorts(string plan) => plan.Contains("Sort", StringComparison.Ordinal);
 
     protected override bool ScansTable(string plan) => plan.Contains("Seq Scan", StringComparison.Ordinal);

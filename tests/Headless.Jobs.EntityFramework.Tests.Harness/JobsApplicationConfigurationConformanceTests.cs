@@ -20,6 +20,9 @@ namespace Tests;
 public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsApplicationConfigurationFixture
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual Task application_message_and_scheduled_job_share_transaction(bool commit)
     {
         return _ShareTransactionAsync<ApplicationContext>(
@@ -30,6 +33,11 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
 
     // A HeadlessDbContext takes only its options, so Jobs builds it outside any scope, from its pooled factory and
     // cloned onto the unit's connection for the coordinated write, and the context opens its own scope for the save.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
     public virtual Task headless_application_context_shares_transaction(bool pooled, bool commit)
     {
         return _ShareTransactionAsync<HeadlessApplicationContext>(
@@ -50,6 +58,9 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
 
     // EF refuses a transaction begun outside a retrying execution strategy, so on a retrying application context
     // host start (the cron seed) and every enlisted write must run inside the context's strategy.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual Task retrying_application_context_shares_transaction(bool commit)
     {
         return _ShareTransactionAsync<ApplicationContext>(
@@ -60,6 +71,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
 
     // A running node on a retrying application context: the startup seed writes a cron definition, and a scheduled
     // job is claimed, run, and completed by the background scheduler through the same context.
+    [Fact]
     public virtual async Task retrying_application_context_seeds_and_runs_jobs()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -107,6 +119,9 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
 
     // A raw-connection unit owns the transaction, so the enlisted Jobs write joins it rather than running under the
     // application context's retrying strategy, which would refuse the caller's transaction.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public virtual async Task retrying_application_context_enlists_in_connection_unit(bool commit)
     {
         await fixture.ResetDatabaseAsync(AbortToken);
@@ -170,6 +185,9 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     // AddDbContext and AddHeadlessDbContext register scoped DbContextOptions by default, and a Development host
     // validates scopes, so the singleton Jobs store must build its contexts without resolving scoped options from the
     // root provider.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual Task scoped_options_application_context_runs_under_scope_validation(bool headless)
     {
         return headless
@@ -184,6 +202,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     // Scoped options are resolved once, from a scope Jobs holds for the host's lifetime. A HeadlessDbContext built from
     // them must still open its own scope per context, so its save pipeline's scoped collaborators are not shared by
     // concurrent writes and are disposed with the context.
+    [Fact]
     public virtual async Task scoped_options_headless_context_opens_a_scope_per_coordinated_write()
     {
         await fixture.ResetDatabaseAsync(AbortToken);

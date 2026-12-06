@@ -20,6 +20,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
     /// <summary>Counts the round trips a store makes on the connections the Jobs context creates.</summary>
     protected abstract JobsRoundTripMeter CreateMeter();
 
+    [Fact]
     public virtual async Task a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction()
     {
         var ct = AbortToken;
@@ -79,6 +80,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
     public virtual async Task a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction()
     {
         var ct = AbortToken;

@@ -48,6 +48,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Admission races
 
+    [Fact]
     public virtual async Task should_admit_exactly_one_of_many_parallel_autonomous_admissions()
     {
         await using var hostA = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -99,6 +100,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
+    [Fact]
     public virtual async Task should_admit_exactly_once_and_complete_exactly_once_under_parallel_racers()
     {
         const int racers = 12;
@@ -296,6 +298,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Outcomes
 
+    [Fact]
     public virtual async Task should_return_conflict_for_a_different_fingerprint_and_keep_the_stored_result()
     {
         var key = CreateKey();
@@ -346,6 +349,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         replay.Result.Contract.Should().Be(Contract);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_arbitrary_binary_result_bytes_exactly()
     {
         // Every byte value, repeated past a 4 KiB page: a store that text-encodes, truncates at a NUL, or trims
@@ -406,6 +410,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         next.IsTakeover.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_replay_within_retention_and_admit_fresh_once_it_passes()
     {
         var key = CreateKey();
@@ -456,6 +461,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         reset.RetentionUntil.Should().BeAfter(DateTimeOffset.UtcNow + retention - TimeSpan.FromHours(1));
     }
 
+    [Fact]
     public virtual async Task should_refuse_the_expired_attempt_completion_after_a_takeover()
     {
         var key = CreateKey();
@@ -489,6 +495,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         Text(replay.Result!.Payload).Should().Be("second");
     }
 
+    [Fact]
     public virtual async Task should_admit_again_at_once_after_a_release()
     {
         var key = CreateKey();
@@ -513,6 +520,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .Be(IdempotentLeaseStatus.Stale, "the released attempt no longer owns the record");
     }
 
+    [Fact]
     public virtual async Task should_keep_records_of_different_tenants_and_the_host_scope_independent()
     {
         var key = CreateKey();
@@ -560,6 +568,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.Generation.Should().Be(hostScope.Generation);
     }
 
+    [Fact]
     public virtual async Task should_refuse_keys_no_provider_stores_unchanged_before_any_write()
     {
         var key = CreateKey();
@@ -587,6 +596,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("a leading space is never padded away, so no record exists under it");
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_second_completion_by_the_same_attempt()
     {
         var key = CreateKey();
@@ -608,6 +618,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         after.RetentionUntil.Should().Be(before!.RetentionUntil, "a refused completion writes nothing");
     }
 
+    [Fact]
     public virtual async Task should_renew_only_while_the_attempt_owns_the_key()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -680,6 +691,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
     /// An attempt ends once: after a release it can no longer complete, after a completion a release reports the
     /// completion and keeps the result, and a repeated release reports the release again, all without writing.
     /// </summary>
+    [Fact]
     public virtual async Task should_end_an_attempt_once_whichever_verb_comes_second()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -895,6 +907,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Peek
 
+    [Fact]
     public virtual async Task should_peek_absent_pending_released_completed_and_respect_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -966,6 +979,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await host.Operations.PeekAsync(key, AbortToken)).Should().Be(IdempotencyPeekStatus.Completed);
     }
 
+    [Fact]
     public virtual async Task should_read_the_stored_result_only_of_a_completed_record_within_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -1006,6 +1020,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
     #region Inspect
 
+    [Fact]
     public virtual async Task should_inspect_each_record_state_by_the_store_clock_and_respect_retention_and_tenant_scope()
     {
         var key = CreateKey();
@@ -1100,6 +1115,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("a record past its retention inspects as absent");
     }
 
+    [Fact]
     public virtual async Task should_inspect_a_live_attempt_whose_retention_already_elapsed()
     {
         var key = CreateKey();
@@ -1132,6 +1148,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeNull("no live attempt holds the record once its retention elapsed");
     }
 
+    [Fact]
     public virtual async Task should_inspect_the_recovery_point_by_name_contract_and_size()
     {
         var key = CreateKey();
@@ -1148,6 +1165,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         snapshot.RecoveryStateSizeBytes.Should().Be(state.Length);
     }
 
+    [Fact]
     public virtual async Task should_inspect_without_creating_or_changing_the_record()
     {
         var absent = CreateKey();
@@ -1195,6 +1213,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await host.Inspector.InspectAsync(key, AbortToken))!.Status.Should().Be(IdempotencyPeekStatus.Completed);
     }
 
+    [Fact]
     public virtual async Task should_describe_the_provider_and_the_configured_defaults()
     {
         await using var host = await Fixture.CreateHostAsync(
@@ -1573,6 +1592,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         replay.RecoveryPoint.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_keep_the_recovery_point_through_a_release_until_retention_resets_the_record()
     {
         var key = CreateKey();
@@ -1607,6 +1627,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.RecoveryPoint.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_oversized_recovery_state_before_any_write_and_store_one_at_the_limit()
     {
         var key = CreateKey();
@@ -1650,6 +1671,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         stored.RecoveryState.Should().Equal(atLimit);
     }
 
+    [Fact]
     public virtual async Task should_keep_recovery_points_of_different_tenants_independent()
     {
         var key = CreateKey();

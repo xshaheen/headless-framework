@@ -12,6 +12,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     /// <summary>Gets the provider name the fixture's store reports in the cluster summary.</summary>
     protected abstract string ExpectedProviderName { get; }
 
+    [Fact]
     public virtual void should_report_the_provider_name_in_the_cluster_summary()
     {
         // Resolving the summary reads options only, so no host, heartbeat, or schema is needed.
@@ -30,6 +31,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         summary.MembershipHeartbeatEnabled.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_register_and_appear_in_live_set()
     {
         var cluster = _Cluster();
@@ -45,6 +47,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Alive);
     }
 
+    [Fact]
     public virtual async Task should_register_a_node_at_the_maximum_cluster_name_and_node_id_lengths()
     {
         // Both key parts at their limits: SQL Server caps a clustered key at 900 bytes, and every membership row is
@@ -63,6 +66,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Alive);
     }
 
+    [Fact]
     public virtual async Task should_keep_node_alive_after_heartbeat()
     {
         var cluster = _Cluster();
@@ -79,6 +83,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         live.Should().Equal([identity]);
     }
 
+    [Fact]
     public virtual async Task should_report_the_last_heartbeat_in_the_snapshot()
     {
         // The beat is stamped by the store's clock, not the test's, so it is bracketed by host reads taken around the
@@ -108,6 +113,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         second.Should().ContainSingle(x => x.Identity == identity).Which.LastHeartbeatAt.Should().BeAfter(firstBeat);
     }
 
+    [Fact]
     public virtual async Task should_return_dead_snapshot_before_retention_prune()
     {
         var cluster = _Cluster();
@@ -124,6 +130,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Dead);
     }
 
+    [Fact]
     public virtual async Task should_remove_from_live_set_on_graceful_leave()
     {
         var cluster = _Cluster();
@@ -139,6 +146,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Dead);
     }
 
+    [Fact]
     public virtual async Task should_allocate_unique_increasing_incarnations_for_same_node_id()
     {
         // Successive restarts of one node: each registration supersedes the previous one. The SPI promises strictly
@@ -158,6 +166,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         identities.Select(x => x.Incarnation.Value).Should().BeInAscendingOrder().And.OnlyHaveUniqueItems();
     }
 
+    [Fact]
     public virtual async Task should_allocate_distinct_incarnations_for_concurrent_allocations()
     {
         const int racers = 32;
@@ -184,6 +193,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         incarnations.Should().OnlyContain(static x => x.Value > 0);
     }
 
+    [Fact]
     public virtual async Task should_refuse_upsert_for_a_superseded_incarnation_without_writing_liveness()
     {
         // A duplicate NodeId racing registration: the first process's incarnation is superseded before its
@@ -215,6 +225,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         };
     }
 
+    [Fact]
     public virtual async Task should_filter_operational_reads_to_current_generation()
     {
         var cluster = _Cluster();
@@ -236,6 +247,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().NotContain(x => x.Identity == firstIdentity);
     }
 
+    [Fact]
     public virtual async Task should_reject_stale_and_impossible_heartbeats_with_generation_guard()
     {
         var cluster = _Cluster();
@@ -261,6 +273,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         live.Should().Equal([secondIdentity]);
     }
 
+    [Fact]
     public virtual async Task should_reject_heartbeat_for_dead_current_incarnation()
     {
         var cluster = _Cluster();
@@ -274,6 +287,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_reject_heartbeat_after_graceful_leave()
     {
         var cluster = _Cluster();
@@ -285,6 +299,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_reject_heartbeat_after_current_incarnation_is_pruned()
     {
         var cluster = _Cluster();
@@ -299,6 +314,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_reject_stale_heartbeat_after_retained_state_is_pruned()
     {
         var cluster = _Cluster();
@@ -321,6 +337,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         live.Should().Equal([secondIdentity]);
     }
 
+    [Fact]
     public virtual async Task should_isolate_generation_and_reads_by_cluster()
     {
         var firstCluster = _Cluster();
@@ -343,6 +360,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         secondLive.Should().Equal([secondIdentity]);
     }
 
+    [Fact]
     public virtual async Task should_publish_local_lost_event_when_incarnation_is_superseded()
     {
         var cluster = _Cluster();
@@ -363,6 +381,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         watcher.Current.Should().BeOfType<LocalMembershipLost>().Which.Identity.Should().Be(firstIdentity);
     }
 
+    [Fact]
     public virtual async Task should_return_ordered_live_nodes()
     {
         var cluster = _Cluster();
@@ -377,6 +396,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         live.Should().Equal([identityA, identityB]);
     }
 
+    [Fact]
     public virtual async Task should_fail_stop_when_local_incarnation_is_superseded()
     {
         var cluster = _Cluster();
@@ -395,6 +415,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         live.Should().Equal([secondIdentity]);
     }
 
+    [Fact]
     public virtual async Task should_stop_application_when_self_heartbeat_is_rejected()
     {
         var cluster = _Cluster();
@@ -416,6 +437,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         first.Lifetime.StopApplicationCalled.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_not_evict_current_incarnation_when_prior_incarnation_leaves()
     {
         var cluster = _Cluster();
@@ -437,6 +459,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().ContainSingle(x => x.Identity == secondIdentity && x.State == NodeLivenessState.Alive);
     }
 
+    [Fact]
     public virtual async Task should_treat_leave_of_a_never_registered_identity_as_a_no_op()
     {
         // IMembershipStore contract: leave "must be a no-op when the identity is already terminal, superseded,
@@ -456,6 +479,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await node.Membership.GetLiveNodesAsync(AbortToken)).Should().Equal([identity]);
     }
 
+    [Fact]
     public virtual async Task should_read_targeted_node_liveness_across_states()
     {
         var cluster = _Cluster();
@@ -482,6 +506,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Dead);
     }
 
+    [Fact]
     public virtual async Task should_read_dead_targeted_state_after_graceful_leave()
     {
         var cluster = _Cluster();
@@ -494,6 +519,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Dead);
     }
 
+    [Fact]
     public virtual async Task should_read_null_targeted_state_for_superseded_incarnation()
     {
         var cluster = _Cluster();
@@ -512,6 +538,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         (await store.ReadNodeLivenessAsync(secondIdentity, AbortToken)).Should().Be(NodeLivenessState.Alive);
     }
 
+    [Fact]
     public virtual async Task should_read_null_without_pruning_for_retention_expired_node()
     {
         var cluster = _Cluster();
@@ -533,6 +560,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         snapshot.Should().NotContain(x => x.Identity == identity);
     }
 
+    [Fact]
     public virtual async Task should_agree_between_targeted_read_and_snapshot()
     {
         // Within the retention window the targeted read must equal the snapshot's per-identity state across every
@@ -592,6 +620,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         deadBand.Targeted.Should().Be(NodeLivenessState.Dead);
     }
 
+    [Fact]
     public virtual async Task should_derive_is_alive_from_targeted_read()
     {
         var cluster = _Cluster();

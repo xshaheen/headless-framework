@@ -30,6 +30,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 {
     protected TFixture Fixture => fixture;
 
+    [Fact]
     public virtual async Task time_job_cancellation_is_atomic_durable_and_preserves_rejected_audit_state()
     {
         var ct = AbortToken;
@@ -133,6 +134,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task idle_parent_cancellation_applies_terminal_run_conditions_in_one_transaction()
     {
         var ct = AbortToken;
@@ -196,6 +198,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task queued_job_is_stamped_with_the_node_incarnation_owner()
     {
         var ct = AbortToken;
@@ -239,6 +242,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #469: relational claims stamp their lease from the database clock inside the claim statement. A node whose
     /// application clock is one hour slow must still persist a lease approximately one LeaseDuration ahead of DB time.
     /// </summary>
+    [Fact]
     public virtual async Task queued_job_lease_uses_the_db_clock_not_a_skewed_claimant_clock()
     {
         var ct = AbortToken;
@@ -273,6 +277,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// skewed. The mixed new/existing cron batch also pins input-order preservation after new occurrences are claimed in
     /// one database update.
     /// </summary>
+    [Fact]
     public virtual async Task portable_claim_results_return_database_timestamps_and_batch_new_crons()
     {
         var ct = AbortToken;
@@ -426,6 +431,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #469: a fast application clock must not make a still-valid foreign lease eligible in either native fallback
     /// time-job claiming or native existing-cron claiming. Both predicates are evaluated against the database clock.
     /// </summary>
+    [Fact]
     public virtual async Task native_claim_eligibility_uses_the_db_clock_not_a_fast_application_clock()
     {
         var ct = AbortToken;
@@ -486,6 +492,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task reclaim_touches_only_the_dead_incarnations_non_terminal_rows()
     {
         var ct = AbortToken;
@@ -542,6 +549,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task dead_node_with_mark_failed_policy_transitions_in_flight_row_to_failed()
     {
         var ct = AbortToken;
@@ -583,6 +591,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task dead_node_with_skip_policy_transitions_in_flight_row_to_skipped()
     {
         var ct = AbortToken;
@@ -629,6 +638,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// Protects against a falsely-dead-but-alive node clobbering the dead-node sweep's terminal transition
     /// (owner retained on MarkFailed/Skip) or completing a row the sweep released and another node re-claimed.
     /// </summary>
+    [Fact]
     public virtual async Task completion_is_fenced_on_ownership_and_non_terminal_status()
     {
         var ct = AbortToken;
@@ -703,6 +713,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #315 cron propagation: a cron job's node-death policy must flow onto every generated occurrence. The
     /// manager carries the policy on the queue context; the provider stamps and persists it on the new occurrence.
     /// </summary>
+    [Fact]
     public virtual async Task cron_occurrence_is_stamped_with_the_node_death_policy()
     {
         var ct = AbortToken;
@@ -739,6 +750,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task reclaim_is_idempotent_a_second_pass_affects_zero_rows()
     {
         var ct = AbortToken;
@@ -773,6 +785,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task surviving_node_recovers_a_crashed_nodes_work_via_node_left_event()
     {
         var ct = AbortToken;
@@ -829,6 +842,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #316: a running job slides its own lease forward, fenced on ownership + non-terminal status. A row
     /// owned by another node renews zero rows (the cancel-on-loss signal).
     /// </summary>
+    [Fact]
     public virtual async Task running_job_renews_its_own_lease_but_a_lost_lease_renews_zero_rows()
     {
         var ct = AbortToken;
@@ -902,6 +916,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// deadline) cannot renew even a row still stamped with its claim owner: the renewal reports the lease lost and
     /// touches no row, leaving the row for a peer to reclaim.
     /// </summary>
+    [Fact]
     public virtual async Task renewal_is_lost_and_touches_no_row_when_the_node_identity_is_gone()
     {
         var ct = AbortToken;
@@ -960,6 +975,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// renewing under that older claim owner reports the lease lost and leaves the row as it was, even though the row
     /// still carries the claim owner.
     /// </summary>
+    [Fact]
     public virtual async Task renewal_is_lost_when_the_live_identity_is_a_newer_incarnation_than_the_claim_owner()
     {
         var ct = AbortToken;
@@ -997,6 +1013,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// A chain descendant runs under its root's claim. The claim's projection of the descendant carries no owner, so
     /// the descendant settles through the root's claim owner, and its completion persists.
     /// </summary>
+    [Fact]
     public virtual async Task chain_child_completion_uses_the_root_claim_owner()
     {
         var ct = AbortToken;
@@ -1045,6 +1062,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// outcome while no peer has reclaimed the row: completion fences on the owner that claimed the row, not on the
     /// node's live identity, which is gone by then.
     /// </summary>
+    [Fact]
     public virtual async Task completion_with_the_claim_owner_persists_after_the_node_identity_is_gone()
     {
         var ct = AbortToken;
@@ -1108,6 +1126,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// Once a peer reclaimed the row, a late completion from the former owner matches nothing: neither the released
     /// row (owner cleared) nor the row a peer claimed again is touched.
     /// </summary>
+    [Fact]
     public virtual async Task completion_with_the_claim_owner_matches_no_row_once_a_peer_reclaimed_it()
     {
         var ct = AbortToken;
@@ -1153,6 +1172,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// owner. After the node left membership it affects no row and the claim stays <c>Queued</c> for release or
     /// reclaim.
     /// </summary>
+    [Fact]
     public virtual async Task admission_affects_no_row_after_the_node_identity_is_gone()
     {
         var ct = AbortToken;
@@ -1215,6 +1235,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #316: a job stuck InProgress whose lease lapsed is reclaimed per OnNodeDeath, independent of node death.
     /// A healthy (future-lease) row is untouched, and a second pass is idempotent.
     /// </summary>
+    [Fact]
     public virtual async Task stalled_lapsed_lease_inprogress_rows_are_reclaimed_per_policy()
     {
         var ct = AbortToken;
@@ -1336,6 +1357,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// TimeProvider. A node whose clock runs an hour fast must NOT terminalize a lease still valid per the DB clock,
     /// yet must still reclaim a lease genuinely lapsed per the DB clock.
     /// </summary>
+    [Fact]
     public virtual async Task stalled_reclaim_uses_the_db_clock_not_a_skewed_reclaimer_clock()
     {
         var ct = AbortToken;
@@ -1391,6 +1413,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// not touch a still-valid lease, yet must reclaim genuinely-lapsed occurrences (Retry->Idle, MarkFailed->Failed,
     /// Skip->Skipped).
     /// </summary>
+    [Fact]
     public virtual async Task cron_stalled_reclaim_uses_the_db_clock_and_terminalizes_per_policy()
     {
         var ct = AbortToken;
@@ -1477,6 +1500,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #316/#13 (cron mirror): a running occurrence slides its own lease, fenced on ownership + InProgress status. A
     /// Queued occurrence (not started) and a foreign-owned occurrence both renew zero rows (the cancel-on-loss signal).
     /// </summary>
+    [Fact]
     public virtual async Task cron_running_occurrence_renews_but_queued_or_foreign_renews_zero()
     {
         var ct = AbortToken;
@@ -1577,6 +1601,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #5/#466 (cron mirror): UpdateCronJobOccurrenceAsync is fenced on ownership + non-terminal status and now returns the
     /// affected-row count — 1 when applied, 0 when a foreign or already-terminal occurrence is excluded.
     /// </summary>
+    [Fact]
     public virtual async Task cron_completion_is_fenced_on_ownership_and_non_terminal_status()
     {
         var ct = AbortToken;
@@ -1689,6 +1714,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// #316: the dead-node sweep defers a still-leased InProgress row to the lease (recovered later once the lease
     /// lapses) but reclaims Idle/Queued rows immediately.
     /// </summary>
+    [Fact]
     public virtual async Task node_death_sweep_leaves_a_valid_lease_inprogress_row_to_the_lease()
     {
         var ct = AbortToken;
@@ -1724,6 +1750,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task queueing_a_time_job_claims_its_child_tree()
     {
         var ct = AbortToken;
@@ -1776,6 +1803,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task fallback_queueing_a_time_job_claims_its_child_tree()
     {
         var ct = AbortToken;
@@ -1830,6 +1858,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// back from the store and passed to <c>UpdateAsync</c> must therefore come back as UTC, or every read-update cycle
     /// shifts the job by the zone's offset. A fixed-offset zone with no daylight saving keeps the expected shift exact.
     /// </summary>
+    [Fact]
     public virtual async Task time_job_execution_time_survives_read_then_update_under_a_non_utc_scheduler_zone()
     {
         var ct = AbortToken;
@@ -1896,6 +1925,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// the second call matches zero rows because the row is no longer Queued. Pins the EF LINQ translation of the
     /// <c>rowsToUpdate.Where(x =&gt; x.Status == JobStatus.Queued)</c> guard against a real database.
     /// </summary>
+    [Fact]
     public virtual async Task unified_context_inprogress_stamp_requires_a_queued_row()
     {
         var ct = AbortToken;
@@ -1948,6 +1978,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     /// node to InProgress exactly once; the duplicate same-owner wrapper matches zero rows on the second call. Pins the
     /// EF LINQ translation of the cron mirror's <c>rowsToUpdate.Where(x =&gt; x.Status == JobStatus.Queued)</c> guard.
     /// </summary>
+    [Fact]
     public virtual async Task cron_unified_context_inprogress_stamp_requires_a_queued_row()
     {
         var ct = AbortToken;
@@ -2012,6 +2043,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_pause_skip_pending_preserve_running_and_fence_stale_materialization()
     {
         var ct = AbortToken;
@@ -2079,6 +2111,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_create_one_next_utc_occurrence_when_two_nodes_resume_the_same_cron()
     {
         var ct = AbortToken;
@@ -2136,6 +2169,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_persist_the_store_anchor_used_for_resume_and_schedule_edit_under_node_skew()
     {
         var ct = AbortToken;
@@ -2200,6 +2234,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_preserve_metadata_work_and_replace_pending_work_when_cron_schedule_changes()
     {
         var ct = AbortToken;
@@ -2308,6 +2343,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_preserve_input_order_when_cron_batch_updates_are_applied()
     {
         var ct = AbortToken;
@@ -2354,6 +2390,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_seed_the_declared_time_zone_and_reposition_when_it_changes()
     {
         var ct = AbortToken;
@@ -2395,6 +2432,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_retire_pending_seed_work_when_code_defined_expression_changes()
     {
         var ct = AbortToken;
@@ -2467,6 +2505,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         }
     }
 
+    [Fact]
     public virtual async Task should_seed_failure_policy_retries_only_when_the_definition_is_created()
     {
         var ct = AbortToken;
@@ -2507,6 +2546,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             );
     }
 
+    [Fact]
     public virtual async Task concurrent_seeders_accept_only_the_verified_deterministic_id_winner()
     {
         var ct = AbortToken;
@@ -2541,6 +2581,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         persisted.Function.Should().Be("concurrent-seed");
     }
 
+    [Fact]
     public virtual async Task seed_primary_key_conflict_rethrows_when_the_winner_is_not_the_intended_function()
     {
         var ct = AbortToken;

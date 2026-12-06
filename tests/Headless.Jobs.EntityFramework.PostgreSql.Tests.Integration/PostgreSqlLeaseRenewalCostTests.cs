@@ -11,18 +11,6 @@ public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFi
 {
     protected override JobsRoundTripMeter CreateMeter() => new NpgsqlCommandMeter();
 
-    [Fact]
-    public override Task a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction()
-    {
-        return base.a_running_time_job_renews_its_lease_without_a_probe_or_a_transaction();
-    }
-
-    [Fact]
-    public override Task a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction()
-    {
-        return base.a_running_cron_occurrence_renews_its_lease_in_one_statement_without_a_transaction();
-    }
-
     /// <summary>
     /// Counts the commands Npgsql traces in the measured call's own async flow, so tests running in parallel add
     /// nothing. Npgsql traces no transaction: BEGIN rides on the next command and COMMIT is untraced, so round trips

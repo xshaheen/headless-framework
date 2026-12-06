@@ -17,12 +17,6 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
 
     protected override MessageLane ProbeLane => MessageLane.Queue;
 
-    [Fact]
-    public override Task should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back()
-    {
-        return base.should_report_the_broker_unreachable_while_it_is_down_and_reachable_once_it_is_back();
-    }
-
     protected override ValueTask StartBrokerAsync(CancellationToken cancellationToken)
     {
         return _broker.StartAsync();

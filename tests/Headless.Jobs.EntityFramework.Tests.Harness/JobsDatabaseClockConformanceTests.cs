@@ -53,6 +53,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     /// every lease it is granted still expires one lease duration after the store's clock, and a row the store does not
     /// consider due is refused although the node believes it is. Both the native and the generic claim are driven.
     /// </summary>
+    [Fact]
     public virtual async Task claim_and_acquire_lease_sql_is_owned_by_the_database_clock()
     {
         foreach (var useNativeClaims in (bool[])[true, false])
@@ -66,6 +67,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     /// the lease is cut short first so a renewal that wrote nothing would show, and the renewed expiry must land one
     /// lease duration after the store's clock.
     /// </summary>
+    [Fact]
     public virtual async Task lease_renewal_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;
@@ -334,6 +336,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     /// has lost its coordination membership, so a heartbeat that stalls under a loaded run must not cost this host its
     /// membership, or the suite fails on a missing row rather than on the clock it is guarding.
     /// </summary>
+    [Fact]
     public virtual async Task intercepted_host_keeps_its_owner_identity_across_a_heartbeat_stall()
     {
         var ct = AbortToken;
@@ -363,6 +366,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         }
     }
 
+    [Fact]
     public virtual async Task reclaim_and_release_sweep_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;
@@ -422,6 +426,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     /// decisive guard — a skewed <c>TimeProvider</c> cannot catch the regression, because a client-evaluated
     /// <c>DateTime.UtcNow</c> ignores <c>TimeProvider</c> entirely and would sail past an injected skew.
     /// </summary>
+    [Fact]
     public virtual async Task schedule_advance_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;

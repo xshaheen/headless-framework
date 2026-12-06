@@ -15,6 +15,12 @@ namespace Tests;
 public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
     public virtual async Task cron_claim_batches_reads_and_returns_stored_state(
         int existingCount,
         bool reclaimExpiredOwner
@@ -169,6 +175,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         }
     }
 
+    [Fact]
     public virtual async Task concurrent_cron_batches_with_opposite_order_are_deduplicated()
     {
         var ct = AbortToken;

@@ -16,6 +16,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     private const string _StopPeer = "node-b@1";
     private const string _StopReason = "interrupted by host shutdown";
 
+    [Fact]
     public virtual async Task graceful_release_returns_a_running_job_to_idle_uncharged_at_its_stored_instant()
     {
         var ct = AbortToken;
@@ -47,6 +48,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await persistence.GetTimeJobByIdAsync(id, ct))!.ExecutionTime.Should().Be(before!.ExecutionTime);
     }
 
+    [Theory]
+    [InlineData((int)NodeDeathPolicy.Retry)]
+    [InlineData((int)NodeDeathPolicy.MarkFailed)]
+    [InlineData((int)NodeDeathPolicy.Skip)]
     public virtual async Task graceful_settlement_applies_the_node_death_policy_without_charging(int policy)
     {
         var ct = AbortToken;
@@ -107,6 +112,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         }
     }
 
+    [Fact]
     public virtual async Task graceful_release_and_settlement_leave_a_row_a_peer_reclaimed_untouched()
     {
         var ct = AbortToken;
@@ -155,6 +161,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobAsync(notStarted, ct)).Should().Be(((int)JobStatus.Queued, _StopOwner));
     }
 
+    [Theory]
+    [InlineData((int)NodeDeathPolicy.Retry)]
+    [InlineData((int)NodeDeathPolicy.MarkFailed)]
+    [InlineData((int)NodeDeathPolicy.Skip)]
     public virtual async Task retry_reschedule_charges_the_attempt_and_waits_at_the_store_clock_under_any_policy(
         int policy
     )
@@ -226,6 +236,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         (await Fixture.ReadTimeJobRetryCountAsync(id, ct)).Should().Be(2);
     }
 
+    [Theory]
+    [InlineData((int)NodeDeathPolicy.Retry)]
+    [InlineData((int)NodeDeathPolicy.MarkFailed)]
+    [InlineData((int)NodeDeathPolicy.Skip)]
     public virtual async Task graceful_settlement_of_a_cron_occurrence_applies_its_policy_without_charging(int policy)
     {
         var ct = AbortToken;
@@ -315,6 +329,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             .Be(((int)JobStatus.InProgress, _StopPeer));
     }
 
+    [Fact]
     public virtual async Task graceful_release_returns_a_running_cron_occurrence_to_idle_uncharged()
     {
         var ct = AbortToken;
@@ -350,6 +365,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     /// A zero-retry job running when its host stops gracefully is handed back with its budget intact, so the next
     /// node runs it once instead of failing it for an attempt the stop interrupted.
     /// </summary>
+    [Fact]
     public virtual async Task graceful_stop_hands_a_zero_retry_job_to_the_next_node_which_runs_it_once()
     {
         var ct = AbortToken;

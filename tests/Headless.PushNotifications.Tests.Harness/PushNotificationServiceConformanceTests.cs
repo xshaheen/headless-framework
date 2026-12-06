@@ -44,6 +44,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     /// <param name="unregisteredClientIdentifier">The identifier the backend must report as unregistered.</param>
     protected abstract IPushNotificationService CreateServiceReportingUnregistered(string unregisteredClientIdentifier);
 
+    [Fact]
     public virtual async Task should_reject_a_null_client_identifier()
     {
         var service = CreateAcceptingService();
@@ -53,6 +54,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_an_empty_client_identifier()
     {
         var service = CreateAcceptingService();
@@ -62,6 +64,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_whitespace_client_identifier()
     {
         var service = CreateAcceptingService();
@@ -71,6 +74,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_null_request()
     {
         var service = CreateAcceptingService();
@@ -80,6 +84,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_blank_title()
     {
         var service = CreateAcceptingService();
@@ -90,6 +95,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_reject_a_blank_body()
     {
         var service = CreateAcceptingService();
@@ -100,41 +106,49 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual Task should_reject_a_title_without_a_body()
     {
         return _ShouldReject(new PushNotificationRequest { Title = "Order shipped" });
     }
 
+    [Fact]
     public virtual Task should_reject_a_body_without_a_title()
     {
         return _ShouldReject(new PushNotificationRequest { Body = "Your order is on its way." });
     }
 
+    [Fact]
     public virtual Task should_reject_a_request_without_title_body_or_data()
     {
         return _ShouldReject(new PushNotificationRequest());
     }
 
+    [Fact]
     public virtual Task should_reject_a_data_only_request_with_a_badge()
     {
         return _ShouldReject(PushNotificationRequests.DataOnly() with { Badge = 1 });
     }
 
+    [Fact]
     public virtual Task should_reject_a_data_only_request_with_a_sound()
     {
         return _ShouldReject(PushNotificationRequests.DataOnly() with { Sound = "default" });
     }
 
+    [Fact]
     public virtual Task should_reject_a_negative_badge()
     {
         return _ShouldReject(PushNotificationRequests.Valid() with { Badge = -1 });
     }
 
+    [Fact]
     public virtual Task should_reject_a_negative_time_to_live()
     {
         return _ShouldReject(PushNotificationRequests.Valid() with { TimeToLive = TimeSpan.FromSeconds(-1) });
     }
 
+    [Fact]
     public virtual async Task should_reject_a_time_to_live_over_28_days()
     {
         var service = CreateAcceptingService();
@@ -150,6 +164,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await multicast.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*28 days*");
     }
 
+    [Fact]
     public virtual async Task should_accept_a_time_to_live_of_exactly_28_days()
     {
         var service = CreateAcceptingService();
@@ -160,6 +175,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         response.IsSucceeded().Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_succeed_for_a_data_only_request()
     {
         var service = CreateAcceptingService();
@@ -170,6 +186,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         response.ClientIdentifier.Should().Be("device-1");
     }
 
+    [Fact]
     public virtual async Task should_reject_an_empty_multicast_list()
     {
         var service = CreateAcceptingService();
@@ -179,6 +196,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_succeed_for_a_single_device()
     {
         var service = CreateAcceptingService();
@@ -190,6 +208,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         response.MessageId.Should().NotBeNullOrWhiteSpace();
     }
 
+    [Fact]
     public virtual async Task should_succeed_for_every_device_of_a_multicast_in_input_order()
     {
         var service = CreateAcceptingService();
@@ -203,6 +222,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         result.Responses.Should().AllSatisfy(r => r.IsSucceeded().Should().BeTrue());
     }
 
+    [Fact]
     public virtual async Task should_report_an_unregistered_device_of_a_multicast_in_input_order()
     {
         var service = CreateServiceReportingUnregistered("device-2");
@@ -218,6 +238,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         result.Responses[2].IsSucceeded().Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_propagate_cancellation_of_a_single_send()
     {
         var service = CreateAcceptingService();

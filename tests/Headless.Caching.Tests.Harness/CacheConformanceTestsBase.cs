@@ -40,6 +40,7 @@ public abstract class CacheConformanceTestsBase : TestBase
 
     #region Events (cross-provider contract)
 
+    [Fact]
     public virtual async Task should_raise_set_and_hit_events_on_contract_operations()
     {
         await ResetAsync();
@@ -79,6 +80,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         hits.Should().Contain(e => e.Key == key, "the contract GetAsync hit must raise a keyed Hit event");
     }
 
+    [Fact]
     public virtual async Task should_raise_remove_event_on_contract_remove()
     {
         await ResetAsync();
@@ -105,6 +107,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         removes.Should().Contain(e => e.Key == key, "the contract RemoveAsync must raise a keyed Remove event");
     }
 
+    [Fact]
     public virtual async Task should_expose_events_hub_through_wrappers()
     {
         await ResetAsync();
@@ -123,6 +126,7 @@ public abstract class CacheConformanceTestsBase : TestBase
 
     #endregion
 
+    [Fact]
     public virtual async Task should_round_trip_object_and_string_values()
     {
         await ResetAsync();
@@ -144,6 +148,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cachedString.Value.Should().Be(stringValue);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_null_and_null_sentinel_string()
     {
         await ResetAsync();
@@ -163,6 +168,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         sentinelValue.Value.Should().Be("@@NULL");
     }
 
+    [Fact]
     public virtual async Task should_round_trip_empty_string_value()
     {
         await ResetAsync();
@@ -178,6 +184,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be("");
     }
 
+    [Fact]
     public virtual async Task should_expire_values_after_duration()
     {
         await ResetAsync();
@@ -195,6 +202,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         afterExpiry.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_get_all_values_including_null_members()
     {
         await ResetAsync();
@@ -212,6 +220,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached[nullKey].IsNull.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_increment_and_read_back_number()
     {
         await ResetAsync();
@@ -227,6 +236,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be(5);
     }
 
+    [Fact]
     public virtual async Task should_keep_the_expiration_when_incrementing_without_one()
     {
         await ResetAsync();
@@ -245,6 +255,7 @@ public abstract class CacheConformanceTestsBase : TestBase
             .And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(5));
     }
 
+    [Fact]
     public virtual async Task should_reject_an_empty_prefix_when_listing_by_prefix()
     {
         await ResetAsync();
@@ -266,6 +277,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await readValues.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
     public virtual async Task should_compare_and_swap_on_matching_values_only()
     {
         await ResetAsync();
@@ -304,6 +316,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         removed.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_insert_only_when_missing_and_replace_only_when_present()
     {
         await ResetAsync();
@@ -324,6 +337,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be("second");
     }
 
+    [Fact]
     public virtual async Task should_serve_stale_when_failsafe_factory_throws_within_window()
     {
         await ResetAsync();
@@ -346,6 +360,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         result.IsStale.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_propagate_factory_exception_after_failsafe_physical_window()
     {
         await ResetAsync();
@@ -367,6 +382,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Fact]
     public virtual async Task should_propagate_factory_exception_when_failsafe_cache_is_cold()
     {
         await ResetAsync();
@@ -384,6 +400,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Fact]
     public virtual async Task should_throttle_failsafe_factory_retries()
     {
         await ResetAsync();
@@ -436,6 +453,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         factoryCalls.Should().Be(2);
     }
 
+    [Fact]
     public virtual async Task should_not_serve_stale_when_failsafe_disabled_by_default()
     {
         await ResetAsync();
@@ -457,6 +475,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Fact]
     public virtual async Task should_not_serve_stale_when_caller_cancels()
     {
         await ResetAsync();
@@ -480,6 +499,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
     public virtual async Task should_return_stale_on_soft_timeout_and_refresh_in_background()
     {
         await ResetAsync();
@@ -516,6 +536,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         timedOut.IsStale.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_throw_cache_factory_timeout_when_hard_timeout_fires_without_fallback()
     {
         await ResetAsync();
@@ -540,6 +561,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<CacheFactoryTimeoutException>();
     }
 
+    [Fact]
     public virtual async Task should_serve_stale_when_hard_timeout_fires_with_fallback()
     {
         await ResetAsync();
@@ -568,6 +590,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         result.IsStale.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_return_stale_to_waiter_when_soft_timeout_elapses_acquiring_lock()
     {
         await ResetAsync();
@@ -612,6 +635,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         secondFactoryCalls.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_eager_refresh_before_expiration()
     {
         await ResetAsync();
@@ -633,6 +657,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v2");
     }
 
+    [Fact]
     public virtual async Task should_not_stampede_eager_refresh_across_concurrent_readers()
     {
         await ResetAsync();
@@ -665,6 +690,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         factoryCalls.Should().Be(1);
     }
 
+    [Fact]
     public virtual async Task should_keep_sliding_entry_alive_when_read_within_idle_window()
     {
         await ResetAsync();
@@ -690,6 +716,7 @@ public abstract class CacheConformanceTestsBase : TestBase
 
     // Pins the shortest idle lifetime: a read early in the window re-arms, so the entry outlives the old
     // deadline and lives at least its window minus the re-arm tolerance after that read.
+    [Fact]
     public virtual async Task should_keep_sliding_entry_for_window_minus_tolerance_after_an_early_read()
     {
         await ResetAsync();
@@ -714,6 +741,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         idleRead.Value.Should().Be("value");
     }
 
+    [Fact]
     public virtual async Task should_expire_sliding_entry_at_absolute_duration_cap()
     {
         await ResetAsync();
@@ -738,6 +766,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         capped.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_not_rearm_sliding_entry_when_metadata_is_read()
     {
         await ResetAsync();
@@ -756,6 +785,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         expired.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_not_rearm_non_sliding_entry()
     {
         await ResetAsync();
@@ -774,6 +804,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         expired.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_refresh_sliding_entry_without_reading_value()
     {
         await ResetAsync();
@@ -797,6 +828,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         refreshed.Value.Should().Be("value");
     }
 
+    [Fact]
     public virtual async Task should_not_refresh_non_sliding_entry()
     {
         await ResetAsync();
@@ -815,6 +847,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         expired.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_ignore_refresh_for_missing_entry()
     {
         await ResetAsync();
@@ -825,6 +858,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_refresh_tagged_sliding_entry()
     {
         await ResetAsync();
@@ -854,6 +888,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         refreshed.Value.Should().Be("value");
     }
 
+    [Fact]
     public virtual async Task should_not_resurrect_tag_invalidated_entry_on_refresh()
     {
         await ResetAsync();
@@ -878,6 +913,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         invalidated.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_expire_immediately_when_upsert_duration_is_non_positive()
     {
         await ResetAsync();
@@ -948,6 +984,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         expiration.Should().BeNull("a DateTime.MaxValue expiry stamp means the entry never expires");
     }
 
+    [Fact]
     public virtual async Task should_extend_entry_when_conditional_factory_reports_not_modified()
     {
         await ResetAsync();
@@ -993,6 +1030,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be("v1");
     }
 
+    [Fact]
     public virtual async Task should_replace_entry_when_conditional_factory_reports_modified()
     {
         await ResetAsync();
@@ -1025,6 +1063,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be("v2");
     }
 
+    [Fact]
     public virtual async Task should_remove_entries_by_tag()
     {
         await ResetAsync();
@@ -1072,6 +1111,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cachedC.Value.Should().Be("c");
     }
 
+    [Fact]
     public virtual async Task should_remove_entry_via_any_of_its_tags()
     {
         await ResetAsync();
@@ -1094,6 +1134,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_not_remove_recreated_entry_without_tag()
     {
         await ResetAsync();
@@ -1121,6 +1162,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be("recreated");
     }
 
+    [Fact]
     public virtual async Task should_tag_entries_via_conditional_context_and_tagged_upsert()
     {
         await ResetAsync();
@@ -1156,6 +1198,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         upsertCached.HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_honor_failsafe_options_in_tagged_upsert()
     {
         await ResetAsync();
@@ -1188,6 +1231,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         result.IsStale.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_serve_tag_invalidated_entry_as_failsafe_reserve()
     {
         await ResetAsync();
@@ -1248,6 +1292,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_logically_clear_with_clear_async_preserving_reserves()
     {
         await ResetAsync();
@@ -1324,6 +1369,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         recreated.Value.Should().Be("recreated");
     }
 
+    [Fact]
     public virtual async Task should_drop_reserves_with_flush_async()
     {
         await ResetAsync();
@@ -1361,6 +1407,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Fact]
     public virtual async Task should_drop_counters_and_sets_with_flush_async()
     {
         await ResetAsync();
@@ -1387,6 +1434,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         (await cache.GetAllAsync<long>([counterKey], AbortToken))[counterKey].Value.Should().Be(1L);
     }
 
+    [Fact]
     public virtual async Task should_add_only_new_set_members_and_compare_strings_case_sensitively()
     {
         await ResetAsync();
@@ -1410,6 +1458,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         members.Value.Should().HaveCount(2);
     }
 
+    [Fact]
     public virtual async Task should_evict_set_members_when_set_add_uses_zero_expiration()
     {
         await ResetAsync();
@@ -1427,6 +1476,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         members.HasValue.Should().BeFalse("expiring every member immediately leaves no set behind");
     }
 
+    [Fact]
     public virtual async Task should_return_no_value_from_get_set_when_key_is_absent()
     {
         await ResetAsync();
@@ -1444,6 +1494,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         paged.Value.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_return_no_value_from_get_set_when_page_is_past_live_members()
     {
         await ResetAsync();
@@ -1463,6 +1514,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         pastPage.Value.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_return_no_value_from_get_set_when_all_members_expired()
     {
         await ResetAsync();
@@ -1484,6 +1536,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         paged.Value.Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_read_at_most_the_default_page_size_from_get_set()
     {
         await ResetAsync();
@@ -1504,6 +1557,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         defaultPage.Value.Concat(secondPage.Value!).Should().BeEquivalentTo(members);
     }
 
+    [Fact]
     public virtual async Task should_read_every_live_member_from_get_all_set_members()
     {
         await ResetAsync();
@@ -1521,6 +1575,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         all.Value.Should().BeEquivalentTo(members);
     }
 
+    [Fact]
     public virtual async Task should_reject_a_page_index_or_size_below_one_from_get_set()
     {
         await ResetAsync();
@@ -1534,6 +1589,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await zeroSize.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
+    [Fact]
     public virtual async Task should_keep_zero_total_after_decrementing_to_zero()
     {
         await ResetAsync();
@@ -1550,6 +1606,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_preserve_ttl_when_set_if_higher_is_a_no_op()
     {
         await ResetAsync();
@@ -1712,6 +1769,7 @@ public abstract class CacheConformanceTestsBase : TestBase
 
     #region IBufferCache (zero-intermediate-copy buffer path)
 
+    [Fact]
     public virtual async Task should_round_trip_raw_payload_via_buffer_path()
     {
         await ResetAsync();
@@ -1733,6 +1791,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenSpan.ToArray().Should().Equal(payload);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_multi_segment_raw_payload_via_buffer_path()
     {
         await ResetAsync();
@@ -1757,6 +1816,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenSpan.ToArray().Should().Equal(expected);
     }
 
+    [Fact]
     public virtual async Task should_read_raw_written_payload_via_generic_path()
     {
         await ResetAsync();
@@ -1778,6 +1838,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Equal(payload);
     }
 
+    [Fact]
     public virtual async Task should_read_generic_written_payload_via_buffer_path()
     {
         await ResetAsync();
@@ -1800,6 +1861,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenSpan.ToArray().Should().Equal(payload);
     }
 
+    [Fact]
     public virtual async Task should_invalidate_raw_written_payload_by_tag()
     {
         await ResetAsync();
@@ -1827,6 +1889,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenCount.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_return_false_and_write_nothing_on_buffer_miss()
     {
         await ResetAsync();
@@ -1840,6 +1903,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenCount.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_round_trip_empty_raw_payload_via_buffer_path()
     {
         await ResetAsync();
@@ -1862,6 +1926,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         writer.WrittenCount.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_expire_raw_written_payload_after_duration()
     {
         await ResetAsync();

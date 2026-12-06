@@ -13,6 +13,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 {
     // A transient fault after a store write already ran inside its transaction must replay the whole transaction on a
     // fresh context: had the first attempt's write survived, the replay's fenced update would match nothing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task store_transaction_replays_whole_after_a_transient_fault(bool cron)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
@@ -40,6 +43,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     }
 
     // A fault raised once the commit started is surfaced, never replayed: the commit may already be durable.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public virtual async Task store_transaction_commit_fault_is_not_replayed(bool afterCommit)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);

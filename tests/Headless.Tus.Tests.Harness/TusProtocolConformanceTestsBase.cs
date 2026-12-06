@@ -35,6 +35,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
     /// <summary>The route the tus endpoint is mapped to.</summary>
     protected const string Endpoint = "/files";
 
+    [Fact]
     public virtual async Task head_echoes_metadata_verbatim_and_reports_length_and_offset()
     {
         using var host = await CreateHostAsync();
@@ -55,6 +56,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
         head.Headers.GetValues("Tus-Resumable").Should().ContainSingle().Which.Should().Be("1.0.0");
     }
 
+    [Fact]
     public virtual async Task defer_length_upload_reports_defer_header_until_length_is_declared()
     {
         using var host = await CreateHostAsync();
@@ -88,6 +90,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
         }
     }
 
+    [Fact]
     public virtual async Task patch_declaring_length_below_offset_is_rejected_and_keeps_length_deferred()
     {
         using var host = await CreateHostAsync();
@@ -138,6 +141,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
         }
     }
 
+    [Fact]
     public virtual async Task patch_advances_offset_and_reports_expiration()
     {
         using var host = await CreateHostAsync();
@@ -155,6 +159,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
         patched.Headers.Contains("Upload-Expires").Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task patch_with_wrong_offset_conflicts_without_modifying_the_upload()
     {
         using var host = await CreateHostAsync();
@@ -172,6 +177,7 @@ public abstract class TusProtocolConformanceTestsBase<TStore>(ITusConformanceBac
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
     }
 
+    [Fact]
     public virtual async Task delete_terminates_the_upload()
     {
         using var host = await CreateHostAsync();

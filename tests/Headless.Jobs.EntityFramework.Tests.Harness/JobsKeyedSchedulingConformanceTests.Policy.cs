@@ -7,6 +7,10 @@ namespace Tests;
 
 public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 {
+    [Theory]
+    [InlineData("host")]
+    [InlineData("function")]
+    [InlineData("call")]
     public virtual async Task independently_configured_schedulers_preserve_policy_across_restart(string source)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);

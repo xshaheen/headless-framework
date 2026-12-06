@@ -38,6 +38,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
 
     protected string Bucket => _bucket!;
 
+    [Fact]
     public virtual async Task should_create_only_when_key_is_absent_with_if_none_match()
     {
         // given
@@ -55,6 +56,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
         (await GetAsync(key)).Should().Equal("first"u8.ToArray());
     }
 
+    [Fact]
     public virtual async Task should_replace_only_the_etag_a_writer_read_with_if_match()
     {
         // given
@@ -74,6 +76,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
         (await GetAsync(key)).Should().Equal("second"u8.ToArray());
     }
 
+    [Fact]
     public virtual async Task should_reject_an_if_match_write_to_a_missing_key()
     {
         // given
@@ -90,6 +93,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
         exception.ErrorCode.Should().Be(MissingKeyIfMatchFailure.ErrorCode);
     }
 
+    [Fact]
     public virtual async Task should_complete_a_multipart_upload_from_a_subset_of_its_parts()
     {
         // given - three uploaded parts, of which the store would commit only the first and the third
@@ -122,6 +126,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
             .Equal([.. parts[0], .. parts[2]]);
     }
 
+    [Fact]
     public virtual async Task should_copy_a_byte_range_of_an_object_into_a_part()
     {
         // given - a source larger than one part, and a range inside it that is not aligned to its start

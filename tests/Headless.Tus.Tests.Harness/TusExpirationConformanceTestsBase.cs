@@ -22,6 +22,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 {
     /* Test #105: Full expiration cleanup flow */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_uploads()
     {
         // given - create expired INCOMPLETE uploads (the TUS Expiration extension targets
@@ -60,6 +61,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: Completed uploads survive expiration cleanup */
 
+    [Fact]
     public virtual async Task should_not_delete_expired_completed_uploads()
     {
         // given - a COMPLETED upload whose expiration has passed. tusdotnet refreshes the sliding
@@ -85,6 +87,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: Defer-length uploads (no declared length) count as incomplete */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_defer_length_uploads()
     {
         // given - an expired defer-length upload that never declared its final length; an upload
@@ -108,6 +111,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test #106: Active uploads not deleted */
 
+    [Fact]
     public virtual async Task should_not_delete_active_uploads()
     {
         // given - create multiple active (non-expired) files
@@ -165,6 +169,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: Expired incomplete uploads should be cleaned */
 
+    [Fact]
     public virtual async Task should_cleanup_expired_incomplete_uploads()
     {
         // given - create incomplete upload (partially uploaded)
@@ -203,6 +208,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: Completed uploads report no expiration (tus HEAD/DELETE must keep working) */
 
+    [Fact]
     public virtual async Task should_report_no_expiration_for_completed_uploads()
     {
         // given - a completed upload whose sliding expiration has passed (tusdotnet refreshes the
@@ -227,6 +233,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: SetExpiration must complete even with a cancelled request token */
 
+    [Fact]
     public virtual async Task should_set_expiration_even_when_request_token_is_cancelled()
     {
         // given - tusdotnet refreshes the sliding expiration AFTER a PATCH with the request's
@@ -248,6 +255,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: GetExpiredFilesAsync returns correct files */
 
+    [Fact]
     public virtual async Task should_list_only_expired_files()
     {
         // given - create mix of expired and active INCOMPLETE files
@@ -267,6 +275,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
 
     /* Test: cancellation during a cleanup pass degrades gracefully */
 
+    [Fact]
     public virtual async Task should_return_partial_results_instead_of_throwing_when_cancelled()
     {
         // given - a cleanup pass whose token is already cancelled (host shutdown mid-pass);

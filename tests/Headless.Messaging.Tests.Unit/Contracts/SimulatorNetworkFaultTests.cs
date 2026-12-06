@@ -26,14 +26,6 @@ public sealed class SimulatorNetworkFaultTests : NetworkFaultTestsBase
         return new NetworkFaultSession(session, _simulator.CreateLink(session), () => ValueTask.CompletedTask);
     }
 
-    [Fact]
-    public override Task should_resume_delivery_once_after_the_connection_is_dropped() =>
-        base.should_resume_delivery_once_after_the_connection_is_dropped();
-
-    [Fact]
-    public override Task should_keep_consuming_after_publishes_during_an_outage() =>
-        base.should_keep_consuming_after_publishes_during_an_outage();
-
     protected override async ValueTask DisposeAsyncCore()
     {
         await _simulator.DisposeAsync();

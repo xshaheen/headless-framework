@@ -77,18 +77,6 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
     }
 
     [Fact]
-    public override Task should_subscribe_to_topic()
-    {
-        return base.should_subscribe_to_topic();
-    }
-
-    [Fact]
-    public override Task should_receive_messages_via_listen_callback()
-    {
-        return base.should_receive_messages_via_listen_callback();
-    }
-
-    [Fact]
     public override Task should_delegate_commit_callback_value()
     {
         return base.should_delegate_commit_callback_value();
@@ -116,35 +104,5 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
 
         result.Should().NotBeNull();
         result.Should().HaveCountGreaterThanOrEqualTo(0);
-    }
-
-    [Fact]
-    public override Task should_shutdown_gracefully()
-    {
-        return base.should_shutdown_gracefully();
-    }
-
-    [Fact]
-    public override Task should_end_parallel_listening_calls_when_each_is_cancelled()
-    {
-        return base.should_end_parallel_listening_calls_when_each_is_cancelled();
-    }
-
-    [Fact]
-    public override Task should_dispose_without_exception()
-    {
-        return base.should_dispose_without_exception();
-    }
-
-    [Fact]
-    public override Task should_have_valid_broker_address()
-    {
-        return base.should_have_valid_broker_address();
-    }
-
-    [Fact]
-    public override Task should_invoke_log_callback_on_events()
-    {
-        return base.should_invoke_log_callback_on_events();
     }
 }

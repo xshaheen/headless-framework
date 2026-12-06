@@ -40,6 +40,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Grant
 
+    [Fact]
     public virtual async Task should_refuse_the_older_generation_at_the_fence_after_a_takeover()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -66,6 +67,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         await unit.CommitAsync(AbortToken);
     }
 
+    [Fact]
     public virtual async Task should_report_the_live_holder_and_change_nothing_when_the_lease_is_held()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -83,6 +85,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await Fixture.ReadLeaseAsync(HostKey(kind, resource), AbortToken)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_take_over_an_expired_lease_and_leave_nothing_for_the_sweep()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -117,6 +120,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         stored.Generation.Should().Be(takeover.Lease!.Generation);
     }
 
+    [Fact]
     public virtual async Task should_decide_expiry_by_the_database_clock_whatever_the_application_clock()
     {
         foreach (var skew in new[] { TimeSpan.FromMinutes(-10), TimeSpan.FromMinutes(10) })
@@ -151,6 +155,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         }
     }
 
+    [Fact]
     public virtual async Task should_grant_exactly_one_holder_and_unique_generations_when_grants_race()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -198,6 +203,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         winners.Should().OnlyHaveUniqueItems().And.BeInAscendingOrder();
     }
 
+    [Fact]
     public virtual async Task should_keep_leases_of_different_tenants_and_the_host_scope_independent()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -252,6 +258,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Renew, settle, release
 
+    [Fact]
     public virtual async Task should_report_stale_or_the_ended_state_when_renewing()
     {
         var kind = CreateKind();
@@ -292,6 +299,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(new LeaseRenewalResult(LeaseRenewalStatus.Abandoned, null));
     }
 
+    [Fact]
     public virtual async Task should_settle_once_and_refuse_a_stale_or_expired_settlement()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -325,6 +333,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(StoredLeaseState.Active, "an expired attempt no longer owns its outcome");
     }
 
+    [Fact]
     public virtual async Task should_release_once_and_let_the_next_grant_proceed_at_once()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -354,6 +363,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Fence and enlisted calls
 
+    [Fact]
     public virtual async Task should_refuse_the_fence_once_the_ttl_elapses_inside_an_open_transaction()
     {
         _SkipUnlessEnlistedGrant();
@@ -374,6 +384,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         await unit.RollbackAsync();
     }
 
+    [Fact]
     public virtual async Task should_make_a_grant_wait_for_an_open_fence_and_then_see_its_settlement()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -399,6 +410,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         next.Lease!.Generation.Should().BeGreaterThan(granted.Lease!.Generation);
     }
 
+    [Fact]
     public virtual async Task should_issue_a_higher_generation_to_a_grant_that_waited_on_an_open_enlisted_grant()
     {
         _SkipUnlessEnlistedGrant();
@@ -423,6 +435,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         next.Lease!.Generation.Should().BeGreaterThan(enlisted.Lease.Generation);
     }
 
+    [Fact]
     public virtual async Task should_leave_no_row_when_an_enlisted_grant_rolls_back()
     {
         _SkipUnlessEnlistedGrant();
@@ -502,6 +515,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Sweep and purge
 
+    [Fact]
     public virtual async Task should_hand_each_expired_lease_to_exactly_one_committed_handler_when_sweepers_race()
     {
         var kind = CreateKind();
@@ -568,6 +582,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         }
     }
 
+    [Fact]
     public virtual async Task should_roll_back_only_the_lease_whose_handler_threw_and_offer_it_again_later()
     {
         var kind = CreateKind();
@@ -615,6 +630,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await Fixture.ReadHandoffsAsync(kind, AbortToken)).Should().HaveCount(3);
     }
 
+    [Fact]
     public virtual async Task should_never_reissue_a_generation_granted_by_a_sweep_handler_that_threw()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -655,6 +671,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         }
     }
 
+    [Fact]
     public virtual async Task should_not_reclaim_an_always_throwing_lease_within_one_sweep_call()
     {
         var kind = CreateKind();
@@ -684,6 +701,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         calls.Values.Should().AllSatisfy(count => count.Should().Be(1));
     }
 
+    [Fact]
     public virtual async Task should_sweep_only_the_requested_kind()
     {
         var (kindA, kindB) = (CreateKind(), CreateKind());
@@ -704,6 +722,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         }
     }
 
+    [Fact]
     public virtual async Task should_purge_only_old_ended_leases_and_never_reissue_a_generation()
     {
         var (kind, otherKind) = (CreateKind(), CreateKind());
@@ -753,6 +772,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(LeaseSettlementStatus.Stale, "the purged attempt's generation never matches the new row");
     }
 
+    [Fact]
     public virtual async Task should_purge_nothing_without_failing_when_the_age_exceeds_the_timestamp_range()
     {
         var kind = CreateKind();
@@ -772,6 +792,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Progress and takeover count
 
+    [Fact]
     public virtual async Task should_return_the_last_renewed_progress_to_a_takeover()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -800,6 +821,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         ShouldCarry(takeover.Progress, last);
     }
 
+    [Fact]
     public virtual async Task should_not_let_a_stale_or_expired_renewal_overwrite_the_progress()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -834,6 +856,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     // (22021) and Npgsql's UTF-8 encoder refused an unpaired surrogate, while SqlClient sent the surrogate as U+FFFD, so
     // SQL Server stored a different key (handed back to a sweep as a resource naming no lease the caller holds) and
     // would merge any two keys that differ only in which lone surrogate they carry.
+    [Fact]
     public virtual async Task should_refuse_a_key_no_provider_stores_unchanged_before_any_write()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -865,6 +888,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(LeaseGrantStatus.Granted);
     }
 
+    [Fact]
     public virtual async Task should_reject_oversized_progress_before_any_write()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -896,6 +920,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         ShouldCarry((await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken)).Progress, recorded);
     }
 
+    [Fact]
     public virtual async Task should_record_enlisted_progress_only_when_the_unit_commits()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -933,6 +958,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         ShouldCarry(takeover.Progress, committed, "the rolled-back renewal never happened");
     }
 
+    [Fact]
     public virtual async Task should_count_consecutive_takeovers_and_reset_on_settle_or_release()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -973,6 +999,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         afterRelease.Progress.Should().BeNull("a released lease gave its work up");
     }
 
+    [Fact]
     public virtual async Task should_hand_the_sweep_the_progress_and_count_an_abandoned_lease_once()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1009,6 +1036,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Takeover after sweep, status, enlisted claims
 
+    [Fact]
     public virtual async Task should_report_an_expired_attempt_and_change_nothing_when_the_grant_waits_for_the_sweep()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1043,6 +1071,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await host.Leases.GetStatusAsync(first.Lease, AbortToken)).Should().Be(LeaseFenceStatus.Stale);
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_enlisted_grant_over_an_expired_attempt_when_it_waits_for_the_sweep()
     {
         _SkipUnlessEnlistedGrant();
@@ -1069,6 +1098,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await Fixture.ReadLeaseAsync(key, AbortToken)).Should().Be(before);
     }
 
+    [Fact]
     public virtual async Task should_grant_at_once_when_waiting_for_the_sweep_and_no_attempt_is_active()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1087,6 +1117,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         third.Lease!.Generation.Should().BeGreaterThan(second.Lease.Generation);
     }
 
+    [Fact]
     public virtual async Task should_report_each_lease_state_by_the_database_clock_without_changing_it()
     {
         var kind = CreateKind();
@@ -1221,6 +1252,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await host.Leases.GetStatusAsync(granted.Lease!, AbortToken)).Should().Be(LeaseFenceStatus.Settled);
     }
 
+    [Fact]
     public virtual async Task should_claim_expired_leases_inside_the_callers_unit_and_keep_them_on_a_rollback()
     {
         var kind = CreateKind();
@@ -1295,6 +1327,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Holder, current read, and revoke
 
+    [Fact]
     public virtual async Task should_return_the_held_lease_to_its_live_holder_and_hold_it_against_any_other()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1332,6 +1365,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         takeover.PreviousGeneration.Should().Be(granted.Lease.Generation);
     }
 
+    [Fact]
     public virtual async Task should_return_the_held_lease_to_its_live_holder_inside_a_unit()
     {
         _SkipUnlessEnlistedGrant();
@@ -1358,6 +1392,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await host.Leases.GetStatusAsync(granted.Lease!, AbortToken)).Should().Be(LeaseFenceStatus.Current);
     }
 
+    [Fact]
     public virtual async Task should_read_the_current_attempt_with_its_holder_by_the_database_clock()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1448,6 +1483,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .BeNull();
     }
 
+    [Fact]
     public virtual async Task should_revoke_the_active_attempt_live_or_expired_and_nothing_else()
     {
         var kind = CreateKind();
@@ -1481,6 +1517,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         next.Lease!.Generation.Should().BeGreaterThan(liveLease.Generation);
     }
 
+    [Fact]
     public virtual async Task should_report_revoked_to_every_verb_of_the_revoked_generation_and_write_nothing()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1519,6 +1556,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(revoked, "a refused verb on a revoked generation writes nothing");
     }
 
+    [Fact]
     public virtual async Task should_grant_a_new_generation_with_a_reset_takeover_count_after_a_revoke()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1542,6 +1580,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         next.Progress.Should().BeNull("a revocation clears the progress as a release does");
     }
 
+    [Fact]
     public virtual async Task should_read_a_revoked_attempt_as_revoked_and_keep_its_holder()
     {
         var (kind, resource) = (CreateKind(), CreateResource());
@@ -1565,6 +1604,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         snapshot.TakeoverCount.Should().Be(0);
     }
 
+    [Fact]
     public virtual async Task should_purge_a_revoked_lease_older_than_the_threshold()
     {
         var kind = CreateKind();
@@ -1589,6 +1629,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     #region Inspection
 
+    [Fact]
     public virtual async Task should_list_every_lease_of_a_kind_in_key_order_by_pages_without_repeat_or_gap()
     {
         var kind = CreateKind();
@@ -1637,6 +1678,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         exact.Next.Should().BeNull("a page that holds the last lease has no next page");
     }
 
+    [Fact]
     public virtual async Task should_partition_listed_and_counted_leases_into_live_expired_and_ended_by_the_database_clock()
     {
         var kind = CreateKind();
@@ -1747,6 +1789,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         }
     }
 
+    [Fact]
     public virtual async Task should_filter_by_tenant_or_the_host_scope_and_get_by_an_explicit_tenant()
     {
         var kind = CreateKind();
@@ -1807,6 +1850,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await host.Inspector.GetAsync(tenantA, kind, "shared", AbortToken))!.IsLive.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_match_the_resource_prefix_ordinally_and_with_every_character_literal()
     {
         var kind = CreateKind();
@@ -1866,6 +1910,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(new LeaseCount(1, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_report_progress_size_and_contract_without_its_bytes()
     {
         var kind = CreateKind();
@@ -1911,6 +1956,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         current.Should().Be(withProgress, "the current read and the inspector read the same attempt");
     }
 
+    [Fact]
     public virtual async Task should_list_the_kinds_in_use_in_ordinal_order_until_their_rows_are_purged()
     {
         var stem = CreateKind();
@@ -1937,6 +1983,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Equal(upper, lower);
     }
 
+    [Fact]
     public virtual async Task should_cap_each_state_count_on_its_own()
     {
         var kind = CreateKind();
@@ -1974,6 +2021,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         byInspector.Total.Should().Be(new LeaseCount(5, Capped: false));
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_invalid_inspection_before_reading()
     {
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);

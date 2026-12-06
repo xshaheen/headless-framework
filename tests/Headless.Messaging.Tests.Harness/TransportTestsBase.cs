@@ -66,6 +66,7 @@ public abstract class TransportTestsBase : TestBase
         return new TransportMessage(headers, body ?? "test-body"u8.ToArray());
     }
 
+    [Fact]
     public virtual async Task should_send_message_successfully()
     {
         // given
@@ -79,6 +80,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_send_bus_message_successfully()
     {
         if (!Capabilities.SupportsBusTransport)
@@ -97,6 +99,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_send_queue_message_successfully()
     {
         if (!Capabilities.SupportsQueueTransport)
@@ -115,6 +118,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_have_valid_broker_address()
     {
         // given, when
@@ -124,6 +128,7 @@ public abstract class TransportTestsBase : TestBase
         transport.BrokerAddress.Name.Should().NotBeNullOrEmpty();
     }
 
+    [Fact]
     public virtual async Task should_accept_message_with_application_headers()
     {
         // Skip if transport doesn't support headers
@@ -148,6 +153,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_send_multiple_messages_individually()
     {
         // given
@@ -165,6 +171,7 @@ public abstract class TransportTestsBase : TestBase
         results.Should().AllSatisfy(r => r.Succeeded.Should().BeTrue());
     }
 
+    [Fact]
     public virtual async Task should_return_failed_result_when_sending_after_dispose()
     {
         // given
@@ -181,6 +188,7 @@ public abstract class TransportTestsBase : TestBase
         result.Exception.Should().BeOfType<ObjectDisposedException>();
     }
 
+    [Fact]
     public virtual async Task should_handle_empty_message_body()
     {
         // given
@@ -194,6 +202,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_handle_large_message_body()
     {
         // given
@@ -209,6 +218,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_dispose_async_without_exception()
     {
         // given
@@ -219,6 +229,7 @@ public abstract class TransportTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
     public virtual async Task should_handle_concurrent_sends()
     {
         // given
@@ -245,6 +256,7 @@ public abstract class TransportTestsBase : TestBase
             .BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_accept_message_with_id()
     {
         // given
@@ -259,6 +271,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_accept_message_with_name()
     {
         // given
@@ -273,6 +286,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_handle_special_characters_in_message_body()
     {
         // given
@@ -287,6 +301,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_handle_null_header_values()
     {
         // given
@@ -301,6 +316,7 @@ public abstract class TransportTestsBase : TestBase
         result.Succeeded.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_handle_correlation_id_header()
     {
         // given

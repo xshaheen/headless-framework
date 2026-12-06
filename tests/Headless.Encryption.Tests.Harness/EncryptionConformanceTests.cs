@@ -25,6 +25,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
     protected TFixture Fixture { get; } = fixture;
 
+    [Fact]
     public virtual async Task should_provision_the_host_keys_and_round_trip_a_tenant_value()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -48,6 +49,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         }
     }
 
+    [Fact]
     public virtual async Task should_create_one_data_key_when_two_hosts_race_on_a_new_tenant()
     {
         await using var hostA = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -74,6 +76,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await hostA.Encryptor.DecryptStringAsync(frames[1], context, AbortToken)).Should().Be(_NationalId);
     }
 
+    [Fact]
     public virtual async Task should_decrypt_both_versions_and_flag_the_old_one_after_rotation()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -93,6 +96,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await host.Encryptor.DecryptAsync(fresh, context, AbortToken)).KeyIsCurrent.Should().BeTrue();
     }
 
+    [Fact]
     public virtual async Task should_stop_decrypting_on_every_host_within_the_cache_duration_after_a_shred()
     {
         await using var hostA = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -116,6 +120,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await hostB.Encryptor.DecryptStringAsync(stays, keptContext, AbortToken)).Should().Be(_NationalId);
     }
 
+    [Fact]
     public virtual async Task should_leave_no_key_when_a_shred_races_first_encryptions_and_refuse_new_ones()
     {
         await using var hostA = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -159,6 +164,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
 
+    [Fact]
     public virtual async Task should_rewrap_every_key_so_old_values_decrypt_under_the_new_key_encryption_key()
     {
         var table = EncryptionFixtureExtensions.UniqueTable();
@@ -196,6 +202,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await after.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
 
+    [Fact]
     public virtual async Task should_refuse_an_insert_whose_version_is_taken()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -218,6 +225,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await host.Store.GetAsync(Guid.CreateVersion7(), AbortToken)).Should().BeNull();
     }
 
+    [Fact]
     public virtual async Task should_delete_a_version_only_while_a_newer_one_exists()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -238,6 +246,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
             .BeEquivalentTo([(DataKeyKind.Lookup, 2), (DataKeyKind.Data, 1)]);
     }
 
+    [Fact]
     public virtual async Task should_match_a_blind_index_across_hosts_through_a_rotation_and_retirement()
     {
         await using var writer = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -263,6 +272,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);
     }
 
+    [Fact]
     public virtual async Task should_keep_scopes_that_differ_only_by_case_apart()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -276,6 +286,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await host.Store.ListScopeAsync(lower, AbortToken)).Should().HaveCount(2);
     }
 
+    [Fact]
     public virtual async Task should_page_every_key_in_id_order()
     {
         var table = EncryptionFixtureExtensions.UniqueTable();
@@ -307,6 +318,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         all.Should().OnlyHaveUniqueItems(k => k.KeyId);
     }
 
+    [Fact]
     public virtual async Task should_replace_the_wrapped_form_of_one_key()
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
@@ -330,6 +342,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
             .BeFalse();
     }
 
+    [Fact]
     public virtual async Task should_fail_the_start_naming_the_deploy_step_when_the_key_table_is_missing()
     {
         var builder = Host.CreateApplicationBuilder();
@@ -347,6 +360,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
             .WithMessage("*resources provision*");
     }
 
+    [Fact]
     public virtual async Task should_report_an_unreachable_database_from_the_store()
     {
         var services = new ServiceCollection();

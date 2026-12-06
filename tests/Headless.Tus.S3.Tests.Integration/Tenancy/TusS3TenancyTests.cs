@@ -75,6 +75,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_keep_every_object_of_a_tenants_uploads_under_the_tenants_folder()
     {
         // given - an upload in progress that holds a part and a tail segment, and a finished upload
@@ -106,6 +107,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_hide_a_tenants_upload_from_every_other_tenant()
     {
         // given
@@ -131,6 +133,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_refuse_every_call_made_outside_a_tenant()
     {
         // given
@@ -148,6 +151,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         (await _ListKeysAsync(_options.Prefix)).Should().OnlyContain(key => key.Contains("/.tenants/acme/"));
     }
 
+    [Fact]
     public virtual async Task should_remove_a_tenants_expired_upload_and_abort_its_multipart_upload_with_no_ambient_tenant()
     {
         // given - an expired upload of tenant acme that holds a part and a tail segment, and a live one
@@ -183,6 +187,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         }
     }
 
+    [Fact]
     public virtual async Task should_remove_the_expired_uploads_of_every_tenant_and_of_none_in_one_pass()
     {
         // given - an expired upload in each of two tenants and one kept outside any tenant, as an upload created
@@ -208,6 +213,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
             .OnlyContain(key => key.StartsWith($"{_options.Prefix}.tus/.tenants/globex/{live}/"));
     }
 
+    [Fact]
     public virtual async Task should_sweep_a_tenant_whose_id_has_the_shape_of_a_file_id()
     {
         // given - a tenant id that is also a valid file id, so its folder could be mistaken for a working set
@@ -266,6 +272,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         (await unscopedStore.GetUploadOffsetAsync(unscoped, AbortToken)).Should().Be(11 * _MiB);
     }
 
+    [Fact]
     public virtual async Task should_delete_a_tenants_upload_with_every_object_it_owns()
     {
         // given - a finished upload and one in progress with a part
@@ -287,6 +294,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         (await _ListMultipartUploadIdsAsync($"{_options.Prefix}.tenants/acme/{inProgress}")).Should().BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_build_a_final_upload_from_partial_uploads_of_the_same_tenant()
     {
         // given
@@ -321,6 +329,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         (await _ListKeysAsync(_options.Prefix)).Should().Contain($"{_options.Prefix}.tenants/acme/{final}");
     }
 
+    [Fact]
     public virtual async Task should_purge_the_uploads_of_every_tenant_and_of_none()
     {
         // given - in a tenant and outside any: a finished upload and one in progress; and another writer's object
@@ -445,86 +454,14 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
 [Collection<TusS3MinioFixture>]
 public sealed class MinioTusS3TenancyTests(TusS3MinioFixture fixture) : TusS3TenancyTestsBase(fixture)
 {
-    [Fact]
-    public override Task should_keep_every_object_of_a_tenants_uploads_under_the_tenants_folder() =>
-        base.should_keep_every_object_of_a_tenants_uploads_under_the_tenants_folder();
-
-    [Fact]
-    public override Task should_hide_a_tenants_upload_from_every_other_tenant() =>
-        base.should_hide_a_tenants_upload_from_every_other_tenant();
-
-    [Fact]
-    public override Task should_refuse_every_call_made_outside_a_tenant() =>
-        base.should_refuse_every_call_made_outside_a_tenant();
-
-    [Fact]
-    public override Task should_remove_a_tenants_expired_upload_and_abort_its_multipart_upload_with_no_ambient_tenant() =>
-        base.should_remove_a_tenants_expired_upload_and_abort_its_multipart_upload_with_no_ambient_tenant();
-
-    [Fact]
-    public override Task should_remove_the_expired_uploads_of_every_tenant_and_of_none_in_one_pass() =>
-        base.should_remove_the_expired_uploads_of_every_tenant_and_of_none_in_one_pass();
-
-    [Fact]
-    public override Task should_sweep_a_tenant_whose_id_has_the_shape_of_a_file_id() =>
-        base.should_sweep_a_tenant_whose_id_has_the_shape_of_a_file_id();
-
     // No leak scenario here: MinIO lists multipart uploads only under an exact object key, so the sweep's listing
     // over a whole prefix finds none, for a tenant as for the uploads kept outside one.
-
-    [Fact]
-    public override Task should_delete_a_tenants_upload_with_every_object_it_owns() =>
-        base.should_delete_a_tenants_upload_with_every_object_it_owns();
-
-    [Fact]
-    public override Task should_build_a_final_upload_from_partial_uploads_of_the_same_tenant() =>
-        base.should_build_a_final_upload_from_partial_uploads_of_the_same_tenant();
-
-    [Fact]
-    public override Task should_purge_the_uploads_of_every_tenant_and_of_none() =>
-        base.should_purge_the_uploads_of_every_tenant_and_of_none();
 }
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackTusS3TenancyTests(TusS3LocalStackFixture fixture) : TusS3TenancyTestsBase(fixture)
 {
     [Fact]
-    public override Task should_keep_every_object_of_a_tenants_uploads_under_the_tenants_folder() =>
-        base.should_keep_every_object_of_a_tenants_uploads_under_the_tenants_folder();
-
-    [Fact]
-    public override Task should_hide_a_tenants_upload_from_every_other_tenant() =>
-        base.should_hide_a_tenants_upload_from_every_other_tenant();
-
-    [Fact]
-    public override Task should_refuse_every_call_made_outside_a_tenant() =>
-        base.should_refuse_every_call_made_outside_a_tenant();
-
-    [Fact]
-    public override Task should_remove_a_tenants_expired_upload_and_abort_its_multipart_upload_with_no_ambient_tenant() =>
-        base.should_remove_a_tenants_expired_upload_and_abort_its_multipart_upload_with_no_ambient_tenant();
-
-    [Fact]
-    public override Task should_remove_the_expired_uploads_of_every_tenant_and_of_none_in_one_pass() =>
-        base.should_remove_the_expired_uploads_of_every_tenant_and_of_none_in_one_pass();
-
-    [Fact]
-    public override Task should_sweep_a_tenant_whose_id_has_the_shape_of_a_file_id() =>
-        base.should_sweep_a_tenant_whose_id_has_the_shape_of_a_file_id();
-
-    [Fact]
     public override Task should_judge_a_multipart_upload_only_against_the_uploads_of_its_own_tenant() =>
         base.should_judge_a_multipart_upload_only_against_the_uploads_of_its_own_tenant();
-
-    [Fact]
-    public override Task should_delete_a_tenants_upload_with_every_object_it_owns() =>
-        base.should_delete_a_tenants_upload_with_every_object_it_owns();
-
-    [Fact]
-    public override Task should_build_a_final_upload_from_partial_uploads_of_the_same_tenant() =>
-        base.should_build_a_final_upload_from_partial_uploads_of_the_same_tenant();
-
-    [Fact]
-    public override Task should_purge_the_uploads_of_every_tenant_and_of_none() =>
-        base.should_purge_the_uploads_of_every_tenant_and_of_none();
 }

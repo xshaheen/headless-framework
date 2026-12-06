@@ -23,6 +23,7 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Guarantee("MSG-STORE-04")]
+    [Fact]
     public virtual async Task should_preserve_schedules_and_revocation_across_restart_and_clock_steps()
     {
         var clock = new SchedulingTestClock(DateTimeOffset.UtcNow);
