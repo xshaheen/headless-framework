@@ -9,23 +9,23 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
+public sealed class PostgreSqlSearchHealthCheckTests : TestBase
 {
     [Fact]
     public async Task should_register_check_with_default_name_and_empty_tags()
     {
         var services = new ServiceCollection();
-        services.AddHealthChecks().AddPostgreSqlArabicSearch();
+        services.AddHealthChecks().AddPostgreSqlSearch();
 
         await using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
         var registration = options.Registrations.Should().ContainSingle().Which;
 
-        registration.Name.Should().Be(PostgreSqlArabicSearchHealthChecksExtensions.DefaultName);
+        registration.Name.Should().Be(PostgreSqlSearchHealthChecksExtensions.DefaultName);
         registration.FailureStatus.Should().Be(HealthStatus.Unhealthy);
         registration.Tags.Should().BeEmpty();
         registration.Timeout.Should().Be(Timeout.InfiniteTimeSpan);
-        registration.Factory(provider).Should().BeOfType<PostgreSqlArabicSearchHealthCheck>();
+        registration.Factory(provider).Should().BeOfType<PostgreSqlSearchHealthCheck>();
     }
 
     [Fact]
@@ -34,10 +34,10 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var services = new ServiceCollection();
         services
             .AddHealthChecks()
-            .AddPostgreSqlArabicSearch(
-                name: "arabic-search",
-                version: ArabicSearchVersion.V1,
-                requireTrigrams: false,
+            .AddPostgreSqlSearch(
+                name: "trigram-search",
+                version: null,
+                requireTrigrams: true,
                 failureStatus: HealthStatus.Degraded,
                 tags: ["ready", "database"],
                 timeout: TimeSpan.FromSeconds(5)
@@ -47,7 +47,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var options = provider.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
         var registration = options.Registrations.Should().ContainSingle().Which;
 
-        registration.Name.Should().Be("arabic-search");
+        registration.Name.Should().Be("trigram-search");
         registration.FailureStatus.Should().Be(HealthStatus.Degraded);
         registration.Tags.Should().BeEquivalentTo(["ready", "database"]);
         registration.Timeout.Should().Be(TimeSpan.FromSeconds(5));
@@ -59,20 +59,22 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var services = new ServiceCollection();
         var builder = services.AddHealthChecks();
 
-        var nullBuilder = () => PostgreSqlArabicSearchHealthChecksExtensions.AddPostgreSqlArabicSearch(null!);
-        var blankName = () => builder.AddPostgreSqlArabicSearch(name: "  ");
-        var invalidVersion = () => builder.AddPostgreSqlArabicSearch(version: (ArabicSearchVersion)999);
+        var nullBuilder = () => PostgreSqlSearchHealthChecksExtensions.AddPostgreSqlSearch(null!);
+        var blankName = () => builder.AddPostgreSqlSearch(name: "  ");
+        var invalidVersion = () => builder.AddPostgreSqlSearch(version: (ArabicSearchVersion)999);
+        var nothingEnabled = () => builder.AddPostgreSqlSearch(version: null, requireTrigrams: false);
 
         nullBuilder.Should().Throw<ArgumentNullException>().WithParameterName("builder");
         blankName.Should().Throw<ArgumentException>().WithParameterName("name");
         invalidVersion.Should().Throw<ArgumentOutOfRangeException>();
+        nothingEnabled.Should().Throw<ArgumentException>().WithParameterName("requireTrigrams");
     }
 
     [Fact]
     public async Task should_report_degraded_when_postgresql_search_is_not_configured()
     {
         var services = new ServiceCollection();
-        services.AddHealthChecks().AddPostgreSqlArabicSearch();
+        services.AddHealthChecks().AddPostgreSqlSearch();
 
         await using var provider = services.BuildServiceProvider();
         var (registration, check) = _Resolve(provider);
@@ -80,7 +82,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var result = await check.CheckHealthAsync(new HealthCheckContext { Registration = registration }, AbortToken);
 
         result.Status.Should().Be(HealthStatus.Degraded);
-        result.Description.Should().Be(PostgreSqlArabicSearchHealthCheck.NotConfiguredDescription);
+        result.Description.Should().Be(PostgreSqlSearchHealthCheck.NotConfiguredDescription);
     }
 
     [Fact]
@@ -89,7 +91,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessSearch(setup => setup.UsePostgreSql(options => options.ConnectionString = " "));
-        services.AddHealthChecks().AddPostgreSqlArabicSearch(failureStatus: HealthStatus.Degraded);
+        services.AddHealthChecks().AddPostgreSqlSearch(failureStatus: HealthStatus.Degraded);
 
         await using var provider = services.BuildServiceProvider();
         var (registration, check) = _Resolve(provider);
@@ -97,7 +99,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var result = await check.CheckHealthAsync(new HealthCheckContext { Registration = registration }, AbortToken);
 
         result.Status.Should().Be(HealthStatus.Degraded);
-        result.Description.Should().Be(PostgreSqlArabicSearchHealthCheck.OptionsResolutionFailedDescription);
+        result.Description.Should().Be(PostgreSqlSearchHealthCheck.OptionsResolutionFailedDescription);
         result.Exception.Should().BeOfType<OptionsValidationException>();
     }
 
@@ -112,7 +114,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
                 "Host=127.0.0.1;Port=1;Database=search;Username=postgres;Password=super-secret-value;Timeout=1"
             )
         );
-        services.AddHealthChecks().AddPostgreSqlArabicSearch();
+        services.AddHealthChecks().AddPostgreSqlSearch();
 
         await using var provider = services.BuildServiceProvider();
         var (registration, check) = _Resolve(provider);
@@ -120,7 +122,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var result = await check.CheckHealthAsync(new HealthCheckContext { Registration = registration }, AbortToken);
 
         result.Status.Should().Be(HealthStatus.Unhealthy);
-        result.Description.Should().Be(PostgreSqlArabicSearchHealthCheck.ProbeFailedDescription);
+        result.Description.Should().Be(PostgreSqlSearchHealthCheck.ProbeFailedDescription);
         result.Description.Should().NotContain("super-secret-value");
         result.Description.Should().NotContain("127.0.0.1");
         result.Exception.Should().NotBeNull();
@@ -131,7 +133,7 @@ public sealed class PostgreSqlArabicSearchHealthCheckTests : TestBase
         var options = provider.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
         var registration = options
             .Registrations.Should()
-            .ContainSingle(r => r.Name == PostgreSqlArabicSearchHealthChecksExtensions.DefaultName)
+            .ContainSingle(r => r.Name == PostgreSqlSearchHealthChecksExtensions.DefaultName)
             .Which;
 
         return (registration, registration.Factory(provider));

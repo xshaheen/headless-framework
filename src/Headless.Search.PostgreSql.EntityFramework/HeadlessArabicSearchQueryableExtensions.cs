@@ -38,8 +38,8 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <param name="searchKey">The stored search key column, declared with <c>HasArabicSearchKey</c>.</param>
     /// <param name="term">The text the user searched for.</param>
     /// <param name="mode">
-    /// Whether to require a normalized substring match (<see cref="ArabicSearchMatchMode.Substring" />, the default)
-    /// or also accept <c>pg_trgm</c> word-similarity matches (<see cref="ArabicSearchMatchMode.WordSimilarity" />).
+    /// Whether to require a normalized substring match (<see cref="SearchMatchMode.Substring" />, the default) or also
+    /// accept <c>pg_trgm</c> word-similarity matches (<see cref="SearchMatchMode.WordSimilarity" />).
     /// </param>
     /// <returns>The filtered query.</returns>
     /// <remarks>
@@ -48,12 +48,11 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// Its key is empty, and a bare <c>LIKE '%%'</c> would match every row.
     /// </para>
     /// <para>
-    /// Both <see cref="ArabicSearchMatchMode.Substring" /> (<c>LIKE</c>) and
-    /// <see cref="ArabicSearchMatchMode.WordSimilarity" /> (<c>LIKE</c> or <c>&lt;%</c>) are served by the key's GIN
-    /// <c>gin_trgm_ops</c> index. A term whose key is shorter than three characters gives the index nothing to look
-    /// up, so the database scans the table; require a minimum length where the table is large. For
-    /// <see cref="ArabicSearchMatchMode.WordSimilarity" />, pair with
-    /// <c>PostgreSqlArabicSearch.WithWordSimilarityThreshold</c> on the connection string (default <c>0.5</c>) and
+    /// Both <see cref="SearchMatchMode.Substring" /> (<c>LIKE</c>) and <see cref="SearchMatchMode.WordSimilarity" />
+    /// (<c>LIKE</c> or <c>&lt;%</c>) are served by the key's GIN <c>gin_trgm_ops</c> index. A term whose key is shorter
+    /// than three characters gives the index nothing to look up, so the database scans the table; require a minimum
+    /// length where the table is large. For <see cref="SearchMatchMode.WordSimilarity" />, pair with
+    /// <c>PostgreSqlSearch.WithWordSimilarityThreshold</c> on the connection string (default <c>0.5</c>) and
     /// <see cref="OrderByArabicSearchRank{T}" /> to put exact matches ahead of typos. Usable only in a model that
     /// calls <c>HasHeadlessArabicSearch</c>.
     /// </para>
@@ -70,7 +69,7 @@ public static class HeadlessArabicSearchQueryableExtensions
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
         string? term,
-        ArabicSearchMatchMode mode = ArabicSearchMatchMode.Substring
+        SearchMatchMode mode = SearchMatchMode.Substring
     )
     {
         Argument.IsNotNull(query);
@@ -78,9 +77,9 @@ public static class HeadlessArabicSearchQueryableExtensions
 
         var template = mode switch
         {
-            ArabicSearchMatchMode.Substring => _SubstringMatch,
-            ArabicSearchMatchMode.WordSimilarity => _WordSimilarityMatch,
-            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown Arabic search match mode."),
+            SearchMatchMode.Substring => _SubstringMatch,
+            SearchMatchMode.WordSimilarity => _WordSimilarityMatch,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown search match mode."),
         };
 
         // A captured variable, not a constant: EF Core sends it as a parameter, so every term shares one plan.
@@ -109,7 +108,7 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <c>DESC NULLS FIRST</c>. Usable only in a model that calls <c>HasHeadlessArabicSearch</c>.
     /// </remarks>
     /// <example>
-    /// <c>db.People.WhereArabicSearchMatches(p => p.NameSearch, term, ArabicSearchMatchMode.WordSimilarity).OrderByArabicSearchRank(p => p.NameSearch, term).ThenBy(p => p.Id)</c>
+    /// <c>db.People.WhereArabicSearchMatches(p => p.NameSearch, term, SearchMatchMode.WordSimilarity).OrderByArabicSearchRank(p => p.NameSearch, term).ThenBy(p => p.Id)</c>
     /// </example>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.

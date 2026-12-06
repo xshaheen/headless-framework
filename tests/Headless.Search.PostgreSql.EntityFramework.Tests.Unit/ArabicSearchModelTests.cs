@@ -152,7 +152,7 @@ public sealed class ArabicSearchModelTests : TestBase
         );
 
         var sql = context
-            .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", ArabicSearchMatchMode.WordSimilarity)
+            .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", SearchMatchMode.WordSimilarity)
             .ToQueryString();
 
         sql.Should().Contain("-- @term='ابرهيم'");
@@ -172,7 +172,7 @@ public sealed class ArabicSearchModelTests : TestBase
             }
         );
 
-        var act = () => context.People.WhereArabicSearchMatches(p => p.NameSearch, "احمد", (ArabicSearchMatchMode)999);
+        var act = () => context.People.WhereArabicSearchMatches(p => p.NameSearch, "احمد", (SearchMatchMode)999);
 
         act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("mode");
     }
