@@ -1,10 +1,10 @@
 # Headless.EntityFramework.Testing
 
-Tenant-isolation assertions for Headless EF Core contexts.
+Tenant-isolation assertions and deterministic EF Core test interceptors for Headless contexts.
 
 ## Why use this package
 
-A tenant-owned entity is isolated only when two things hold: the tenant query filter hides another tenant's rows, and the tenant write guard refuses a write to them. This package asserts both for any entity in your model: seed a row as tenant A, then prove tenant B reads nothing and its update and delete throw `CrossTenantWriteException`. It is kept out of `Headless.EntityFramework` so the production surface ships no test assertions.
+Provides `TenantIsolationDbAssertions` (proving tenant query filters hide other tenants' rows and tenant write guards throw `CrossTenantWriteException`) together with provider-agnostic EF Core test interceptors (`DbCommandCounterInterceptor`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, and `DbCommandFailureInterceptor`) for query-count budgets, deterministic race-condition tests, and transient-fault injection. Kept out of `Headless.EntityFramework` so production packages ship no test helpers.
 
 ## Install
 

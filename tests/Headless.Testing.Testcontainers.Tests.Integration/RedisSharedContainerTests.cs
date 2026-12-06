@@ -1,0 +1,60 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Testing.Testcontainers;
+using Headless.Testing.Tests;
+using Xunit;
+
+namespace Tests;
+
+public sealed class RedisSharedContainerTests : TestBase
+{
+    [Fact]
+    public async Task should_share_one_container_across_opt_in_fixtures_refuse_flush_and_keep_running_on_dispose()
+    {
+        if (!SharedTestContainers.IsEnabled)
+        {
+            return;
+        }
+
+        var expectedName = SharedTestContainers.ContainerName("redis", TestImages.Redis, string.Empty);
+
+        var first = new SharedRedisFixture();
+        var second = new SharedRedisFixture();
+
+        await ((IAsyncLifetime)first).InitializeAsync();
+        await ((IAsyncLifetime)second).InitializeAsync();
+
+        first.Container.Name.TrimStart('/').Should().Be(expectedName);
+        second.Container.Name.TrimStart('/').Should().Be(expectedName);
+        first.KeyPrefix.Should().NotBe(second.KeyPrefix);
+
+        // FlushAllAsync is refused on shared containers so one run cannot wipe another run's keys.
+        var flush = () => first.FlushAllAsync(AbortToken);
+        await flush.Should().ThrowAsync<InvalidOperationException>().WithMessage("*shared Redis container*KeyPrefix*");
+
+        // Disposing the first fixture must leave the shared container running for the second.
+        await first.DisposeAsync();
+        var ping = await second.Container.ExecAsync(["redis-cli", "PING"], AbortToken);
+        ping.Stdout.Trim().Should().Be("PONG");
+
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_allow_flush_all_on_default_private_redis_fixture()
+    {
+        await using var fixture = new HeadlessRedisFixture();
+        await ((IAsyncLifetime)fixture).InitializeAsync();
+
+        await fixture.Container.ExecAsync(["redis-cli", "SET", "k", "v"], AbortToken);
+        await fixture.FlushAllAsync(AbortToken);
+
+        var get = await fixture.Container.ExecAsync(["redis-cli", "GET", "k"], AbortToken);
+        get.Stdout.Trim().Should().BeEmpty();
+    }
+
+    private sealed class SharedRedisFixture : HeadlessRedisFixture
+    {
+        protected override bool ShareContainer => true;
+    }
+}
