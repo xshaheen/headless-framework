@@ -22,7 +22,9 @@ public sealed class EfTestInterceptorsTests : TestBase
 
             db.Items.Add(new Item { Name = "alpha" });
             await db.SaveChangesAsync(AbortToken);
+#pragma warning disable RCS1118 // A constant is inlined into the SQL text; a captured local makes EF bind a parameter.
             var target = "alpha";
+#pragma warning restore RCS1118
             var matched = await db.Items.Where(i => i.Name == target).ToListAsync(AbortToken);
             var count = await db.Items.CountAsync(AbortToken);
             _ = db.Items.ToList(); // sync reader

@@ -9,6 +9,7 @@ using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
 using Headless.MultiTenancy.Resources;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -103,7 +104,7 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
         // is absent, resolution finds nothing, and the endpoint executes as host context. The
         // deferred misorder path escalates to the Error-level dedicated event — once per host
         // even across two requests — and its message carries no path or route value.
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider, applyBeforeUseRouting: true);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -129,7 +130,7 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
     {
         // The Warning event stays exactly as it was for hosts with no route source; only a registered
         // route source escalates to the Error event.
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(
             loggerProvider: loggerProvider,
             applyBeforeUseRouting: true,
@@ -150,7 +151,7 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
         // A 404 probe on a misordered host leaves the endpoint null before AND after next(), so the
         // deferred detection cannot distinguish it from a correctly ordered pipeline and must not
         // burn the once-per-process slot — the subsequent matched request still gets the Error.
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider, applyBeforeUseRouting: true);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -171,7 +172,7 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
         string routeValueName = RouteTenantIdentifierSourceOptions.DefaultRouteValueName,
         CountingTenantStore? store = null,
         IList<string>? ignoredIdentifiers = null,
-        CapturingLoggerProvider? loggerProvider = null,
+        RecordingLoggerProvider? loggerProvider = null,
         bool applyBeforeUseRouting = false,
         bool registerDelegateSourceInsteadOfRoute = false
     )

@@ -1,13 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Net;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
 using Headless.PushNotifications.Apns.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -86,7 +85,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
     {
         // given
         _server.Responder = _ => new FakeApnsReply(status, reason);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(loggerProvider: logs);
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -294,7 +293,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
     {
         // given
         _server.Responder = _ => new FakeApnsReply(403, "InvalidProviderToken");
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(loggerProvider: logs);
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -307,7 +306,8 @@ public sealed class ApnsFailureClassificationTests : TestBase
 
         // then
         result.FailureKind.Should().Be(ApnsFailureKind.Authentication);
-        logs.Entries.Should()
+        _Texts(logs)
+            .Should()
             .Contain(e =>
                 e.Contains("InvalidProviderToken", StringComparison.Ordinal)
                 && e.Contains("configuration", StringComparison.OrdinalIgnoreCase)
@@ -322,7 +322,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
     {
         // given
         _server.Responder = _ => new FakeApnsReply(403, reason);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(loggerProvider: logs);
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -335,8 +335,8 @@ public sealed class ApnsFailureClassificationTests : TestBase
 
         // then - the event names the reason and calls it a configuration problem to fix, distinct from the generic
         // rejection warning.
-        logs.Entries.Should().Contain(e => e.Contains(reason, StringComparison.Ordinal));
-        logs.Entries.Should().Contain(e => e.Contains("ApnsTokenConfigurationError", StringComparison.Ordinal));
+        _Texts(logs).Should().Contain(e => e.Contains(reason, StringComparison.Ordinal));
+        _Texts(logs).Should().Contain(e => e.Contains("ApnsTokenConfigurationError", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -344,7 +344,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
     {
         // given - Apple: "Update the authentication token no more than once every 20 minutes."
         _server.Responder = _ => new FakeApnsReply(429, "TooManyProviderTokenUpdates");
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _server.CreateProvider(loggerProvider: logs);
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -357,55 +357,20 @@ public sealed class ApnsFailureClassificationTests : TestBase
 
         // then
         result.FailureKind.Should().Be(ApnsFailureKind.Authentication);
-        logs.Entries.Should()
+        _Texts(logs)
+            .Should()
             .Contain(e =>
                 e.Contains("TooManyProviderTokenUpdates", StringComparison.Ordinal)
                 && e.Contains("20 minutes", StringComparison.Ordinal)
             );
     }
 
-    /// <summary>Captures rendered log messages, structured values, and exception text as one string per entry.</summary>
-    private sealed class CapturingLoggerProvider : ILoggerProvider
+    /// <summary>
+    /// The event name, rendered message, every structured value, and the exception as one string per entry, because
+    /// all of them count as logged text.
+    /// </summary>
+    private static IEnumerable<string> _Texts(RecordingLoggerProvider logs)
     {
-        private readonly ConcurrentQueue<string> _entries = new();
-
-        public IReadOnlyList<string> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new CapturingLogger(_entries);
-        }
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(ConcurrentQueue<string> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return true;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                // The rendered message, the event name, every structured value, and the exception all count as
-                // logged text.
-                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? string.Join(' ', pairs.Select(p => $"{p.Key}={p.Value}"))
-                    : "";
-                entries.Enqueue($"{eventId.Name} {formatter(state, exception)} {values} {exception}");
-            }
-        }
+        return logs.Entries.Select(static e => $"{e.EventId.Name} {e.Rendered}");
     }
 }

@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Containers;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -126,12 +127,14 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         var cancelledName = $"cancel-x-{Guid.NewGuid():N}";
         var survivorName = $"cancel-y-{Guid.NewGuid():N}";
         var exchange = $"cancel-{Guid.NewGuid():N}";
-        var log = new List<(LogLevel Level, EventId EventId, string Message)>();
+#pragma warning disable CA2000 // The logger factory owns every provider it is given and disposes it with the host.
+        var log = new RecordingLoggerProvider();
+#pragma warning restore CA2000
         var services = new ServiceCollection();
         services.AddLogging(builder =>
         {
             builder.AddProvider(LoggerProvider);
-            builder.AddProvider(new CapturingLoggerProvider(log));
+            builder.AddProvider(log);
             builder.SetMinimumLevel(LogLevel.Debug);
         });
         services.AddSingleton<CancelledConsumer>();
@@ -278,7 +281,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
 
     private sealed class CancelHost(
         ServiceProvider services,
-        List<(LogLevel Level, EventId EventId, string Message)> log,
+        RecordingLoggerProvider log,
         string cancelledQueue,
         string survivorQueue
     ) : IAsyncDisposable
@@ -295,10 +298,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
 
         public int CountEvents(string eventName)
         {
-            lock (log)
-            {
-                return log.Count(entry => string.Equals(entry.EventId.Name, eventName, StringComparison.Ordinal));
-            }
+            return log.Entries.Count(entry => string.Equals(entry.EventId.Name, eventName, StringComparison.Ordinal));
         }
 
         public bool LoggedEvent(string eventName) => CountEvents(eventName) > 0;

@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -95,7 +95,7 @@ public sealed class SetupTests : TestBase
     public async Task should_not_log_the_absent_cross_host_signal_when_the_provider_runs_in_one_process()
     {
         // given
-        using var logs = new EventNameLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging(builder => builder.AddProvider(logs));
         services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
@@ -110,7 +110,7 @@ public sealed class SetupTests : TestBase
 
         // then — an in-process lock has no other host to reach, so there is nothing to tell the operator.
         await act.Should().NotThrowAsync();
-        logs.EventNames.Should().NotContain("CrossHostReleaseSignalAbsent");
+        logs.Entries.Select(static e => e.EventId.Name).Should().NotContain("CrossHostReleaseSignalAbsent");
     }
 
     [Fact]
@@ -229,40 +229,6 @@ public sealed class SetupTests : TestBase
                 if (string.Equals(eventId.Name, eventName, StringComparison.Ordinal))
                 {
                     logged.TrySetResult();
-                }
-            }
-        }
-    }
-
-    /// <summary>Records only the event names the lock primitives log, which is all these tests assert on.</summary>
-    private sealed class EventNameLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentBag<string> _eventNames = [];
-
-        public IReadOnlyCollection<string> EventNames => _eventNames;
-
-        public ILogger CreateLogger(string categoryName) => new EventNameLogger(_eventNames);
-
-        public void Dispose() { }
-
-        private sealed class EventNameLogger(ConcurrentBag<string> eventNames) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                if (eventId.Name is { } name)
-                {
-                    eventNames.Add(name);
                 }
             }
         }

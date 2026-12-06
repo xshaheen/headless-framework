@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 
@@ -26,12 +27,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             AutoRecoveryDelay = TimeSpan.FromMinutes(6), // > 5-minute threshold
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryDelayTooLarge").Should().BeTrue();
+        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
     }
 
     [Fact]
@@ -43,12 +45,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             AutoRecoveryDelay = TimeSpan.FromMinutes(10),
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryDelayTooLarge").Should().BeFalse();
+        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeFalse();
     }
 
     [Fact]
@@ -60,12 +63,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             AutoRecoveryDelay = TimeSpan.FromMinutes(5), // exactly the threshold — not exceeded
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryDelayTooLarge").Should().BeFalse();
+        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeFalse();
     }
 
     // ────────────────────────────────────────────────────────────
@@ -81,12 +85,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             DistributedCacheCircuitBreakerDuration = TimeSpan.Zero, // breaker disabled (the default) — no bypass window
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryWithoutCircuitBreaker").Should().BeTrue();
+        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeTrue();
     }
 
     [Fact]
@@ -98,12 +103,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             DistributedCacheCircuitBreakerDuration = TimeSpan.Zero,
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
+        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
     }
 
     [Fact]
@@ -115,12 +121,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30), // breaker on — bypass window exists
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
+        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
     }
 
     // ────────────────────────────────────────────────────────────
@@ -140,12 +147,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
+        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
     }
 
     [Fact]
@@ -161,12 +169,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
+        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
     }
 
     [Fact]
@@ -182,12 +191,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
+        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
     }
 
     [Fact]
@@ -203,12 +213,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
+        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
     }
 
     // ────────────────────────────────────────────────────────────
@@ -228,12 +239,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FactorySoftTimeoutInertWithoutFailSafe").Should().BeTrue();
+        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeTrue();
     }
 
     [Fact]
@@ -251,12 +263,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
+        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
     }
 
     [Fact]
@@ -272,12 +285,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
+        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
     }
 
     // ────────────────────────────────────────────────────────────
@@ -296,12 +310,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("EagerRefreshThresholdTooHigh").Should().BeTrue();
+        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
     }
 
     [Fact]
@@ -316,12 +331,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("EagerRefreshThresholdTooHigh").Should().BeTrue();
+        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
     }
 
     [Fact]
@@ -336,12 +352,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("EagerRefreshThresholdTooHigh").Should().BeFalse();
+        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeFalse();
     }
 
     [Fact]
@@ -352,12 +369,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("EagerRefreshThresholdTooHigh").Should().BeFalse();
+        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeFalse();
     }
 
     // ────────────────────────────────────────────────────────────
@@ -369,13 +387,13 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
     {
         var options = new HybridCacheOptions(); // DefaultEntryOptions is null
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger
-            .Warnings()
+        _Warnings(logs)
             .Should()
             .NotContain(e =>
                 e.Name == "FailSafeMaxDurationNotBeyondDuration"
@@ -405,16 +423,17 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryDelayTooLarge").Should().BeTrue();
-        logger.HasWarning("FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
-        logger.HasWarning("EagerRefreshThresholdTooHigh").Should().BeTrue();
+        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
+        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
+        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
         // FactorySoftTimeoutInertWithoutFailSafe is NOT raised: IsFailSafeEnabled=true here
-        logger.HasWarning("FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
+        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
     }
 
     // (Check 5 — "no invalidation consumer registered" — was removed: a host without a backplane fails its startup
@@ -432,54 +451,24 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
         // suppress advising.
         var options = new HybridCacheOptions { EnableAutoRecovery = true, AutoRecoveryDelay = TimeSpan.FromMinutes(6) };
 
-        var logger = new CapturingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
         var advisor = new HybridCacheBestPracticesAdvisor(options, logger, instanceName: "products");
 
         await advisor.ValidateAsync(AbortToken);
 
-        logger.HasWarning("AutoRecoveryDelayTooLarge").Should().BeTrue();
-    }
-}
-
-/// <summary>
-/// Minimal <see cref="ILogger{T}"/> capture for <see cref="HybridCacheBestPracticesAdvisor"/> tests.
-/// Stores the <see cref="EventId"/> (name + id) for each log call so tests can assert on event names.
-/// </summary>
-internal sealed class CapturingLogger : ILogger<HybridCacheBestPracticesAdvisor>
-{
-    private readonly List<(LogLevel Level, EventId Event)> _entries = [];
-
-    public IDisposable? BeginScope<TState>(TState state)
-        where TState : notnull
-    {
-        return null;
+        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
     }
 
-    public bool IsEnabled(LogLevel logLevel)
+    private static IEnumerable<EventId> _Warnings(RecordingLoggerProvider logs)
     {
-        return true;
+        return logs.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.EventId);
     }
 
-    public void Log<TState>(
-        LogLevel logLevel,
-        EventId eventId,
-        TState state,
-        Exception? exception,
-        Func<TState, Exception?, string> formatter
-    )
+    private static bool _HasWarning(RecordingLoggerProvider logs, string eventName)
     {
-        _entries.Add((logLevel, eventId));
-    }
-
-    public IEnumerable<EventId> Warnings()
-    {
-        return _entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Event);
-    }
-
-    public bool HasWarning(string eventName)
-    {
-        return _entries.Exists(e =>
-            e.Level == LogLevel.Warning && string.Equals(e.Event.Name, eventName, StringComparison.Ordinal)
+        return logs.Entries.Any(e =>
+            e.Level == LogLevel.Warning && string.Equals(e.EventId.Name, eventName, StringComparison.Ordinal)
         );
     }
 }

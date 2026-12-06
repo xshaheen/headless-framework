@@ -1,11 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
 using Headless.PushNotifications.Apns.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -266,7 +266,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(10)
         );
         var pkcs12 = TestCertificates.ToPkcs12Base64(certificate, _Password);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, pkcs12, logs);
 
         // when
@@ -274,11 +274,11 @@ public sealed class ApnsCertificateAuthTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        var warning = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateExpiringSoon").Subject;
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateExpiringSoon").Subject;
         warning.Level.Should().Be(LogLevel.Warning);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = pkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -290,7 +290,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(-300),
             clock.GetUtcNow().AddDays(60)
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, TestCertificates.ToPkcs12Base64(certificate, _Password), logs);
 
         // when
@@ -298,7 +298,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpiringSoon");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpiringSoon");
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(-300),
             clock.GetUtcNow().AddDays(-1)
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, TestCertificates.ToPkcs12Base64(certificate, _Password), logs);
 
         // when
@@ -439,7 +439,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         // given
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         using var expired = TestCertificates.CreateClient(
             clock.GetUtcNow().AddDays(-300),
@@ -473,12 +473,12 @@ public sealed class ApnsCertificateAuthTests : TestBase
 
         // then
         holder.Certificate.Thumbprint.Should().Be(_clientCertificate.Thumbprint);
-        var error = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateReloadFailed").Subject;
+        var error = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateReloadFailed").Subject;
         error.Level.Should().Be(LogLevel.Error);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(renewedPassword, StringComparison.Ordinal));
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(renewedPassword, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = _clientPkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -487,7 +487,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         // given
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         var original = holder.Certificate;
         using var renewed = TestCertificates.CreateClient(
@@ -503,8 +503,8 @@ public sealed class ApnsCertificateAuthTests : TestBase
         // An in-flight handshake may still hold the replaced certificate, so it is not disposed yet.
         original.HasPrivateKey.Should().BeTrue();
         original.Thumbprint.Should().Be(_clientCertificate.Thumbprint);
-        logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateReloaded");
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateReloaded");
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -513,7 +513,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         // given
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         var original = holder.Certificate;
         var changed = _CertificateOptions(_clientPkcs12);
@@ -527,7 +527,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         holder.Certificate.Should().BeSameAs(original);
         logs.Entries.Should()
             .NotContain(e =>
-                e.EventName != null && e.EventName.StartsWith("ApnsCertificate", StringComparison.Ordinal)
+                e.EventId.Name != null && e.EventId.Name.StartsWith("ApnsCertificate", StringComparison.Ordinal)
             );
     }
 
@@ -611,10 +611,10 @@ public sealed class ApnsCertificateAuthTests : TestBase
             clock.GetUtcNow().AddDays(32).AddHours(12)
         );
         var pkcs12 = TestCertificates.ToPkcs12Base64(certificate, _Password);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildHost(clock, pkcs12, logs);
         await host.StartAsync(AbortToken);
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpiringSoon");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpiringSoon");
 
         // when: two daily checks bring the expiry within 30 days
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
@@ -622,7 +622,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
 
         // then
-        var warning = logs.Entries.Should().ContainSingle(e => e.EventName == "ApnsCertificateExpiringSoon").Subject;
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Name == "ApnsCertificateExpiringSoon").Subject;
         warning.Level.Should().Be(LogLevel.Warning);
 
         // when: the checks run past the expiry
@@ -633,12 +633,12 @@ public sealed class ApnsCertificateAuthTests : TestBase
 
         // then
         var expired = logs
-            .Entries.Where(e => string.Equals(e.EventName, "ApnsCertificateExpired", StringComparison.Ordinal))
+            .Entries.Where(e => string.Equals(e.EventId.Name, "ApnsCertificateExpired", StringComparison.Ordinal))
             .ToList();
         expired.Should().NotBeEmpty().And.OnlyContain(e => e.Level == LogLevel.Error);
-        logs.Entries.Should().NotContain(e => e.Text.Contains(_Password, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(_Password, StringComparison.Ordinal));
         var certificatePrefix = pkcs12[..40];
-        logs.Entries.Should().NotContain(e => e.Text.Contains(certificatePrefix, StringComparison.Ordinal));
+        logs.Entries.Should().NotContain(e => e.Rendered.Contains(certificatePrefix, StringComparison.Ordinal));
 
         await host.StopAsync(AbortToken);
     }
@@ -659,7 +659,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         var monitor = new TestOptionsMonitor(
             _CertificateOptions(TestCertificates.ToPkcs12Base64(certificate, _Password))
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
         using var loggerFactory = new LoggerFactory([logs]);
         using var check = new ApnsCertificateExpiryCheck(
@@ -670,7 +670,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
             loggerFactory.CreateLogger<ApnsCertificateExpiryCheck>()
         );
         await check.StartAsync(AbortToken);
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
 
@@ -679,7 +679,7 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(ApnsCertificateExpiryCheck.RecheckPeriod);
 
         // then
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
 
@@ -688,10 +688,10 @@ public sealed class ApnsCertificateAuthTests : TestBase
         clock.Advance(TimeSpan.FromDays(400));
 
         // then
-        logs.Entries.Count(e => string.Equals(e.EventName, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
+        logs.Entries.Count(e => string.Equals(e.EventId.Name, "ApnsCertificateExpiringSoon", StringComparison.Ordinal))
             .Should()
             .Be(1);
-        logs.Entries.Should().NotContain(e => e.EventName == "ApnsCertificateExpired");
+        logs.Entries.Should().NotContain(e => e.EventId.Name == "ApnsCertificateExpired");
     }
 
     #endregion
@@ -868,52 +868,6 @@ public sealed class ApnsCertificateAuthTests : TestBase
                 {
                     owner._listeners.Remove(listener);
                 }
-            }
-        }
-    }
-
-    private sealed record LogEntry(LogLevel Level, string? EventName, string Text);
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<LogEntry> _entries = new();
-
-        public IReadOnlyList<LogEntry> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new CapturingLogger(_entries);
-        }
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(ConcurrentQueue<LogEntry> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return true;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? string.Join(' ', pairs.Select(p => $"{p.Key}={p.Value}"))
-                    : "";
-                entries.Enqueue(
-                    new LogEntry(logLevel, eventId.Name, $"{formatter(state, exception)} {values} {exception}")
-                );
             }
         }
     }

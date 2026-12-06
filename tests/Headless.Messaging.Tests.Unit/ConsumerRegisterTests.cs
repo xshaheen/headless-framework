@@ -5,6 +5,7 @@ using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -1039,7 +1040,7 @@ public sealed class ConsumerRegisterTests : TestBase
     [Fact]
     public async Task open_admission_during_pause_latency_logs_debug_without_warning()
     {
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
         var mockCircuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
         mockCircuitBreaker.TryAcquireHalfOpenProbe($"0:{BootstrapReadyConsumer.Identity}").Returns(4L);
         mockCircuitBreaker
@@ -1056,7 +1057,7 @@ public sealed class ConsumerRegisterTests : TestBase
             configureServices: services =>
                 services
                     .ConfigureMessaging(messaging => messaging.Message<BootstrapReadyMessage>("ready-messageName"))
-                    .AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs))
+                    .AddSingleton<ILoggerProvider>(logs)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         typeof(ConsumerRegister)
@@ -1082,18 +1083,18 @@ public sealed class ConsumerRegisterTests : TestBase
 
         await client.OnMessageCallback!(transport, null);
 
-        logs.Where(entry => entry.EventId.Id is 4114 or 4115)
+        logs.Entries.Where(entry => entry.EventId.Id is 4114 or 4115)
             .Should()
             .ContainSingle()
             .Which.Level.Should()
             .Be(LogLevel.Debug);
-        logs.Single(entry => entry.EventId.Id is 4114 or 4115).EventId.Id.Should().Be(4114);
+        logs.Entries.Single(entry => entry.EventId.Id is 4114 or 4115).EventId.Id.Should().Be(4114);
     }
 
     [Fact]
     public async Task open_admission_after_pause_completed_logs_one_warning()
     {
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
         var mockCircuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
         mockCircuitBreaker.TryAcquireHalfOpenProbe($"0:{BootstrapReadyConsumer.Identity}").Returns(4L);
         mockCircuitBreaker
@@ -1110,7 +1111,7 @@ public sealed class ConsumerRegisterTests : TestBase
             configureServices: services =>
                 services
                     .ConfigureMessaging(messaging => messaging.Message<BootstrapReadyMessage>("ready-messageName"))
-                    .AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs))
+                    .AddSingleton<ILoggerProvider>(logs)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         var handleType = typeof(ConsumerRegister).GetNestedType("SubscriptionHandle", BindingFlags.NonPublic)!;
@@ -1150,25 +1151,25 @@ public sealed class ConsumerRegisterTests : TestBase
 
         await client.OnMessageCallback!(transport, null);
 
-        logs.Where(entry => entry.EventId.Id is 4114 or 4115)
+        logs.Entries.Where(entry => entry.EventId.Id is 4114 or 4115)
             .Should()
             .ContainSingle()
             .Which.Level.Should()
             .Be(LogLevel.Warning);
-        logs.Single(entry => entry.EventId.Id is 4114 or 4115).EventId.Id.Should().Be(4115);
+        logs.Entries.Single(entry => entry.EventId.Id is 4114 or 4115).EventId.Id.Should().Be(4115);
     }
 
     [Fact]
     public async Task should_log_a_transport_settlement_failure_as_a_warning()
     {
         // given
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             configureMessaging: setup => setup.AddConsumer<BootstrapReadyConsumer>(),
             configureServices: services =>
                 services
                     .ConfigureMessaging(messaging => messaging.Message<BootstrapReadyMessage>("ready-messageName"))
-                    .AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs))
+                    .AddSingleton<ILoggerProvider>(logs)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         await using var client = new InboxConsumerClient();
@@ -1182,7 +1183,7 @@ public sealed class ConsumerRegisterTests : TestBase
         );
 
         // then: a lost ack is redelivered and deduplicated, so it is a warning for an operator, not an error
-        logs.Should()
+        logs.Entries.Should()
             .ContainSingle(entry => entry.Message.Contains("ack lost: channel closed", StringComparison.Ordinal))
             .Which.Level.Should()
             .Be(LogLevel.Warning);
@@ -1656,7 +1657,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         // given: an outer middleware that calls next and an inner one that skips
         var recorder = new ReceiveMiddlewareRecorder();
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
 
         // when
         await using var run = await _RunReceiveDeliveryAsync(
@@ -1666,7 +1667,7 @@ public sealed class ConsumerRegisterTests : TestBase
             configureServices: services =>
             {
                 services.AddSingleton(recorder);
-                services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs));
+                services.AddSingleton<ILoggerProvider>(logs);
                 var builder = new MessagingBuilder(services);
                 builder.AddReceiveMiddleware<SkippingReceiveMiddleware>().WithPriority(20);
                 builder.AddReceiveMiddleware<OrderedReceiveMiddlewareA>().WithPriority(10);
@@ -1676,7 +1677,7 @@ public sealed class ConsumerRegisterTests : TestBase
         // then
         recorder.Invocations.Should().Equal("A", "skip");
         run.Client.CommitCount.Should().Be(1);
-        var skipped = logs.Should().ContainSingle(entry => entry.EventId.Id == 99).Subject;
+        var skipped = logs.Entries.Should().ContainSingle(entry => entry.EventId.Id == 99).Subject;
         skipped.Message.Should().Contain(typeof(SkippingReceiveMiddleware).FullName!);
         skipped.Message.Should().NotContain(typeof(OrderedReceiveMiddlewareA).FullName!);
     }

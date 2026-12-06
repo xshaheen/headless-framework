@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -120,12 +121,11 @@ public sealed class BootstrapperTests : TestBase
     {
         // given a started bootstrapper whose processor fails to stop
         var failure = new InvalidOperationException("stop boom");
-        var errors = new List<(EventId EventId, Exception? Exception)>();
+        using var errors = new RecordingLoggerProvider(minLevel: LogLevel.Error);
         await using var processor = new FailingStopProcessingServer(failure);
         var provider = _CreateProvider(
             beforeMessaging: processor,
-            extraSetup: services =>
-                services.AddLogging(builder => builder.AddProvider(new ExceptionCapturingLoggerProvider(errors)))
+            extraSetup: services => services.AddLogging(builder => builder.AddProvider(errors))
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -135,14 +135,8 @@ public sealed class BootstrapperTests : TestBase
 
         // then
         dispose.Should().NotThrow();
-        List<(EventId EventId, Exception? Exception)> snapshot;
-        lock (errors)
-        {
-            snapshot = [.. errors];
-        }
-
-        snapshot
-            .Should()
+        errors
+            .Entries.Should()
             .Contain(
                 entry =>
                     entry.EventId.Id == 87
@@ -339,7 +333,7 @@ public sealed class BootstrapperTests : TestBase
             billing,
             shipping
         );
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             extraSetup: services =>
@@ -357,14 +351,14 @@ public sealed class BootstrapperTests : TestBase
         bootstrapper.IsStarted.Should().BeTrue();
         billing.IsInitialized.Should().BeTrue();
         shipping.IsInitialized.Should().BeFalse();
-        captured.Should().Contain(e => e.Level == LogLevel.Error && e.EventId.Id == 106);
+        captured.Entries.Should().Contain(e => e.Level == LogLevel.Error && e.EventId.Id == 106);
         await ((IHostedService)bootstrapper).StopAsync(AbortToken);
     }
 
     [Fact]
     public async Task should_log_warning_when_use_storage_lock_is_true_and_no_real_lock_provider_registered()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             configureOptions: o => o.UseStorageLock = true
@@ -374,7 +368,7 @@ public sealed class BootstrapperTests : TestBase
         await bootstrapper.BootstrapAsync(AbortToken);
 
         captured
-            .Should()
+            .Entries.Should()
             .Contain(
                 e => e.Level == LogLevel.Warning && e.EventId.Id == 77,
                 "UseStorageLockWithNoOpProvider warning must fire when only NullDistributedLock is registered"
@@ -384,7 +378,7 @@ public sealed class BootstrapperTests : TestBase
     [Fact]
     public async Task should_not_log_warning_when_use_storage_lock_is_false()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             configureOptions: o => o.UseStorageLock = false
@@ -394,7 +388,7 @@ public sealed class BootstrapperTests : TestBase
         await bootstrapper.BootstrapAsync(AbortToken);
 
         captured
-            .Should()
+            .Entries.Should()
             .NotContain(
                 e => e.Level == LogLevel.Warning && e.EventId.Id == 77,
                 "warning must be silent when UseStorageLock is false, even with NullDistributedLock"
@@ -409,7 +403,7 @@ public sealed class BootstrapperTests : TestBase
         bool shouldWarn
     )
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             configureOptions: options =>
@@ -423,13 +417,16 @@ public sealed class BootstrapperTests : TestBase
 
         await bootstrapper.BootstrapAsync(AbortToken);
 
-        captured.Exists(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 97).Should().Be(shouldWarn);
+        captured
+            .Entries.Any(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 97)
+            .Should()
+            .Be(shouldWarn);
     }
 
     [Fact]
     public async Task should_warn_at_one_tick_past_dispatch_timeout_threshold()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             configureOptions: options =>
@@ -442,7 +439,7 @@ public sealed class BootstrapperTests : TestBase
 
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
-        captured.Should().Contain(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 97);
+        captured.Entries.Should().Contain(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 97);
     }
 
     [Fact]
@@ -451,7 +448,7 @@ public sealed class BootstrapperTests : TestBase
         // Recovery is always-on: with a real INodeMembership the DeadOwnerRecoveryBridge reclaims
         // dead owners regardless of UseStorageLock, so the bootstrapper must neither warn that recovery is
         // disabled (the removed EventId 92) nor emit the floor-only fallback info (EventId 88).
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var membership = Substitute.For<INodeMembership>();
         membership.Identity.Returns(new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(7)));
 
@@ -469,7 +466,7 @@ public sealed class BootstrapperTests : TestBase
         await bootstrapper.BootstrapAsync(AbortToken);
 
         captured
-            .Should()
+            .Entries.Should()
             .NotContain(
                 e => e.EventId.Id == 88 || e.EventId.Id == 92,
                 "a real membership means recovery is active via the always-on bridge, independent of UseStorageLock"
@@ -483,7 +480,7 @@ public sealed class BootstrapperTests : TestBase
         // Headless.DistributedLocks.Redis) but forgot to call MessagingBuilder.UseDistributedLock(...).
         // The bootstrapper must emit EventId 78 (UseStorageLockWithNoOpProviderButRealUnkeyed) so the
         // operator can distinguish this case from EventId 77 (no provider at all).
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var unkeyedRealProvider = Substitute.For<IDistributedLock>();
 
         await using var provider = _CreateProvider(
@@ -496,13 +493,13 @@ public sealed class BootstrapperTests : TestBase
         await bootstrapper.BootstrapAsync(AbortToken);
 
         captured
-            .Should()
+            .Entries.Should()
             .Contain(
                 e => e.Level == LogLevel.Warning && e.EventId.Id == 78,
                 "EventId 78 must fire when a real un-keyed IDistributedLock exists but UseDistributedLock(...) was not called"
             );
         captured
-            .Should()
+            .Entries.Should()
             .NotContain(
                 e => e.Level == LogLevel.Warning && e.EventId.Id == 77,
                 "EventId 77 (the no-provider-at-all case) must NOT fire when an un-keyed real provider exists"
@@ -512,7 +509,7 @@ public sealed class BootstrapperTests : TestBase
     [Fact]
     public async Task should_not_log_warning_when_real_lock_provider_is_registered()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var realProvider = Substitute.For<IDistributedLock>();
         await using var provider = _CreateProvider(
             captureLog: captured,
@@ -523,7 +520,7 @@ public sealed class BootstrapperTests : TestBase
         await bootstrapper.BootstrapAsync(AbortToken);
 
         captured
-            .Should()
+            .Entries.Should()
             .NotContain(
                 e => e.Level == LogLevel.Warning && e.EventId.Id == 77,
                 "warning must be silent when a real IDistributedLock is registered"
@@ -554,7 +551,7 @@ public sealed class BootstrapperTests : TestBase
     [Fact]
     public async Task should_log_info_when_coordination_membership_is_null_and_storage_lock_is_enabled()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         await using var provider = _CreateProvider(
             captureLog: captured,
             configureOptions: o => o.UseStorageLock = true
@@ -563,13 +560,13 @@ public sealed class BootstrapperTests : TestBase
 
         await bootstrapper.BootstrapAsync(AbortToken);
 
-        captured.Should().Contain(e => e.Level == LogLevel.Information && e.EventId.Id == 88);
+        captured.Entries.Should().Contain(e => e.Level == LogLevel.Information && e.EventId.Id == 88);
     }
 
     [Fact]
     public async Task should_not_log_coordination_fallback_info_when_real_membership_is_registered()
     {
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var membership = Substitute.For<INodeMembership>();
         membership.Identity.Returns(new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(7)));
 
@@ -586,7 +583,7 @@ public sealed class BootstrapperTests : TestBase
 
         await bootstrapper.BootstrapAsync(AbortToken);
 
-        captured.Should().NotContain(e => e.EventId.Id == 88);
+        captured.Entries.Should().NotContain(e => e.EventId.Id == 88);
     }
 
     [Fact]
@@ -594,7 +591,7 @@ public sealed class BootstrapperTests : TestBase
     {
         // given — recovery active (real membership) but DeadThreshold (30s) < DispatchTimeout (5m): a still-alive
         // node crossing the dead threshold mid-dispatch would be reclaimed and re-dispatched.
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var membership = Substitute.For<INodeMembership>();
         membership.Identity.Returns(new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(7)));
 
@@ -612,14 +609,14 @@ public sealed class BootstrapperTests : TestBase
 
         await bootstrapper.BootstrapAsync(AbortToken);
 
-        captured.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 94);
+        captured.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 94);
     }
 
     [Fact]
     public async Task should_not_warn_when_dead_threshold_meets_dispatch_timeout()
     {
         // given — DeadThreshold (10m) >= DispatchTimeout (5m): the invariant holds, no duplicate-delivery window.
-        var captured = new List<(LogLevel Level, EventId EventId)>();
+        using var captured = new RecordingLoggerProvider();
         var membership = Substitute.For<INodeMembership>();
         membership.Identity.Returns(new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(7)));
 
@@ -637,7 +634,7 @@ public sealed class BootstrapperTests : TestBase
 
         await bootstrapper.BootstrapAsync(AbortToken);
 
-        captured.Should().NotContain(e => e.EventId.Id == 94);
+        captured.Entries.Should().NotContain(e => e.EventId.Id == 94);
     }
 
     [Fact]
@@ -686,7 +683,7 @@ public sealed class BootstrapperTests : TestBase
     private ServiceProvider _CreateProvider(
         IProcessingServer? beforeMessaging = null,
         IProcessingServer? afterMessaging = null,
-        List<(LogLevel Level, EventId EventId)>? captureLog = null,
+        RecordingLoggerProvider? captureLog = null,
         Action<MessagingOptions>? configureOptions = null,
         Action<IServiceCollection>? extraSetup = null,
         Action<MessagingBuilder>? builderAction = null
@@ -700,7 +697,7 @@ public sealed class BootstrapperTests : TestBase
 
             if (captureLog is not null)
             {
-                builder.AddProvider(new CapturingLoggerProvider(captureLog));
+                builder.AddProvider(captureLog);
             }
         });
 
@@ -925,83 +922,6 @@ public sealed class BootstrapperTests : TestBase
         public void ReleaseDrain()
         {
             _stopRelease.TrySetResult();
-        }
-    }
-
-    private sealed class ExceptionCapturingLoggerProvider(List<(EventId EventId, Exception? Exception)> log)
-        : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new ExceptionCapturingLogger(log);
-        }
-
-        public void Dispose() { }
-
-        private sealed class ExceptionCapturingLogger(List<(EventId EventId, Exception? Exception)> log) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return logLevel >= LogLevel.Error;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                lock (log)
-                {
-                    log.Add((eventId, exception));
-                }
-            }
-        }
-    }
-
-    private sealed class CapturingLoggerProvider(List<(LogLevel Level, EventId EventId)> log) : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName)
-        {
-            return new CapturingLogger(log);
-        }
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(List<(LogLevel Level, EventId EventId)> log) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-            {
-                return null;
-            }
-
-            public bool IsEnabled(LogLevel logLevel)
-            {
-                return true;
-            }
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                lock (log)
-                {
-                    log.Add((logLevel, eventId));
-                }
-            }
         }
     }
 }

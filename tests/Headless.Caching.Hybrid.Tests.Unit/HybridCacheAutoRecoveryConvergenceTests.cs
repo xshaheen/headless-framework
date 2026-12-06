@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -361,8 +362,8 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         // then — the item is dropped loudly (warning log event) instead of retrying forever
         a.L2.SetEntryAttempts.Should().Be(2);
         a.Cache.RecoveryQueue.Count.Should().Be(0);
-        a.Logger.Entries.Should()
-            .ContainSingle(e => e.Level == LogLevel.Warning && e.Event.Name == "AutoRecoveryItemDroppedAfterRetries");
+        a.Logs.Entries.Should()
+            .ContainSingle(e => e.Level == LogLevel.Warning && e.EventId.Name == "AutoRecoveryItemDroppedAfterRetries");
 
         // and — further cadences attempt nothing: the total L2 attempts stay bounded at initial + MaxRetries
         harness.Time.Advance(_Delay);
@@ -436,7 +437,7 @@ internal sealed class ConvergenceNode
 
     public required SharedFaultableRemoteCache L2 { get; init; }
 
-    public required RecordingHybridCacheLogger Logger { get; init; }
+    public required RecordingLoggerProvider Logs { get; init; }
 }
 
 /// <summary>
@@ -472,15 +473,15 @@ internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
 
         var l1 = new InMemoryCache(Time, new InMemoryCacheOptions { CloneValues = true });
         var l2 = new SharedFaultableRemoteCache(SharedL2Backend);
-        var logger = new RecordingHybridCacheLogger();
-        var cache = new HybridCache(l1, l2, Bus, options, logger, Time);
+        var logs = new RecordingLoggerProvider();
+        var cache = new HybridCache(l1, l2, Bus, options, logs.CreateLogger<HybridCache>(), Time);
 
         return new ConvergenceNode
         {
             Cache = cache,
             L1 = l1,
             L2 = l2,
-            Logger = logger,
+            Logs = logs,
         };
     }
 
@@ -491,34 +492,6 @@ internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
         A.L1.Dispose();
         B.L1.Dispose();
         SharedL2Backend.Dispose();
-    }
-}
-
-/// <summary>Captures hybrid-cache log events so tests can pin loud give-up behavior.</summary>
-internal sealed class RecordingHybridCacheLogger : ILogger<HybridCache>
-{
-    public List<(LogLevel Level, EventId Event)> Entries { get; } = [];
-
-    public IDisposable? BeginScope<TState>(TState state)
-        where TState : notnull
-    {
-        return null;
-    }
-
-    public bool IsEnabled(LogLevel logLevel)
-    {
-        return true;
-    }
-
-    public void Log<TState>(
-        LogLevel logLevel,
-        EventId eventId,
-        TState state,
-        Exception? exception,
-        Func<TState, Exception?, string> formatter
-    )
-    {
-        Entries.Add((logLevel, eventId));
     }
 }
 

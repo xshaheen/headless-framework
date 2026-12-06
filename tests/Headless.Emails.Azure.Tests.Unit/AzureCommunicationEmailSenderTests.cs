@@ -4,6 +4,7 @@ using Azure;
 using Azure.Communication.Email;
 using Headless.Emails;
 using Headless.Emails.Azure;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 
@@ -14,7 +15,13 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
     private const string _SenderAddress = "sender@example.com";
     private const string _RecipientAddress = "recipient@example.com";
 
-    private readonly CapturingLogger<AzureCommunicationEmailSender> _logger = new();
+    private readonly RecordingLoggerProvider _logs = new();
+    private readonly ILogger<AzureCommunicationEmailSender> _logger;
+
+    public AzureCommunicationEmailSenderTests()
+    {
+        _logger = _logs.CreateLogger<AzureCommunicationEmailSender>();
+    }
 
     [Fact]
     public async Task should_return_succeeded_when_operation_completes_with_succeeded_status()
@@ -29,7 +36,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then
         response.Success.Should().BeTrue();
         response.ProviderMessageId.Should().Be("op-123");
-        _logger.Messages.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -46,7 +53,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // invariant is asserted on the LOG path, not the response.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Contain("Failed");
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -64,7 +71,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // no-PII invariant is asserted on the LOG path, not the response.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Be(exception.Message);
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -81,7 +88,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         // then - it is returned as a failed response rather than thrown; the log records only the type.
         response.Success.Should().BeFalse();
         response.FailureError.Should().Be(exception.Message);
-        _logger.Messages.Should().NotBeEmpty();
+        _logs.Entries.Should().NotBeEmpty();
         _AssertLogsHaveNoAddress();
     }
 
@@ -122,7 +129,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
 
     private void _AssertLogsHaveNoAddress()
     {
-        foreach (var message in _logger.Messages)
+        foreach (var message in _logs.Entries.Select(static e => e.Message))
         {
             message.Should().NotContain(_RecipientAddress).And.NotContain(_SenderAddress);
         }
@@ -158,33 +165,6 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         )
         {
             return Task.FromResult(onSend(message));
-        }
-    }
-
-    private sealed class CapturingLogger<T> : ILogger<T>
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            Messages.Add(formatter(state, exception));
         }
     }
 }

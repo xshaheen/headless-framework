@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using Headless;
+using Headless.EntityFramework.Testing;
 using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -1466,7 +1467,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task cron_graph_projection_uses_distinct_dates_and_storage_side_status_aggregation()
     {
         var ct = AbortToken;
-        var capture = new DashboardSqlCapture();
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildInterceptedHost("dashboard-projection-a", capture, TimeSpan.FromMinutes(5));
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
@@ -1541,7 +1542,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task cron_daily_status_counts_aggregate_in_storage_with_and_without_a_definition_filter()
     {
         var ct = AbortToken;
-        var capture = new DashboardSqlCapture();
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildInterceptedHost("dashboard-daily-counts", capture, TimeSpan.FromMinutes(5));
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);

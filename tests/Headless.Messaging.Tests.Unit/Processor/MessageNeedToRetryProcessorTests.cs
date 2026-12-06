@@ -11,6 +11,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -180,15 +181,6 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             sut.WaitForQuadrantIdleForTestAsync(MessageType.Publish, lane),
             sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, lane)
         );
-    }
-
-    // The processor logs from one background task per due quadrant, so captures from concurrent cycles must not race:
-    // a List<T> drops or overwrites an entry when two quadrants log at once.
-    private static ILogger<MessageNeedToRetryProcessor> _CreateCapturingLogger(
-        ConcurrentQueue<(LogLevel Level, int Id)> captured
-    )
-    {
-        return new CapturingLogger(captured);
     }
 
     private static void _SetupReceivedMessages(IDataStorage dataStorage, params MediumMessage[] messages)
@@ -1539,13 +1531,13 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_warn_once_per_processor_when_monitor_only_fallback_retains_open_claims()
     {
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
+        using var captured = new RecordingLoggerProvider();
         var cb = Substitute.For<ICircuitBreakerMonitor>();
         cb.IsOpen(_CircuitKey("consumer-a")).Returns(true);
         var sut = new MessageNeedToRetryProcessor(
             Options.Create(new MessagingOptions()),
             Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            _CreateCapturingLogger(captured),
+            captured.CreateLogger<MessageNeedToRetryProcessor>(),
             Substitute.For<IDispatcher>(),
             Substitute.For<IDistributedLock>(),
             cb
@@ -1560,7 +1552,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        captured.Count(entry => entry is { Level: LogLevel.Warning, Id: 3122 }).Should().Be(1);
+        captured.Entries.Count(entry => entry is { Level: LogLevel.Warning, EventId.Id: 3122 }).Should().Be(1);
     }
 
     [Fact]
@@ -1614,11 +1606,11 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             .Returns(
                 new CircuitRetryDecision(CircuitRetryDecisionKind.Defer, DateTimeOffset.UtcNow.AddMinutes(1), null)
             );
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
+        using var captured = new RecordingLoggerProvider();
         var sut = new MessageNeedToRetryProcessor(
             Options.Create(new MessagingOptions()),
             Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            _CreateCapturingLogger(captured),
+            captured.CreateLogger<MessageNeedToRetryProcessor>(),
             Substitute.For<IDispatcher>(),
             Substitute.For<IDistributedLock>(),
             stateManager,
@@ -1632,7 +1624,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        captured.Count(entry => entry.Level == LogLevel.Warning && entry.Id == 3120).Should().Be(1);
+        captured.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 3120).Should().Be(1);
         await ((IGracefulLeaseReleaseStorage)storage)
             .DidNotReceive()
             .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
@@ -2125,12 +2117,12 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                     )
                     : ValueTask.FromResult<IEnumerable<MediumMessage>>([])
             );
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
+        using var captured = new RecordingLoggerProvider();
         var dispatcher = Substitute.For<IDispatcher>();
         var sut = new MessageNeedToRetryProcessor(
             Options.Create(new MessagingOptions()),
             Options.Create(new RetryProcessorOptions { BaseInterval = _FastInterval }),
-            new CapturingLogger(captured),
+            captured.CreateLogger<MessageNeedToRetryProcessor>(),
             dispatcher,
             Substitute.For<IDistributedLock>()
         );
@@ -2147,8 +2139,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             sut.CurrentPollingInterval.Should().BeGreaterThan(_FastInterval);
         }
 
-        captured.Count(e => e.Id == 3110).Should().Be(2);
-        captured.Count(e => e.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
+        captured.Entries.Count(e => e.EventId.Id == 3110).Should().Be(2);
+        captured.Entries.Count(e => e.EventId.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
 
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
         await dispatcher.Received(4).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
@@ -2201,8 +2193,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = new CapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = Substitute.For<IDistributedLock>();
 
@@ -2243,26 +2235,26 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
         await sut.ProcessAsync(context);
         await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-        var afterTwo = captured.ToList();
+        var afterTwo = captured.Entries;
         sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
         await sut.ProcessAsync(context);
         await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-        var afterThree = captured.ToList();
+        var afterThree = captured.Entries;
         sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
         await sut.ProcessAsync(context);
         await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
 
         // then — EventId 3110 = GetMessagesFromStorageFailed (warning), 74 = RetryStoragePickupFailureEscalated (error)
-        afterTwo.Count(e => e.Id == 3110).Should().Be(2);
-        afterTwo.Should().OnlyContain(e => e.Level != LogLevel.Error || e.Id != 74);
+        afterTwo.Count(e => e.EventId.Id == 3110).Should().Be(2);
+        afterTwo.Should().OnlyContain(e => e.Level != LogLevel.Error || e.EventId.Id != 74);
 
         receivedCalls.Should().Be(4);
         sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(0);
-        afterThree.Count(e => e.Id == 3110).Should().Be(2);
-        afterThree.Count(e => e.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
+        afterThree.Count(e => e.EventId.Id == 3110).Should().Be(2);
+        afterThree.Count(e => e.EventId.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
 
         // Cycle 4 succeeded → no extra escalation/failure events were emitted after the third call.
-        captured.Count(e => e.Id is 74 or 3110).Should().Be(3);
+        captured.Entries.Count(e => e.EventId.Id is 74 or 3110).Should().Be(3);
     }
 
     [Fact]
@@ -2327,8 +2319,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = _CreateContendedLockProvider();
         // Published-path acquire throws once; received-path returns null (no contention).
@@ -2371,10 +2363,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
 
         // then — EventId 81 (PublishedRetryLockAcquireFailed) fired at Warning.
-        captured.Should().Contain(e => e.Level == LogLevel.Warning && e.Id == 81);
+        captured.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 81);
         sut.CurrentPollingInterval.Should().Be(TimeSpan.FromMilliseconds(2));
         // And the Error escalation EventId 82 did NOT fire (only one failure so far).
-        captured.Should().NotContain(e => e.Id == 82);
+        captured.Entries.Should().NotContain(e => e.EventId.Id == 82);
     }
 
     [Fact]
@@ -2390,8 +2382,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = _CreateContendedLockProvider();
         var publishCallCount = 0;
@@ -2447,15 +2439,15 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         // when — drive three cycles; the third must emit EventId 82.
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-        var beforeThird = captured.ToList();
+        var beforeThird = captured.Entries;
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
 
         // then — first two cycles: only EventId 81 (Warning); no EventId 82 (Error) yet.
-        beforeThird.Count(e => e.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
-        beforeThird.Should().NotContain(e => e.Id == 82);
+        beforeThird.Count(e => e.EventId.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
+        beforeThird.Should().NotContain(e => e.EventId.Id == 82);
 
         // Third cycle: EventId 82 (Error) fires exactly once.
-        captured.Count(e => e.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
+        captured.Entries.Count(e => e.EventId.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
 
         // Fourth cycle: lock acquire succeeds → _TryAcquireLockAsync resets the lock-specific counter
         // (_LockCounterRef) only; storage-pickup failures use a separate counter (_CounterRef). Drive
@@ -2464,8 +2456,11 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
 
         captured
-            .Should()
-            .NotContain(e => e.Id == 82, "successful acquire (returning a handle) does not emit further escalation");
+            .Entries.Should()
+            .NotContain(
+                e => e.EventId.Id == 82,
+                "successful acquire (returning a handle) does not emit further escalation"
+            );
     }
 
     [Fact]
@@ -2480,8 +2475,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = _CreateContendedLockProvider();
         lockProvider
@@ -2521,8 +2516,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
 
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        captured.Should().Contain(e => e.Level == LogLevel.Warning && e.Id == 83);
-        captured.Should().NotContain(e => e.Id == 84);
+        captured.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 83);
+        captured.Entries.Should().NotContain(e => e.EventId.Id == 84);
     }
 
     [Fact]
@@ -2537,8 +2532,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = _CreateContendedLockProvider();
         var receivedCallCount = 0;
@@ -2589,19 +2584,22 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
 
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        var beforeThird = captured.ToList();
+        var beforeThird = captured.Entries;
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        beforeThird.Count(e => e.Id == 83 && e.Level == LogLevel.Warning).Should().Be(2);
-        beforeThird.Should().NotContain(e => e.Id == 84);
-        captured.Count(e => e.Id == 84 && e.Level == LogLevel.Error).Should().Be(1);
+        beforeThird.Count(e => e.EventId.Id == 83 && e.Level == LogLevel.Warning).Should().Be(2);
+        beforeThird.Should().NotContain(e => e.EventId.Id == 84);
+        captured.Entries.Count(e => e.EventId.Id == 84 && e.Level == LogLevel.Error).Should().Be(1);
 
         captured.Clear();
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
         captured
-            .Should()
-            .NotContain(e => e.Id == 84, "successful acquire (returning a handle) does not emit further escalation");
+            .Entries.Should()
+            .NotContain(
+                e => e.EventId.Id == 84,
+                "successful acquire (returning a handle) does not emit further escalation"
+            );
     }
 
     [Fact]
@@ -2616,8 +2614,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var lockProvider = _CreateContendedLockProvider();
         lockProvider
@@ -2659,7 +2657,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunLaneCycleAsync(sut, context, MessageLane.Bus);
         await _RunLaneCycleAsync(sut, context, MessageLane.Bus);
 
-        captured.Count(e => e.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
+        captured.Entries.Count(e => e.EventId.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
         await dataStorage
             .Received(3)
             .GetReceivedMessagesOfNeedRetryAsync(
@@ -2686,8 +2684,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var captured = new ConcurrentQueue<(LogLevel Level, int Id)>();
-        var logger = _CreateCapturingLogger(captured);
+        using var captured = new RecordingLoggerProvider();
+        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
 
         var publishLockCall = 0;
         var lockProvider = _CreateContendedLockProvider();
@@ -2743,37 +2741,15 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
 
         // Lock streak only reached 2 and storage streak only reached 1 → neither escalation fires.
-        captured.Should().NotContain(e => e.Id == 82, "the lock-acquire streak only reached 2 (cycles 2-3)");
-        captured.Should().NotContain(e => e.Id == 74, "the storage-pickup streak only reached 1 (cycle 1)");
+        captured
+            .Entries.Should()
+            .NotContain(e => e.EventId.Id == 82, "the lock-acquire streak only reached 2 (cycles 2-3)");
+        captured
+            .Entries.Should()
+            .NotContain(e => e.EventId.Id == 74, "the storage-pickup streak only reached 1 (cycle 1)");
         // Both causes were still observed on their own warning EventIds, proving separate accounting.
-        captured.Count(e => e.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
-        captured.Should().Contain(e => e.Id == 3110 && e.Level == LogLevel.Warning);
-    }
-
-    private sealed class CapturingLogger(ConcurrentQueue<(LogLevel Level, int Id)> captured)
-        : ILogger<MessageNeedToRetryProcessor>
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            captured.Enqueue((logLevel, eventId.Id));
-        }
+        captured.Entries.Count(e => e.EventId.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
+        captured.Entries.Should().Contain(e => e.EventId.Id == 3110 && e.Level == LogLevel.Warning);
     }
 
     // -------------------------------------------------------------------------

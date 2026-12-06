@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -2376,7 +2377,7 @@ public sealed class MessageSenderTests : TestBase
         monitoring
             .GetPublishedMessageAsync(message.StorageId, Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(_RowFor(message, rowState)));
-        using var log = new CapturingLoggerProvider();
+        using var log = new RecordingLoggerProvider();
         var (sender, transportMessage, transport) = _CreateSucceedingSenderWithMissedWrite(storage, log);
 
         // when
@@ -2400,7 +2401,7 @@ public sealed class MessageSenderTests : TestBase
         monitoring
             .GetPublishedMessageAsync(message.StorageId, Arg.Any<CancellationToken>())
             .Returns<ValueTask<MediumMessage?>>(_ => throw readFailure);
-        using var log = new CapturingLoggerProvider();
+        using var log = new RecordingLoggerProvider();
         var (sender, _, _) = _CreateSucceedingSenderWithMissedWrite(storage, log);
 
         // when
@@ -2416,7 +2417,7 @@ public sealed class MessageSenderTests : TestBase
         MessageSender Sender,
         TransportMessage TransportMessage,
         ITransport Transport
-    ) _CreateSucceedingSenderWithMissedWrite(IDataStorage storage, CapturingLoggerProvider log)
+    ) _CreateSucceedingSenderWithMissedWrite(IDataStorage storage, RecordingLoggerProvider log)
     {
         var transportMessage = _CreateTransportMessage();
         var serializer = Substitute.For<IMessageSerializer>();
@@ -2473,38 +2474,6 @@ public sealed class MessageSenderTests : TestBase
         }
 
         return row;
-    }
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<(LogLevel Level, EventId EventId, Exception? Exception)> _entries = new();
-
-        public IReadOnlyList<(LogLevel Level, EventId EventId, Exception? Exception)> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_entries);
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(
-            ConcurrentQueue<(LogLevel Level, EventId EventId, Exception? Exception)> entries
-        ) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                entries.Enqueue((logLevel, eventId, exception));
-            }
-        }
     }
 
     [Fact]
@@ -2578,7 +2547,7 @@ public sealed class MessageSenderTests : TestBase
         var storage = Substitute.For<IDataStorage>();
         var transport = Substitute.For<ITransport>();
         transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var sender = _CreateSender(
             storage,
             Substitute.For<IMessageSerializer>(),

@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data.Common;
 using Headless.EntityFramework;
+using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -37,7 +37,7 @@ public sealed class CountPerMonthExtensionsTests : TestBase
                 new EntityPerDateOnly(new DateOnly(2026, 3, 1), 1),
                 new EntityPerDateOnly(new DateOnly(2026, 4, 1), 0)
             );
-        fixture.CommandLog.Commands.Any(_IsGroupedCountSql).Should().BeTrue();
+        fixture.CommandLog.Statements.Any(_IsGroupedCountSql).Should().BeTrue();
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public sealed class CountPerMonthExtensionsTests : TestBase
             );
 
         await action.Should().ThrowAsync<ArgumentException>().WithParameterName("start");
-        fixture.CommandLog.Commands.Should().BeEmpty();
+        fixture.CommandLog.Statements.Should().BeEmpty();
     }
 
     [Fact]
@@ -143,7 +143,7 @@ public sealed class CountPerMonthExtensionsTests : TestBase
         private MonthCountFixture(
             SqliteConnection connection,
             MonthCountDbContext context,
-            CommandLog commandLog,
+            DbCommandRecorderInterceptor commandLog,
             CompilationCounter compilations
         )
         {
@@ -155,7 +155,7 @@ public sealed class CountPerMonthExtensionsTests : TestBase
 
         public MonthCountDbContext Context { get; }
 
-        public CommandLog CommandLog { get; }
+        public DbCommandRecorderInterceptor CommandLog { get; }
 
         public int Compilations
         {
@@ -168,7 +168,7 @@ public sealed class CountPerMonthExtensionsTests : TestBase
             var connection = new SqliteConnection("DataSource=:memory:");
             await connection.OpenAsync(cancellationToken);
 
-            var commandLog = new CommandLog();
+            var commandLog = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
             var compilations = new CompilationCounter();
             var options = new DbContextOptionsBuilder<MonthCountDbContext>()
                 .UseSqlite(connection)
@@ -256,40 +256,5 @@ public sealed class CountPerMonthExtensionsTests : TestBase
     private sealed class CompilationCounter
     {
         public int Count { get; set; }
-    }
-
-    private sealed class CommandLog : DbCommandInterceptor
-    {
-        private readonly List<string> _commands = [];
-
-        public IReadOnlyList<string> Commands => _commands;
-
-        public void Clear()
-        {
-            _commands.Clear();
-        }
-
-        public override InterceptionResult<DbDataReader> ReaderExecuting(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result
-        )
-        {
-            _commands.Add(command.CommandText);
-
-            return result;
-        }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Add(command.CommandText);
-
-            return ValueTask.FromResult(result);
-        }
     }
 }

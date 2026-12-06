@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using Headless.Idempotency;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
