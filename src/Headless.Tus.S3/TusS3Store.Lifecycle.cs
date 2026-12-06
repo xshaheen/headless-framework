@@ -41,7 +41,7 @@ public sealed partial class TusS3Store
     /// <exception cref="AmazonS3Exception">
     /// Storage refused a read or a write, or concurrent writers kept changing the record through every retry.
     /// </exception>
-    public async Task<bool> SetFinishedUploadExpirationAsync(
+    public async Task<bool> SetRetentionDeadlineAsync(
         string fileId,
         DateTimeOffset? expiresAt,
         CancellationToken cancellationToken
@@ -112,10 +112,7 @@ public sealed partial class TusS3Store
     /// </returns>
     /// <exception cref="TusStoreException">The id is invalid.</exception>
     /// <exception cref="AmazonS3Exception">Storage refused the read.</exception>
-    public async Task<DateTimeOffset?> GetFinishedUploadExpirationAsync(
-        string fileId,
-        CancellationToken cancellationToken
-    )
+    public async Task<DateTimeOffset?> GetRetentionDeadlineAsync(string fileId, CancellationToken cancellationToken)
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
 
@@ -140,7 +137,7 @@ public sealed partial class TusS3Store
     /// <para>
     /// Finished uploads cost one listing per 1,000 uploads that have a deadline, and nothing for the ones that have
     /// none. The pass reads the record of each upload whose deadline passed, claims it with a conditional write
-    /// that <see cref="SetFinishedUploadExpirationAsync"/> cannot overtake, calls <paramref name="beforeRemove"/>,
+    /// that <see cref="SetRetentionDeadlineAsync"/> cannot overtake, calls <paramref name="beforeRemove"/>,
     /// then deletes the finished object, the record, and the marker. A marker whose upload is gone, or whose record
     /// names another deadline or none, is a leftover and is deleted.
     /// </para>

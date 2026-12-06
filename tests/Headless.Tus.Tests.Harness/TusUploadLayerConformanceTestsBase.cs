@@ -354,7 +354,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             await kept.KeepAsync(AbortToken);
             (await uploads.FindUncheckedAsync(kept.FileId, AbortToken))!.ExpiresAt.Should().BeNull();
             var past = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
-            (await store.SetFinishedUploadExpirationAsync(removed.FileId, past, AbortToken)).Should().BeTrue();
+            (await store.SetRetentionDeadlineAsync(removed.FileId, past, AbortToken)).Should().BeTrue();
         }
 
         // and a cleanup pass runs, in no tenant

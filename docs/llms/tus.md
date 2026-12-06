@@ -127,8 +127,8 @@ Both Headless stores reject writes from a stale request, report a completed uplo
 
 | Member | Rules |
 | --- | --- |
-| `SetFinishedUploadExpirationAsync(fileId, expiresAt, ct)` | Record the instant after which the upload is removed, or clear it with `null`. Return `false`, and write nothing, when the upload does not exist, is not finished, or is already being removed. Once a clearing call returns `true`, no pass that read the old deadline may delete the upload. |
-| `GetFinishedUploadExpirationAsync(fileId, ct)` | Return the deadline, or `null` when the upload has none, is not finished, or does not exist. |
+| `SetRetentionDeadlineAsync(fileId, expiresAt, ct)` | Record the instant after which the upload is removed, or clear it with `null`. Return `false`, and write nothing, when the upload does not exist, is not finished, or is already being removed. Once a clearing call returns `true`, no pass that read the old deadline may delete the upload. |
+| `GetRetentionDeadlineAsync(fileId, ct)` | Return the deadline, or `null` when the upload has none, is not finished, or does not exist. |
 | `RemoveExpiredUploadsAsync(beforeRemove, ct)` | Remove every expired unfinished upload and every finished upload past its deadline, in every tenant's location, and return the count. Call `beforeRemove` with a `TusExpiredUpload` (`FileId`, the stored `Upload-Metadata` value as `Metadata`, `IsFinished`) after deciding to remove an upload and before deleting anything it owns. When it throws, keep the upload, go on with the next, and offer it again on a later pass. The pass holds no file lock, so do not delete an upload a request changed after the pass judged it. |
 
 Keep a finished upload out of `GetExpirationAsync`, `GetExpiredFilesAsync`, and `RemoveExpiredFilesAsync`: its deadline is not a tus expiration, and a status request must still reach it. The two members that take a file id resolve a tenant's location as every other store member does.
@@ -225,7 +225,7 @@ public interface IStorageQuota
 public sealed class VideoQuotaValidator(IStorageQuota quota) : ITusUploadValidator
 {
     public async ValueTask<TusUploadValidationResult> ValidateAsync(
-        TusUploadRequest request,
+        TusUploadValidationRequest request,
         CancellationToken cancellationToken)
     {
         // Length is null when the client defers it: count such an upload at the endpoint's maximum.
@@ -461,9 +461,9 @@ A creating request is checked before the store creates anything, in this order. 
 | The declared length is zero | `AllowEmptyUploads` is `false` | `400` |
 | An application validator fails | `ValidateWith<TValidator>()` | the failure's status and message |
 
-- The content type comes from the `filetype` metadata field, or `type`, ignoring anything after `;`. The file name comes from `filename`, or `name`. Types and extensions compare without regard to case.
+- The content type comes from the `filetype` metadata field, or `type`, ignoring anything after `;`. The file name comes from `filename`, or `name`. Read them through `ContentType` and `FileName` on `TusUploadValidationRequest` and `TusUpload` instead of looking up one key in `Metadata`, which misses a client that sends the other. Types and extensions compare without regard to case.
 - A deferred-length upload is not empty at creation, so `AllowEmptyUploads` does not apply. The write that carries it past `MaxSize` gets `413`.
-- Validators run in declaration order after the endpoint's own rules. `ValidateAsync` receives a `TusUploadRequest` (`Length`, `null` when deferred; `Metadata`; `TenantId`; `OwnerKey`; `HttpContext`) and returns `TusUploadValidationResult.Success`, `Failure(message)` (`400`), or `Failure(statusCode, message)` with a status from 400 to 599. A thrown exception fails the request with a server error. `Metadata` is unverified client input.
+- Validators run in declaration order after the endpoint's own rules. `ValidateAsync` receives a `TusUploadValidationRequest` (`Length`, `null` when deferred; `Metadata`; `FileName` and `ContentType`, read from the metadata as the endpoint's rules read them; `TenantId`; `OwnerKey`; `HttpContext`) and returns `TusUploadValidationResult.Success`, `Failure(message)` (`400`), or `Failure(statusCode, message)` with a status from 400 to 599. A thrown exception fails the request with a server error. `Metadata` is unverified client input.
 
 **The first-bytes check.** While an allow-list has an entry and `VerifyFileSignature` is `true`, the upload's first write is checked against the format its leading bytes show:
 
@@ -487,7 +487,7 @@ An upload is finished once every byte of its declared length is stored. The laye
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
 | `FindUncheckedAsync(fileId, endpointName)` | The same, only when the upload was created on that endpoint. With no ambient tenant it finds a tenantless upload of an [`AllowTenantless()`](#tenant-scoping) endpoint. Pass `""` for the default endpoint. |
 
-A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `ExpiresAt`, `OpenContentAsync(ct)`, `KeepAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. `OpenContentAsync` and `DeleteAsync` throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
+A `TusUpload` carries `FileId`, `Length`, the client's `Metadata`, `FileName` (`filename`, else `name`) and `ContentType` (`filetype`, else `type`, without parameters), both unverified client input, `EndpointName` (empty for the default endpoint), `TenantId`, `OwnerKey`, `ExpiresAt`, `OpenContentAsync(ct)`, `KeepAsync(ct)`, and `DeleteAsync(ct)`. `OpenContentAsync` opens a new stream per call and throws `InvalidOperationException` once the upload is gone. `OpenContentAsync` and `DeleteAsync` throw `NotSupportedException` on a store without `ITusReadableStore` or `ITusTerminationStore`.
 
 - **`FindAsync` checks the caller** exactly as the endpoint does (owner from `OwnedBy` or `ICurrentUser`, tenant from `ICurrentTenant`). Its `null` covers an unknown or malformed id, another owner's, tenant's, or endpoint's upload, an unstamped upload, a request with no owner, and an unfinished upload. Answer all the same way.
 - **`null` can be momentary.** A lookup holds the upload's file lock while it decides, and returns `null` while another request (a write still verifying, a status request, another lookup) holds it. Retry a `null` if the same id can arrive twice at once.
@@ -768,7 +768,7 @@ public sealed class MyHeadersProvider : ITusAzureBlobHttpHeadersProvider
         "application/pdf"
     );
 
-    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(Dictionary<string, string> metadata)
+    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         var contentType = metadata.TryGetValue("filetype", out var fileType) && _ServedTypes.Contains(fileType)
             ? fileType
@@ -926,7 +926,7 @@ public sealed class DownloadHeadersProvider : ITusS3ObjectHeadersProvider
 {
     private readonly DefaultTusS3ObjectHeadersProvider _default = new();
 
-    public async ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(Dictionary<string, string> metadata)
+    public async ValueTask<TusS3ObjectHeaders> GetObjectHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         // Content-Type stays application/octet-stream; see Default content type.
         var headers = await _default.GetObjectHeadersAsync(metadata);

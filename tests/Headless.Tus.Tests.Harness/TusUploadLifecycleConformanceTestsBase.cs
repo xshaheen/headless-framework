@@ -38,26 +38,26 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
     {
         // given - a finished upload, which starts with no deadline
         var fileId = await _CreateFinishedUploadAsync(Faker.Random.Bytes(300));
-        (await Store.GetFinishedUploadExpirationAsync(fileId, AbortToken)).Should().BeNull();
+        (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
 
         // when, then - a deadline is recorded
-        (await Store.SetFinishedUploadExpirationAsync(fileId, _FarAhead, AbortToken))
+        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead, AbortToken))
             .Should()
             .BeTrue();
-        (await Store.GetFinishedUploadExpirationAsync(fileId, AbortToken)).Should().Be(_FarAhead);
+        (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(_FarAhead);
 
         // and replaced
-        (await Store.SetFinishedUploadExpirationAsync(fileId, _FarAhead.AddDays(1), AbortToken))
+        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead.AddDays(1), AbortToken))
             .Should()
             .BeTrue();
-        (await Store.GetFinishedUploadExpirationAsync(fileId, AbortToken)).Should().Be(_FarAhead.AddDays(1));
+        (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(_FarAhead.AddDays(1));
 
         // and cleared, twice
-        (await Store.SetFinishedUploadExpirationAsync(fileId, expiresAt: null, AbortToken))
+        (await Store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken))
             .Should()
             .BeTrue();
-        (await Store.SetFinishedUploadExpirationAsync(fileId, expiresAt: null, AbortToken)).Should().BeTrue();
-        (await Store.GetFinishedUploadExpirationAsync(fileId, AbortToken)).Should().BeNull();
+        (await Store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken)).Should().BeTrue();
+        (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -68,14 +68,14 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
         var missing = Guid.NewGuid().ToString("N");
 
         // when
-        var onUnfinished = await Store.SetFinishedUploadExpirationAsync(unfinished, _FarAhead, AbortToken);
-        var onMissing = await Store.SetFinishedUploadExpirationAsync(missing, _FarAhead, AbortToken);
+        var onUnfinished = await Store.SetRetentionDeadlineAsync(unfinished, _FarAhead, AbortToken);
+        var onMissing = await Store.SetRetentionDeadlineAsync(missing, _FarAhead, AbortToken);
 
         // then - neither holds one
         onUnfinished.Should().BeFalse();
         onMissing.Should().BeFalse();
-        (await Store.GetFinishedUploadExpirationAsync(unfinished, AbortToken)).Should().BeNull();
-        (await Store.GetFinishedUploadExpirationAsync(missing, AbortToken)).Should().BeNull();
+        (await Store.GetRetentionDeadlineAsync(unfinished, AbortToken)).Should().BeNull();
+        (await Store.GetRetentionDeadlineAsync(missing, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
             (await ReadContentAsync(fileId)).Should().Equal(content);
         }
 
-        (await Store.GetFinishedUploadExpirationAsync(notDue, AbortToken)).Should().Be(_FarAhead);
+        (await Store.GetRetentionDeadlineAsync(notDue, AbortToken)).Should().Be(_FarAhead);
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
 
     private async Task _SetDeadlineAsync(string fileId, DateTimeOffset? expiresAt)
     {
-        (await Store.SetFinishedUploadExpirationAsync(fileId, expiresAt, AbortToken)).Should().BeTrue();
+        (await Store.SetRetentionDeadlineAsync(fileId, expiresAt, AbortToken)).Should().BeTrue();
     }
 
     private async Task<string> _CreateFinishedUploadAsync(byte[] content)

@@ -41,11 +41,7 @@ public interface ITusUploadLifecycleStore
     /// <see langword="true"/> for a <see langword="null"/> deadline, no pass that read the old deadline may delete
     /// the upload.
     /// </remarks>
-    Task<bool> SetFinishedUploadExpirationAsync(
-        string fileId,
-        DateTimeOffset? expiresAt,
-        CancellationToken cancellationToken
-    );
+    Task<bool> SetRetentionDeadlineAsync(string fileId, DateTimeOffset? expiresAt, CancellationToken cancellationToken);
 
     /// <summary>The removal deadline of a finished upload.</summary>
     /// <param name="fileId">The upload's file id.</param>
@@ -53,7 +49,7 @@ public interface ITusUploadLifecycleStore
     /// <returns>
     /// The deadline, or <see langword="null"/> when the upload has none, is not finished, or does not exist.
     /// </returns>
-    Task<DateTimeOffset?> GetFinishedUploadExpirationAsync(string fileId, CancellationToken cancellationToken);
+    Task<DateTimeOffset?> GetRetentionDeadlineAsync(string fileId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Removes every unfinished upload that expired and every finished upload whose removal deadline passed, in

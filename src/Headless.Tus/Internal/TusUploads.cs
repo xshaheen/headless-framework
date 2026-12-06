@@ -218,7 +218,7 @@ internal sealed class TusUploads(
             OwnerKey = stamp.OwnerKey,
             // Read under the tenant the caller of this method bound, which is the upload's own.
             ExpiresAt = store is ITusUploadLifecycleStore lifecycleStore
-                ? await lifecycleStore.GetFinishedUploadExpirationAsync(fileId, cancellationToken).ConfigureAwait(false)
+                ? await lifecycleStore.GetRetentionDeadlineAsync(fileId, cancellationToken).ConfigureAwait(false)
                 : null,
         };
     }
@@ -295,7 +295,7 @@ internal sealed class TusUploads(
         {
             if (
                 !await lifecycleStore
-                    .SetFinishedUploadExpirationAsync(fileId, expiresAt: null, cancellationToken)
+                    .SetRetentionDeadlineAsync(fileId, expiresAt: null, cancellationToken)
                     .ConfigureAwait(false)
             )
             {

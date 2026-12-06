@@ -16,7 +16,9 @@ public sealed class DefaultTusS3ObjectHeadersProviderTests : TestBase
     public async Task should_store_octet_stream_whatever_the_filetype(string fileType)
     {
         // when
-        var headers = await _provider.GetObjectHeadersAsync(new(StringComparer.Ordinal) { ["filetype"] = fileType });
+        var headers = await _provider.GetObjectHeadersAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["filetype"] = fileType }
+        );
 
         // then
         headers.ContentType.Should().Be("application/octet-stream");

@@ -27,7 +27,7 @@ public sealed partial class TusAzureStore : ITusUploadLifecycleStore
     /// <exception cref="RequestFailedException">
     /// thrown with status 412 when concurrent writers kept changing the blob through every retry
     /// </exception>
-    public async Task<bool> SetFinishedUploadExpirationAsync(
+    public async Task<bool> SetRetentionDeadlineAsync(
         string fileId,
         DateTimeOffset? expiresAt,
         CancellationToken cancellationToken
@@ -70,10 +70,7 @@ public sealed partial class TusAzureStore : ITusUploadLifecycleStore
     /// the deadline, or <see langword="null"/> when none is recorded, the upload is not finished, or the blob does
     /// not exist
     /// </returns>
-    public async Task<DateTimeOffset?> GetFinishedUploadExpirationAsync(
-        string fileId,
-        CancellationToken cancellationToken
-    )
+    public async Task<DateTimeOffset?> GetRetentionDeadlineAsync(string fileId, CancellationToken cancellationToken)
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
 

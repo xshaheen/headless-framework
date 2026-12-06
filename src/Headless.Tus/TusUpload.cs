@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Tus.Internal;
 
 namespace Headless.Tus;
 
@@ -35,6 +36,24 @@ public sealed class TusUpload(
     /// </summary>
     /// <remarks>The client chose every key and value: nothing here is verified.</remarks>
     public required IReadOnlyDictionary<string, string> Metadata { get; init; }
+
+    /// <summary>
+    /// The file name the client declared in the <c>filename</c> metadata field, or in <c>name</c> when
+    /// <c>filename</c> is missing or blank, or <see langword="null"/> when it declared neither.
+    /// </summary>
+    /// <remarks>The client chose it: show it as a name, never use it as a storage path.</remarks>
+    public string? FileName => TusDeclaredMetadata.FileName(Metadata);
+
+    /// <summary>
+    /// The content type the client declared in the <c>filetype</c> metadata field, or in <c>type</c> when
+    /// <c>filetype</c> is missing or blank, without parameters, or <see langword="null"/> when it declared neither.
+    /// </summary>
+    /// <remarks>
+    /// It is the value the endpoint's <see cref="TusUploadEndpointOptions.AllowedContentTypes"/> rule checks, when
+    /// set. The client chose it, and the first-bytes check covers only the formats it knows, so never serve the
+    /// content with it unchecked.
+    /// </remarks>
+    public string? ContentType => TusDeclaredMetadata.ContentType(Metadata);
 
     /// <summary>
     /// The name of the upload endpoint the upload was created on. The default endpoint's name is empty.

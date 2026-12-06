@@ -19,10 +19,10 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
 {
     private readonly ConcurrentDictionary<string, DateTimeOffset> _deadlines = new(StringComparer.Ordinal);
 
-    /// <summary>Makes the next <see cref="SetFinishedUploadExpirationAsync"/> calls fail, as storage that is down does.</summary>
+    /// <summary>Makes the next <see cref="SetRetentionDeadlineAsync"/> calls fail, as storage that is down does.</summary>
     public Exception? FailSet { get; set; }
 
-    public async Task<bool> SetFinishedUploadExpirationAsync(
+    public async Task<bool> SetRetentionDeadlineAsync(
         string fileId,
         DateTimeOffset? expiresAt,
         CancellationToken cancellationToken
@@ -54,7 +54,7 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
         return true;
     }
 
-    public Task<DateTimeOffset?> GetFinishedUploadExpirationAsync(string fileId, CancellationToken cancellationToken)
+    public Task<DateTimeOffset?> GetRetentionDeadlineAsync(string fileId, CancellationToken cancellationToken)
     {
         return Task.FromResult<DateTimeOffset?>(_deadlines.TryGetValue(fileId, out var deadline) ? deadline : null);
     }

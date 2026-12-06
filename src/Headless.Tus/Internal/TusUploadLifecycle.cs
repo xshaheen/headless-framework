@@ -99,7 +99,7 @@ internal sealed partial class TusUploadLifecycle(
         {
             // Not tied to the request: the upload is finished whether or not its client is still there.
             var recorded = await lifecycleStore
-                .SetFinishedUploadExpirationAsync(fileId, timeProvider.GetUtcNow() + retention, CancellationToken.None)
+                .SetRetentionDeadlineAsync(fileId, timeProvider.GetUtcNow() + retention, CancellationToken.None)
                 .ConfigureAwait(false);
 
             if (!recorded)

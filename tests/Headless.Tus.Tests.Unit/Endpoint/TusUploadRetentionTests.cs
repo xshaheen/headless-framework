@@ -110,7 +110,7 @@ public sealed class TusUploadRetentionTests : TestBase
         (await host.PatchAsync(location, Faker.Random.Bytes(100), offset: 0)).Dispose();
 
         // then
-        var deadline = await ((ITusUploadLifecycleStore)host.Store).GetFinishedUploadExpirationAsync(
+        var deadline = await ((ITusUploadLifecycleStore)host.Store).GetRetentionDeadlineAsync(
             TusEndpointTestHost.FileIdOf(location),
             AbortToken
         );

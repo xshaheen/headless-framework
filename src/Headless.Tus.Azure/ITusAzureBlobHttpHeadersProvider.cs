@@ -23,7 +23,7 @@ public interface ITusAzureBlobHttpHeadersProvider
     /// </summary>
     /// <param name="metadata">user-supplied TUS metadata, with internal system keys excluded</param>
     /// <returns>the headers to set on the newly created Azure Blob</returns>
-    ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(Dictionary<string, string> metadata);
+    ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(IReadOnlyDictionary<string, string> metadata);
 }
 
 /// <summary>
@@ -39,7 +39,7 @@ public sealed class DefaultTusAzureBlobHttpHeadersProvider : ITusAzureBlobHttpHe
     /// </summary>
     /// <param name="metadata">user-supplied TUS metadata (unused by this default implementation)</param>
     /// <returns>blob HTTP headers with a generic binary content type</returns>
-    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(Dictionary<string, string> metadata)
+    public ValueTask<BlobHttpHeaders> GetBlobHttpHeadersAsync(IReadOnlyDictionary<string, string> metadata)
     {
         var result = new BlobHttpHeaders { ContentType = ContentTypes.Applications.OctetStream };
 
