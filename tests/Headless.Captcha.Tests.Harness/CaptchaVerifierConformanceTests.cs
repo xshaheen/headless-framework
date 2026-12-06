@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Net;
 using Headless.Captcha;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -70,7 +70,8 @@ public abstract class CaptchaVerifierConformanceTests<TFixture>(TFixture fixture
         const string body = "provider-detail-8f3a";
         using var stubSiteVerifyHandler = new StubSiteVerifyHandler();
         var stub = stubSiteVerifyHandler.EnqueueJson(HttpStatusCode.BadRequest, body);
-        using var logs = new CapturingLoggerProvider();
+        // Only the verifier's own entries: the HTTP client logs the same status under System.Net.Http.
+        using var logs = new RecordingLoggerProvider("Headless.Captcha");
         var verifier = fixture.CreateVerifierWithServices(
             stub,
             services =>
@@ -89,7 +90,7 @@ public abstract class CaptchaVerifierConformanceTests<TFixture>(TFixture fixture
 
         // then: the failure is logged either way; the body only in Development
         await act.Should().ThrowAsync<HttpRequestException>();
-        var entry = logs.Messages.Should().ContainSingle().Subject;
+        var entry = logs.Entries.Should().ContainSingle().Subject.Message;
         entry.Contains(body, StringComparison.Ordinal).Should().Be(logsBody);
     }
 
@@ -102,37 +103,6 @@ public abstract class CaptchaVerifierConformanceTests<TFixture>(TFixture fixture
         public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
 
         public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
-    }
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<string> _messages = new();
-
-        public IReadOnlyCollection<string> Messages => _messages;
-
-        // Only the verifier's own entries: the HTTP client logs the same status under System.Net.Http.
-        public ILogger CreateLogger(string categoryName) =>
-            categoryName.StartsWith("Headless.Captcha", StringComparison.Ordinal)
-                ? new Logger(_messages)
-                : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
-
-        public void Dispose() { }
-
-        private sealed class Logger(ConcurrentQueue<string> messages) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            ) => messages.Enqueue(formatter(state, exception));
-        }
     }
 
     [Fact]

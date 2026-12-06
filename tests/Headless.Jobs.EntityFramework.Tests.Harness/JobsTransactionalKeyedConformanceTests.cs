@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -149,7 +150,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 
     public virtual Task replacement_savepoint_restores_superseded_generation_on_insert_failure()
     {
-        var fault = new InsertFailureInterceptor();
+        // Armed inside the transaction so the first generation's own save commits normally.
+        var armed = false;
+        var fault = _FailNextKeyedSave(() => armed);
         return _WithHostAsync(
             async host =>
             {
@@ -179,7 +182,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     host.Services,
                     async (_, unitOfWork, connection, transaction, ct) =>
                     {
-                        fault.FailNextKeyedSave = true;
+                        armed = true;
                         var replace = () =>
                             _ScheduleAsync(unitOfWork.Jobs, key, "first", ct, generation: 1, policy: replacementPolicy);
                         await replace.Should().ThrowAsync<InjectedFailureException>();
@@ -191,7 +194,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     },
                     AbortToken
                 );
-                fault.Failures.Should().Be(1);
+                fault.FailureCount.Should().Be(1);
                 (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
                 (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
                 var retained = await host
@@ -335,7 +338,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 
     public virtual Task failed_savepoint_restoration_requires_outer_rollback()
     {
-        var insertFailure = new InsertFailureInterceptor();
+        // Armed inside the transaction so the first generation's own save commits normally.
+        var armed = false;
+        var insertFailure = _FailNextKeyedSave(() => armed);
         var rollbackFailure = new SavepointFailureInterceptor();
         return _WithHostAsync(
             async host =>
@@ -353,7 +358,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                         async (_, unitOfWork, connection, transaction, ct) =>
                         {
                             await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                            insertFailure.FailNextKeyedSave = true;
+                            armed = true;
                             rollbackFailure.FailRestoration = true;
                             // Propagate the rollback-required failure to the owner; only its outer rollback restores this unit.
                             await _ScheduleAsync(unitOfWork.Jobs, key, "next", ct, generation: 1);
@@ -369,7 +374,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     .BeOfType<AggregateException>()
                     .Which.InnerExceptions.Should()
                     .HaveCount(2);
-                insertFailure.Failures.Should().Be(1);
+                insertFailure.FailureCount.Should().Be(1);
                 rollbackFailure.Failures.Should().Be(1);
                 (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
                 (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
@@ -446,32 +451,11 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             : scheduler.ScheduleKeyedAsync(key, request, due ?? _Due, options, ct);
     }
 
+    // Fails the first save that carries a keyed time job once the test arms it.
+    private static SaveChangesFailureInterceptor<TimeJobEntity> _FailNextKeyedSave(Func<bool> isArmed) =>
+        new(static _ => new InjectedFailureException(), row => isArmed() && row.Entity.BusinessKey != null);
+
     public sealed class InjectedFailureException : Exception;
-
-    private sealed class InsertFailureInterceptor : SaveChangesInterceptor
-    {
-        public bool FailNextKeyedSave { get; set; }
-        public int Failures { get; private set; }
-
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (
-                FailNextKeyedSave
-                && eventData.Context!.ChangeTracker.Entries<TimeJobEntity>().Any(row => row.Entity.BusinessKey != null)
-            )
-            {
-                FailNextKeyedSave = false;
-                Failures++;
-                throw new InjectedFailureException();
-            }
-
-            return ValueTask.FromResult(result);
-        }
-    }
 
     private sealed class CommitFailureInterceptor(bool afterCommit) : DbTransactionInterceptor
     {

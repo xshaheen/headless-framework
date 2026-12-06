@@ -13,10 +13,10 @@ Pick the package by the kind of test you write:
 
 | Package | Use for | Main types |
 | --- | --- | --- |
-| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `TenantWorld`, `TenantIsolationHttpAssertions` |
+| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, and the other fixtures |
-| `Headless.EntityFramework.Testing` | Proving an EF Core entity is isolated per tenant | `TenantIsolationDbAssertions` |
+| `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
 
 The packages build on xUnit v3, AwesomeAssertions (a FluentAssertions fork), Bogus, and `Microsoft.Extensions.TimeProvider.Testing`. Write the application's tests on the same stack.
@@ -91,6 +91,7 @@ public sealed class OrderServiceTests : TestBase
 | `TestHelpers` | `Headless.Testing` | `CreateXUnitLoggerFactory(...)`, a shared `JsonSerializerOptions`, and `PrettyPrintJson()`. |
 | `RecordedTestActivity.Start()` | `Headless.Testing` | Starts a fully recorded `Activity` on a private source and makes it `Activity.Current`, so a test asserts span tags without an OpenTelemetry pipeline. Dispose it to stop it. |
 | `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities and meter measurements of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
+| `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. |
 | `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
@@ -408,14 +409,18 @@ public sealed class CacheIntegrationTests(HeadlessRedisFixture redis) : IClassFi
 | `HeadlessPostgreSqlFixture` | A database per fixture | Yes |
 | `HeadlessSqlServerFixture` | A database per fixture. SQL Server 2022 on x86_64, Azure SQL Edge on ARM64. | Yes |
 | `HeadlessRabbitMqFixture` | A virtual host per fixture | Yes |
-| `HeadlessRedisFixture` | A private container | No |
-| `HeadlessRedisClusterFixture` | A private container: three primaries, no replicas. See [Redis Cluster](#redis-cluster). | No |
-| `HeadlessNatsFixture`, `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture`, `HeadlessMinioFixture` | A private container | No |
+| `HeadlessRedisFixture` | A private container by default; opt-in shared container (`ShareContainer => true`) with per-fixture `KeyPrefix` | No (opt-in) |
+| `HeadlessNatsFixture` | A private container by default; opt-in shared container (`ShareContainer => true`, `EnableJetStream => true` for JetStream) with per-fixture `KeyPrefix` | No (opt-in) |
+| `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture` | A private container by default; opt-in shared container (`ShareContainer => true`) with per-fixture `KeyPrefix` | No (opt-in) |
+| `HeadlessRedisClusterFixture` | A private container: three primaries, no replicas. Kept private because tests mutate hash slots (`UnassignSlotAsync`). See [Redis Cluster](#redis-cluster). | No |
+| `HeadlessMinioFixture` | A private container. Kept private because its port probe (`ConnectionSeenInside`) requires no concurrent client on the port during startup. | No |
 
 Other types:
 
 - `TestImages` pins every image tag. No fixture uses `:latest`.
-- `HeadlessRedisFixture.FlushAllAsync(ct)` and the `RedisContainer.FlushAllAsync(ct)` extension (namespace `Testcontainers.Redis`) run `redis-cli FLUSHALL` inside the container, so the next test starts clean without a client connection or `allowAdmin`.
+- `SharedTestContainers.NewIsolationPrefix()` generates a unique prefix (`t-` plus 10 lowercase hex digits) safe for `Headless:Prefix`, Redis key prefixes, NATS streams/subjects, Kafka topics/groups, Azure blob container names, and S3 bucket names. Each prefix-isolated fixture exposes one as `KeyPrefix`.
+- `HeadlessRedisFixture.FlushAllAsync(ct)` and the `RedisContainer.FlushAllAsync(ct)` extension (namespace `Testcontainers.Redis`) run `redis-cli FLUSHALL` inside the container, so the next test starts clean without a client connection or `allowAdmin`. On a `HeadlessRedisFixture` subclass that overrides `ShareContainer => true`, `FlushAllAsync` throws `InvalidOperationException` so concurrent test runs cannot wipe each other's keys; isolate keys with `KeyPrefix` (e.g. `Headless:Prefix`) instead.
+- `HeadlessNatsFixture` exposes `protected virtual bool EnableJetStream => false`. Override `EnableJetStream => true` to start NATS with `-js` (and keep JetStream shared containers separate from plain NATS shared containers).
 - `RedisBuilder.WithHostPingWaitStrategy()` holds the container start until this container's Redis answers through the mapped host port, compared by its `run_id`. Call it on a `RedisBuilder` you build yourself: the stock check pings inside the container, so a client that connects right after `StartAsync` can be refused while Docker still sets up the port forward, and StackExchange.Redis's default `abortConnect=true` turns that into `RedisConnectionException`. When another Redis or listener answers on the host port, the start fails with `InvalidOperationException`. To restart on another port instead, start the container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 - `HeadlessMinioFixture` runs a plain `ContainerBuilder` container, because Testcontainers removed its MinIO module in 4.16. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`.
 - `HeadlessResourceReaperFixture` starts Testcontainers' resource reaper (Ryuk) before any test runs and retries the start once. See [Resource reaper start](#resource-reaper-start).
@@ -432,7 +437,7 @@ Other types:
 ### Customize a fixture
 
 - xUnit calls each fixture through `IAsyncLifetime`. A subclass overrides `protected virtual ValueTask InitializeAsync()` (call `base.InitializeAsync()` first, then seed its database) and `protected virtual ValueTask DisposeAsyncCore()`.
-- The Redis, NATS, Kafka, Azurite, LocalStack, and MinIO fixtures take `protected override TBuilder Configure()`.
+- The Redis, NATS, Kafka, Azurite, LocalStack, and MinIO fixtures take `protected override TBuilder Configure()`. For the five opt-in shared fixtures (`HeadlessRedisFixture`, `HeadlessNatsFixture`, `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture`), overriding `Configure()` is only allowed with `ShareContainer => false`.
 - The SQL Server, PostgreSQL, and RabbitMQ fixtures fix their server configuration so one server serves every fixture. They expose `ConnectionString` for the fixture's own database or virtual host. The PostgreSQL and RabbitMQ fixtures accept `ConfigureContainer(builder)` only together with `ShareContainer => false`.
 - To clone the PostgreSQL fixture's database from a migrated and seeded template instead of provisioning it per fixture, override `TemplateKey` and `ProvisionTemplateAsync`. See [Template databases](#template-databases).
 - Every fixture takes `protected override string Image`, defaulting to its `TestImages` pin. Override it for a server with extensions, such as PostGIS. The image must keep the official entrypoint the fixture drives: for PostgreSQL, `-c` settings and `POSTGRES_USER`/`POSTGRES_PASSWORD` (as `postgis/postgis` does); for RabbitMQ, `rabbitmqctl`; for SQL Server, the "SQL Server is now ready" log line and the `sa` password. For the shared fixtures, the image is part of the shared container's name, so a fixture on another image gets a server of its own.
@@ -517,7 +522,7 @@ public sealed class TestFixture : HeadlessPostgreSqlFixture
 
 ### Shared containers
 
-The SQL Server, PostgreSQL, and RabbitMQ fixtures attach to one container per image, named `headless-testing-<kind>-<hash>` and labelled `org.headless.testing.shared=true`, and leave it running on dispose. Concurrent fixtures, test processes, and checkouts run against one server, and a rerun starts against a warm one.
+The SQL Server, PostgreSQL, and RabbitMQ fixtures (and subclasses of the five prefix-isolated fixtures — `HeadlessRedisFixture`, `HeadlessNatsFixture`, `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, and `HeadlessLocalStackFixture` — that opt in with `ShareContainer => true` and isolate data via `KeyPrefix`) attach to one container per image, named `headless-testing-<kind>-<hash>` and labelled `org.headless.testing.shared=true`, and leave it running on dispose. Concurrent fixtures, test processes, and checkouts run against one server, and a rerun starts against a warm one.
 
 - Set `HEADLESS_TESTCONTAINERS_SHARED=false` to give every fixture a fresh container that Ryuk removes when the run ends, even after a crash. Use it on a host that must leave no container behind.
 - Two processes that find no shared container both try to create it. Docker refuses the second name with 409 Conflict, and the loser attaches to the winner's container.
@@ -554,7 +559,7 @@ A desktop Docker engine (OrbStack, Docker Desktop) hands out host ports in seque
 
 - Each fixture exposes the check as `PortCheck`, except Kafka. After a test stops a private container, start it with `await fixture.PortCheck.StartAsync(fixture.Container, ct)`, not `Container.StartAsync`, so a restart that lands on a held port moves on.
 - A port refused for 15 seconds, or one that accepts but never answers as the container for two minutes, counts as lost too. Three starts that all lose a port fail the fixture with `InvalidOperationException` naming each port and why.
-- A shared container (SQL Server, PostgreSQL, RabbitMQ with sharing on) and the Kafka fixture are never restarted. They fail at once with `InvalidOperationException`: a restart would cut every other run on the shared server, and Kafka keeps advertising the port it started on.
+- A shared container (SQL Server, PostgreSQL, RabbitMQ, or any opt-in shared fixture with sharing on) and the Kafka fixture are never restarted. They fail at once with `InvalidOperationException`: a restart would cut every other run on the shared server, and Kafka keeps advertising the port it started on.
 - For a container you build yourself, create `new PublishedPortCheck(containerPort, probe)` with a probe from `PublishedPortProbes` and start the container through `check.StartAsync(container, ct)`. Start a KRaft Kafka with `CLUSTER_ID` set from `PublishedPortProbes.NewKafkaClusterId()`, because a fixed id is the same in every broker started with it, and a NATS server with its own `--server_name`. `PublishedPortProbes.ConnectionSeenInside(hello)` suits a server with no value of its own to compare, but needs `cat` in the image and no other client on the port while it starts.
 - For a container you build yourself, wait inside the container (`UntilMessageIsLogged`, `UntilCommandIsCompleted`), not with `UntilHttpRequestIsSucceeded` on a published port. Behind another listener on that port, the HTTP wait never succeeds, so the start stalls before the port check can move the container. The NATS and LocalStack fixtures replace their module's HTTP wait for this reason; an override of `Configure` that calls `WithWaitStrategy` replaces the fixture's wait, so keep it inside the container too.
 - `HeadlessRedisClusterFixture` checks every node's `run_id` before the nodes announce their host ports, so a held port restarts the container onto new ports, as for the other private fixtures.
@@ -690,7 +695,7 @@ await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
 
 ## Headless.EntityFramework.Testing
 
-`TenantIsolationDbAssertions` for Headless EF Core contexts. The API and behavior are in [EF Core assertions](#ef-core-assertions).
+`TenantIsolationDbAssertions` (see [EF Core assertions](#ef-core-assertions)) and provider-agnostic EF Core test interceptors for deterministic query-budget, race-condition, and transient-fault tests.
 
 ### Setup
 
@@ -700,9 +705,19 @@ dotnet add package Headless.EntityFramework.Testing
 
 **Verify:** `ShouldNotSeeAcrossTenantsAsync<TEntity>` passes for a tenant-owned entity, and fails for an entity that has no tenant query filter.
 
+### Interceptors
+
+| Type | Purpose |
+| --- | --- |
+| `DbCommandRecorderInterceptor` / `RecordedDbCommand` | Counts all commands (`AllCount`) and filtered commands (`MatchingCount`) and records matching `Commands` (kind, SQL `CommandText`, and `Parameters` with indexer `this[string name]`) and `Statements` across sync and async execution; call `Clear()` to reset. |
+| `SaveChangesRaceInterceptor` / `SaveChangesRaceInterceptor<TEntity>` | Runs an armed one-shot async callback (`Arm(...)`) right before a matching `SaveChangesAsync`, inside `ExecutionContext.SuppressFlow()` so the competing write never inherits ambient tenant/request state, and disarms atomically so the callback's own save never re-triggers it. |
+| `DbCommandRaceInterceptor` | Runs an armed one-shot async callback (`Arm(...)`) right before the next matching async SQL command (`DbCommandKinds.Reads` by default), with `ExecutionContext.SuppressFlow()` and atomic disarming. |
+| `SaveChangesFailureInterceptor` / `SaveChangesFailureInterceptor<TEntity>` | Throws a caller-supplied exception on matching `SaveChanges` / `SaveChangesAsync` calls after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to test retry strategies, rollback, and save-fault handling. `faultPoint: DbFaultPoint.AfterExecution` throws after the save's commands ran, so its rows exist inside the ambient transaction; the generic form then matches any tracked `TEntity` entry, because a completed save has reset entry states. |
+| `DbCommandFailureInterceptor` | Throws a caller-supplied exception on matching commands (`DbCommandKinds.NonQuery` by default) after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to prove retry strategies and fault handling without dropping real connections. `faultPoint: DbFaultPoint.AfterExecution` throws after the database executed the command (a lost reply), disposing a matching reader first so the connection stays usable for the rollback. |
+
 ### Runtime behavior
 
-Test-only. It queries and saves through the contexts the caller's factory returns, and disposes each one.
+Test-only. Assertions query and save through the contexts the caller's factory returns, and dispose each one. Interceptors attach via `DbContextOptionsBuilder.AddInterceptors(...)` and carry no database-provider dependency.
 
 ---
 

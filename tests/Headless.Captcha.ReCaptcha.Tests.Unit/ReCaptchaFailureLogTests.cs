@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Captcha;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -27,7 +28,7 @@ public sealed class ReCaptchaFailureLogTests : TestBase
     [Fact]
     public async Task should_log_v2_failure_as_response_properties_without_the_type_name_in_the_message()
     {
-        using var capture = new CapturingLoggerProvider();
+        using var capture = new RecordingLoggerProvider();
         using var handler = new StubSiteVerifyHandler();
         var stub = handler.EnqueueJson(HttpStatusCode.OK, _v2Fixture.RejectedResponseBody);
         var verifier = _v2Fixture.CreateVerifierWithServices(stub, s => s.AddLogging(b => b.AddProvider(capture)));
@@ -52,7 +53,7 @@ public sealed class ReCaptchaFailureLogTests : TestBase
     [Fact]
     public async Task should_log_v3_failure_as_response_properties_without_the_type_name_in_the_message()
     {
-        using var capture = new CapturingLoggerProvider();
+        using var capture = new RecordingLoggerProvider();
         using var handler = new StubSiteVerifyHandler();
         var stub = handler.EnqueueJson(HttpStatusCode.OK, _v3Fixture.RejectedResponseBody);
         var verifier = _v3Fixture.CreateVerifierWithServices(stub, s => s.AddLogging(b => b.AddProvider(capture)));
@@ -72,62 +73,5 @@ public sealed class ReCaptchaFailureLogTests : TestBase
                 p.Key == "response.ErrorCodes"
                 && string.Equals(p.Value as string, """["timeout-or-duplicate"]""", StringComparison.Ordinal)
             );
-    }
-
-    private sealed record LogEntry(
-        EventId EventId,
-        string Message,
-        IReadOnlyList<KeyValuePair<string, object?>> Properties
-    );
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly List<LogEntry> _entries = [];
-        private readonly Lock _lock = new();
-
-        public IReadOnlyList<LogEntry> Entries
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    return [.. _entries];
-                }
-            }
-        }
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
-
-        public void Dispose() { }
-
-        private void _Add(LogEntry entry)
-        {
-            lock (_lock)
-            {
-                _entries.Add(entry);
-            }
-        }
-
-        private sealed class CapturingLogger(CapturingLoggerProvider owner) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var properties = state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? [.. pairs]
-                    : Array.Empty<KeyValuePair<string, object?>>();
-                owner._Add(new LogEntry(eventId, formatter(state, exception), properties));
-            }
-        }
     }
 }

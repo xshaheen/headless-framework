@@ -7,6 +7,7 @@ using System.Text;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -38,7 +39,7 @@ public sealed class MessagingListSearchTests : TestBase
     {
         // given: two published rows, one holding the order number; every log line of the host is captured. The
         // order number holds no digit or hex letter, so a request timing or id in a log line cannot contain it.
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var app = await MessagingModuleTestHost.StartAsync(
             _time,
             AbortToken,
@@ -72,8 +73,12 @@ public sealed class MessagingListSearchTests : TestBase
         items[0].TryGetProperty("content", out _).Should().BeFalse();
         body.Should().NotContain("ORD-QZX", "a search serves rows, never the body it matched");
         document.RootElement.GetProperty("incomplete").GetBoolean().Should().BeFalse();
-        logs.Lines.Should().Contain(line => line.Contains("/published/search", StringComparison.Ordinal));
-        logs.Lines.Should().NotContain(line => line.Contains("qzx", StringComparison.OrdinalIgnoreCase));
+        logs.Entries.Select(static e => e.Rendered)
+            .Should()
+            .Contain(line => line.Contains("/published/search", StringComparison.Ordinal));
+        logs.Entries.Select(static e => e.Rendered)
+            .Should()
+            .NotContain(line => line.Contains("qzx", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

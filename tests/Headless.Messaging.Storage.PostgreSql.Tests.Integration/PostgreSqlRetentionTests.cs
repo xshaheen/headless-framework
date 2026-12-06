@@ -6,6 +6,7 @@ using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -79,7 +80,7 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
 
         // Capture the selection of expired inbox generations the provider executed, so the plan assertion cannot
         // drift from its SQL.
-        using var capture = new RetentionCommandLogger();
+        using var capture = new RecordingLoggerProvider();
         using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
             builder.SetMinimumLevel(LogLevel.Debug).AddProvider(capture)
         );
@@ -99,7 +100,13 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
             )
                 .Should()
                 .Be(3);
-            var command = capture.Command;
+            var command = capture
+                .Entries.Select(static entry => entry["CommandText"])
+                .OfType<string>()
+                .LastOrDefault(static sql =>
+                    sql.Contains("\"effective_expires_at\" <", StringComparison.Ordinal)
+                    && sql.Contains("SKIP LOCKED", StringComparison.Ordinal)
+                );
             command.Should().NotBeNull();
             await using var transaction = await connection.BeginTransactionAsync(AbortToken);
             await using var explain = new NpgsqlCommand(
@@ -150,44 +157,5 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
         {
             _postgreSqlOptions.Value.DataSource = null;
         }
-    }
-
-    private sealed class RetentionCommandLogger : ILoggerProvider, ILogger
-    {
-        public string? Command { get; private set; }
-
-        public ILogger CreateLogger(string categoryName) => this;
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            if (state is IEnumerable<KeyValuePair<string, object?>> values)
-            {
-                foreach (var pair in values)
-                {
-                    if (
-                        string.Equals(pair.Key, "CommandText", StringComparison.Ordinal)
-                        && pair.Value is string sql
-                        && sql.Contains("\"effective_expires_at\" <", StringComparison.Ordinal)
-                        && sql.Contains("SKIP LOCKED", StringComparison.Ordinal)
-                    )
-                    {
-                        Command = sql;
-                    }
-                }
-            }
-        }
-
-        public void Dispose() { }
     }
 }

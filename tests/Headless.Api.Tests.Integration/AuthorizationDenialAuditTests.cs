@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using Headless.Api;
 using Headless.AuditLog;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
@@ -80,7 +81,7 @@ public sealed class AuthorizationDenialAuditTests : TestBase
     {
         // given
         var writer = new CapturingAuditLogWriter { Failure = new InvalidOperationException("store down") };
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(writer, logs);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -144,7 +145,7 @@ public sealed class AuthorizationDenialAuditTests : TestBase
 
     private static async Task<WebApplication> _CreateAppAsync(
         CapturingAuditLogWriter writer,
-        CapturingLoggerProvider? logs = null,
+        RecordingLoggerProvider? logs = null,
         Action<IServiceCollection>? configureServices = null,
         Action<IServiceCollection>? configureServicesAfter = null
     )

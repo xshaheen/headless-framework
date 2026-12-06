@@ -6,6 +6,7 @@ using DotNet.Testcontainers.Builders;
 using Headless.Messaging;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Headless.Threading;
@@ -14,7 +15,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using Testcontainers.Redis;
-using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
 
 namespace Tests;
@@ -97,9 +97,9 @@ public sealed class RedisReplyTransportTests(RedisMessagingFixture fixture) : Te
         // given
         await using var server = new DelayedRedisServer();
         var received = Channel.CreateUnbounded<TransportMessage>();
-        var log = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var log = new RecordingLoggerProvider();
         using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(logging =>
-            logging.SetMinimumLevel(LogLevel.Trace).AddProvider(new CapturingLoggerProvider(log))
+            logging.SetMinimumLevel(LogLevel.Trace).AddProvider(log)
         );
         var transport = new RedisReplyTransport(
             _CreatePool(server.ConnectionString, loggerFactory: loggerFactory),
@@ -126,14 +126,10 @@ public sealed class RedisReplyTransportTests(RedisMessagingFixture fixture) : Te
         }
         catch (TimeoutException e)
         {
-            string logged;
-            lock (log)
-            {
-                logged = string.Join(
-                    Environment.NewLine,
-                    log.Select(entry => $"  {entry.Level} {entry.EventId.Name}: {entry.Message}")
-                );
-            }
+            var logged = string.Join(
+                Environment.NewLine,
+                log.Entries.Select(entry => $"  {entry.Level} {entry.EventId.Name}: {entry.Message}")
+            );
 
             throw new TimeoutException(
                 string.Create(

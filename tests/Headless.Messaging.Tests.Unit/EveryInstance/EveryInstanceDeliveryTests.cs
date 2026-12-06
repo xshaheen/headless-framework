@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -213,7 +214,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // and its one-second deadline with it
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var logs = new RecordingLoggerProvider();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
         await using var provider = _BuildHost(
             factory,
@@ -227,7 +228,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                             c => c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(3)))
                         );
                     })
-                    .AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(logs))
+                    .AddSingleton<ILoggerProvider>(logs)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -248,10 +249,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         probe.Consumed.Should().Equal("sku-1");
         factory.Commits(PriceCache.Identity).Should().Be(2);
         outcomes.Should().BeEquivalentTo(["succeeded", "dropped"]);
-        lock (logs)
-        {
-            logs.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
-        }
+        logs.Entries.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
     }
 
     [Fact]

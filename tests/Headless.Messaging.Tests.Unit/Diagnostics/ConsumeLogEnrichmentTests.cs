@@ -6,6 +6,7 @@ using Headless.Logging;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -45,7 +46,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     {
         // given: a host with the Headless logging profile
         using var listener = _ListenToMessaging();
-        using var logs = new EnrichedLogCapture();
+        using var logs = new RecordingLoggerProvider();
         using var host = await _StartInMemoryHostAsync(logs);
         var recorder = host.Services.GetRequiredService<ConsumeRecorder>();
         ActivityTraceId requestTraceId;
@@ -70,9 +71,9 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
 
         // then
         var probeId = lane == MessageLane.Bus ? "b1" : "q1";
-        logs.Single($"{_ConsumerLogMessage} {probeId}")
-            .Fields.Should()
-            .Contain(_CausationTraceId, requestTraceId.ToHexString());
+        _Field(_Single(logs, $"{_ConsumerLogMessage} {probeId}"), _CausationTraceId)
+            .Should()
+            .Be(requestTraceId.ToHexString());
     }
 
     [Fact]
@@ -80,7 +81,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     {
         // given: two requests, each in its own trace, publish one message each
         using var listener = _ListenToMessaging();
-        using var logs = new EnrichedLogCapture();
+        using var logs = new RecordingLoggerProvider();
         using var host = await _StartInMemoryHostAsync(logs);
         var recorder = host.Services.GetRequiredService<ConsumeRecorder>();
         recorder.Expected = 2;
@@ -107,8 +108,8 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
 
         // then: each consumer's entry carries only its own publisher's trace id
         busTraceId.Should().NotBe(queueTraceId);
-        logs.Single($"{_ConsumerLogMessage} b2").Fields.Should().Contain(_CausationTraceId, busTraceId.ToHexString());
-        logs.Single($"{_ConsumerLogMessage} q2").Fields.Should().Contain(_CausationTraceId, queueTraceId.ToHexString());
+        _Field(_Single(logs, $"{_ConsumerLogMessage} b2"), _CausationTraceId).Should().Be(busTraceId.ToHexString());
+        _Field(_Single(logs, $"{_ConsumerLogMessage} q2"), _CausationTraceId).Should().Be(queueTraceId.ToHexString());
     }
 
     [Theory]
@@ -119,7 +120,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     )
     {
         // given: the Headless logging profile with no OpenTelemetry, and tenant propagation on
-        using var logs = new EnrichedLogCapture();
+        using var logs = new RecordingLoggerProvider();
         using var host = await _StartInMemoryHostAsync(logs, propagateTenant: true);
         var recorder = host.Services.GetRequiredService<ConsumeRecorder>();
 
@@ -141,9 +142,9 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         await recorder.Consumed.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then: the consumer's own entry gets the tenant from the enrichment
-        var consumed = logs.Single($"{_ConsumerLogMessage} {(lane == MessageLane.Bus ? "b1" : "q1")}");
-        consumed.Keys.Should().ContainSingle(k => k == _TenantId);
-        consumed.Fields[_TenantId].Should().Be("acme");
+        var consumed = _Single(logs, $"{_ConsumerLogMessage} {(lane == MessageLane.Bus ? "b1" : "q1")}");
+        consumed.Properties.Should().ContainSingle(p => p.Key == _TenantId);
+        _Field(consumed, _TenantId).Should().Be("acme");
 
         // and the framework's tenant-switch entry, whose template already has {TenantId}, carries the key once
         var restored = logs
@@ -152,8 +153,8 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
                 x.Message.StartsWith("Restoring ICurrentTenant from envelope", StringComparison.Ordinal)
             )
             .Subject;
-        restored.Keys.Should().ContainSingle(k => k == _TenantId);
-        restored.Fields[_TenantId].Should().Be("acme");
+        restored.Properties.Should().ContainSingle(p => p.Key == _TenantId);
+        _Field(restored, _TenantId).Should().Be("acme");
     }
 
     [Fact]
@@ -233,6 +234,12 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         return request.Start();
     }
 
+    private static RecordedLogEntry _Single(RecordingLoggerProvider logs, string message) =>
+        logs.Entries.Should().ContainSingle(x => string.Equals(x.Message, message, StringComparison.Ordinal)).Subject;
+
+    // Microsoft's log enrichment adds its fields to the structured state a provider receives.
+    private static string? _Field(RecordedLogEntry entry, string name) => entry[name]?.ToString();
+
     private static ActivityListener _ListenToMessaging()
     {
         // Messaging writes traceparent only while its source is observed, as it is under OpenTelemetry tracing.
@@ -246,7 +253,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         return listener;
     }
 
-    private async Task<IHost> _StartInMemoryHostAsync(EnrichedLogCapture logs, bool propagateTenant = false)
+    private async Task<IHost> _StartInMemoryHostAsync(RecordingLoggerProvider logs, bool propagateTenant = false)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.AddHeadlessLogging();

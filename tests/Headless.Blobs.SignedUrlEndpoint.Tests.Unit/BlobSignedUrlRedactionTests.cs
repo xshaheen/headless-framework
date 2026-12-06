@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Headless.Blobs;
 using Headless.Hosting;
 using Headless.Logging;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -211,7 +212,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     public async Task should_warn_at_startup_when_a_logger_factory_registered_later_replaces_the_redacting_one()
     {
         // given - an app that registers its own logger factory after the endpoint, as a third-party logging library does
-        var captured = new List<string>();
+        using var logs = new RecordingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessBlobs(setup =>
@@ -219,7 +220,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
             setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
             setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
         });
-        services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([new EventNameProvider(captured)]));
+        services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([logs]));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -229,16 +230,14 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         }
 
         // then
-        captured.Should().Contain("LogRedactionFactoryReplaced");
+        logs.Entries.Select(static e => e.EventId.Name).Should().Contain("LogRedactionFactoryReplaced");
     }
 
     [Fact]
     public async Task should_redact_again_when_log_redaction_is_added_after_the_later_logger_factory()
     {
         // given - the documented fix: call AddHeadlessRedaction again after the factory that replaced the wrapper
-        var captured = new List<(string Message, string? Path, string? ScopePath)>();
-        using var stateProvider = new StateProvider(captured);
-        var events = new List<string>();
+        using var logs = new RecordingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessBlobs(setup =>
@@ -246,7 +245,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
             setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
             setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
         });
-        services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([stateProvider, new EventNameProvider(events)]));
+        services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([logs]));
         services.AddHeadlessRedaction();
         await using var provider = services.BuildServiceProvider();
 
@@ -268,8 +267,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         }
 
         // then
-        captured.Should().ContainSingle().Which.Path.Should().Be("/blobs/***");
-        events.Should().NotContain("LogRedactionFactoryReplaced");
+        _Captured(logs).Should().ContainSingle().Which.Path.Should().Be("/blobs/***");
+        logs.Entries.Select(static e => e.EventId.Name).Should().NotContain("LogRedactionFactoryReplaced");
     }
 
     [Theory]
@@ -278,9 +277,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     public void should_rewrite_the_path_in_the_hosting_scope_and_request_lines(string path, string expectedPath)
     {
         // given
-        var captured = new List<(string Message, string? Path, string? ScopePath)>();
-        using var stateProvider = new StateProvider(captured);
-        using var provider = _BuildProvider("https://api.example.com", "/blobs", stateProvider);
+        using var logs = new RecordingLoggerProvider();
+        using var provider = _BuildProvider("https://api.example.com", "/blobs", logs);
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
 
         // when
@@ -296,7 +294,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         }
 
         // then
-        captured
+        _Captured(logs)
             .Should()
             .ContainSingle()
             .Which.Should()
@@ -307,9 +305,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     public void should_leave_other_categories_and_other_paths_untouched()
     {
         // given
-        var captured = new List<(string Message, string? Path, string? ScopePath)>();
-        using var stateProvider = new StateProvider(captured);
-        using var provider = _BuildProvider("https://api.example.com", "/blobs", stateProvider);
+        using var logs = new RecordingLoggerProvider();
+        using var provider = _BuildProvider("https://api.example.com", "/blobs", logs);
         var factory = provider.GetRequiredService<ILoggerFactory>();
         var hosting = factory.CreateLogger(_HostingCategory);
         var other = factory.CreateLogger("App.Orders");
@@ -319,7 +316,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         other.Log(LogLevel.Information, default, new HostingState(("Path", "/blobs/" + _Token)), null, (s, _) => "x");
 
         // then
-        captured.Should().Equal(("line", "/orders/7", null), ("x", "/blobs/" + _Token, null));
+        _Captured(logs).Should().Equal(("line", "/orders/7", null), ("x", "/blobs/" + _Token, null));
     }
 
     private const string _HostingCategory = "Microsoft.AspNetCore.Hosting.Diagnostics";
@@ -427,94 +424,9 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    /// <summary>Records each entry's message, its state's Path value, and the RequestPath of the scope around it.</summary>
-    private sealed class StateProvider(List<(string Message, string? Path, string? ScopePath)> captured)
-        : ILoggerProvider,
-            ISupportExternalScope
+    /// <summary>Each entry's message, its state's Path value, and the RequestPath of the scope around it.</summary>
+    private static List<(string Message, string? Path, string? ScopePath)> _Captured(RecordingLoggerProvider logs)
     {
-        private IExternalScopeProvider _scopes = new LoggerExternalScopeProvider();
-
-        public ILogger CreateLogger(string categoryName) => new StateLogger(this, captured);
-
-        public void SetScopeProvider(IExternalScopeProvider scopeProvider) => _scopes = scopeProvider;
-
-        public void Dispose() { }
-
-        private static string? _Find(object? state, string key)
-        {
-            return state is IReadOnlyList<KeyValuePair<string, object?>> values
-                ? values.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.Ordinal)).Value as string
-                : null;
-        }
-
-        private sealed class StateLogger(
-            StateProvider owner,
-            List<(string Message, string? Path, string? ScopePath)> captured
-        ) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => owner._scopes.Push(state);
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var scopePath = new List<string>();
-                owner._scopes.ForEachScope(
-                    static (scope, found) =>
-                    {
-                        if (_Find(scope, "RequestPath") is { } path)
-                        {
-                            found.Add(path);
-                        }
-                    },
-                    scopePath
-                );
-
-                lock (captured)
-                {
-                    captured.Add((formatter(state, exception), _Find(state, "Path"), scopePath.FirstOrDefault()));
-                }
-            }
-        }
-    }
-
-    /// <summary>Records only event names.</summary>
-    private sealed class EventNameProvider(List<string> names) : ILoggerProvider
-    {
-        public ILogger CreateLogger(string categoryName) => new EventNameLogger(names);
-
-        public void Dispose() { }
-
-        private sealed class EventNameLogger(List<string> names) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                if (eventId.Name is { } name)
-                {
-                    lock (names)
-                    {
-                        names.Add(name);
-                    }
-                }
-            }
-        }
+        return [.. logs.Entries.Select(static e => (e.Message, e["Path"] as string, e.Scope("RequestPath") as string))];
     }
 }

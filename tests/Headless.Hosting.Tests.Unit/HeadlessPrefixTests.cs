@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -207,7 +208,7 @@ public sealed class HeadlessPrefixTests : TestBase
     public async Task should_log_the_prefix_once_when_the_host_starts()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders().AddProvider(logs);
         builder.Services.ConfigureHeadlessPrefix("wt1");
@@ -219,7 +220,8 @@ public sealed class HeadlessPrefixTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        logs.Messages.Where(static x => x.StartsWith("Headless names in shared stores", StringComparison.Ordinal))
+        logs.Entries.Select(static x => x.Message)
+            .Where(static x => x.StartsWith("Headless names in shared stores", StringComparison.Ordinal))
             .Should()
             .ContainSingle()
             .Which.Should()
@@ -230,7 +232,7 @@ public sealed class HeadlessPrefixTests : TestBase
     public async Task should_log_nothing_about_the_prefix_when_none_is_set()
     {
         // given
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders().AddProvider(logs);
         builder.Services.AddHeadlessPrefix();
@@ -241,7 +243,8 @@ public sealed class HeadlessPrefixTests : TestBase
         await host.StopAsync(AbortToken);
 
         // then
-        logs.Messages.Should()
+        logs.Entries.Select(static x => x.Message)
+            .Should()
             .NotContain(static x => x.StartsWith("Headless names in shared stores", StringComparison.Ordinal));
     }
 
@@ -278,53 +281,5 @@ public sealed class HeadlessPrefixTests : TestBase
     private sealed class StubKeyOptions
     {
         public string KeyPrefix { get; set; } = "";
-    }
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly List<string> _messages = [];
-        private readonly Lock _lock = new();
-
-        public IReadOnlyList<string> Messages
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    return [.. _messages];
-                }
-            }
-        }
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
-
-        public void Dispose() { }
-
-        private void _Add(string message)
-        {
-            lock (_lock)
-            {
-                _messages.Add(message);
-            }
-        }
-
-        private sealed class CapturingLogger(CapturingLoggerProvider owner) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                owner._Add(formatter(state, exception));
-            }
-        }
     }
 }

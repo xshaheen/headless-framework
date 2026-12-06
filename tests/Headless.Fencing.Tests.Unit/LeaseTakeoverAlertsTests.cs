@@ -32,7 +32,7 @@ public sealed class LeaseTakeoverAlertsTests : TestBase
         await context.Leases.GrantAsync("job", "order-1", FencingTestContext.Duration, AbortToken);
 
         // then
-        var entry = context.Logger.Entries.Should().ContainSingle().Subject;
+        var entry = context.Logs.Entries.Should().ContainSingle().Subject;
         entry.Level.Should().Be(LogLevel.Warning);
         entry.EventId.Name.Should().Be("FencedLeaseTakeoverThresholdReached");
         entry.Message.Should().Contain("job/order-1").And.Contain(" 3 ").And.Contain("generation 8 lost it to 9");
@@ -68,7 +68,7 @@ public sealed class LeaseTakeoverAlertsTests : TestBase
         );
 
         // then
-        context.Logger.Entries.Should().ContainSingle();
+        context.Logs.Entries.Should().ContainSingle();
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class LeaseTakeoverAlertsTests : TestBase
         await context.Leases.GrantAsync("job", "order-1", FencingTestContext.Duration, AbortToken);
 
         // then
-        context.Logger.Entries.Should().BeEmpty();
+        context.Logs.Entries.Should().BeEmpty();
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public sealed class LeaseTakeoverAlertsTests : TestBase
         await context.Leases.GrantAsync("job", "order-1", FencingTestContext.Duration, AbortToken);
 
         // then
-        context.Logger.Entries.Should().BeEmpty();
+        context.Logs.Entries.Should().BeEmpty();
     }
 
     [Fact]

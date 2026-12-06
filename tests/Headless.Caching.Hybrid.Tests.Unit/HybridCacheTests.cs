@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -2069,7 +2070,7 @@ public sealed class HybridCacheTests : TestBase
             .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.CompletedTask);
 
-        var logger = new RecordingHybridCacheLogger();
+        using var logs = new RecordingLoggerProvider();
         var cache = new HybridCache(
             l1,
             l2,
@@ -2079,7 +2080,7 @@ public sealed class HybridCacheTests : TestBase
                 DistributedCacheSoftTimeout = softTimeout,
                 DistributedCacheHardTimeout = TimeSpan.FromSeconds(5),
             },
-            logger: logger,
+            logger: logs.CreateLogger<HybridCache>(),
             timeProvider: timeProvider
         );
         await using var __ = cache;
@@ -2097,10 +2098,9 @@ public sealed class HybridCacheTests : TestBase
         result["batch-get-2"].HasValue.Should().BeFalse("L2 timed out before returning a value for this key");
 
         // and — the status-log (no-exception) degrade arm fired (EventId 22), not the exception arm (EventId 21)
-        logger
-            .Entries.Should()
-            .Contain(e => e.Event.Id == 22, "the timeout/circuit-open arm logs without an exception");
-        logger.Entries.Should().NotContain(e => e.Event.Id == 21, "no exception arm should fire on a clean timeout");
+        logs.Entries.Should()
+            .Contain(e => e.EventId.Id == 22, "the timeout/circuit-open arm logs without an exception");
+        logs.Entries.Should().NotContain(e => e.EventId.Id == 21, "no exception arm should fire on a clean timeout");
     }
 
     #endregion

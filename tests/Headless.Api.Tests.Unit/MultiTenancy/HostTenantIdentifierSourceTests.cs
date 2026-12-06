@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -143,7 +144,7 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
     [Fact]
     public void should_return_invalid_and_warn_once_when_a_template_match_times_out()
     {
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
         // Test seams, not production settings: a 1-tick match timeout only fires on an input far
         // beyond the 253-character DNS guard, so the host cap is raised too. Together they force
         // RegexMatchTimeoutException through the real GetIdentifier path — the production path pins
@@ -151,7 +152,7 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         // the "defense in depth" catch is what this test exercises.
         var source = new HostTenantIdentifierSource(
             Options.Create(new HostTenantIdentifierSourceOptions { Templates = ["*.{tenant}.example.com"] }),
-            logger,
+            logs.CreateLogger<HostTenantIdentifierSource>(),
             matchTimeout: TimeSpan.FromTicks(1),
             maxHostLength: int.MaxValue
         );
@@ -166,29 +167,28 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         first.Kind.Should().Be(TenantIdentifierSourceResultKind.Invalid);
         second.Kind.Should().Be(TenantIdentifierSourceResultKind.Invalid);
 
-        logger.Entries.Should().ContainSingle();
-        var (eventName, message) = logger.Entries[0];
-        eventName.Should().Be(TimeoutEventName);
-        message.Should().Contain("*.{tenant}.example.com");
-        message.Should().NotContain("b.b"); // never the host
+        var entry = logs.Entries.Should().ContainSingle().Subject;
+        entry.EventId.Name.Should().Be(TimeoutEventName);
+        entry.Message.Should().Contain("*.{tenant}.example.com");
+        entry.Message.Should().NotContain("b.b"); // never the host
     }
 
     [Fact]
     public void should_warn_once_per_source_instance_so_each_host_gets_its_own_warning()
     {
         // The guard used to be static, so the first host in a process silenced the warning for every later host.
-        static HostTenantIdentifierSource createSource(RecordingLogger logger) =>
+        static HostTenantIdentifierSource createSource(RecordingLoggerProvider logs) =>
             new(
                 Options.Create(new HostTenantIdentifierSourceOptions { Templates = ["*.{tenant}.example.com"] }),
-                logger,
+                logs.CreateLogger<HostTenantIdentifierSource>(),
                 matchTimeout: TimeSpan.FromTicks(1),
                 maxHostLength: int.MaxValue
             );
 
-        var firstHostLogger = new RecordingLogger();
-        var secondHostLogger = new RecordingLogger();
-        var firstHost = createSource(firstHostLogger);
-        var secondHost = createSource(secondHostLogger);
+        using var firstHostLogs = new RecordingLoggerProvider();
+        using var secondHostLogs = new RecordingLoggerProvider();
+        var firstHost = createSource(firstHostLogs);
+        var secondHost = createSource(secondHostLogs);
         var context = new DefaultHttpContext();
         context.Request.Host = new HostString(string.Join('.', Enumerable.Repeat("b", 50_000)) + ".example.com");
 
@@ -196,8 +196,8 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         _ = firstHost.GetIdentifier(context);
         _ = secondHost.GetIdentifier(context);
 
-        firstHostLogger.Entries.Should().ContainSingle();
-        secondHostLogger.Entries.Should().ContainSingle();
+        firstHostLogs.Entries.Should().ContainSingle();
+        secondHostLogs.Entries.Should().ContainSingle();
     }
 
     [Fact]
@@ -308,26 +308,5 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
             Options.Create(new HostTenantIdentifierSourceOptions { Templates = [.. templates] }),
             NullLogger<HostTenantIdentifierSource>.Instance
         );
-    }
-
-    private sealed class RecordingLogger : ILogger<HostTenantIdentifierSource>
-    {
-        public List<(string? EventName, string Message)> Entries { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            Entries.Add((eventId.Name, formatter(state, exception)));
-        }
     }
 }

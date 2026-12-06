@@ -3,6 +3,7 @@
 using Headless.Dashboard;
 using Headless.Dashboard.K8s;
 using Headless.Testing.Tests;
+using k8s;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -62,6 +63,10 @@ public sealed class K8sDiscoveryOptionsExtensionsTests : TestBase
             .Build();
         var services = new ServiceCollection();
         services.AddLogging();
+        // The binder reads the nested client configuration, which would otherwise resolve the machine's kubeconfig.
+        services.Configure<K8sDiscoveryOptions>(options =>
+            options.K8sClientConfig = new KubernetesClientConfiguration { Host = "http://127.0.0.1:1" }
+        );
 
         // when
         services.AddHeadlessDashboard(dashboard => dashboard.WithHostAuthentication().UseK8sDiscovery(config));

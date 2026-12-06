@@ -17,7 +17,11 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
 
     public K8sNodeDiscoveryProviderTests()
     {
-        _options = new K8sDiscoveryOptions();
+        // An explicit configuration keeps the suite independent of the kubeconfig file on the machine running it.
+        _options = new K8sDiscoveryOptions
+        {
+            K8sClientConfig = new KubernetesClientConfiguration { Host = "http://127.0.0.1:1" },
+        };
         _provider = new K8sNodeDiscoveryProvider(LoggerFactory, _options);
     }
 

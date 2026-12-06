@@ -6,6 +6,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -242,9 +243,9 @@ public sealed class RequestDeadlineTests : TestBase
     {
         // given — an operator forced a child generation from an expired request; the child carries the parent's
         // envelope verbatim, reply address and deadline included
-        var log = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var log = new RecordingLoggerProvider();
         await using var host = ResponderExecutorHost.Create(configureServices: services =>
-            services.AddLogging(logging => logging.AddProvider(new CapturingLoggerProvider(log)))
+            services.AddLogging(logging => logging.AddProvider(log))
         );
         host.OnInvoke(() => Task.FromResult(ResponderExecutorHost.Replied(new PriceQuote(7))));
         var message = host.Request(TimeSpan.FromSeconds(5), generation: 1);
@@ -269,7 +270,7 @@ public sealed class RequestDeadlineTests : TestBase
         host.Replies.Sent.Should().BeEmpty();
         message.Origin.Headers.Should().NotContainKey(Headers.ReplyTo).And.NotContainKey(Headers.RequestDeadline);
         message.Origin.Headers[Headers.RequestId].Should().Be(requestId);
-        log.Count(entry => entry.EventId.Id == 4116).Should().Be(1);
+        log.Entries.Count(entry => entry.EventId.Id == 4116).Should().Be(1);
     }
 
     [Fact]

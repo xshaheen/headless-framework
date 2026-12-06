@@ -5,6 +5,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -178,7 +179,7 @@ public sealed class TenantResolutionMiddlewareTests : TestBase
     [Fact]
     public async Task should_not_emit_ordering_warning_for_correctly_ordered_anonymous_request()
     {
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(loggerProvider: loggerProvider);
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
@@ -192,7 +193,7 @@ public sealed class TenantResolutionMiddlewareTests : TestBase
     [Fact]
     public async Task should_emit_ordering_warning_when_tenant_resolution_runs_before_authentication()
     {
-        using var loggerProvider = new CapturingLoggerProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(
             applyTenantMiddlewareBeforeAuthentication: true,
             loggerProvider: loggerProvider

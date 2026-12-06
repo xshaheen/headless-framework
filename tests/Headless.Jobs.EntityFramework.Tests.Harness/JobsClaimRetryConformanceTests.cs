@@ -7,6 +7,7 @@ using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -37,7 +38,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
         var fault = new ClaimFaultInterceptor(ClaimFaultPoint.Begin, failuresToInject: 1, CreateTransientClaimFailure);
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildNativeClaimHost("deadlock-retry-a", fault, logs);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
@@ -62,7 +63,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             // The retry path really ran: the first scope failed, the second committed.
             fault.InjectedFailureCount.Should().Be(1);
             fault.AttemptCount.Should().Be(2);
-            logs.CountOf(_ClaimRetryEventName).Should().Be(1);
+            _CountClaimRetries(logs).Should().Be(1);
             claimed.Should().ContainSingle().Which.Id.Should().Be(job.Id);
             claimed[0].Lease.Holder.Should().NotBeNullOrWhiteSpace();
             var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
@@ -85,7 +86,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             failuresToInject: int.MaxValue,
             CreateTransientClaimFailure
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildNativeClaimHost("deadlock-retry-b", fault, logs);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
@@ -110,7 +111,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             IsInjectedFailure((await claim.Should().ThrowAsync<Exception>()).Which).Should().BeTrue();
             // One initial attempt plus the strategy's two retries — the budget is bounded, not infinite.
             fault.InjectedFailureCount.Should().Be(3);
-            logs.CountOf(_ClaimRetryEventName).Should().Be(2);
+            _CountClaimRetries(logs).Should().Be(2);
             // The claim rolled back, so the row was never leased.
             var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
             status.Should().Be((int)JobStatus.Idle);
@@ -131,7 +132,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             failuresToInject: int.MaxValue,
             CreateTransientClaimFailure
         );
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         using var host = _BuildNativeClaimHost("commit-fault", fault, logs);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
@@ -157,7 +158,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             // when the driver calls it transient.
             IsInjectedFailure((await claim.Should().ThrowAsync<Exception>()).Which).Should().BeTrue();
             fault.InjectedFailureCount.Should().Be(1);
-            logs.CountOf(_ClaimRetryEventName).Should().Be(0);
+            _CountClaimRetries(logs).Should().Be(0);
             // The injected fault fires before the real commit, so the claim rolled back.
             // The claim rolled back, so the row was never leased.
             var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
@@ -220,6 +221,9 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         builder.Services.AddDeployStepsOnStartup();
         return builder.Build();
     }
+
+    private static int _CountClaimRetries(RecordingLoggerProvider logs) =>
+        logs.Entries.Count(entry => string.Equals(entry.EventId.Name, _ClaimRetryEventName, StringComparison.Ordinal));
 }
 
 /// <summary>Where <see cref="ClaimFaultInterceptor" /> fails the claim scope.</summary>
@@ -403,41 +407,6 @@ public sealed class ClaimFaultInterceptor(ClaimFaultPoint point, int failuresToI
         if (command.Transaction is { } transaction)
         {
             _efTouchedTransactions.TryAdd(transaction, 0);
-        }
-    }
-}
-
-/// <summary>Captures the event names of emitted log entries so a test can assert on retry observability.</summary>
-public sealed class CapturingLoggerProvider : ILoggerProvider
-{
-    private readonly ConcurrentQueue<string> _eventNames = new();
-
-    public int CountOf(string eventName) =>
-        _eventNames.Count(name => string.Equals(name, eventName, StringComparison.Ordinal));
-
-    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_eventNames);
-
-    public void Dispose() { }
-
-    private sealed class CapturingLogger(ConcurrentQueue<string> eventNames) : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            if (!string.IsNullOrEmpty(eventId.Name))
-            {
-                eventNames.Enqueue(eventId.Name);
-            }
         }
     }
 }

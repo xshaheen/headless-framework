@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -337,7 +338,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
             await deploy.ProvisionResourcesAsync(AbortToken);
         }
 
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.AddProvider(logs);
         var contribution = _db.Contribution("Widgets", "s", _CreateWidgets);
@@ -352,7 +353,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         logs.Entries.Should()
             .ContainSingle(e => e.EventId.Id == 10)
             .Which.Should()
-            .Match<CapturedLog>(e =>
+            .Match<RecordedLogEntry>(e =>
                 e.EventId.Name == "SchemaRunnerUnknownStep"
                 && e.Level == LogLevel.Warning
                 && e.Message.Contains("Widgets/2", StringComparison.Ordinal)
@@ -388,39 +389,4 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
             .Should()
             .ContainSingle()
             .Which;
-
-    private sealed record CapturedLog(string Category, LogLevel Level, EventId EventId, string Message);
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly System.Collections.Concurrent.ConcurrentQueue<CapturedLog> _entries = new();
-
-        public IReadOnlyList<CapturedLog> Entries => [.. _entries];
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, _entries);
-
-        public void Dispose() { }
-
-        private sealed class CapturingLogger(
-            string category,
-            System.Collections.Concurrent.ConcurrentQueue<CapturedLog> entries
-        ) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                entries.Enqueue(new CapturedLog(category, logLevel, eventId, formatter(state, exception)));
-            }
-        }
-    }
 }

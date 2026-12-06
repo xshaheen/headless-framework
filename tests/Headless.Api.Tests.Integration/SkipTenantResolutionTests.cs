@@ -6,6 +6,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -83,7 +84,7 @@ public sealed class SkipTenantResolutionTests : TestBase
     [Fact]
     public async Task should_not_emit_middleware_ordering_warning_when_endpoint_marked_skip_resolution_and_unauthenticated()
     {
-        var loggerProvider = new CapturingLoggerProvider();
+        var loggerProvider = new RecordingLoggerProvider();
         await using var app = await _CreateAppAsync(options =>
         {
             options.ApplyTenantMiddlewareBeforeAuthentication = true;

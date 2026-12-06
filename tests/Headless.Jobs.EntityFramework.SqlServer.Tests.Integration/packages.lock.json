@@ -883,6 +883,13 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.15, )"
         }
       },
+      "headless.entityframework.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.EntityFramework": "[1.0.0, )",
+          "Headless.Testing": "[1.0.0, )"
+        }
+      },
       "headless.extensions": {
         "type": "Project",
         "dependencies": {
@@ -1028,6 +1035,7 @@
           "Bogus": "[35.6.5, )",
           "Headless.Coordination": "[1.0.0, )",
           "Headless.EntityFramework": "[1.0.0, )",
+          "Headless.EntityFramework.Testing": "[1.0.0, )",
           "Headless.Jobs": "[1.0.0, )",
           "Headless.Jobs.EntityFramework": "[1.0.0, )",
           "Headless.Jobs.Tests.Harness": "[1.0.0, )",

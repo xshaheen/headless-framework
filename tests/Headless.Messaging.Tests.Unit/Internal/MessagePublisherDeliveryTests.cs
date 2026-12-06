@@ -8,6 +8,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -972,8 +973,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
                 clock.Advance(TimeSpan.FromSeconds(2));
                 return real.SerializeToTransportMessageAsync(call.Arg<Message>(), call.Arg<CancellationToken>());
             });
-        var logs = new List<(LogLevel Level, EventId EventId, string Message)>();
-        using var loggerProvider = new CapturingLoggerProvider(logs);
+        using var loggerProvider = new RecordingLoggerProvider();
         var expiredLanes = new ConcurrentQueue<string?>();
         using var listener = new MeterListener
         {
@@ -1019,10 +1019,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         receipt.MessageId.Should().NotBeNullOrWhiteSpace();
         receipt.StorageId.Should().BeNull();
         expiredLanes.Should().Contain("queue");
-        lock (logs)
-        {
-            logs.Should().ContainSingle(x => x.EventId.Id == 4128);
-        }
+        loggerProvider.Entries.Should().ContainSingle(x => x.EventId.Id == 4128);
     }
 
     [Fact]

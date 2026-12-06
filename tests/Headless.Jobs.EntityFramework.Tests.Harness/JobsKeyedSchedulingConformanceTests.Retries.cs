@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using Headless.Coordination;
+using Headless.EntityFramework.Testing;
 using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
@@ -48,7 +49,18 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task keyed_retry_restores_candidate_and_custom_properties(bool replace)
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
-        var fault = new KeyedSaveFailureInterceptor();
+        var saves = new ArmedSaves();
+        var fault = _FailFirstArmedSave(
+            saves,
+            static context =>
+            {
+                var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
+                // Mutations after the first durable write must not contaminate the replacement attempt.
+                row.Request![0] = 99;
+                row.RetryIntervals![0] = 99;
+                row.CustomLabel = "failed-attempt";
+            }
+        );
         using var host = _BuildRetryHost(fault);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
@@ -59,14 +71,14 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
 
         var candidate = _RetryCandidate();
-        fault.Armed = true;
+        saves.Armed = true;
         var result = await store.ScheduleKeyedTimeJobAsync(key, candidate, replace ? 1 : null, AbortToken);
 
         result.Disposition.Should().Be(replace ? JobScheduleDisposition.Replaced : JobScheduleDisposition.Created);
         result.Generation.Should().Be(replace ? 2 : 1);
         result.RunId.Should().Be(candidate.Id);
-        fault.Attempts.Should().Be(2);
-        fault.Contexts.Should().HaveCount(2);
+        fault.MatchedCount.Should().Be(2);
+        saves.Contexts.Should().HaveCount(2);
         candidate.BusinessKey.Should().Be(key.Value);
         candidate.Generation.Should().Be(result.Generation);
         candidate.Request.Should().Equal(1, 2, 3);
@@ -192,33 +204,44 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         public IExecutionStrategy Create() => new KeyedRetryStrategy(dependencies);
     }
 
-    private sealed class KeyedSaveFailureInterceptor : SaveChangesInterceptor
+    // Fails the first armed save after its SQL already ran inside the transaction, so the retry has to undo the whole
+    // attempt. corruptFirstAttempt edits the failed attempt's tracked entities just before the fault surfaces.
+    private static SaveChangesFailureInterceptor _FailFirstArmedSave(
+        ArmedSaves saves,
+        Action<DbContext>? corruptFirstAttempt = null
+    )
+    {
+        return new SaveChangesFailureInterceptor(
+            context =>
+            {
+                corruptFirstAttempt?.Invoke(context);
+                return new KeyedTransientFailureException();
+            },
+            saves.Observe,
+            faultPoint: DbFaultPoint.AfterExecution
+        );
+    }
+
+    // What a retry test reads back about the saves made while armed: the contexts and entities each attempt used.
+    private sealed class ArmedSaves
     {
         public bool Armed { get; set; }
-        public int Attempts { get; private set; }
+
         public HashSet<DbContextId> Contexts { get; } = [];
 
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData eventData,
-            int result,
-            CancellationToken cancellationToken = default
-        )
+        public List<object> Entities { get; } = [];
+
+        public bool Observe(DbContext context)
         {
-            if (Armed)
+            if (!Armed)
             {
-                Contexts.Add(eventData.Context!.ContextId);
-                if (++Attempts == 1)
-                {
-                    var row = eventData.Context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
-                    // Mutations after the first durable write must not contaminate the replacement attempt.
-                    row.Request![0] = 99;
-                    row.RetryIntervals![0] = 99;
-                    row.CustomLabel = "failed-attempt";
-                    throw new KeyedTransientFailureException();
-                }
+                return false;
             }
 
-            return ValueTask.FromResult(result);
+            Contexts.Add(context.ContextId);
+            Entities.AddRange(context.ChangeTracker.Entries().Select(entry => entry.Entity));
+
+            return true;
         }
     }
 

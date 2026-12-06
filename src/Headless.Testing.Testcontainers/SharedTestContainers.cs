@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Docker.DotNet;
@@ -63,6 +64,47 @@ public static class SharedTestContainers
     /// <summary>Gets whether this process shares server containers across fixtures and processes.</summary>
     public static bool IsEnabled { get; } =
         !string.Equals(Environment.GetEnvironmentVariable(Variable), "false", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Returns a unique per-fixture isolation prefix (<c>t-</c> plus 10 lowercase hex digits) compatible with
+    /// <c>Headless:Prefix</c>, so fixtures sharing one server container keep their keys, streams, topics, queues, or
+    /// buckets isolated without wiping the server.
+    /// </summary>
+    public static string NewIsolationPrefix()
+    {
+        return $"t-{Guid.NewGuid().ToString("N")[..10]}";
+    }
+
+    /// <summary>
+    /// Throws <see cref="InvalidOperationException"/> when a shared-container fixture subclass overrides its
+    /// private-container configuration hook: a shared server keeps one configuration for every run.
+    /// </summary>
+    internal static void ThrowIfSharedOverridesMethod(
+        object fixture,
+        Type baseType,
+        string methodName,
+        Type[] parameterTypes,
+        string serverKind
+    )
+    {
+        for (var type = fixture.GetType(); type is not null && type != baseType; type = type.BaseType)
+        {
+            if (
+                type.GetMethod(
+                    methodName,
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
+                    parameterTypes
+                )
+                is not null
+            )
+            {
+                throw new InvalidOperationException(
+                    $"{fixture.GetType().Name} overrides {methodName}, so it must also return false from ShareContainer: "
+                        + $"a shared {serverKind} keeps one configuration for every run."
+                );
+            }
+        }
+    }
 
     /// <summary>
     /// Returns the deterministic container name for a shared server of <paramref name="kind"/> built from

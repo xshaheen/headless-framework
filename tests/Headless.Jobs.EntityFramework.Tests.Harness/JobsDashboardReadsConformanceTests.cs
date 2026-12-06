@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using Headless.Coordination;
+using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -675,7 +676,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     public virtual async Task a_correlation_read_filters_on_the_correlation_id_column_in_the_store()
     {
         var ct = AbortToken;
-        var capture = new DashboardSqlCapture();
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildInterceptedHost("reads-correlation-sql", capture);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
@@ -887,7 +888,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     public virtual async Task should_read_every_last_run_in_one_query_when_several_cron_jobs_ran()
     {
         var ct = AbortToken;
-        var capture = new DashboardSqlCapture();
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildInterceptedHost("reads-last-run-sql", capture);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);

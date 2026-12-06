@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Headless.Coordination;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -458,7 +458,8 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // given: a sequential stop whose earlier StopAsync calls used up the shutdown timeout
         var store = new FakeMembershipStore();
         var participant = new ControlledDrainParticipant();
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<MembershipHeartbeatBackgroundService>();
         var (sut, _, membership) = _CreateSut(store, participants: [participant], logger: logger);
         using var serviceLifetime = sut;
         await sut.StartingAsync(AbortToken);
@@ -476,7 +477,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // then: the drain wait is cut short, and the leave still reaches the store on its own budget
         store.Leaves.Should().ContainSingle();
         membership.Identity.Should().BeNull();
-        logger.EventNames.Should().ContainSingle(name => name == "DrainWaitCutShort");
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "DrainWaitCutShort");
     }
 
     [Fact]
@@ -485,7 +486,8 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // given: a participant that never drains and ignores the token
         var store = new FakeMembershipStore();
         var participant = new ControlledDrainParticipant { IgnoreCancellation = true };
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<MembershipHeartbeatBackgroundService>();
         var (sut, _, membership) = _CreateSut(store, participants: [participant], logger: logger);
         using var serviceLifetime = sut;
         await membership.RegisterAsync(AbortToken);
@@ -499,7 +501,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
 
         // then: the leave still reached the store although the host token was spent
         store.Leaves.Should().ContainSingle();
-        logger.EventNames.Should().ContainSingle(name => name == "DrainWaitCutShort");
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "DrainWaitCutShort");
     }
 
     [Fact]
@@ -509,7 +511,8 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         var store = new FakeMembershipStore();
         var failing = new ControlledDrainParticipant();
         var healthy = new ControlledDrainParticipant();
-        var logger = new RecordingLogger();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<MembershipHeartbeatBackgroundService>();
         var (sut, _, membership) = _CreateSut(store, participants: [failing, healthy], logger: logger);
         using var serviceLifetime = sut;
         await membership.RegisterAsync(AbortToken);
@@ -524,7 +527,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
 
         // then
         store.Leaves.Should().ContainSingle();
-        logger.EventNames.Should().ContainSingle(name => name == "DrainParticipantFailed");
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "DrainParticipantFailed");
     }
 
     [Fact]
@@ -647,29 +650,6 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             _called.TrySetResult();
 
             return IgnoreCancellation ? _drained.Task : _drained.Task.WaitAsync(cancellationToken);
-        }
-    }
-
-    private sealed class RecordingLogger : ILogger<MembershipHeartbeatBackgroundService>
-    {
-        private readonly ConcurrentQueue<string> _eventNames = new();
-
-        public IReadOnlyCollection<string> EventNames => [.. _eventNames];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            _eventNames.Enqueue(eventId.Name ?? string.Empty);
         }
     }
 

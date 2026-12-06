@@ -9,6 +9,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.EntityFramework.Primitives\Headless.EntityFramework.Primitives.csproj" />
+    <ProjectReference Include="..\..\src\Headless.EntityFramework.Testing\Headless.EntityFramework.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
 </Project>

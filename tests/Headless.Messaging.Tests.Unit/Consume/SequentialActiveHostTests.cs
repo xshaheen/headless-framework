@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -204,8 +205,8 @@ public sealed class SequentialActiveHostTests : TestBase
     {
         // given
         var broker = new SimulatedBroker(new SimulationClock());
-        var firstLog = new List<(LogLevel Level, EventId EventId, string Message)>();
-        var secondLog = new List<(LogLevel Level, EventId EventId, string Message)>();
+        using var firstLog = new RecordingLoggerProvider();
+        using var secondLog = new RecordingLoggerProvider();
 
         // when
         await using var first = await PipelineHosts.StartAsync(
@@ -213,14 +214,14 @@ public sealed class SequentialActiveHostTests : TestBase
             AbortToken,
             _Sequential,
             broker,
-            services => services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(firstLog))
+            services => services.AddSingleton<ILoggerProvider>(firstLog)
         );
         await using var second = await PipelineHosts.StartBesideAsync(
             first,
             new PipelineProbe(),
             AbortToken,
             _Sequential,
-            services => services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(secondLog))
+            services => services.AddSingleton<ILoggerProvider>(secondLog)
         );
 
         // then
@@ -290,14 +291,9 @@ public sealed class SequentialActiveHostTests : TestBase
         return [.. active.Where(static x => x.Resource.Contains(_IntakeResourceMarker, StringComparison.Ordinal))];
     }
 
-    private static IEnumerable<(LogLevel Level, EventId EventId, string Message)> _UnguardedWarnings(
-        List<(LogLevel Level, EventId EventId, string Message)> log
-    )
+    private static IEnumerable<RecordedLogEntry> _UnguardedWarnings(RecordingLoggerProvider log)
     {
-        lock (log)
-        {
-            return [.. log.Where(static e => e.Level == LogLevel.Warning && e.EventId.Id == 4142)];
-        }
+        return log.Entries.Where(static e => e.Level == LogLevel.Warning && e.EventId.Id == 4142);
     }
 
     // Startup verification opens and closes clients of its own, so only a close after this call counts.

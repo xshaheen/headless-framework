@@ -1,11 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -227,7 +226,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        var capture = new CommandCapture();
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.All);
         using var host = fixture.BuildInterceptedHost("absolute-only", capture);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
@@ -237,9 +236,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         capture.Clear();
         await manager.AddAsync(job, ct);
 
-        capture.Commands.Should().NotBeEmpty();
+        capture.Statements.Should().NotBeEmpty();
         capture
-            .Commands.Should()
+            .Statements.Should()
             .NotContain(sql =>
                 sql.Contains("clock_timestamp", StringComparison.OrdinalIgnoreCase)
                 || sql.Contains("SYSUTCDATETIME", StringComparison.OrdinalIgnoreCase)
@@ -687,47 +686,5 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
-    }
-
-    private sealed class CommandCapture : DbCommandInterceptor
-    {
-        private readonly ConcurrentQueue<string> _commands = new();
-
-        public string[] Commands => [.. _commands];
-
-        public void Clear() => _commands.Clear();
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Enqueue(command.CommandText);
-            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
-        }
-
-        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Enqueue(command.CommandText);
-            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
-        }
-
-        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<object> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            _commands.Enqueue(command.CommandText);
-            return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
-        }
     }
 }

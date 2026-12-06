@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -20,7 +20,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
 
     private readonly FakeReplyListener _listener = new();
     private readonly TimerRecordingTimeProvider _clock = new();
-    private readonly RecordingLogger _logger = new();
+    private readonly RecordingLoggerProvider _logs = new();
     private readonly ScriptedPasses _passes = new();
     private readonly ReplyListenerSupervisor _supervisor;
 
@@ -31,7 +31,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
             "Test",
             _listener,
             _passes.ServeOnceAsync,
-            _logger,
+            _logs.CreateLogger<ReplyListenerSupervisor>(),
             backoffClock: _clock,
             jitter: new MinimumRandom()
         );
@@ -46,7 +46,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
             "Test",
             _listener,
             passes.ServeOnceAsync,
-            _logger,
+            _logs.CreateLogger<ReplyListenerSupervisor>(),
             jitter: new MinimumRandom()
         );
         supervisor.Start();
@@ -76,7 +76,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         (await wait.WaitAsync(_Wait, AbortToken))
             .Should()
             .Be(_Address);
-        _logger.EventNames.Should().Equal("ReplyListenerReady");
+        _logs.Entries.Select(e => e.EventId.Name).Should().Equal("ReplyListenerReady");
 
         await _supervisor.DisposeAsync();
         pass.Released.Task.IsCompleted.Should().BeTrue();
@@ -117,14 +117,14 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         _clock.Advance(TimeSpan.FromTicks(1));
         await _passes.NextAsync();
 
-        var lost = _logger.Entries.Single(e =>
-            string.Equals(e.EventName, "ReplyListenerLost", StringComparison.Ordinal)
+        var lost = _logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "ReplyListenerLost", StringComparison.Ordinal)
         );
         lost.Level.Should().Be(LogLevel.Warning);
-        lost.State["Transport"].Should().Be("Test");
-        lost.State["ReplyAddress"].Should().Be(_Address);
-        lost.State["Reason"].Should().Be("the subscription ended");
-        lost.State["RetryDelay"].Should().Be(TimeSpan.FromSeconds(1));
+        lost["Transport"].Should().Be("Test");
+        lost["ReplyAddress"].Should().Be(_Address);
+        lost["Reason"].Should().Be("the subscription ended");
+        lost["RetryDelay"].Should().Be(TimeSpan.FromSeconds(1));
 
         await _supervisor.DisposeAsync();
     }
@@ -160,12 +160,12 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         // then
         delays.Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(1));
 
-        var failures = _logger
-            .Entries.Where(e => string.Equals(e.EventName, "ReplyListenerFailed", StringComparison.Ordinal))
+        var failures = _logs
+            .Entries.Where(e => string.Equals(e.EventId.Name, "ReplyListenerFailed", StringComparison.Ordinal))
             .ToList();
         failures.Should().HaveCount(2);
         failures.Should().AllSatisfy(e => e.Exception.Should().BeOfType<InvalidOperationException>());
-        failures.Select(e => e.State["RetryDelay"]).Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1.5));
+        failures.Select(e => e["RetryDelay"]).Should().Equal(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1.5));
 
         await _supervisor.DisposeAsync();
     }
@@ -186,7 +186,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         pass.Released.Task.IsCompleted.Should().BeTrue();
         _supervisor.IsClosed.Should().BeTrue();
         _supervisor.ClosingToken.IsCancellationRequested.Should().BeTrue();
-        _logger.EventNames.Should().BeEmpty();
+        _logs.Entries.Should().BeEmpty();
 
         (await wait.Awaiting(t => t).Should().ThrowAsync<ObjectDisposedException>())
             .Which.ObjectName.Should()
@@ -357,47 +357,6 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         public ValueTask DisposeAsync()
         {
             return ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed record LogEntry(
-        LogLevel Level,
-        string? EventName,
-        Exception? Exception,
-        IReadOnlyDictionary<string, object?> State
-    );
-
-    private sealed class RecordingLogger : ILogger
-    {
-        private readonly ConcurrentQueue<LogEntry> _entries = new();
-
-        public IReadOnlyList<LogEntry> Entries => [.. _entries];
-
-        public IReadOnlyList<string?> EventNames => [.. _entries.Select(e => e.EventName)];
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            var values = state as IEnumerable<KeyValuePair<string, object?>> ?? [];
-            _entries.Enqueue(
-                new LogEntry(logLevel, eventId.Name, exception, values.ToDictionary(p => p.Key, p => p.Value))
-            );
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
         }
     }
 }

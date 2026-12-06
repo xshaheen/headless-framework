@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Logging;
 using Headless.Logging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Compliance.Classification;
 using Microsoft.Extensions.Compliance.Redaction;
@@ -28,7 +29,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_redact_a_classified_member_of_a_captured_record_in_text_and_properties()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -36,15 +37,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Saw Customer { Email = *****, Tier = gold }");
-        entry.Properties["@Customer"].Should().Be("Customer { Email = *****, Tier = gold }");
+        entry.Message.Should().Be("Saw Customer { Email = *****, Tier = gold }");
+        entry["@Customer"].Should().Be("Customer { Email = *****, Tier = gold }");
     }
 
     [Fact]
     public void should_project_a_record_logged_without_the_capture_prefix()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -52,15 +53,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Saw Customer { Email = *****, Tier = gold }");
-        entry.Properties["Customer"].Should().Be("Customer { Email = *****, Tier = gold }");
+        entry.Message.Should().Be("Saw Customer { Email = *****, Tier = gold }");
+        entry["Customer"].Should().Be("Customer { Email = *****, Tier = gold }");
     }
 
     [Fact]
     public void should_pass_an_object_without_classified_members_through_as_the_same_instance()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var order = new Order(42, "open");
 
@@ -69,15 +70,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Properties["@Order"].Should().BeSameAs(order);
-        entry.Text.Should().Be("Placed Order { Id = 42, State = open }");
+        entry["@Order"].Should().BeSameAs(order);
+        entry.Message.Should().Be("Placed Order { Id = 42, State = open }");
     }
 
     [Fact]
     public void should_redact_a_classified_member_nested_in_another_record()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -85,15 +86,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Got Envelope { Id = e-1, Payload = Customer { Email = *****, Tier = gold } }");
-        entry.Text.Should().NotContain(_Email);
+        entry.Message.Should().Be("Got Envelope { Id = e-1, Payload = Customer { Email = *****, Tier = gold } }");
+        entry.Message.Should().NotContain(_Email);
     }
 
     [Fact]
     public void should_redact_each_element_of_a_logged_collection()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         List<Customer> customers = [new(_Email, "gold"), new("bob@example.test", "silver")];
 
@@ -103,16 +104,16 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
         entry
-            .Text.Should()
+            .Message.Should()
             .Be("Batch Customer { Email = *****, Tier = gold }, Customer { Email = *****, Tier = silver }");
-        entry.Text.Should().NotContain("example.test");
+        entry.Message.Should().NotContain("example.test");
     }
 
     [Fact]
     public void should_redact_a_whole_value_whose_type_is_classified()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -120,15 +121,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Mail to *****");
-        entry.Properties["Address"].Should().Be("*****");
+        entry.Message.Should().Be("Mail to *****");
+        entry["Address"].Should().Be("*****");
     }
 
     [Fact]
     public void should_print_a_throwing_member_as_the_exception_type_without_failing_the_call()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -136,8 +137,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry
-            .Properties["@Holder"]
+        entry["@Holder"]
             .Should()
             .Be(
                 "ThrowingHolder { Email = *****, Broken = The property accessor threw an exception: InvalidOperationException }"
@@ -148,7 +148,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_print_only_the_type_name_of_a_class_whose_to_string_may_show_a_classified_member()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -156,15 +156,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Saw " + typeof(Contact));
-        entry.Properties["Contact"].Should().Be(typeof(Contact).ToString());
+        entry.Message.Should().Be("Saw " + typeof(Contact));
+        entry["Contact"].Should().Be(typeof(Contact).ToString());
     }
 
     [Fact]
     public void should_check_a_member_declared_as_object_by_the_value_it_holds()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -172,7 +172,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         _Logger(provider).LogInformation("Got {@Box}", new Box(7));
 
         // then
-        sink.Entries.Select(e => e.Text)
+        sink.Entries.Select(e => e.Message)
             .Should()
             .Equal("Got Box { Value = Customer { Email = *****, Tier = gold } }", "Got Box { Value = 7 }");
     }
@@ -181,7 +181,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_redact_a_classified_parameter_and_an_object_in_one_logger_message()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -189,16 +189,16 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Signup ***** as ContactParty { Name = Jane, Email = ***** }");
-        entry.Properties["Email"].Should().Be("*****");
-        entry.Properties["Party"].Should().Be("ContactParty { Name = Jane, Email = ***** }");
+        entry.Message.Should().Be("Signup ***** as ContactParty { Name = Jane, Email = ***** }");
+        entry["Email"].Should().Be("*****");
+        entry["Party"].Should().Be("ContactParty { Name = Jane, Email = ***** }");
     }
 
     [Fact]
     public void should_redact_a_classified_member_of_an_object_in_a_scope()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var logger = _Logger(provider);
 
@@ -209,7 +209,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         }
 
         // then
-        sink.Scopes.SelectMany(s => s)
+        sink.Entries.SelectMany(e => e.Scopes)
             .Should()
             .Contain(new KeyValuePair<string, object?>("@Customer", "Customer { Email = *****, Tier = gold }"));
     }
@@ -218,7 +218,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_leave_an_object_raw_when_no_redactor_provider_is_registered()
     {
         // given: logging without AddHeadlessRedaction keeps the provider's own rendering
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.ClearProviders().AddProvider(sink));
         using var provider = services.BuildServiceProvider();
@@ -228,14 +228,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         _Logger(provider).LogInformation("Saw {@Customer}", customer);
 
         // then
-        sink.Entries.Should().ContainSingle().Which.Properties["@Customer"].Should().BeSameAs(customer);
+        sink.Entries.Should().ContainSingle().Which["@Customer"].Should().BeSameAs(customer);
     }
 
     [Fact]
     public void should_log_a_collection_type_that_enumerates_itself_without_overflowing_the_stack()
     {
         // given: a type whose element type is itself, plain and with a classified member
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var plain = new PlainNode([new PlainNode([])]);
         var classified = new ClassifiedNode(_Email, [new ClassifiedNode(_Email, [])]);
@@ -248,14 +248,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         sink.Entries.Should().HaveCount(4);
-        sink.Entries.Should().AllSatisfy(e => e.Text.Should().NotContain(_Email));
+        sink.Entries.Should().AllSatisfy(e => e.Message.Should().NotContain(_Email));
     }
 
     [Fact]
     public void should_redact_a_positional_record_parameter_classified_without_a_property_target()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -263,14 +263,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Saw Positional { Email = *****, Tier = gold }");
+        entry.Message.Should().Be("Saw Positional { Email = *****, Tier = gold }");
     }
 
     [Fact]
     public void should_redact_a_classified_public_field_of_a_record()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -278,15 +278,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().NotContain(_Email);
-        entry.Text.Should().Be("Saw FieldHolder { Tier = gold, Email = ***** }");
+        entry.Message.Should().NotContain(_Email);
+        entry.Message.Should().Be("Saw FieldHolder { Tier = gold, Email = ***** }");
     }
 
     [Fact]
     public void should_log_a_parent_with_hundreds_of_children_pointing_back_once()
     {
         // given: every child points back to its parent, so the graph is a cycle with a wide fan-out
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var parent = new TreeNode { Email = _Email };
 
@@ -300,16 +300,18 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().NotContain(_Email);
-        entry.Text.Should().StartWith("Saw TreeNode { Email = *****, Parent = , Children = TreeNode { Email = *****");
-        entry.Text.Should().EndWith(", ... }");
+        entry.Message.Should().NotContain(_Email);
+        entry
+            .Message.Should()
+            .StartWith("Saw TreeNode { Email = *****, Parent = , Children = TreeNode { Email = *****");
+        entry.Message.Should().EndWith(", ... }");
     }
 
     [Fact]
     public void should_log_an_unclassified_cycle_with_hundreds_of_children_once()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var parent = new PlainTreeNode();
 
@@ -329,7 +331,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_project_a_child_that_reaches_classified_data_only_through_its_parent()
     {
         // given: the kid holds no classified member of its own; printing it raw would print the family raw
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var family = new Family { Email = _Email };
         family.Kids.Add(new Kid { Owner = family });
@@ -339,14 +341,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be($"Saw Family {{ Email = *****, Kids = Kid {{ Owner = {typeof(Family)} }} }}");
+        entry.Message.Should().Be($"Saw Family {{ Email = *****, Kids = Kid {{ Owner = {typeof(Family)} }} }}");
     }
 
     [Fact]
     public void should_not_print_a_classified_member_nested_below_the_depth_cap_raw()
     {
         // given: a classified member further down than the walk looks
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var chain = new Link(Next: null, Leaf: new Customer(_Email, "gold"));
 
@@ -360,15 +362,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then: the level the walk does not reach prints as its type name
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().NotContain(_Email).And.Contain(typeof(Link).ToString());
-        entry.Properties["@Chain"].Should().BeOfType<string>().Which.Should().NotContain(_Email);
+        entry.Message.Should().NotContain(_Email).And.Contain(typeof(Link).ToString());
+        entry["@Chain"].Should().BeOfType<string>().Which.Should().NotContain(_Email);
     }
 
     [Fact]
     public void should_print_a_one_shot_sequence_as_its_type_name_without_enumerating_it()
     {
         // given: a sequence that gives its elements once, so reading it would leave the provider nothing
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var customers = new CountingSequence<Customer>([new(_Email, "gold"), new("bob@example.test", "silver")]);
 
@@ -377,14 +379,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         customers.Enumerations.Should().Be(0);
-        sink.Entries.Should().ContainSingle().Which.Text.Should().Be("Batch " + typeof(CountingSequence<Customer>));
+        sink.Entries.Should().ContainSingle().Which.Message.Should().Be("Batch " + typeof(CountingSequence<Customer>));
     }
 
     [Fact]
     public void should_not_run_a_logged_lazy_query()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var evaluations = 0;
         Customer[] source = [new(_Email, "gold"), new("bob@example.test", "silver")];
@@ -401,15 +403,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then
         evaluations.Should().Be(0);
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Batch " + customers.GetType());
-        entry.Properties["Customers"].Should().Be(customers.GetType().ToString());
+        entry.Message.Should().Be("Batch " + customers.GetType());
+        entry["Customers"].Should().Be(customers.GetType().ToString());
     }
 
     [Fact]
     public void should_not_enumerate_a_lazy_sequence_reached_through_an_object_graph()
     {
         // given: shaped like a DbContext whose DbSet property would run a query when enumerated
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var rows = new CountingSequence<Customer>([new(_Email, "gold")]);
         var store = new Store(rows);
@@ -421,7 +423,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         rows.Enumerations.Should().Be(0);
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be($"Saw Store {{ Rows = {typeof(CountingSequence<Customer>)} }}");
     }
 
@@ -430,7 +432,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     {
         // given: an exception whose members reach a sequence that throws when enumerated, as an EF Core
         // DbUpdateException reaches a DbSet whose entity the model excludes
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var error = new PayloadException(new Store(new ThrowingSequence()));
 
@@ -439,15 +441,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Save failed." + Environment.NewLine + error);
-        entry.Properties["Error"].Should().BeSameAs(error);
+        entry.Message.Should().Be("Save failed." + Environment.NewLine + error);
+        entry["Error"].Should().BeSameAs(error);
     }
 
     [Fact]
     public void should_print_a_placeholder_when_a_collection_enumerator_throws_without_failing_the_call()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -456,7 +458,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be("Saw Batch { Rows = The enumerator threw an exception: InvalidOperationException }");
     }
 
@@ -464,7 +466,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_print_a_placeholder_when_a_value_text_throws_inside_a_projection()
     {
         // given: a record with a classified member beside a value whose ToString throws
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -473,7 +475,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then: the whole value is withheld, and the entry is still logged
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be($"Saw {typeof(Profile)} (redaction failed: InvalidOperationException)");
     }
 
@@ -481,7 +483,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_print_a_placeholder_when_a_classified_name_holds_a_sequence_that_throws()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(
             sink,
             static setup => setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
@@ -493,7 +495,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be($"Saw {typeof(ThrowingSequence)} (redaction failed: InvalidOperationException)");
     }
 
@@ -501,7 +503,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_not_run_the_factory_of_a_lazy_value()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var created = 0;
         var next = new Lazy<Customer>(() =>
@@ -516,14 +518,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         created.Should().Be(0);
-        sink.Entries.Should().ContainSingle().Which.Text.Should().Be($"Saw Pending {{ Next = {next.GetType()} }}");
+        sink.Entries.Should().ContainSingle().Which.Message.Should().Be($"Saw Pending {{ Next = {next.GetType()} }}");
     }
 
     [Fact]
     public void should_not_read_the_navigations_of_an_entity_that_loads_them_lazily()
     {
         // given: an entity shaped the way EF Core injects its lazy loader, whose navigation getter runs a query
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var order = new LazyOrder();
 
@@ -532,14 +534,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         order.Loads.Should().Be(0);
-        sink.Entries.Should().ContainSingle().Which.Text.Should().Be("Saw " + typeof(LazyOrder));
+        sink.Entries.Should().ContainSingle().Which.Message.Should().Be("Saw " + typeof(LazyOrder));
     }
 
     [Fact]
     public void should_run_each_getter_once_per_log_call()
     {
         // given: a classified member two levels down, below a getter each level re-checks
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var tracker = new Tracker();
 
@@ -550,7 +552,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         tracker.Reads.Should().Be(1);
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be($"Saw Outer {{ Inner = Inner {{ Tracker = {typeof(Tracker)}, Email = ***** }} }}");
     }
 
@@ -558,7 +560,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_stop_reading_values_past_the_budget_of_one_log_call()
     {
         // given: 100 branches of 100 values each, none classified, each value read through a getter
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var tally = new Tally();
         List<object> branches = [];
@@ -580,14 +582,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then: the walk gave up well before reading every value, and the unread part prints as type names
         tally.Reads.Should().BeLessThan(5_000);
-        sink.Entries.Should().ContainSingle().Which.Text.Should().Contain(typeof(List<object>).ToString());
+        sink.Entries.Should().ContainSingle().Which.Message.Should().Contain(typeof(List<object>).ToString());
     }
 
     [Fact]
     public void should_cut_the_text_of_one_projection_at_the_budget()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var body = new string('x', 40_000);
 
@@ -595,7 +597,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         _Logger(provider).LogInformation("Saw {Note}", new Note(_Email, body));
 
         // then
-        var text = sink.Entries.Should().ContainSingle().Subject.Properties["Note"].Should().BeOfType<string>().Subject;
+        var text = sink.Entries.Should().ContainSingle().Subject["Note"].Should().BeOfType<string>().Subject;
         text.Should().HaveLength((32 * 1024) + "...".Length);
         text.Should().StartWith("Note { Email = *****, Body = xxx").And.EndWith("x...");
     }
@@ -604,7 +606,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_let_an_out_of_memory_failure_through()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var logger = _Logger(provider);
 
@@ -619,7 +621,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_pass_a_collection_of_unclassified_values_through_as_the_same_instance()
     {
         // given: a collection can be read again, so the provider keeps the original value
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         List<object> values = [42, "gold"];
 
@@ -627,14 +629,14 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         _Logger(provider).LogInformation("Batch {Values}", values);
 
         // then
-        sink.Entries.Should().ContainSingle().Which.Properties["Values"].Should().BeSameAs(values);
+        sink.Entries.Should().ContainSingle().Which["Values"].Should().BeSameAs(values);
     }
 
     [Fact]
     public void should_read_a_collection_once_for_both_detection_and_projection()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var projection = new ClassifiedObjectProjection(provider.GetRequiredService<IRedactorProvider>());
         var customers = new CountingCollection<Customer>([new(_Email, "gold"), new("bob@example.test", "silver")]);
@@ -652,7 +654,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_pass_a_sequence_of_safe_elements_through_as_the_same_instance()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         List<Order> orders = [new(1, "open"), new(2, "closed")];
 
@@ -660,7 +662,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         _Logger(provider).LogInformation("Placed {Orders}", orders);
 
         // then
-        sink.Entries.Should().ContainSingle().Which.Properties["Orders"].Should().BeSameAs(orders);
+        sink.Entries.Should().ContainSingle().Which["Orders"].Should().BeSameAs(orders);
     }
 
     [Theory]
@@ -712,7 +714,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
         };
 
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -720,15 +722,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Saw " + value, kind);
-        entry.Properties["Value"].Should().Be(value, kind);
+        entry.Message.Should().Be("Saw " + value, kind);
+        entry["Value"].Should().Be(value, kind);
     }
 
     [Fact]
     public void should_print_the_members_of_a_captured_class_without_classified_members()
     {
         // given: a class whose ToString prints only its name, holding another such class
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var shipment = new Shipment
         {
@@ -741,15 +743,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Text.Should().Be("Sent Shipment { Id = 7, Carrier = Carrier { Name = acme } }");
-        entry.Properties["@Shipment"].Should().Be("Shipment { Id = 7, Carrier = Carrier { Name = acme } }");
+        entry.Message.Should().Be("Sent Shipment { Id = 7, Carrier = Carrier { Name = acme } }");
+        entry["@Shipment"].Should().Be("Shipment { Id = 7, Carrier = Carrier { Name = acme } }");
     }
 
     [Fact]
     public void should_pass_a_class_without_classified_members_through_when_not_captured()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var shipment = new Shipment
         {
@@ -762,15 +764,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then: without the capture prefix the provider prints the object as it would without redaction
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Properties["Shipment"].Should().BeSameAs(shipment);
-        entry.Text.Should().Be("Sent " + typeof(Shipment));
+        entry["Shipment"].Should().BeSameAs(shipment);
+        entry.Message.Should().Be("Sent " + typeof(Shipment));
     }
 
     [Fact]
     public void should_keep_a_captured_type_that_writes_its_own_text()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var money = new Money(10, "USD");
 
@@ -779,15 +781,15 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
 
         // then: a type's own ToString is its chosen text, so it is not replaced by its members
         var entry = sink.Entries.Should().ContainSingle().Subject;
-        entry.Properties["@Amount"].Should().BeSameAs(money);
-        entry.Text.Should().Be("Paid 10 USD");
+        entry["@Amount"].Should().BeSameAs(money);
+        entry.Message.Should().Be("Paid 10 USD");
     }
 
     [Fact]
     public void should_redact_each_element_of_a_classified_collection_member()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
 
         // when
@@ -797,7 +799,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then: each element is one redacted value, and a null element stays visible as null
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be("Saw Mailing { Recipients = [*****, (null), *****], Cadence = weekly }");
     }
 
@@ -805,7 +807,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_print_a_null_element_beside_a_projected_one_in_a_logged_list()
     {
         // given
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         List<Customer?> customers = [new(_Email, "gold"), null];
 
@@ -815,7 +817,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         // then
         sink.Entries.Should()
             .ContainSingle()
-            .Which.Text.Should()
+            .Which.Message.Should()
             .Be("Batch Customer { Email = *****, Tier = gold }, (null)");
     }
 
@@ -823,7 +825,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     public void should_project_both_objects_when_a_member_getter_logs_while_its_owner_is_projected()
     {
         // given: reading Note logs another classified object through the same logger
-        using var sink = new CapturingProvider();
+        using var sink = new RecordingLoggerProvider();
         using var provider = _Build(sink);
         var logger = _Logger(provider);
 
@@ -831,7 +833,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         logger.LogInformation("Saw {@Value}", new Chatty(logger));
 
         // then: the inner entry has its own walk and leaves the outer text intact
-        sink.Entries.Select(e => e.Text)
+        sink.Entries.Select(e => e.Message)
             .Should()
             .Equal("Inner Customer { Email = *****, Tier = silver }", "Saw Chatty { Email = *****, Note = noted }");
     }
@@ -845,7 +847,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
     private static ServiceProvider _Build(
-        CapturingProvider sink,
+        RecordingLoggerProvider sink,
         Action<HeadlessRedactionSetupBuilder>? configure = null
     )
     {
@@ -1153,63 +1155,6 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
             "*****".AsSpan().CopyTo(destination);
 
             return 5;
-        }
-    }
-
-    private sealed record Entry(string Text, Dictionary<string, object?> Properties);
-
-    private sealed class CapturingProvider : ILoggerProvider, ISupportExternalScope
-    {
-        private IExternalScopeProvider? _scopes;
-
-        public List<Entry> Entries { get; } = [];
-
-        public List<IReadOnlyList<KeyValuePair<string, object?>>> Scopes { get; } = [];
-
-        public ILogger CreateLogger(string categoryName) => new Logger(this);
-
-        public void SetScopeProvider(IExternalScopeProvider scopeProvider) => _scopes = scopeProvider;
-
-        public void Dispose() { }
-
-        private sealed class Logger(CapturingProvider owner) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => owner._scopes?.Push(state);
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(
-                LogLevel logLevel,
-                EventId eventId,
-                TState state,
-                Exception? exception,
-                Func<TState, Exception?, string> formatter
-            )
-            {
-                var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
-
-                if (state is IEnumerable<KeyValuePair<string, object?>> values)
-                {
-                    foreach (var (key, value) in values)
-                    {
-                        properties[key] = value;
-                    }
-                }
-
-                owner._scopes?.ForEachScope(
-                    static (scope, scopes) =>
-                    {
-                        if (scope is IEnumerable<KeyValuePair<string, object?>> values)
-                        {
-                            scopes.Add([.. values]);
-                        }
-                    },
-                    owner.Scopes
-                );
-
-                owner.Entries.Add(new Entry(formatter(state, exception), properties));
-            }
         }
     }
 }

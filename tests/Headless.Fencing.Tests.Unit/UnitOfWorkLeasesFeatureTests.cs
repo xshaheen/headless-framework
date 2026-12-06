@@ -426,12 +426,12 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         // then
         result.Should().BeSameAs(claimed);
         unit.Received(1).PreventRetry();
-        context.Logger.Entries.Should().BeEmpty("a claim the unit rolls back never abandoned the lease");
+        context.Logs.Entries.Should().BeEmpty("a claim the unit rolls back never abandoned the lease");
 
         onCompleted.Should().NotBeNull();
         await onCompleted!();
         context
-            .Logger.Entries.Should()
+            .Logs.Entries.Should()
             .ContainSingle()
             .Which.EventId.Name.Should()
             .Be("FencedLeaseAbandonThresholdReached");

@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.AuditLog;
 using Headless.Hosting;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -225,7 +226,7 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         // given — a context type no other test uses, because the warning is deduplicated process-wide
         await _DropSchemaAsync();
         var accessor = new TestAmbientAccessor { Connection = null, Transaction = null };
-        using var logs = new CapturingLoggerProvider();
+        using var logs = new RecordingLoggerProvider(minLevel: LogLevel.Warning);
         using var host = _CreateHost(accessor, MissingTransactionStrategy.Continue, logs);
         await host.StartAsync(AbortToken);
 
@@ -240,9 +241,10 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         (await _CountRowsByActionAsync("atomicity.warn_once"))
             .Should()
             .Be(2);
-        logs.Warnings.Should()
+        logs.Entries.Should()
             .ContainSingle(entry =>
-                entry.EventName == "AuditLogProviderMissingAmbientTransaction"
+                entry.Level == LogLevel.Warning
+                && entry.EventId.Name == "AuditLogProviderMissingAmbientTransaction"
                 && entry.Message.Contains(typeof(WarnOnceSavingContext).FullName!, StringComparison.Ordinal)
             );
     }

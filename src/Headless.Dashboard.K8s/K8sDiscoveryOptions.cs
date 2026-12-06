@@ -16,8 +16,15 @@ public class K8sDiscoveryOptions
     /// Defaults to the ambient in-cluster or kubeconfig-file configuration
     /// resolved by <c>KubernetesClientConfiguration.BuildDefaultConfig()</c>.
     /// </summary>
-    public KubernetesClientConfiguration K8sClientConfig { get; set; } =
-        KubernetesClientConfiguration.BuildDefaultConfig();
+    /// <remarks>
+    /// The ambient configuration is resolved on first read, so assigning an explicit configuration never touches
+    /// the host's kubeconfig file, which throws when it is present but incomplete.
+    /// </remarks>
+    public KubernetesClientConfiguration K8sClientConfig
+    {
+        get => field ??= KubernetesClientConfiguration.BuildDefaultConfig();
+        set;
+    }
 
     /// <summary>
     /// If this is set to TRUE will make all nodes hidden by default. Only kubernetes services

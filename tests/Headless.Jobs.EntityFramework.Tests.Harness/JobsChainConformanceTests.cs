@@ -3,6 +3,7 @@
 using System.Data;
 using System.Data.Common;
 using Headless;
+using Headless.EntityFramework.Testing;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
@@ -10,7 +11,6 @@ using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
@@ -586,7 +586,20 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        var fault = new FailAfterFirstTimeJobInsertInterceptor(fixture.QualifiedTimeJobsTable);
+        const string faultMessage = "Injected failure after a time-job insert.";
+        var armed = false;
+        // Fails the first armed command that inserts time-job rows, after the database has executed it, so the rows
+        // it wrote exist inside the open transaction when the failure surfaces. Matches the provider's qualified
+        // table name, since storage naming differs per provider.
+        var fault = new DbCommandFailureInterceptor(
+            static _ => new InvalidOperationException(faultMessage),
+            command =>
+                armed
+                && command.CommandText.Contains("INSERT", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains(fixture.QualifiedTimeJobsTable, StringComparison.Ordinal),
+            DbCommandKinds.Reader | DbCommandKinds.NonQuery,
+            faultPoint: DbFaultPoint.AfterExecution
+        );
         using var host = fixture.BuildHost("chain-autonomous-fault", interceptor: fault);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
@@ -598,7 +611,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             var child = builder.Root.Then(_Payload("child"));
             child.Then(_Payload("grandchild"));
             builder.Root.Catch(_Payload("catch"));
-            fault.Arm();
+            armed = true;
 
             var enqueue = () => scheduler.EnqueueAsync(builder.Build(), ct);
 
@@ -606,8 +619,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                 .Should()
                 .ThrowAsync<DbUpdateException>()
                 .WithInnerException(typeof(InvalidOperationException))
-                .WithMessage(fault.Message);
-            fault.Tripped.Should().BeTrue("the failure must land after job rows reached the database");
+                .WithMessage(faultMessage);
+            fault.Fired.Should().BeTrue("the failure must land after job rows reached the database");
             (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
         }
         finally
@@ -2251,56 +2264,4 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             ct
         );
     }
-}
-
-/// <summary>
-/// Fails the first command that inserts time-job rows, after the database has executed it, so the rows it wrote
-/// exist inside the open transaction when the failure surfaces. Inactive until <see cref="Arm" />. Matches the
-/// provider's qualified table name, since storage naming differs per provider.
-/// </summary>
-internal sealed class FailAfterFirstTimeJobInsertInterceptor(string qualifiedTimeJobsTable) : DbCommandInterceptor
-{
-    private int _armed;
-    private int _tripped;
-
-    public string Message => "Injected failure after a time-job insert.";
-
-    public bool Tripped => Volatile.Read(ref _tripped) == 1;
-
-    public void Arm() => Interlocked.Exchange(ref _armed, 1);
-
-    public override async ValueTask<DbDataReader> ReaderExecutedAsync(
-        DbCommand command,
-        CommandExecutedEventData eventData,
-        DbDataReader result,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if (_TryTrip(command))
-        {
-            // Release the reader first so the rollback that follows is not refused by a busy connection.
-            await result.DisposeAsync();
-            throw new InvalidOperationException(Message);
-        }
-
-        return await base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
-    }
-
-    public override ValueTask<int> NonQueryExecutedAsync(
-        DbCommand command,
-        CommandExecutedEventData eventData,
-        int result,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _TryTrip(command)
-            ? throw new InvalidOperationException(Message)
-            : base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
-    }
-
-    private bool _TryTrip(DbCommand command) =>
-        command.CommandText.Contains("INSERT", StringComparison.OrdinalIgnoreCase)
-        && command.CommandText.Contains(qualifiedTimeJobsTable, StringComparison.Ordinal)
-        && Interlocked.CompareExchange(ref _armed, 0, 1) == 1
-        && Interlocked.Exchange(ref _tripped, 1) == 0;
 }
