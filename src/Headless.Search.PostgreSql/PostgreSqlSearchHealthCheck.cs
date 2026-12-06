@@ -7,13 +7,13 @@ using Microsoft.Extensions.Options;
 namespace Headless.Search.PostgreSql;
 
 /// <summary>
-/// Opt-in readiness health check for PostgreSQL Arabic search, verifying the search function and (optionally)
-/// UTF-8-aware <c>pg_trgm</c> trigram generation. Registered by
-/// <see cref="PostgreSqlArabicSearchHealthChecksExtensions.AddPostgreSqlArabicSearch" />.
+/// Opt-in readiness health check for PostgreSQL search, verifying UTF-8-aware <c>pg_trgm</c> trigram generation and
+/// (when configured) the search normalization function. Registered by
+/// <see cref="PostgreSqlSearchHealthChecksExtensions.AddPostgreSqlSearch" />.
 /// </summary>
-internal sealed class PostgreSqlArabicSearchHealthCheck(
+internal sealed class PostgreSqlSearchHealthCheck(
     IOptions<PostgreSqlSearchOptions> options,
-    ArabicSearchVersion version,
+    ArabicSearchVersion? version,
     bool requireTrigrams
 ) : IHealthCheck
 {
@@ -24,7 +24,7 @@ internal sealed class PostgreSqlArabicSearchHealthCheck(
         "PostgreSQL search is not configured. Register AddHeadlessSearch(setup => setup.UsePostgreSql(...)) or "
         + "remove this health check.";
 
-    internal const string ProbeFailedDescription = "The PostgreSQL Arabic search readiness probe failed.";
+    internal const string ProbeFailedDescription = "The PostgreSQL search readiness probe failed.";
 
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context,
@@ -57,7 +57,7 @@ internal sealed class PostgreSqlArabicSearchHealthCheck(
 
         try
         {
-            var failure = await PostgreSqlArabicSearch
+            var failure = await PostgreSqlSearch
                 .CheckReadinessAsync(
                     settings.ConnectionString,
                     version,

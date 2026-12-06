@@ -13,11 +13,11 @@ using Npgsql;
 namespace Tests;
 
 /// <summary>
-/// Word-similarity matching, ranking, session threshold injection, and database readiness checks against real
-/// PostgreSQL with <c>pg_trgm</c>.
+/// General PostgreSQL <c>pg_trgm</c> word-similarity matching, ranking, session threshold injection, and database
+/// readiness checks — both language-agnostic and composed with Arabic search keys — against real PostgreSQL.
 /// </summary>
 [Collection<PostgreSqlSearchFixture>]
-public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixture) : TestBase
+public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture fixture) : TestBase
 {
     [Fact]
     public async Task should_set_session_word_similarity_threshold_across_discard_all_and_respect_operator_override()
@@ -29,7 +29,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
             await _ExecuteAsync(setup, "CREATE EXTENSION pg_trgm");
         }
 
-        var withFloor = PostgreSqlArabicSearch.WithWordSimilarityThreshold(dbConnectionString);
+        var withFloor = PostgreSqlSearch.WithWordSimilarityThreshold(dbConnectionString);
         await using (var connection = new NpgsqlConnection(withFloor))
         {
             await connection.OpenAsync(AbortToken);
@@ -45,17 +45,109 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
         {
             Options = "-c pg_trgm.word_similarity_threshold=0.7",
         }.ConnectionString;
-        var preserved = PostgreSqlArabicSearch.WithWordSimilarityThreshold(operatorOverride);
+        var preserved = PostgreSqlSearch.WithWordSimilarityThreshold(operatorOverride);
         await using var overrideConnection = new NpgsqlConnection(preserved);
         await overrideConnection.OpenAsync(AbortToken);
         (await _ShowThresholdAsync(overrideConnection)).Should().Be("0.7");
     }
 
     [Fact]
-    public async Task should_match_single_letter_typos_and_substrings_in_word_similarity_mode()
+    public async Task should_match_escape_and_rank_generic_text_columns_without_arabic_search_setup()
+    {
+        var dbConnectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
+            await fixture.CreateDatabaseAsync(AbortToken)
+        );
+        await using (var setup = new NpgsqlConnection(dbConnectionString))
+        {
+            await setup.OpenAsync(AbortToken);
+            await _ExecuteAsync(
+                setup,
+                """
+                CREATE EXTENSION pg_trgm;
+                CREATE TABLE articles (
+                    id int PRIMARY KEY,
+                    title text NULL
+                );
+                CREATE INDEX ix_articles_title ON articles USING gin (title gin_trgm_ops);
+                INSERT INTO articles (id, title) VALUES
+                    (1, NULL),
+                    (2, 'PostgreSQL Performance Guide'),
+                    (3, 'Postgres Tuning'),
+                    (4, '50% Discount on Books'),
+                    (5, '500 Books Catalog');
+                """
+            );
+        }
+
+        await using var db = new ArticlesDbContext(
+            new DbContextOptionsBuilder<ArticlesDbContext>().UseNpgsql(dbConnectionString).Options
+        );
+
+        // Case-insensitive substring match + literal '%' escaping (does not match "500 Books Catalog").
+        (await db.Articles.WhereTrigramMatches(a => a.Title, "50%").Select(a => a.Id).ToListAsync(AbortToken))
+            .Should()
+            .Equal(4);
+
+        // Blank / null terms return no rows.
+        (
+            await db
+                .Articles.WhereTrigramMatches(a => a.Title, "   ", SearchMatchMode.WordSimilarity)
+                .ToListAsync(AbortToken)
+        )
+            .Should()
+            .BeEmpty();
+        (
+            await db
+                .Articles.WhereTrigramMatches(a => a.Title, null, SearchMatchMode.WordSimilarity)
+                .ToListAsync(AbortToken)
+        )
+            .Should()
+            .BeEmpty();
+
+        // WordSimilarity finds a single-character typo ("postgrsql" -> "PostgreSQL Performance Guide").
+        (await db.Articles.WhereTrigramMatches(a => a.Title, "postgrsql").Select(a => a.Id).ToListAsync(AbortToken))
+            .Should()
+            .BeEmpty("Substring mode rejects typos");
+
+        (
+            await db
+                .Articles.WhereTrigramMatches(a => a.Title, "postgrsql", SearchMatchMode.WordSimilarity)
+                .OrderByTrigramRank(a => a.Title, "postgrsql")
+                .ThenBy(a => a.Id)
+                .Select(a => a.Id)
+                .ToListAsync(AbortToken)
+        )
+            .Should()
+            .Equal(2, 3);
+
+        // Ranking puts exact word match ahead of partial word match and keeps NULL rows last.
+        var rankedIds = await db
+            .Articles.OrderByTrigramRank(a => a.Title, "PostgreSQL")
+            .ThenBy(a => a.Id)
+            .Select(a => a.Id)
+            .ToListAsync(AbortToken);
+
+        rankedIds.Should().HaveElementAt(0, 2);
+        rankedIds.Should().HaveElementAt(1, 3);
+        rankedIds[^1].Should().Be(5);
+        rankedIds.IndexOf(1).Should().BeGreaterThan(1, "NULL title must not sort ahead of matching rows");
+
+        // Secondary ranking via ThenByTrigramRank.
+        var secondaryRanked = await db
+            .Articles.Where(a => a.Id == 2 || a.Id == 3)
+            .OrderBy(a => a.Title != null)
+            .ThenByTrigramRank(a => a.Title, "PostgreSQL")
+            .Select(a => a.Id)
+            .ToListAsync(AbortToken);
+
+        secondaryRanked.Should().Equal(2, 3);
+    }
+
+    [Fact]
+    public async Task should_match_single_letter_typos_and_substrings_in_arabic_word_similarity_mode()
     {
         var rawConnectionString = await fixture.CreateDatabaseAsync(AbortToken);
-        var flooredConnectionString = PostgreSqlArabicSearch.WithWordSimilarityThreshold(rawConnectionString);
+        var flooredConnectionString = PostgreSqlSearch.WithWordSimilarityThreshold(rawConnectionString);
 
         using var host = PostgreSqlSearchFixture.CreateHost(
             flooredConnectionString,
@@ -84,7 +176,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
 
         (
             await db
-                .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", ArabicSearchMatchMode.WordSimilarity)
+                .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", SearchMatchMode.WordSimilarity)
                 .Select(p => p.Name)
                 .ToListAsync(AbortToken)
         )
@@ -94,7 +186,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
         // Substring matches inside a word ("حمد" inside "محمد" and "احمد") stay matched via the LIKE arm.
         (
             await db
-                .People.WhereArabicSearchMatches(p => p.NameSearch, "حمد", ArabicSearchMatchMode.WordSimilarity)
+                .People.WhereArabicSearchMatches(p => p.NameSearch, "حمد", SearchMatchMode.WordSimilarity)
                 .OrderBy(p => p.Id)
                 .Select(p => p.Name)
                 .ToListAsync(AbortToken)
@@ -105,25 +197,21 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
         // Empty-key terms stay excluded in WordSimilarity mode too.
         (
             await db
-                .People.WhereArabicSearchMatches(p => p.NameSearch, "!!!", ArabicSearchMatchMode.WordSimilarity)
+                .People.WhereArabicSearchMatches(p => p.NameSearch, "!!!", SearchMatchMode.WordSimilarity)
                 .ToListAsync(AbortToken)
         )
             .Should()
             .BeEmpty();
         (
             await db
-                .People.WhereArabicSearchMatches(
-                    p => p.NameSearch,
-                    "\u064E\u0651",
-                    ArabicSearchMatchMode.WordSimilarity
-                )
+                .People.WhereArabicSearchMatches(p => p.NameSearch, "\u064E\u0651", SearchMatchMode.WordSimilarity)
                 .ToListAsync(AbortToken)
         )
             .Should()
             .BeEmpty();
         (
             await db
-                .People.WhereArabicSearchMatches(p => p.NameSearch, null, ArabicSearchMatchMode.WordSimilarity)
+                .People.WhereArabicSearchMatches(p => p.NameSearch, null, SearchMatchMode.WordSimilarity)
                 .ToListAsync(AbortToken)
         )
             .Should()
@@ -135,7 +223,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
         );
         (
             await defaultThresholdDb
-                .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", ArabicSearchMatchMode.WordSimilarity)
+                .People.WhereArabicSearchMatches(p => p.NameSearch, "ابرهيم", SearchMatchMode.WordSimilarity)
                 .Select(p => p.Name)
                 .ToListAsync(AbortToken)
         )
@@ -146,7 +234,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
     [Fact]
     public async Task should_rank_exact_matches_ahead_of_typos_and_sort_null_keys_last()
     {
-        var connectionString = PostgreSqlArabicSearch.WithWordSimilarityThreshold(
+        var connectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
             await fixture.CreateDatabaseAsync(AbortToken)
         );
         using var host = PostgreSqlSearchFixture.CreateHost(
@@ -199,7 +287,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
     [Fact]
     public async Task should_serve_word_similarity_query_from_the_trigram_index()
     {
-        var connectionString = PostgreSqlArabicSearch.WithWordSimilarityThreshold(
+        var connectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
             await fixture.CreateDatabaseAsync(AbortToken)
         );
         using var host = PostgreSqlSearchFixture.CreateHost(
@@ -238,10 +326,17 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
     [Fact]
     public async Task should_verify_readiness_and_diagnose_missing_function_missing_pg_trgm_and_c_locale()
     {
-        // 1. Missing schema (3F000)
+        // 1. Missing schema (3F000) and trigram-only missing pg_trgm (42883)
         var emptyDb = await fixture.CreateDatabaseAsync(AbortToken);
-        var missingSchema = () => PostgreSqlArabicSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        var missingSchema = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
         await missingSchema.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*missing*");
+
+        var trigramOnlyMissing = () =>
+            PostgreSqlSearch.EnsureReadyAsync(emptyDb, version: null, cancellationToken: AbortToken);
+        await trigramOnlyMissing
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*pg_trgm*not installed*");
 
         // 2. Schema exists, function missing (42883)
         await using (var conn = new NpgsqlConnection(emptyDb))
@@ -250,7 +345,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
             await _ExecuteAsync(conn, "CREATE SCHEMA headless");
         }
 
-        var missingFunction = () => PostgreSqlArabicSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        var missingFunction = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
         await missingFunction.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*missing*");
 
         // 3. Function provisioned, pg_trgm missing (42883)
@@ -259,20 +354,21 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
             await host.Services.ProvisionResourcesAsync(AbortToken);
         }
 
-        var missingTrgm = () => PostgreSqlArabicSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        var missingTrgm = () => PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
         await missingTrgm.Should().ThrowAsync<InvalidOperationException>().WithMessage("*pg_trgm*not installed*");
 
         // Without requireTrigrams, the provisioned function alone is ready.
-        await PostgreSqlArabicSearch.EnsureReadyAsync(emptyDb, requireTrigrams: false, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, requireTrigrams: false, cancellationToken: AbortToken);
 
-        // 4. Function + pg_trgm on UTF-8 database -> ready and health check reports Healthy.
+        // 4. Function + pg_trgm on UTF-8 database -> both full and trigram-only readiness + health check report Healthy.
         await using (var conn = new NpgsqlConnection(emptyDb))
         {
             await conn.OpenAsync(AbortToken);
             await _ExecuteAsync(conn, "CREATE EXTENSION pg_trgm");
         }
 
-        await PostgreSqlArabicSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(emptyDb, version: null, cancellationToken: AbortToken);
 
         var healthyReport = await _RunHealthCheckAsync(emptyDb);
         healthyReport.Status.Should().Be(HealthStatus.Healthy);
@@ -290,15 +386,22 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
             await _ExecuteAsync(conn, "CREATE EXTENSION pg_trgm");
         }
 
-        var cLocaleCheck = () => PostgreSqlArabicSearch.EnsureReadyAsync(cLocaleDb, cancellationToken: AbortToken);
+        var cLocaleCheck = () => PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, cancellationToken: AbortToken);
         await cLocaleCheck.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
 
-        await PostgreSqlArabicSearch.EnsureReadyAsync(cLocaleDb, requireTrigrams: false, cancellationToken: AbortToken);
+        var cLocaleTrigramOnly = () =>
+            PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, version: null, cancellationToken: AbortToken);
+        await cLocaleTrigramOnly
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*zero trigrams*LC_CTYPE*");
+
+        await PostgreSqlSearch.EnsureReadyAsync(cLocaleDb, requireTrigrams: false, cancellationToken: AbortToken);
 
         var unhealthyReport = await _RunHealthCheckAsync(cLocaleDb);
         unhealthyReport.Status.Should().Be(HealthStatus.Unhealthy);
         unhealthyReport
-            .Entries[PostgreSqlArabicSearchHealthChecksExtensions.DefaultName]
+            .Entries[PostgreSqlSearchHealthChecksExtensions.DefaultName]
             .Description.Should()
             .Contain("LC_CTYPE");
     }
@@ -308,7 +411,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
-        services.AddHealthChecks().AddPostgreSqlArabicSearch();
+        services.AddHealthChecks().AddPostgreSqlSearch();
 
         await using var provider = services.BuildServiceProvider();
 
@@ -318,7 +421,7 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
                 static registration =>
                     string.Equals(
                         registration.Name,
-                        PostgreSqlArabicSearchHealthChecksExtensions.DefaultName,
+                        PostgreSqlSearchHealthChecksExtensions.DefaultName,
                         StringComparison.Ordinal
                     ),
                 AbortToken
@@ -342,5 +445,28 @@ public sealed class ArabicSearchWordSimilarityTests(PostgreSqlSearchFixture fixt
     {
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(AbortToken);
+    }
+
+    private sealed class Article
+    {
+        public int Id { get; set; }
+
+        public string? Title { get; set; }
+    }
+
+    private sealed class ArticlesDbContext(DbContextOptions<ArticlesDbContext> options) : DbContext(options)
+    {
+        public DbSet<Article> Articles => Set<Article>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Article>(entity =>
+            {
+                entity.ToTable("articles");
+                entity.Property(a => a.Id).HasColumnName("id");
+                entity.Property(a => a.Title).HasColumnName("title");
+                entity.HasTrigramIndex(a => a.Title).HasDatabaseName("ix_articles_title");
+            });
+        }
     }
 }

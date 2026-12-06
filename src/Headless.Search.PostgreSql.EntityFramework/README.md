@@ -4,7 +4,7 @@ Maps Arabic search keys into an EF Core model on PostgreSQL.
 
 ## Why use this package
 
-Declares a stored, trigram-indexed search key beside each searchable column, filters and ranks EF Core queries by exact normalized substring or `pg_trgm` word similarity, and moves stored keys to a later rule version in a migration.
+Adds language-agnostic PostgreSQL `pg_trgm` index, matching, and word-similarity ranking helpers (`HasTrigramIndex`, `WhereTrigramMatches`, `OrderByTrigramRank`) alongside stored, trigram-indexed Arabic search keys, query normalization, ranking, and version-upgrade migration helpers.
 
 ## Install
 

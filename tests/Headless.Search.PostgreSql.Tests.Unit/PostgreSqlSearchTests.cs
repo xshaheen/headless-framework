@@ -12,14 +12,14 @@ using Npgsql;
 
 namespace Tests;
 
-public sealed class PostgreSqlArabicSearchTests : TestBase
+public sealed class PostgreSqlSearchTests : TestBase
 {
     private const string _ConnectionString = "Host=localhost;Database=search;Username=postgres;Password=unused";
 
     [Fact]
     public void should_set_default_word_similarity_threshold_when_options_are_empty()
     {
-        var updated = PostgreSqlArabicSearch.WithWordSimilarityThreshold(_ConnectionString);
+        var updated = PostgreSqlSearch.WithWordSimilarityThreshold(_ConnectionString);
 
         var builder = new NpgsqlConnectionStringBuilder(updated);
         builder.Options.Should().Be("-c pg_trgm.word_similarity_threshold=0.5");
@@ -34,7 +34,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
 
-            var updated = PostgreSqlArabicSearch.WithWordSimilarityThreshold(_ConnectionString, threshold: 0.45);
+            var updated = PostgreSqlSearch.WithWordSimilarityThreshold(_ConnectionString, threshold: 0.45);
 
             var builder = new NpgsqlConnectionStringBuilder(updated);
             builder.Options.Should().Be("-c pg_trgm.word_similarity_threshold=0.45");
@@ -50,7 +50,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     {
         var withOptions = $"{_ConnectionString};Options=-c search_path=app";
 
-        var updated = PostgreSqlArabicSearch.WithWordSimilarityThreshold(withOptions, threshold: 0.5);
+        var updated = PostgreSqlSearch.WithWordSimilarityThreshold(withOptions, threshold: 0.5);
 
         var builder = new NpgsqlConnectionStringBuilder(updated);
         builder.Options.Should().Be("-c pg_trgm.word_similarity_threshold=0.5 -c search_path=app");
@@ -65,7 +65,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     {
         var withOptions = $"{_ConnectionString};Options={existingOptions}";
 
-        var updated = PostgreSqlArabicSearch.WithWordSimilarityThreshold(withOptions, threshold: 0.5);
+        var updated = PostgreSqlSearch.WithWordSimilarityThreshold(withOptions, threshold: 0.5);
 
         var builder = new NpgsqlConnectionStringBuilder(updated);
         builder.Options.Should().Be(existingOptions);
@@ -74,8 +74,8 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     [Fact]
     public void should_be_idempotent_when_called_twice()
     {
-        var once = PostgreSqlArabicSearch.WithWordSimilarityThreshold(_ConnectionString);
-        var twice = PostgreSqlArabicSearch.WithWordSimilarityThreshold(once);
+        var once = PostgreSqlSearch.WithWordSimilarityThreshold(_ConnectionString);
+        var twice = PostgreSqlSearch.WithWordSimilarityThreshold(once);
 
         twice.Should().Be(once);
     }
@@ -86,7 +86,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     [InlineData(1.0)]
     public void should_accept_valid_thresholds_in_open_closed_unit_interval(double threshold)
     {
-        var updated = PostgreSqlArabicSearch.WithWordSimilarityThreshold(_ConnectionString, threshold);
+        var updated = PostgreSqlSearch.WithWordSimilarityThreshold(_ConnectionString, threshold);
 
         var builder = new NpgsqlConnectionStringBuilder(updated);
         builder
@@ -103,7 +103,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     [InlineData(double.NegativeInfinity)]
     public void should_reject_threshold_outside_open_closed_unit_interval(double threshold)
     {
-        var act = () => PostgreSqlArabicSearch.WithWordSimilarityThreshold(_ConnectionString, threshold);
+        var act = () => PostgreSqlSearch.WithWordSimilarityThreshold(_ConnectionString, threshold);
 
         act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(nameof(threshold));
     }
@@ -113,7 +113,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     [InlineData("   ")]
     public void should_reject_blank_connection_string_for_threshold(string connectionString)
     {
-        var act = () => PostgreSqlArabicSearch.WithWordSimilarityThreshold(connectionString);
+        var act = () => PostgreSqlSearch.WithWordSimilarityThreshold(connectionString);
 
         act.Should().Throw<ArgumentException>().WithParameterName(nameof(connectionString));
     }
@@ -122,14 +122,21 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     public async Task should_reject_invalid_arguments_for_ensure_ready()
     {
         var nullConnection = () =>
-            PostgreSqlArabicSearch.EnsureReadyAsync((DbConnection)null!, cancellationToken: AbortToken);
-        var blankConnectionString = () => PostgreSqlArabicSearch.EnsureReadyAsync("  ", cancellationToken: AbortToken);
+            PostgreSqlSearch.EnsureReadyAsync((DbConnection)null!, cancellationToken: AbortToken);
+        var blankConnectionString = () => PostgreSqlSearch.EnsureReadyAsync("  ", cancellationToken: AbortToken);
         var blankSchema = () =>
-            PostgreSqlArabicSearch.EnsureReadyAsync(_ConnectionString, schema: "  ", cancellationToken: AbortToken);
+            PostgreSqlSearch.EnsureReadyAsync(_ConnectionString, schema: "  ", cancellationToken: AbortToken);
         var invalidVersion = () =>
-            PostgreSqlArabicSearch.EnsureReadyAsync(
+            PostgreSqlSearch.EnsureReadyAsync(
                 _ConnectionString,
                 version: (ArabicSearchVersion)999,
+                cancellationToken: AbortToken
+            );
+        var nothingEnabled = () =>
+            PostgreSqlSearch.EnsureReadyAsync(
+                _ConnectionString,
+                version: null,
+                requireTrigrams: false,
                 cancellationToken: AbortToken
             );
 
@@ -137,6 +144,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
         await blankConnectionString.Should().ThrowAsync<ArgumentException>().WithParameterName("connectionString");
         await blankSchema.Should().ThrowAsync<ArgumentException>().WithParameterName("schema");
         await invalidVersion.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await nothingEnabled.Should().ThrowAsync<ArgumentException>().WithParameterName("requireTrigrams");
     }
 
     [Fact]
@@ -149,7 +157,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
             ]
         );
 
-        await PostgreSqlArabicSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
 
         connection.OpenCount.Should().Be(1);
         connection.CloseCount.Should().Be(1);
@@ -157,6 +165,23 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
         connection
             .LastCommandText.Should()
             .Be("SELECT \"headless\".ar_norm_v1('أحمد'), cardinality(show_trgm('محمد'))");
+    }
+
+    [Fact]
+    public async Task should_probe_only_trigrams_when_version_is_null()
+    {
+        await using var connection = new FakeDbConnection(
+            ConnectionState.Open,
+            [
+                [5],
+            ]
+        );
+
+        await PostgreSqlSearch.EnsureReadyAsync(connection, version: null, cancellationToken: AbortToken);
+
+        connection.OpenCount.Should().Be(0);
+        connection.CloseCount.Should().Be(0);
+        connection.LastCommandText.Should().Be("SELECT cardinality(show_trgm('محمد'))");
     }
 
     [Fact]
@@ -169,7 +194,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
             ]
         );
 
-        await PostgreSqlArabicSearch.EnsureReadyAsync(
+        await PostgreSqlSearch.EnsureReadyAsync(
             connection,
             schema: "search",
             requireTrigrams: false,
@@ -187,7 +212,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
     {
         await using var connection = new FakeDbConnection(ConnectionState.Open, []);
 
-        var act = async () => await PostgreSqlArabicSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*returned no rows*");
     }
@@ -204,7 +229,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
             ]
         );
 
-        var act = async () => await PostgreSqlArabicSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ar_norm_v1*expected 'احمد'*");
     }
@@ -221,7 +246,7 @@ public sealed class PostgreSqlArabicSearchTests : TestBase
             ]
         );
 
-        var act = async () => await PostgreSqlArabicSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
+        var act = async () => await PostgreSqlSearch.EnsureReadyAsync(connection, cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
     }
