@@ -4,7 +4,7 @@ Builds Arabic search keys in PostgreSQL, with the same rules as the C# normalize
 
 ## Why use this package
 
-Ships the immutable `ar_norm_v1` function as a schema-runner step, with no EF Core dependency, so SQL or Dapper code can build and query Arabic search keys: `احمد` finds `أحمد` and `فاطمه` finds `فاطمة`. EF Core apps add `Headless.Search.PostgreSql.EntityFramework` for the model helpers.
+Ships the immutable `ar_norm_v1` function as a schema-runner step, session `pg_trgm` word-similarity threshold configuration, and readiness/health checks (catching missing functions, missing `pg_trgm`, and `LC_CTYPE = 'C'`) with no EF Core dependency, so SQL or Dapper code can build and query Arabic search keys: `احمد` finds `أحمد` and `فاطمه` finds `فاطمة`. EF Core apps add `Headless.Search.PostgreSql.EntityFramework` for the model and query helpers.
 
 ## Install
 
