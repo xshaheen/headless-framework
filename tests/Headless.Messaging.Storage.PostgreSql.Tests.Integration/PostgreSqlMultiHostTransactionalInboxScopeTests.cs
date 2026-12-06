@@ -9,7 +9,7 @@ namespace Tests;
 /// The EF storage's transactional inbox on a multi-host connection string: the storage reads its connection from the
 /// context, so both report no data source until opened, and the attempt must still join the storage.
 /// </summary>
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlMultiHostTransactionalInboxScopeTests(PostgreSqlTestFixture fixture)
     : TransactionalInboxScopeConformanceTests
 {

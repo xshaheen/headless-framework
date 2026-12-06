@@ -4,7 +4,7 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection("Nats")]
+[Collection("NatsFault")]
 public sealed class NatsNetworkFaultTests(NatsFixture fixture) : NetworkFaultTestsBase
 {
     protected override string ProviderName => "NATS";

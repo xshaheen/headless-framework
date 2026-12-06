@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlTransactionalKeyedTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsTransactionalKeyedConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

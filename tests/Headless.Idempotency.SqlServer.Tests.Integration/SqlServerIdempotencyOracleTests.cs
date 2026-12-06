@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerIdempotencyFixture>]
+[Collection<SqlServerIdempotencyOracleCollection>]
 public sealed class SqlServerIdempotencyOracleTests(SqlServerIdempotencyFixture fixture)
     : IdempotencyOracleTests<SqlServerIdempotencyFixture>(fixture);

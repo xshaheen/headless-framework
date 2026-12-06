@@ -70,7 +70,11 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
     }
 }
 
-[CollectionDefinition("AwsConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a LocalStack it started for itself, so nothing it does reaches the
+/// LocalStack of <see cref="LocalStackTestFixture"/> and the two collections run beside each other.
+/// </summary>
+[CollectionDefinition("AwsConnectivity")]
 public sealed class AwsConnectivityCollection;
 
 /// <summary>

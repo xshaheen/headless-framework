@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqlServerFencingFixture>]
+[Collection<SqlServerFencingOracleCollection>]
 public sealed class SqlServerFencingOracleTests(SqlServerFencingFixture fixture)
     : FencingOracleTests<SqlServerFencingFixture>(fixture);

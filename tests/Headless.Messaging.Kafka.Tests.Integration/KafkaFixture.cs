@@ -12,7 +12,32 @@ namespace Tests;
 [UsedImplicitly]
 public sealed class KafkaFixture : HeadlessKafkaFixture
 {
-    public async ValueTask<TransportConsumerConformanceSession> CreateConformanceSessionAsync(
+    public ValueTask<TransportConsumerConformanceSession> CreateConformanceSessionAsync(
+        CancellationToken cancellationToken,
+        string? destination = null,
+        string? group = null,
+        bool createReplacement = true,
+        Action<KafkaMessagingOptions>? configure = null,
+        byte concurrency = 2
+    )
+    {
+        return CreateConformanceSessionAsync(
+            ConnectionString,
+            cancellationToken,
+            destination,
+            group,
+            createReplacement,
+            configure,
+            concurrency
+        );
+    }
+
+    /// <summary>
+    /// Opens a session on the broker at <paramref name="servers"/>. A suite whose every broker is its own calls this
+    /// without an instance of the fixture, so it runs outside the fixture's collection.
+    /// </summary>
+    public static async ValueTask<TransportConsumerConformanceSession> CreateConformanceSessionAsync(
+        string servers,
         CancellationToken cancellationToken,
         string? destination = null,
         string? group = null,
@@ -26,11 +51,7 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
 
         var services = new ServiceCollection().BuildServiceProvider();
         var options = Options.Create(
-            new KafkaMessagingOptions
-            {
-                Servers = ConnectionString,
-                TopicOptions = { NumPartitions = 1, ReplicationFactor = 1 },
-            }
+            new KafkaMessagingOptions { Servers = servers, TopicOptions = { NumPartitions = 1, ReplicationFactor = 1 } }
         );
         configure?.Invoke(options.Value);
 
@@ -67,6 +88,7 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
                 createReplacementSession: createReplacement
                     ? replacementToken =>
                         CreateConformanceSessionAsync(
+                            servers,
                             replacementToken,
                             destination,
                             group,
@@ -101,5 +123,11 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
     }
 }
 
-[CollectionDefinition("Kafka", DisableParallelization = true)]
+/// <summary>
+/// Every suite that uses the collection's Kafka broker. Each instance of <see cref="KafkaFixture"/> starts a broker of
+/// its own, so the suites stay in this one collection, where they share that broker and run one at a time: a second
+/// collection on the fixture would start a second broker. The collection runs beside
+/// <see cref="KafkaConnectivityCollection"/>, whose tests never reach this broker.
+/// </summary>
+[CollectionDefinition("Kafka")]
 public sealed class KafkaCollection : ICollectionFixture<KafkaFixture>;

@@ -6,7 +6,7 @@ using Tests.Toxiproxy;
 
 namespace Tests;
 
-[Collection<RedisMessagingFixture>]
+[Collection("RedisFault")]
 public sealed class RedisNetworkFaultTests(RedisMessagingFixture fixture) : NetworkFaultTestsBase
 {
     protected override string ProviderName => "Redis";

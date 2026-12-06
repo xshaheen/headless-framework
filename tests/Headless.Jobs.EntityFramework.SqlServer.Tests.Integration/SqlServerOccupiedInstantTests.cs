@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the occupied-instant accounting matrix against SQL Server, on both claim strategies.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerOccupiedInstantTests(SqlServerJobsCoordinationFixture fixture)
     : JobsOccupiedInstantConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

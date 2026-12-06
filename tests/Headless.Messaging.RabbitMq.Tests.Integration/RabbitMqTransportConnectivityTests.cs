@@ -45,7 +45,11 @@ public sealed class RabbitMqTransportConnectivityTests : TransportConnectivityTe
     }
 }
 
-[CollectionDefinition("RabbitMqConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage suite. Its test stops and starts a RabbitMQ broker it started for itself, so nothing it does reaches the
+/// broker the <see cref="RabbitMqFixture"/> collections share, and it runs beside them.
+/// </summary>
+[CollectionDefinition("RabbitMqConnectivity")]
 public sealed class RabbitMqConnectivityCollection;
 
 /// <summary>

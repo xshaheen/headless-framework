@@ -5,7 +5,7 @@ using Tests.RequestReply;
 namespace Tests;
 
 /// <summary>The shared request/reply suite against a real RabbitMQ broker.</summary>
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqTopologyCollection>]
 public sealed class RabbitMqRequestReplyConformanceTests(RabbitMqFixture fixture)
     : TransportRequestReplyConformanceTestsBase
 {

@@ -14,10 +14,14 @@ using Testcontainers.RabbitMq;
 namespace Tests;
 
 /// <summary>
-/// Collection fixture providing a RabbitMQ container for integration tests.
+/// A virtual host of its own on the RabbitMQ broker the test run shares, and the collection of the consumer, publish,
+/// and payload suites. Every collection gets its own instance of this fixture, and so its own virtual host: exchanges,
+/// queues, and the operator commands here are all scoped to it, which lets the collections below run beside each
+/// other. The tests of one collection share its virtual host, so they run one at a time. No suite stops, restarts, or
+/// cuts the shared broker: a test that needs to do so starts a broker or a proxy of its own.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqFixture>
 {
     private IConnection? _connection;
@@ -476,3 +480,11 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
 /// <summary>A queue as <c>rabbitmqctl list_queues</c> reports it.</summary>
 public sealed record RabbitMqBrokerQueue(string Name, bool Durable, bool Exclusive);
+
+/// <summary>The consumer conformance and network-fault suites, on a virtual host of their own.</summary>
+[CollectionDefinition]
+public sealed class RabbitMqConformanceCollection : ICollectionFixture<RabbitMqFixture>;
+
+/// <summary>The topology, broker-fault, and request/reply suites, on a virtual host of their own.</summary>
+[CollectionDefinition]
+public sealed class RabbitMqTopologyCollection : ICollectionFixture<RabbitMqFixture>;

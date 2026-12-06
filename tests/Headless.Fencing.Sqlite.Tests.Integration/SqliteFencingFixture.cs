@@ -12,11 +12,13 @@ namespace Tests;
 
 /// <summary>
 /// SQLite leaf fixture for the fencing conformance suite: a database file holding the leases and a second, empty one
-/// used to prove that a unit on another database is refused. Tests run serially because the blocking scenarios measure
-/// how long a call waits.
+/// used to prove that a unit on another database is refused. The tests of one collection run one at a time, because
+/// SQLite allows one write transaction per file, so a test beside a blocking scenario would wait on it. Every
+/// collection gets its own instance of this fixture, and so its own pair of files in directories of their own, which
+/// lets the collections in this file run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqliteFencingFixture
     : ICollectionFixture<SqliteFencingFixture>,
         ILeasesFixture,
@@ -235,3 +237,7 @@ public sealed class SqliteFencingFixture
         _Dialect.AddParameter(command, "resource", SqlColumnType.KeyText(0), key.Resource);
     }
 }
+
+/// <summary>The differential oracle, the longest suite here, on database files of its own.</summary>
+[CollectionDefinition]
+public sealed class SqliteFencingOracleCollection : ICollectionFixture<SqliteFencingFixture>;

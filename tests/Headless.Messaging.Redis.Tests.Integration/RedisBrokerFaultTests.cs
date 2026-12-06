@@ -6,7 +6,7 @@ using StackExchange.Redis;
 
 namespace Tests;
 
-[Collection<RedisMessagingFixture>]
+[Collection("RedisFault")]
 public sealed class RedisBrokerFaultTests(RedisMessagingFixture fixture) : BrokerFaultTestsBase
 {
     protected override string ProviderName => "Redis";

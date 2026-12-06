@@ -16,10 +16,13 @@ namespace Tests;
 /// SQL Server leaf fixture for the fencing conformance suite: the fixture's own database holds the leases, and a
 /// second, empty database derived from it proves that a unit on another database is refused. The lease database runs
 /// with read committed snapshot isolation off; <see cref="SqlServerRcsiFencingFixture" /> runs the same storage with
-/// it on. Tests run serially because the blocking scenarios measure how long a call waits.
+/// it on. The tests of one collection run one at a time, because the blocking scenarios hold key-range locks on the
+/// lease table that a test beside them in the same database would wait on. Every collection gets its own instance of
+/// a fixture, and so its own pair of databases on the shared server, which lets the collections in this file run
+/// beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerFencingFixture : SqlServerFencingFixtureBase, ICollectionFixture<SqlServerFencingFixture>
 {
     public override bool ReadCommittedSnapshot => false;
@@ -30,7 +33,7 @@ public sealed class SqlServerFencingFixture : SqlServerFencingFixtureBase, IColl
 /// READ COMMITTED is refused unless the read also takes locks.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerRcsiFencingFixture
     : SqlServerFencingFixtureBase,
         ICollectionFixture<SqlServerRcsiFencingFixture>
@@ -301,3 +304,7 @@ public abstract class SqlServerFencingFixtureBase : HeadlessSqlServerFixture, IL
         command.Parameters.AddWithValue("resource", key.Resource);
     }
 }
+
+/// <summary>The differential oracle, the longest suite here, on databases of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerFencingOracleCollection : ICollectionFixture<SqlServerFencingFixture>;

@@ -16,7 +16,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerServerWideStateCollection>]
 public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : TestBase
 {
     private readonly string _schema = $"retention_{Guid.NewGuid():N}";

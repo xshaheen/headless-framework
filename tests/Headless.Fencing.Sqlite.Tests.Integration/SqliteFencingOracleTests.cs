@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqliteFencingFixture>]
+[Collection<SqliteFencingOracleCollection>]
 public sealed class SqliteFencingOracleTests(SqliteFencingFixture fixture)
     : FencingOracleTests<SqliteFencingFixture>(fixture);

@@ -13,11 +13,13 @@ namespace Tests;
 /// <summary>
 /// SQL Server leaf fixture for the idempotency conformance suite: the fixture's own database holds the idempotency
 /// records, with read committed snapshot isolation off;
-/// <see cref="SqlServerRcsiIdempotencyFixture" /> runs the same storage with it on. Tests run serially because the
-/// blocking scenarios measure how long a call waits.
+/// <see cref="SqlServerRcsiIdempotencyFixture" /> runs the same storage with it on. The tests of one collection run
+/// one at a time, because a purge reaches every record in the database and the blocking scenarios hold locks on the
+/// record table. Every collection gets its own instance of a fixture, and so its own database on the shared server,
+/// which lets the collections in this file run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerIdempotencyFixture
     : SqlServerIdempotencyFixtureBase,
         ICollectionFixture<SqlServerIdempotencyFixture>
@@ -30,7 +32,7 @@ public sealed class SqlServerIdempotencyFixture
 /// COMMITTED is refused unless the read also takes locks.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerRcsiIdempotencyFixture
     : SqlServerIdempotencyFixtureBase,
         ICollectionFixture<SqlServerRcsiIdempotencyFixture>
@@ -234,3 +236,7 @@ public abstract class SqlServerIdempotencyFixtureBase : HeadlessSqlServerFixture
         );
     }
 }
+
+/// <summary>The differential oracle, the longest suite here, on a database of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerIdempotencyOracleCollection : ICollectionFixture<SqlServerIdempotencyFixture>;

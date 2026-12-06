@@ -5,7 +5,7 @@ using Headless.Jobs;
 namespace Tests;
 
 /// <summary>Runs the cross-provider Jobs+Coordination conformance suite against SQL Server.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 
@@ -15,7 +15,7 @@ public abstract class SqlServerConformanceTestsBase<TFixture>(TFixture fixture)
     where TFixture : SqlServerJobsCoordinationFixture;
 
 /// <summary>Runs native Jobs claim conformance through SQL Server production registration.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerClaimConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

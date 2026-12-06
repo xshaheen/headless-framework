@@ -17,10 +17,12 @@ namespace Tests;
 /// <summary>
 /// One Testcontainers SQL Server instance shared by every test, backing the Jobs operational store, the Coordination
 /// SQL Server provider, and Messaging storage, all in the shared <c>headless</c> schema of the fixture's own database.
-/// Serialized at the collection level because tests reset the whole database between runs.
+/// Tests reset the whole database between runs, so the tests of one collection run one at a time. Every collection
+/// gets its own instance of this fixture, and so its own database on the shared server, which lets the collections
+/// below run beside each other.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public class SqlServerJobsCoordinationFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerJobsCoordinationFixture>,
@@ -175,3 +177,11 @@ public class SqlServerJobsCoordinationFixture
         );
     }
 }
+
+/// <summary>The claim, lease, and recovery suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsClaimsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
+/// <summary>The scheduling, chain, and keyed suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsSchedulingCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;

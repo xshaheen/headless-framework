@@ -4,7 +4,7 @@ using Headless.Messaging;
 
 namespace Tests;
 
-[Collection<PostgreSqlTestFixture>]
+[Collection<PostgreSqlInboxCollection>]
 public sealed class PostgreSqlInboxStorageConformanceTests(PostgreSqlTestFixture fixture) : InboxStorageConformanceTests
 {
     protected override void ConfigureStorage(MessagingSetupBuilder setup)

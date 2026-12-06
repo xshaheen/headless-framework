@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the database-clock ownership conformance suite against SQL Server (expects <c>GETUTCDATE()</c>).</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerDatabaseClockConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : SqlServerDatabaseClockConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
 

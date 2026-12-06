@@ -10,7 +10,7 @@ namespace Tests;
 /// this fixture proves each write still behaves the same when it does.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerRetryingStrategyFixture
     : SqlServerJobsCoordinationFixture,
         ICollectionFixture<SqlServerRetryingStrategyFixture>
@@ -18,11 +18,15 @@ public sealed class SqlServerRetryingStrategyFixture
     public override void ConfigureStore(DbContextOptionsBuilder db) => ConfigureRetryingStore(db);
 }
 
+/// <summary>The claim, lease, and recovery suites on the retrying fixture, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerRetryingClaimsCollection : ICollectionFixture<SqlServerRetryingStrategyFixture>;
+
 [Collection<SqlServerRetryingStrategyFixture>]
 public sealed class SqlServerRetryingConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingClaimConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerClaimConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
@@ -30,23 +34,23 @@ public sealed class SqlServerRetryingClaimConformanceTests(SqlServerRetryingStra
 public sealed class SqlServerRetryingChainConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerChainConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingClaimRetryConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerClaimRetryConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingDatabaseClockConformanceTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerDatabaseClockConformanceTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingRecoveryTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerRecoveryTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingRequeueTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerRequeueTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 
-[Collection<SqlServerRetryingStrategyFixture>]
+[Collection<SqlServerRetryingClaimsCollection>]
 public sealed class SqlServerRetryingGenericCronClaimTests(SqlServerRetryingStrategyFixture fixture)
     : SqlServerGenericCronClaimTestsBase<SqlServerRetryingStrategyFixture>(fixture);
 

@@ -13,10 +13,14 @@ using Microsoft.Extensions.Options;
 namespace Tests;
 
 /// <summary>
-/// Collection fixture providing a LocalStack container for AWS SQS/SNS integration tests.
+/// A LocalStack for the SQS and SNS suites, and the collection that holds them. Every instance of this fixture starts a
+/// LocalStack of its own, so the suites stay in this one collection, where they share one account's queues and topics
+/// and run one at a time: a second collection would start a second LocalStack. The collection runs beside
+/// <see cref="AwsFaultCollection"/> and <see cref="AwsConnectivityCollection"/>, whose tests never reach this
+/// LocalStack.
 /// </summary>
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollectionFixture<LocalStackTestFixture>
 {
     private static readonly IServiceProvider _NoServices = new ServiceCollection().BuildServiceProvider();
@@ -304,3 +308,11 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
 
     private static string _DeadLetterQueueName(string destination) => destination + "-dlq";
 }
+
+/// <summary>
+/// The fault suites, on a LocalStack of their own. Each of their tests waits out a cut link or a restarted LocalStack
+/// and the recovery after it, which no suite of the main collection has to queue behind once the two collections hold
+/// separate ones.
+/// </summary>
+[CollectionDefinition("AwsFault")]
+public sealed class AwsFaultCollection : ICollectionFixture<LocalStackTestFixture>;

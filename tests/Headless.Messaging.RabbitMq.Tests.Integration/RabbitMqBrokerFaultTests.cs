@@ -2,7 +2,7 @@
 
 namespace Tests;
 
-[Collection<RabbitMqFixture>]
+[Collection<RabbitMqTopologyCollection>]
 public sealed class RabbitMqBrokerFaultTests(RabbitMqFixture fixture) : BrokerFaultTestsBase
 {
     protected override string ProviderName => "RabbitMQ";

@@ -40,7 +40,12 @@ public sealed class KafkaTransportConnectivityTests : TransportConnectivityTests
     }
 }
 
-[CollectionDefinition("KafkaConnectivity", DisableParallelization = true)]
+/// <summary>
+/// The outage and network-fault suites. Each test stops and starts, or cuts a proxy in front of, a Kafka broker it
+/// started for itself, so nothing it does reaches the broker of <see cref="KafkaCollection"/> and the two collections
+/// run beside each other. The tests here still run one at a time, which keeps one such broker up at once.
+/// </summary>
+[CollectionDefinition("KafkaConnectivity")]
 public sealed class KafkaConnectivityCollection;
 
 /// <summary>

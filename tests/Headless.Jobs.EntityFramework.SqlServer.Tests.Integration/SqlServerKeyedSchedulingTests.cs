@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerKeyedSchedulingTests(SqlServerJobsCoordinationFixture fixture)
     : JobsKeyedSchedulingConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {

@@ -6,7 +6,7 @@ using Amazon.SQS.Model;
 
 namespace Tests;
 
-[Collection<LocalStackTestFixture>]
+[Collection("AwsFault")]
 public sealed class AmazonSqsBrokerFaultTests(LocalStackTestFixture fixture) : BrokerFaultTestsBase
 {
     protected override string ProviderName => "AWS/LocalStack";
