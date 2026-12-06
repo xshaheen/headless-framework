@@ -5,6 +5,7 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -38,7 +39,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
 
         await fixture.Service.StartAsync(AbortToken);
         await fixture.RestartIntoRestartArmAsync(AbortToken);
-        await fixture.Clock.WaitForTimerAsync(_RestartDelay, AbortToken).Bounded();
+        await fixture.Clock.WaitForTimerAsync(_RestartDelay, AbortToken);
 
         await fixture.MembershipLost.CancelAsync();
 
@@ -91,7 +92,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         await using var fixture = new SchedulerFixture(manager);
 
         await fixture.Service.StartAsync(AbortToken);
-        await fixture.Clock.WaitForTimerAsync(_ErrorDelay, AbortToken).Bounded();
+        await fixture.Clock.WaitForTimerAsync(_ErrorDelay, AbortToken);
 
         await fixture.MembershipLost.CancelAsync();
 
@@ -102,7 +103,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
     public async Task should_stop_only_the_fallback_when_membership_is_lost_during_the_error_delay()
     {
         var fallbackPeriod = TimeSpan.FromSeconds(7);
-        var clock = new TimerSignalingTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         using var membershipLost = new CancellationTokenSource();
         var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
         ownerIdentity.MembershipLostToken.Returns(membershipLost.Token);
@@ -128,7 +129,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         );
 
         await service.StartAsync(AbortToken);
-        await clock.WaitForTimerAsync(fallbackPeriod, AbortToken).Bounded();
+        await clock.WaitForTimerAsync(fallbackPeriod, AbortToken);
 
         await membershipLost.CancelAsync();
 
@@ -216,7 +217,8 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
             );
         }
 
-        public TimerSignalingTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        public TimerSignalingFakeTimeProvider Clock { get; } =
+            new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
         public CancellationTokenSource MembershipLost { get; } = new();
 
@@ -232,9 +234,9 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         /// </summary>
         public async Task RestartIntoRestartArmAsync(CancellationToken cancellationToken)
         {
-            await Clock.WaitForTimerAsync(_IdleSleep, cancellationToken).Bounded();
+            await Clock.WaitForTimerAsync(_IdleSleep, cancellationToken);
             Service.Restart();
-            await Clock.WaitForTimerAsync(_RestartDebounce, cancellationToken).Bounded();
+            await Clock.WaitForTimerAsync(_RestartDebounce, cancellationToken);
             Clock.Advance(_RestartDebounce);
         }
 

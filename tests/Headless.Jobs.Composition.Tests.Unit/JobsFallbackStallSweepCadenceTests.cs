@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -26,13 +27,13 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     public async Task should_sweep_stalled_work_before_the_first_timed_out_pass_and_once_per_period_when_idle()
     {
         var manager = _Manager(drainingPasses: 0);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             Received.InOrder(() =>
             {
@@ -41,7 +42,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             });
 
             clock.Advance(_period);
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(2).ReclaimStalledResources(Arg.Any<CancellationToken>());
             await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
@@ -58,7 +59,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         const int drainingPasses = 4;
         var manager = _Manager(drainingPasses);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
@@ -66,12 +67,14 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         {
             for (var pass = 0; pass < drainingPasses; pass++)
             {
-                await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+                (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
                 clock.Advance(_drainSpin);
             }
 
             // The pass that finds nothing left parks the loop for a full period.
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken))
+                .Should()
+                .Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -88,22 +91,24 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         const int drainingPasses = 3;
         var manager = _Manager(drainingPasses);
-        var clock = new TimerSignalingTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var harness = _Service(manager, clock);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
             // Pass 1 sweeps; pass 2, 10 ms later, does not.
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken))
+                .Should()
+                .Be(_drainSpin);
             clock.Advance(_drainSpin);
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
 
             // Pass 3 starts a full period after the first sweep, so it sweeps again.
             clock.Advance(_period);
-            await clock.WaitForTimerAsync(_drainSpin, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
             clock.Advance(_drainSpin);
-            await clock.WaitForTimerAsync(_period, AbortToken);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(2).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -194,32 +199,6 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             Service.Dispose();
             await taskScheduler.DisposeAsync().ConfigureAwait(false);
             await serviceProvider.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Reports each timer the loop arms, so a test advances the clock only once the loop is parked on its delay.
-    /// Advancing first would fire nothing, because the delay would be created against the later time.
-    /// </summary>
-    private sealed class TimerSignalingTimeProvider : FakeTimeProvider
-    {
-        private readonly Channel<TimeSpan> _createdTimers = Channel.CreateUnbounded<TimeSpan>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _createdTimers.Writer.TryWrite(dueTime);
-
-            return timer;
-        }
-
-        /// <summary>Waits for the next armed timer and fails when its due time is not the expected one.</summary>
-        public async Task WaitForTimerAsync(TimeSpan expected, CancellationToken cancellationToken)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            var dueTime = await _createdTimers.Reader.ReadAsync(timeout.Token);
-            dueTime.Should().Be(expected);
         }
     }
 }

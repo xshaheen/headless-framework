@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.InMemory;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -341,7 +342,7 @@ public sealed class DistributedLockTests : TestBase
         var resource = Faker.Random.AlphaNumeric(10);
         await using var existing = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var acquireTimeout = TimeSpan.FromSeconds(30);
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var waiter = _CreateProvider(timeProvider: timeProvider);
         using var cts = new CancellationTokenSource();
 
@@ -450,7 +451,7 @@ public sealed class DistributedLockTests : TestBase
             });
 
         var acquireTimeout = TimeSpan.FromSeconds(30);
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(storage: storage, timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
 
@@ -593,7 +594,7 @@ public sealed class DistributedLockTests : TestBase
     {
         // given
         var options = new DistributedLockOptions { MaxWaitersPerResource = 2 };
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(options, timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
         var acquireTimeout = TimeSpan.FromSeconds(30);
@@ -644,7 +645,7 @@ public sealed class DistributedLockTests : TestBase
     {
         // given
         var options = new DistributedLockOptions { MaxConcurrentWaitingResources = 2 };
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(options, timeProvider: timeProvider);
         var acquireTimeout = TimeSpan.FromSeconds(30);
 
@@ -1351,7 +1352,7 @@ public sealed class DistributedLockTests : TestBase
         var resource = Faker.Random.AlphaNumeric(10);
         await using var existing = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var acquireTimeout = TimeSpan.FromSeconds(30);
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var waiter = _CreateProvider(useSilentSignal: true, timeProvider: timeProvider);
 
         // when - the release happens only once the waiter is parked on its backoff, and fake time is then the only
@@ -1559,7 +1560,7 @@ public sealed class DistributedLockTests : TestBase
     public async Task should_release_own_write_and_retry_when_insert_faults_after_committing(bool infiniteTtl)
     {
         // given - the first insert commits the key, then its reply is lost
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var fault = new FaultingLockStorage(new InMemoryDistributedLockStorage(timeProvider));
         var provider = _CreateProvider(storage: fault.Storage, timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);
@@ -1631,7 +1632,7 @@ public sealed class DistributedLockTests : TestBase
     {
         // given - the first insert commits the key with no expiry and its reply is lost, the immediate cleanup fails
         // in the same outage, and every later insert collides with the caller's own key
-        var timeProvider = new TimerRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var fault = new FaultingLockStorage(new InMemoryDistributedLockStorage(timeProvider), failFirstRemove: true);
         var provider = _CreateProvider(storage: fault.Storage, timeProvider: timeProvider);
         var resource = Faker.Random.AlphaNumeric(10);

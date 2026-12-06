@@ -264,7 +264,7 @@ public sealed class MaxMindDatabaseUpdaterTests : MaxMindTestBase
 
         // The updater parks on its interval timer instead of checking; advancing before that timer exists would be
         // lost. A single advance then starts exactly one check: the next timer is armed only after it finishes.
-        await Clock.WhenTimerArmedAsync(TimeSpan.FromHours(12)).Bounded();
+        await Clock.WhenTimerCreated(TimeSpan.FromHours(12)).Bounded();
         var requestsBeforeTheInterval = Handler.Requests.Count;
         Clock.Advance(TimeSpan.FromHours(12));
         await WaitUntilAsync(() => geolocator.Locate(TestDatabases.TelstraAddress) is not null);

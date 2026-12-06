@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Sequences;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,7 +23,7 @@ public sealed class PostgreSqlSequenceDeadlockRetryTests(PostgreSqlSequencesFixt
     public async Task should_wait_on_the_clock_before_retrying_a_deadlocked_increment_then_succeed()
     {
         // given
-        var clock = new TimerArmedFakeTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var services = await _CreateServicesAsync(clock);
         var injector = _Injector();
         await injector.ArmAsync(failures: 1, AbortToken);
@@ -30,7 +31,7 @@ public sealed class PostgreSqlSequenceDeadlockRetryTests(PostgreSqlSequencesFixt
 
         // when: the victim arms its back-off timer after the failed attempt reached the table
         var increment = store.IncrementAsync(new SequenceKey("", "deadlock", ""), 1, 1, AbortToken).AsTask();
-        var armed = clock.WaitForArmedTimerAsync(AbortToken);
+        var armed = clock.WaitForTimerAsync(AbortToken);
         var first = await Task.WhenAny(armed, increment).Bounded();
 
         // then: with the clock frozen after that, the retry never starts
@@ -47,7 +48,7 @@ public sealed class PostgreSqlSequenceDeadlockRetryTests(PostgreSqlSequencesFixt
     public async Task should_stop_after_three_attempts_and_throw_the_deadlock_when_every_attempt_deadlocks()
     {
         // given
-        var clock = new TimerArmedFakeTimeProvider();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var services = await _CreateServicesAsync(clock);
         var injector = _Injector();
         await injector.ArmAsync(failures: long.MaxValue, AbortToken);
@@ -63,7 +64,7 @@ public sealed class PostgreSqlSequenceDeadlockRetryTests(PostgreSqlSequencesFixt
         (await injector.CountAsync(AbortToken)).Should().Be(3);
     }
 
-    private async Task<ServiceProvider> _CreateServicesAsync(TimerArmedFakeTimeProvider clock)
+    private async Task<ServiceProvider> _CreateServicesAsync(TimerSignalingFakeTimeProvider clock)
     {
         await _Injector().DropSchemaAsync(AbortToken);
 

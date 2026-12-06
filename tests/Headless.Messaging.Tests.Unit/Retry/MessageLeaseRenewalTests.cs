@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Retry;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -18,7 +19,7 @@ public sealed class MessageLeaseRenewalTests : TestBase
     private static readonly TimeSpan _Lease = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _Interval = TimeSpan.FromSeconds(10);
 
-    private readonly TimerArmedSignalClock _clock = new(DateTimeOffset.UnixEpoch);
+    private readonly TimerSignalingFakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly FakeTimeProvider _backoffClock = new();
     private readonly ConcurrentQueue<Func<bool>> _outcomes = new();
     private Func<CancellationToken, Task<bool>>? _hungRenewal;
@@ -192,7 +193,7 @@ public sealed class MessageLeaseRenewalTests : TestBase
         var target = Volatile.Read(ref _calls) + renewals;
         for (var tick = 0; tick < renewals; tick++)
         {
-            await _clock.WaitForArmedTimerAsync();
+            await _clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
             _clock.Advance(step ?? _Interval);
         }
 

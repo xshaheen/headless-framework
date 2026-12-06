@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Testing.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -341,7 +342,7 @@ public sealed class RecordingInfrastructureTests : TestBase
         // given: a current-round message (no ResetGeneration stamp mismatch, no Clear) whose Published record never
         // arrives, so WaitForPublishedRecordAsync must run out its full budget rather than short-circuit. The store
         // waits on the injected clock, so the budget is spent by advancing it — no wall-clock time is involved.
-        var timeProvider = new TimerArmedTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var store = new MessageObservationStore(timeProvider);
         var medium = _MakeMediumMessage(id: "never-published");
         var context = _MakeConsumerContext(medium);
@@ -360,7 +361,7 @@ public sealed class RecordingInfrastructureTests : TestBase
         // The budget's timer exists only once the wait has started, and nothing but this clock can end that wait,
         // so a consumer that has not run here proves the budget genuinely gates it — a cleared-round short-circuit
         // would have reached the consumer without ever arming a timer.
-        await timeProvider.TimerArmed.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await timeProvider.WhenTimersCreated(1).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         inner.CallCount.Should().Be(0);
 
         timeProvider.Advance(waitBudget);
@@ -804,24 +805,4 @@ public sealed class RecordingInfrastructureTests : TestBase
     }
 
     private sealed class DerivedPayload : SimplePayload;
-
-    /// <summary>
-    /// A <see cref="FakeTimeProvider"/> that reports when a timer has been armed against it. Advancing before the
-    /// timer exists would leave it armed at the already-advanced "now" plus its due time, with nothing left to move
-    /// the clock, so a wait driven by this clock must be observed to arm first.
-    /// </summary>
-    private sealed class TimerArmedTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _armed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task TimerArmed => _armed.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _armed.TrySetResult();
-
-            return timer;
-        }
-    }
 }

@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tests.Helpers;
@@ -27,7 +28,10 @@ public sealed class ConsumerKeySequencersTests : TestBase
         LeaseRenewalInterval = TimeSpan.FromSeconds(30),
     };
 
-    private readonly TimerArmedSignalClock _clock = new(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+    private readonly TimerSignalingFakeTimeProvider _clock = new(
+        new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero)
+    );
+
     private readonly ConcurrentDictionary<SequencedWork, Gate> _gates = new(ReferenceEqualityComparer.Instance);
     private readonly ConcurrentQueue<string> _started = new();
     private readonly ConcurrentQueue<(string Call, Guid StorageId)> _holdCalls = new();
@@ -455,7 +459,7 @@ public sealed class ConsumerKeySequencersTests : TestBase
 
         // then: the keeper went idle instead of ticking on an empty set, so a stopping host has no wait left on its clock
         _holdCalls.Should().ContainSingle();
-        _clock.TryTakeArmedTimer().Should().BeFalse("no row waits, so no pass is armed");
+        _clock.TryTakeTimer(out _).Should().BeFalse("no row waits, so no pass is armed");
     }
 
     [Fact]
@@ -552,7 +556,7 @@ public sealed class ConsumerKeySequencersTests : TestBase
     // wait for this pass's store calls.
     private async Task _PassAsync(int expectedCalls)
     {
-        await _clock.AdvanceWhenArmedAsync(_Tick);
+        await _clock.AdvanceOnTimerAsync(_Tick, TestContext.Current.CancellationToken);
         for (var call = 0; call < expectedCalls; call++)
         {
             await _holdCalled.Reader.ReadAsync(AbortToken).Bounded();
@@ -560,7 +564,7 @@ public sealed class ConsumerKeySequencersTests : TestBase
     }
 
     // The last pass ended once the loop armed its next delay. Nothing may advance the clock after this.
-    private Task _LastPassEndedAsync() => _clock.WaitForArmedTimerAsync();
+    private Task _LastPassEndedAsync() => _clock.WaitForTimerAsync(TestContext.Current.CancellationToken);
 
     // Lets every message run to its end, then stops: a stop must find nothing left to return.
     private async Task _FinishAsync(ConsumerKeySequencers sut, params SequencedWork[] works)
