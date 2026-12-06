@@ -8,6 +8,8 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -25,6 +27,8 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     private const string _Password = "P@ssw0rd-for-cache-tests";
     private const string _ApiKey = "api-key-7";
     private const string _OtherApiKey = "api-key-8";
+    private const string _KeyPrefix = "tests:credential-cache";
+    private const string _UserVersionKey = _KeyPrefix + ":" + _UserId;
     private static readonly TimeSpan _Duration = TimeSpan.FromMinutes(5);
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -32,6 +36,10 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     private readonly CacheUser _otherUser = new() { Id = "user-8", UserName = "dave" };
     private readonly IUserPasswordStore<CacheUser> _userStore;
     private readonly IApiKeyStore<CacheUser, string> _apiKeyStore;
+
+    private readonly IDistributedCache _versionStore = new MemoryDistributedCache(
+        Options.Create(new MemoryDistributedCacheOptions())
+    );
 
     public CredentialAuthenticationCacheTests()
     {
@@ -92,7 +100,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(_Duration);
-        await _AuthenticateBasicAsync(provider, _Password);
+        await _WarmBasicAsync(provider, _Password);
         _userStore.ClearReceivedCalls();
 
         // when
@@ -111,7 +119,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(_Duration);
-        await _AuthenticateApiKeyAsync(provider, _ApiKey);
+        await _WarmApiKeyAsync(provider, _ApiKey);
         _userStore.ClearReceivedCalls();
         _apiKeyStore.ClearReceivedCalls();
 
@@ -127,23 +135,364 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_authenticating_a_revoked_key_until_the_entry_expires()
+    public async Task should_not_read_a_version_for_a_credential_that_has_no_entry()
     {
-        // given — the accepted trade-off: revocation reaches a cached key only when its entry expires
-        await using var provider = _BuildProvider(_Duration);
+        // given
+        var versionStore = Substitute.For<IDistributedCache>();
+        await using var provider = _BuildProvider(_Duration, versionStore: versionStore);
+
+        // when — an unknown key, a wrong password, and the first success of a valid key
+        await _AuthenticateApiKeyAsync(provider, "unknown-key");
+        await _AuthenticateBasicAsync(provider, "wrong-password");
         await _AuthenticateApiKeyAsync(provider, _ApiKey);
+
+        // then
+        versionStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_recheck_a_revoked_key_and_changed_password_on_each_host_after_invalidation()
+    {
+        // given
+        await using var firstHost = _BuildProvider(_Duration);
+        await using var secondHost = _BuildProvider(_Duration);
+        await _WarmApiKeyAsync(firstHost, _ApiKey);
+        await _WarmApiKeyAsync(secondHost, _ApiKey);
+        await _WarmBasicAsync(firstHost, _Password);
+        await _WarmBasicAsync(secondHost, _Password);
+
+        _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns((CacheUser?)null);
+        const string newPassword = "New-password-for-cache-tests";
+        _userStore
+            .GetPasswordHashAsync(_user, Arg.Any<CancellationToken>())
+            .Returns(new PasswordHasher<CacheUser>().HashPassword(_user, newPassword));
+
+        // when
+        await firstHost.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+
+        // then
+        (await _AuthenticateApiKeyAsync(firstHost, _ApiKey))
+            .None.Should()
+            .BeTrue();
+        (await _AuthenticateApiKeyAsync(secondHost, _ApiKey)).None.Should().BeTrue();
+        (await _AuthenticateBasicAsync(firstHost, _Password)).Succeeded.Should().BeFalse();
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeFalse();
+        // The new password is first cached under no version, so its second request reads the published one and refills.
+        await _WarmBasicAsync(secondHost, newPassword);
+        await _WarmBasicAsync(secondHost, newPassword);
+        _userStore.ClearReceivedCalls();
+        (await _AuthenticateBasicAsync(secondHost, newPassword)).Succeeded.Should().BeTrue();
+        _StoreQueries().Should().BeEmpty();
+
+        _userStore
+            .GetPasswordHashAsync(_user, Arg.Any<CancellationToken>())
+            .Returns(new PasswordHasher<CacheUser>().HashPassword(_user, _Password));
+        await firstHost.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        (await _AuthenticateBasicAsync(secondHost, newPassword)).Succeeded.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_other_users_cached_when_one_user_is_invalidated()
+    {
+        // given
+        await using var host = _BuildProvider(_Duration);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        await _WarmApiKeyAsync(host, _OtherApiKey);
+        _apiKeyStore.ClearReceivedCalls();
+
+        // when
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        var invalidated = await _AuthenticateApiKeyAsync(host, _ApiKey);
+        var untouched = await _AuthenticateApiKeyAsync(host, _OtherApiKey);
+
+        // then
+        invalidated.Succeeded.Should().BeTrue();
+        untouched.Principal!.FindFirst(UserClaimTypes.UserId)!.Value.Should().Be(_otherUser.Id);
+        await _apiKeyStore.Received(1).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+        await _apiKeyStore.DidNotReceive().GetActiveApiKeyUserAsync(_OtherApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_recheck_a_warm_entry_when_its_version_leaves_the_store()
+    {
+        // given — the entry is filled under a published version, which the store then loses
+        await using var host = _BuildProvider(_Duration);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        await _versionStore.RemoveAsync(_UserVersionKey, AbortToken);
         _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns((CacheUser?)null);
 
         // when
-        _time.Advance(_Duration - TimeSpan.FromSeconds(1));
-        var beforeExpiry = await _AuthenticateApiKeyAsync(provider, _ApiKey);
-        _time.Advance(TimeSpan.FromSeconds(1));
-        var atExpiry = await _AuthenticateApiKeyAsync(provider, _ApiKey);
+        var result = await _AuthenticateApiKeyAsync(host, _ApiKey);
 
         // then
-        beforeExpiry.Succeeded.Should().BeTrue();
-        atExpiry.Succeeded.Should().BeFalse();
-        atExpiry.None.Should().BeTrue();
+        result.None.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_bypass_a_warm_entry_when_the_version_read_fails()
+    {
+        // given
+        var versionStore = Substitute.For<IDistributedCache>();
+        versionStore.GetAsync(_UserVersionKey, Arg.Any<CancellationToken>()).Returns((byte[]?)null);
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        versionStore
+            .GetAsync(_UserVersionKey, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<byte[]?>(new TimeoutException()));
+        _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns((CacheUser?)null);
+
+        // when
+        var result = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // then
+        result.None.Should().BeTrue();
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_propagate_request_cancellation_during_the_version_read()
+    {
+        using var requestAbort = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var cancellationToken = requestAbort.Token;
+        var versionStore = Substitute.For<IDistributedCache>();
+        versionStore
+            .GetAsync(_UserVersionKey, cancellationToken)
+            .Returns(_ =>
+            {
+                requestAbort.Cancel();
+                return Task.FromCanceled<byte[]?>(cancellationToken);
+            });
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        Func<Task<AuthenticateResult>> authenticate = () =>
+            _AuthenticateAsync(
+                host,
+                ApiKeyAuthenticationSchemeOptions.DefaultScheme,
+                request =>
+                {
+                    request.Headers["X-Api-Key"] = _ApiKey;
+                    request.HttpContext.RequestAborted = cancellationToken;
+                }
+            );
+
+        await authenticate.Should().ThrowAsync<OperationCanceledException>();
+        await _apiKeyStore.Received(1).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_not_reuse_an_in_flight_result_filled_under_the_version_read_before_revocation()
+    {
+        // given
+        await using var host = _BuildProvider(_Duration);
+        var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+        _apiKeyStore
+            .GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => new ValueTask<CacheUser?>(FinishPreRevocationLookupAsync()),
+                _ => ValueTask.FromResult<CacheUser?>(null)
+            );
+
+        // when
+        var overlappingRequest = await _AuthenticateApiKeyAsync(host, _ApiKey);
+        var nextRequest = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // then
+        overlappingRequest.Succeeded.Should().BeTrue();
+        nextRequest.None.Should().BeTrue();
+
+        async Task<CacheUser?> FinishPreRevocationLookupAsync()
+        {
+            await invalidator.InvalidateAsync(_UserId, AbortToken);
+            return _user;
+        }
+    }
+
+    [Fact]
+    public async Task should_reuse_the_slot_of_an_invalidated_credential_when_the_cache_is_full()
+    {
+        await using var host = _BuildProvider(_Duration, maxEntries: 1);
+        await _WarmApiKeyAsync(host, _ApiKey);
+
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_cache_the_new_owner_under_no_version_when_a_key_changes_owner()
+    {
+        // given — the version read before the check belongs to the key's previous owner
+        await using var host = _BuildProvider(_Duration);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns(_otherUser);
+        _apiKeyStore.ClearReceivedCalls();
+
+        // when
+        await _AuthenticateApiKeyAsync(host, _ApiKey);
+        var hit = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // then — the new owner has no version, so an entry kept under the previous owner's would never match
+        hit.Principal!.FindFirst(UserClaimTypes.UserId)!.Value.Should().Be(_otherUser.Id);
+        await _apiKeyStore.Received(1).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_not_reuse_a_first_result_whose_check_outlasted_its_users_version()
+    {
+        // given — a first check starts before the user's revocation and finishes over an hour later
+        await using var host = _BuildProvider(_Duration);
+        var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+        _apiKeyStore
+            .GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => new ValueTask<CacheUser?>(FinishAfterRevocationAsync()),
+                _ => ValueTask.FromResult<CacheUser?>(null)
+            );
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        // the version expires from the store, so its read now matches an entry filled under no version
+        await _versionStore.RemoveAsync(_UserVersionKey, AbortToken);
+
+        // when
+        var result = await _AuthenticateApiKeyAsync(host, _ApiKey);
+
+        // then
+        result.None.Should().BeTrue();
+
+        async Task<CacheUser?> FinishAfterRevocationAsync()
+        {
+            await invalidator.InvalidateAsync(_UserId, AbortToken);
+            _time.Advance(TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+            return _user;
+        }
+    }
+
+    [Fact]
+    public async Task should_run_the_full_check_when_an_entry_outlives_the_longest_lifetime_on_a_stalled_wall_clock()
+    {
+        // given — the wall clock that expires entries stands still while an hour passes
+        var stalled = new StalledWallClock();
+        await using var host = _BuildProvider(_Duration, timeProvider: stalled);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        stalled.Elapsed = TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+
+        // when
+        (await _AuthenticateApiKeyAsync(host, _ApiKey))
+            .Succeeded.Should()
+            .BeTrue();
+
+        // then
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_bypass_a_malformed_version_and_resume_caching_after_invalidation()
+    {
+        await using var firstHost = _BuildProvider(_Duration);
+        await using var secondHost = _BuildProvider(_Duration);
+        await _WarmBasicAsync(secondHost, _Password);
+        await _versionStore.SetAsync(_UserVersionKey, [1], new DistributedCacheEntryOptions(), AbortToken);
+        _userStore.ClearReceivedCalls();
+
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeTrue();
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeTrue();
+        await _userStore.Received(2).GetPasswordHashAsync(_user, Arg.Any<CancellationToken>());
+
+        await firstHost.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+        _userStore.ClearReceivedCalls();
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeTrue();
+        (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeTrue();
+        await _userStore.Received(1).GetPasswordHashAsync(_user, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_checking_credentials_when_version_storage_is_not_configured(bool registerInvalidator)
+    {
+        await using var host = _BuildProvider(
+            _Duration,
+            registerInvalidator: registerInvalidator,
+            registerVersionStore: false
+        );
+        await _WarmApiKeyAsync(host, _ApiKey);
+        _apiKeyStore.GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>()).Returns((CacheUser?)null);
+
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).None.Should().BeTrue();
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+
+        if (registerInvalidator)
+        {
+            var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+            Func<Task> invalidate = () => invalidator.InvalidateAsync(_UserId, AbortToken);
+            await invalidate.Should().ThrowAsync<InvalidOperationException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_propagate_invalidation_write_failures()
+    {
+        var versionStore = Substitute.For<IDistributedCache>();
+        var failure = new TimeoutException();
+        versionStore
+            .SetAsync(_UserVersionKey, Arg.Any<byte[]>(), Arg.Any<DistributedCacheEntryOptions>(), AbortToken)
+            .Returns(Task.FromException(failure));
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+        var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+
+        Func<Task> invalidate = () => invalidator.InvalidateAsync(_UserId, AbortToken);
+        (await invalidate.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task should_keep_a_published_version_longer_than_any_entry_filled_before_it()
+    {
+        var versionStore = Substitute.For<IDistributedCache>();
+        await using var host = _BuildProvider(_Duration, versionStore: versionStore);
+
+        await host.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
+
+        await versionStore
+            .Received(1)
+            .SetAsync(
+                _UserVersionKey,
+                Arg.Is<byte[]>(version => version.Length == 16),
+                Arg.Is<DistributedCacheEntryOptions>(options =>
+                    options.AbsoluteExpirationRelativeToNow == TimeSpan.FromHours(2)
+                ),
+                AbortToken
+            );
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_reject_a_blank_user_id(string userId)
+    {
+        await using var host = _BuildProvider(_Duration);
+        var invalidator = host.GetRequiredService<CredentialCacheInvalidator>();
+
+        Func<Task> invalidate = () => invalidator.InvalidateAsync(userId, AbortToken);
+
+        (await invalidate.Should().ThrowAsync<ArgumentException>()).WithParameterName(nameof(userId));
+    }
+
+    [Theory]
+    [InlineData(" leading")]
+    [InlineData("trailing ")]
+    [InlineData("has\0nul")]
+    public void should_reject_nonportable_key_prefixes(string keyPrefix)
+    {
+        var services = new ServiceCollection();
+        var register = () => services.AddCredentialCacheInvalidation(keyPrefix);
+
+        register.Should().Throw<ArgumentException>().WithParameterName(nameof(keyPrefix));
     }
 
     [Fact]
@@ -151,7 +500,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(_Duration);
-        await _AuthenticateBasicAsync(provider, _Password);
+        await _WarmBasicAsync(provider, _Password);
 
         // when — hits inside the lifetime do not extend it
         _time.Advance(TimeSpan.FromMinutes(4));
@@ -185,7 +534,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(_Duration);
-        await _AuthenticateBasicAsync(provider, _Password);
+        await _WarmBasicAsync(provider, _Password);
 
         // when
         var result = await _AuthenticateBasicAsync(provider, _Password + "x");
@@ -200,8 +549,8 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(_Duration);
-        await _AuthenticateApiKeyAsync(provider, _ApiKey);
-        await _AuthenticateApiKeyAsync(provider, _OtherApiKey);
+        await _WarmApiKeyAsync(provider, _ApiKey);
+        await _WarmApiKeyAsync(provider, _OtherApiKey);
 
         // when
         var first = await _AuthenticateApiKeyAsync(provider, _ApiKey);
@@ -309,11 +658,28 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
             .Where(name => !string.Equals(name, nameof(IDisposable.Dispose), StringComparison.Ordinal));
     }
 
-    private ServiceProvider _BuildProvider(TimeSpan? cacheDuration, int maxEntries = 1000)
+    private ServiceProvider _BuildProvider(
+        TimeSpan? cacheDuration,
+        int maxEntries = 1000,
+        IDistributedCache? versionStore = null,
+        bool registerInvalidator = true,
+        bool registerVersionStore = true,
+        TimeProvider? timeProvider = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton<TimeProvider>(_time);
+        if (registerVersionStore)
+        {
+            services.AddSingleton(versionStore ?? _versionStore);
+        }
+
+        if (registerInvalidator)
+        {
+            services.AddCredentialCacheInvalidation(_KeyPrefix);
+        }
+
+        services.AddSingleton(timeProvider ?? _time);
         services.AddSingleton<IUserStore<CacheUser>>(_userStore);
         services.AddSingleton(Substitute.For<IRoleStore<IdentityRole>>());
         services.AddIdentityCore<CacheUser>().AddRoles<IdentityRole>().AddSignInManager();
@@ -332,6 +698,16 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         services.AddSingleton(_apiKeyStore);
 
         return services.BuildServiceProvider();
+    }
+
+    private static async Task _WarmBasicAsync(IServiceProvider provider, string password)
+    {
+        (await _AuthenticateBasicAsync(provider, password)).Succeeded.Should().BeTrue();
+    }
+
+    private static async Task _WarmApiKeyAsync(IServiceProvider provider, string apiKey)
+    {
+        (await _AuthenticateApiKeyAsync(provider, apiKey)).Succeeded.Should().BeTrue();
     }
 
     private static Task<AuthenticateResult> _AuthenticateBasicAsync(IServiceProvider provider, string password)
@@ -370,6 +746,25 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     }
 
     public sealed class CacheUser : IdentityUser<string>;
+
+    private sealed class StalledWallClock : TimeProvider
+    {
+        private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public TimeSpan Elapsed { get; set; }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            return _Now;
+        }
+
+        public override long GetTimestamp()
+        {
+            return Elapsed.Ticks;
+        }
+    }
 
     // AddApiKey registers its store type as transient; the test replaces it with the shared substitute above.
     private sealed class NoApiKeyStore : IApiKeyStore<CacheUser, string>

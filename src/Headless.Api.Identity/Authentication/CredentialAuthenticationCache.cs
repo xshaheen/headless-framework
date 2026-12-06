@@ -5,14 +5,16 @@ using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Internal;
 
 namespace Headless.Api.Identity;
 
 /// <summary>
 /// Remembers the principal of a successful Basic or API-key authentication for a short, absolute lifetime, so a client
-/// that repeats the same credential skips the password hash and the store round trips until the entry expires.
+/// that repeats the same credential skips the full check while its entry is live and its user's shared version matches.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -30,17 +32,71 @@ namespace Headless.Api.Identity;
 /// </remarks>
 internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) : IDisposable
 {
-    /// <summary>Longest lifetime a scheme may configure; a revoked credential keeps working for up to this long.</summary>
     internal static readonly TimeSpan MaxDuration = TimeSpan.FromHours(1);
 
     private const int _StackallocThreshold = 256;
 
     private readonly byte[] _hmacKey = RandomNumberGenerator.GetBytes(32);
+    private readonly Lock _createLock = new();
     private readonly ConcurrentDictionary<string, MemoryCache> _schemes = new(StringComparer.Ordinal);
     private readonly ISystemClock _clock = new TimeProviderClock(timeProvider);
 
-    /// <summary>Whether <paramref name="options"/> turn the cache on.</summary>
-    public static bool IsEnabled(ICredentialCacheOptions options) => options.CredentialCacheDuration > TimeSpan.Zero;
+    public static CredentialAuthenticationCache? ResolveIfEnabled(HttpContext context, ICredentialCacheOptions options)
+    {
+        return options.CredentialCacheDuration > TimeSpan.Zero
+            ? context.RequestServices.GetRequiredService<CredentialAuthenticationCache>()
+            : null;
+    }
+
+    /// <summary>
+    /// Returns the cached principal for <paramref name="credential"/> when its user's shared version still matches,
+    /// or the key to pass to <see cref="Set"/> after a full check, or neither when the request must not be cached.
+    /// </summary>
+    /// <remarks>
+    /// A credential with no entry has no user to read a version for, so its result is stored as filled under no
+    /// version. That is the oldest state a user can be in: if a version exists, the next request sees the mismatch
+    /// and runs the full check again after reading it.
+    /// </remarks>
+    public async ValueTask<(CacheKey? Key, ClaimsPrincipal? Principal)> LookupAsync(
+        HttpContext context,
+        string scheme,
+        string credential
+    )
+    {
+        var invalidator = context.RequestServices.GetService<CredentialCacheInvalidator>();
+
+        if (invalidator is null)
+        {
+            return default;
+        }
+
+        // An entry's age counts from before its check, so a check that outlasts a version cannot outlive it.
+        var startedTimestamp = timeProvider.GetTimestamp();
+        var hash = ComputeKey(scheme, credential);
+
+        if (
+            !_schemes.TryGetValue(scheme, out var cache)
+            || !cache.TryGetValue(hash, out Entry? entry)
+            || entry is null
+            // A version outlives every entry only while entries end on time, whatever the wall clock does.
+            || timeProvider.GetElapsedTime(entry.FilledTimestamp) > MaxDuration
+        )
+        {
+            return (new CacheKey(hash, UserId: null, Version: null, startedTimestamp), null);
+        }
+
+        // Read before the full check so a request overlapping revocation cannot cache an old result under the new version.
+        var read = await invalidator.ReadVersionAsync(entry.UserId, context.RequestAborted).ConfigureAwait(false);
+
+        if (!read.IsReadable)
+        {
+            return default;
+        }
+
+        var key = new CacheKey(hash, entry.UserId, read.Version, startedTimestamp);
+
+        return entry.Version == read.Version ? (key, _Copy(entry.Principal)) : (key, null);
+    }
 
     /// <summary>Derives the cache key for <paramref name="credential"/> presented to <paramref name="scheme"/>.</summary>
     public string ComputeKey(string scheme, string credential)
@@ -74,32 +130,29 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
     }
 
     /// <summary>
-    /// Returns a private copy of the principal cached under <paramref name="key"/>, or <see langword="null"/> when the
-    /// scheme has no live entry for it.
+    /// Caches a copy of <paramref name="principal"/> under the version <paramref name="key"/> read for
+    /// <paramref name="userId"/> before the full check, or under no version when it read none for that user.
     /// </summary>
-    public ClaimsPrincipal? TryGet(string scheme, string key)
+    public void Set(
+        string scheme,
+        CacheKey key,
+        string userId,
+        ClaimsPrincipal principal,
+        ICredentialCacheOptions options
+    )
     {
-        return _schemes.TryGetValue(scheme, out var cache) && cache.TryGetValue<ClaimsPrincipal>(key, out var principal)
-            ? _Copy(principal!)
-            : null;
-    }
-
-    /// <summary>Caches a copy of <paramref name="principal"/> under <paramref name="key"/> for the scheme's lifetime.</summary>
-    public void Set(string scheme, string key, ClaimsPrincipal principal, ICredentialCacheOptions options)
-    {
-        var cache = _schemes.GetOrAdd(
-            scheme,
-            static (_, state) =>
-                new MemoryCache(new MemoryCacheOptions { SizeLimit = state.MaxEntries, Clock = state.Clock }),
-            (MaxEntries: options.CredentialCacheMaxEntries, Clock: _clock)
-        );
+        // A version read for the credential's previous owner says nothing about this user.
+        var version = string.Equals(key.UserId, userId, StringComparison.Ordinal) ? key.Version : null;
 
         // Store a copy: the caller hands the original to its request, which may add claims to it.
-        cache.Set(
-            key,
-            _Copy(principal),
-            new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(options.CredentialCacheDuration!.Value)
-        );
+        var entry = new Entry(userId, version, _Copy(principal), key.StartedTimestamp);
+
+        _GetOrCreate(scheme, options)
+            .Set(
+                key.Hash,
+                entry,
+                new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(options.CredentialCacheDuration!.Value)
+            );
     }
 
     public void Dispose()
@@ -110,12 +163,42 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider) :
         }
     }
 
+    private MemoryCache _GetOrCreate(string scheme, ICredentialCacheOptions options)
+    {
+        if (_schemes.TryGetValue(scheme, out var cache))
+        {
+            return cache;
+        }
+
+        // GetOrAdd may run its factory twice and leave the losing MemoryCache undisposed.
+        lock (_createLock)
+        {
+            if (!_schemes.TryGetValue(scheme, out cache))
+            {
+                cache = new MemoryCache(
+                    new MemoryCacheOptions { SizeLimit = options.CredentialCacheMaxEntries, Clock = _clock }
+                );
+                _schemes[scheme] = cache;
+            }
+        }
+
+        return cache;
+    }
+
     // ClaimsPrincipal.Clone() shares the identities, so a claim one request adds would reach every later hit; clone each
     // identity (and with it each claim) instead.
     private static ClaimsPrincipal _Copy(ClaimsPrincipal principal)
     {
         return new ClaimsPrincipal(principal.Identities.Select(static identity => identity.Clone()));
     }
+
+    /// <summary>
+    /// A credential's hash, the user and version its lookup read when it had a user to read for, and when the lookup
+    /// started.
+    /// </summary>
+    public readonly record struct CacheKey(string Hash, string? UserId, Guid? Version, long StartedTimestamp);
+
+    private sealed record Entry(string UserId, Guid? Version, ClaimsPrincipal Principal, long FilledTimestamp);
 
     private sealed class TimeProviderClock(TimeProvider timeProvider) : ISystemClock
     {
