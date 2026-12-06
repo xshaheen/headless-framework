@@ -80,10 +80,21 @@ public sealed class ConformanceCoverageTests : TestBase
     {
         var scan = await _ScanAsync();
 
-        // Guards the scanner itself: if parsing or base resolution regressed to finding nothing, every other test
-        // here would pass vacuously.
-        scan.CaseCountByBase.Keys.Should().Contain(["DistributedLockTestsBase", "CacheConformanceTestsBase"]);
-        scan.CaseCountByBase["DistributedLockTestsBase"].Should().BeGreaterThan(20);
+        // Guards the scanner itself: if parsing or base resolution regressed to finding nothing, or to missing one
+        // harness project, every other test here would pass vacuously. No single base carries the floor, because a
+        // base's own count falls each time its scenarios start running from the base, which leaves only the cases a
+        // provider must opt into. The named bases come from five harness projects, and the two totals sit well below
+        // today's 15 bases and 94 cases so that such a move does not fail the guard while a lost project does.
+        scan.CaseCountByBase.Keys.Should()
+            .Contain([
+                "DistributedLockTestsBase",
+                "CacheConformanceTestsBase",
+                "MessagingIntegrationTestsBase",
+                "IdempotencyConformanceTests",
+                "TusUploadLayerConformanceTestsBase",
+            ]);
+        scan.CaseCountByBase.Should().HaveCountGreaterThanOrEqualTo(10);
+        scan.CaseCountByBase.Values.Sum().Should().BeGreaterThan(60);
     }
 
     // The scan Roslyn-parses every test file and the tree is read-only, so one scan serves all tests in the process.
