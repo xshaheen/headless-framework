@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Context;
 using Headless.Permissions;
 using Headless.Permissions.Testing;
 using Headless.Testing.Tests;
@@ -76,112 +75,15 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_throw_not_supported_from_default_unset_interface_members()
+    public async Task should_complete_unset_without_effect_on_the_always_allow_manager()
     {
-        IUnitOfWorkPermissions uowPermissions = new MinimalUnitOfWorkPermissions();
-        IPermissionManager manager = new MinimalPermissionManager();
         var alwaysAllow = new AlwaysAllowPermissionManager(Substitute.For<IPermissionDefinitionManager>());
 
-        var uowSingle = () => uowPermissions.UnsetAsync(_unit, "Users.Create", "Role", "admin", AbortToken);
-        var uowBatch = () => uowPermissions.UnsetAsync(_unit, ["Users.Create"], "Role", "admin", AbortToken);
-        var mgrSingle = () => manager.UnsetAsync("Users.Create", "Role", "admin", AbortToken);
-        var mgrBatch = () => manager.UnsetAsync(["Users.Create"], "Role", "admin", AbortToken);
+        var single = () => alwaysAllow.UnsetAsync("Users.Create", "Role", "admin", AbortToken);
+        var batch = () => alwaysAllow.UnsetAsync(["Users.Create"], "Role", "admin", AbortToken);
 
-        await uowSingle.Should().ThrowAsync<NotSupportedException>();
-        await uowBatch.Should().ThrowAsync<NotSupportedException>();
-        await mgrSingle.Should().ThrowAsync<NotSupportedException>();
-        await mgrBatch.Should().ThrowAsync<NotSupportedException>();
-
-        await alwaysAllow.UnsetAsync("Users.Create", "Role", "admin", AbortToken);
-        await alwaysAllow.UnsetAsync(["Users.Create"], "Role", "admin", AbortToken);
-    }
-
-    private sealed class MinimalUnitOfWorkPermissions : IUnitOfWorkPermissions
-    {
-        public Task SetAsync(
-            IUnitOfWork unitOfWork,
-            string permissionName,
-            string providerName,
-            string providerKey,
-            bool isGranted,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task SetAsync(
-            IUnitOfWork unitOfWork,
-            IReadOnlyCollection<string> permissionNames,
-            string providerName,
-            string providerKey,
-            bool isGranted,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task DeleteAsync(
-            IUnitOfWork unitOfWork,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-    }
-
-    private sealed class MinimalPermissionManager : IPermissionManager
-    {
-        public Task<GrantedPermissionResult> GetAsync(
-            string permissionName,
-            ICurrentUser currentUser,
-            string? providerName = null,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public Task<IReadOnlyList<GrantedPermissionResult>> GetAllAsync(
-            ICurrentUser currentUser,
-            string? providerName = null,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public Task<IReadOnlyList<GrantedPermissionResult>> GetAllAsync(
-            IReadOnlyCollection<string> permissionNames,
-            ICurrentUser currentUser,
-            string? providerName = null,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public Task<VersionedPermissionGrants> GetVersionedAsync(
-            IReadOnlyCollection<string> permissionNames,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public Task<string> SetVersionedAsync(
-            IReadOnlyDictionary<string, bool?> grants,
-            string providerName,
-            string providerKey,
-            string version,
-            CancellationToken cancellationToken = default
-        ) => throw new NotSupportedException();
-
-        public Task SetAsync(
-            string permissionName,
-            string providerName,
-            string providerKey,
-            bool isGranted,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task SetAsync(
-            IReadOnlyCollection<string> permissionNames,
-            string providerName,
-            string providerKey,
-            bool isGranted,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task DeleteAsync(
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
+        await single.Should().NotThrowAsync();
+        await batch.Should().NotThrowAsync();
     }
 
     [Fact]

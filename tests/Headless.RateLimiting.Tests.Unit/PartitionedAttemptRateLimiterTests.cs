@@ -237,8 +237,8 @@ public sealed class PartitionedAttemptRateLimiterTests : TestBase
         var attempt = () => partitioned.AttemptAcquire("user-1", permitCount);
         var acquire = async () => await partitioned.AcquireAsync("user-1", permitCount, AbortToken);
 
-        attempt.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("permitCount");
-        (await acquire.Should().ThrowAsync<ArgumentOutOfRangeException>()).WithParameterName("permitCount");
+        attempt.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(nameof(permitCount));
+        (await acquire.Should().ThrowAsync<ArgumentOutOfRangeException>()).WithParameterName(nameof(permitCount));
         await limiter
             .DidNotReceiveWithAnyArgs()
             .AcquireAsync(default!, default!, default!, Arg.Any<CancellationToken>());
