@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the dashboard-deletes conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlDashboardDeletesTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsDashboardDeletesConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

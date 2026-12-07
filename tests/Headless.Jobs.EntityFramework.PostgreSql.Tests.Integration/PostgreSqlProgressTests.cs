@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the stored job progress conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlProgressTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsProgressConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

@@ -1830,7 +1830,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
                     TimeJobEntity peek
                 )
                 {
-                    ClaimConflictRecorder.Claimant.Value = node;
+                    conflicts.Claimant.Value = node;
                     await gate.Task.Bounded();
                     return (await persistence.QueueTimeJobsAsync([peek], ct).ToArrayAsync(ct)).Length;
                 }
@@ -2359,14 +2359,15 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
 
     /// <summary>
     /// Records the Jobs claim-conflict counter, attributed to the claimant whose call flow emitted it. The attribution
-    /// rides an async-local so measurements from other tests running in parallel in this process are ignored.
+    /// rides an async-local each recorder owns, so a measurement from another test running in parallel in this process
+    /// reaches the callback with no claimant and is ignored.
     /// </summary>
     private sealed class ClaimConflictRecorder : IDisposable
     {
         private readonly System.Diagnostics.Metrics.MeterListener _listener = new();
         private readonly ConcurrentQueue<(string Claimant, long Value, string? Strategy)> _recorded = new();
 
-        public static AsyncLocal<string?> Claimant { get; } = new();
+        public AsyncLocal<string?> Claimant { get; } = new();
 
         public ClaimConflictRecorder()
         {

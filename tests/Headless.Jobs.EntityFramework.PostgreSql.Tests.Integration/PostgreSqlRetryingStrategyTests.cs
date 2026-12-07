@@ -22,6 +22,12 @@ public sealed class PostgreSqlRetryingStrategyFixture
 [CollectionDefinition]
 public sealed class PostgreSqlRetryingClaimsCollection : ICollectionFixture<PostgreSqlRetryingStrategyFixture>;
 
+/// <summary>
+/// The recovery, requeue, clock, and schedule-position suites on the retrying fixture, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class PostgreSqlRetryingRecoveryCollection : ICollectionFixture<PostgreSqlRetryingStrategyFixture>;
+
 [Collection<PostgreSqlRetryingStrategyFixture>]
 public sealed class PostgreSqlRetryingConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
@@ -38,15 +44,15 @@ public sealed class PostgreSqlRetryingChainConformanceTests(PostgreSqlRetryingSt
 public sealed class PostgreSqlRetryingClaimRetryConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlClaimRetryConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingClaimsCollection>]
+[Collection<PostgreSqlRetryingRecoveryCollection>]
 public sealed class PostgreSqlRetryingDatabaseClockConformanceTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlDatabaseClockConformanceTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingClaimsCollection>]
+[Collection<PostgreSqlRetryingRecoveryCollection>]
 public sealed class PostgreSqlRetryingRecoveryTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlRecoveryTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingClaimsCollection>]
+[Collection<PostgreSqlRetryingRecoveryCollection>]
 public sealed class PostgreSqlRetryingRequeueTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlRequeueTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
@@ -54,6 +60,6 @@ public sealed class PostgreSqlRetryingRequeueTests(PostgreSqlRetryingStrategyFix
 public sealed class PostgreSqlRetryingGenericCronClaimTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlGenericCronClaimTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);
 
-[Collection<PostgreSqlRetryingStrategyFixture>]
+[Collection<PostgreSqlRetryingRecoveryCollection>]
 public sealed class PostgreSqlRetryingSchedulePositionTests(PostgreSqlRetryingStrategyFixture fixture)
     : PostgreSqlSchedulePositionTestsBase<PostgreSqlRetryingStrategyFixture>(fixture);

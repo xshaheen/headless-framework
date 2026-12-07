@@ -481,9 +481,16 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 /// <summary>A queue as <c>rabbitmqctl list_queues</c> reports it.</summary>
 public sealed record RabbitMqBrokerQueue(string Name, bool Durable, bool Exclusive);
 
-/// <summary>The consumer conformance and network-fault suites, on a virtual host of their own.</summary>
+/// <summary>The network-fault suite, on a virtual host of its own.</summary>
 [CollectionDefinition]
 public sealed class RabbitMqConformanceCollection : ICollectionFixture<RabbitMqFixture>;
+
+/// <summary>
+/// The consumer cancel-recovery suite, on a virtual host of its own: each of its scenarios waits out a transport-check
+/// interval, which no other suite needs to wait behind.
+/// </summary>
+[CollectionDefinition]
+public sealed class RabbitMqCancelRecoveryCollection : ICollectionFixture<RabbitMqFixture>;
 
 /// <summary>The topology, broker-fault, and request/reply suites, on a virtual host of their own.</summary>
 [CollectionDefinition]

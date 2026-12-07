@@ -15,7 +15,7 @@ namespace Tests;
 /// <c>IDEMPOTENCY_ORACLE_REPORT</c> a file the grouped report is also written to.
 /// <c>IDEMPOTENCY_ORACLE_PRECISION</c> overrides the timestamp tolerance in ticks, to measure raw precision drift.
 /// </remarks>
-public abstract class IdempotencyOracleTests<TFixture>(TFixture fixture) : TestBase
+public abstract class IdempotencyOracleTestsBase<TFixture>(TFixture fixture) : TestBase
     where TFixture : IIdempotencyFixture
 {
     /// <summary>
@@ -32,21 +32,8 @@ public abstract class IdempotencyOracleTests<TFixture>(TFixture fixture) : TestB
 
     protected TFixture Fixture { get; } = fixture;
 
-    /// <summary>Every edge-case key: case, accent composition, control characters, surrogates, the longest value.</summary>
-    [Fact]
-    public virtual Task should_match_the_in_memory_model_on_generated_histories()
-    {
-        return _CheckAsync(edgeKeys: true, "edge");
-    }
-
-    /// <summary>Only keys every provider can store, so a key-shape divergence cannot hide a behavioral one.</summary>
-    [Fact]
-    public virtual Task should_match_the_in_memory_model_on_ordinary_keys()
-    {
-        return _CheckAsync(edgeKeys: false, "ordinary");
-    }
-
-    private async Task _CheckAsync(bool edgeKeys, string label)
+    /// <summary>Checks every seed's history, with or without edge-case keys, and fails on any divergence.</summary>
+    protected async Task CheckAsync(bool edgeKeys, string label)
     {
         using var model = new InMemoryIdempotencyFixture();
 
@@ -68,6 +55,37 @@ public abstract class IdempotencyOracleTests<TFixture>(TFixture fixture) : TestB
             .BeEmpty(
                 $"the provider must behave as the in-memory model; replay a seed with IDEMPOTENCY_ORACLE_SEED{Environment.NewLine}{report}"
             );
+    }
+}
+
+/// <summary>
+/// The oracle on every edge-case key: case, accent composition, control characters, surrogates, the longest value.
+/// </summary>
+/// <remarks>
+/// A class of its own, beside <see cref="IdempotencyOrdinaryKeyOracleTests{TFixture}" />, so a provider can put the two
+/// checks in two collections: tests of one class run one after another, and each check is the longest test there.
+/// </remarks>
+public abstract class IdempotencyOracleTests<TFixture>(TFixture fixture) : IdempotencyOracleTestsBase<TFixture>(fixture)
+    where TFixture : IIdempotencyFixture
+{
+    [Fact]
+    public virtual Task should_match_the_in_memory_model_on_generated_histories()
+    {
+        return CheckAsync(edgeKeys: true, "edge");
+    }
+}
+
+/// <summary>
+/// The oracle on only the keys every provider can store, so a key-shape divergence cannot hide a behavioral one.
+/// </summary>
+public abstract class IdempotencyOrdinaryKeyOracleTests<TFixture>(TFixture fixture)
+    : IdempotencyOracleTestsBase<TFixture>(fixture)
+    where TFixture : IIdempotencyFixture
+{
+    [Fact]
+    public virtual Task should_match_the_in_memory_model_on_ordinary_keys()
+    {
+        return CheckAsync(edgeKeys: false, "ordinary");
     }
 }
 

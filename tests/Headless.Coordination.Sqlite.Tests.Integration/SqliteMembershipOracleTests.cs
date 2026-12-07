@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<SqliteMembershipFixture>]
+[Collection<SqliteMembershipOracleCollection>]
 public sealed class SqliteMembershipOracleTests(SqliteMembershipFixture fixture)
     : MembershipOracleTests<SqliteMembershipFixture>(fixture);

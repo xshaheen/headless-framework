@@ -305,6 +305,10 @@ public abstract class SqlServerFencingFixtureBase : HeadlessSqlServerFixture, IL
     }
 }
 
-/// <summary>The differential oracle, the longest suite here, on databases of its own.</summary>
+/// <summary>The differential oracle's edge-key check, the longest test here, on databases of its own.</summary>
 [CollectionDefinition]
 public sealed class SqlServerFencingOracleCollection : ICollectionFixture<SqlServerFencingFixture>;
+
+/// <summary>The oracle's ordinary-key check, as long as its edge-key check, on databases of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerFencingOrdinaryKeyOracleCollection : ICollectionFixture<SqlServerFencingFixture>;

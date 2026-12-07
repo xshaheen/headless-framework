@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 [UsedImplicitly]
-[CollectionDefinition(DisableParallelization = true)]
+[CollectionDefinition]
 public sealed class SqlServerMembershipFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerMembershipFixture>,
@@ -87,3 +87,7 @@ public sealed class SqlServerMembershipFixture
         return new StoredMembership(generations, liveness, descriptors);
     }
 }
+
+/// <summary>The differential oracle, the longest test here, on a database of its own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerMembershipOracleCollection : ICollectionFixture<SqlServerMembershipFixture>;

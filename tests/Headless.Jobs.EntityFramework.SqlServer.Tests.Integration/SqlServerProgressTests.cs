@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the stored job progress conformance suite against SqlServer.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerProgressTests(SqlServerJobsCoordinationFixture fixture)
     : JobsProgressConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

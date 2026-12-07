@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the owner-scoped seed-reconcile conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsSchedulingCollection>]
+[Collection<PostgreSqlJobsKeyedCollection>]
 public sealed class PostgreSqlSeedReconcileTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsSeedReconcileConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

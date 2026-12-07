@@ -3,7 +3,7 @@
 namespace Tests;
 
 /// <summary>Runs the database-clock ownership conformance suite against Postgres (expects <c>now()</c>).</summary>
-[Collection<PostgreSqlJobsClaimsCollection>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlDatabaseClockConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : PostgreSqlDatabaseClockConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
 

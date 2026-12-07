@@ -2,6 +2,6 @@
 
 namespace Tests;
 
-[Collection<PostgreSqlJobsCoordinationFixture>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlIdempotentEnqueueTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsIdempotentEnqueueConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

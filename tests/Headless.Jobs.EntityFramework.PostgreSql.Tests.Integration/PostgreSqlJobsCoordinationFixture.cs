@@ -134,6 +134,16 @@ public class PostgreSqlJobsCoordinationFixture
 [CollectionDefinition]
 public sealed class PostgreSqlJobsClaimsCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
 
-/// <summary>The scheduling, chain, and keyed suites, on a database of their own.</summary>
+/// <summary>The scheduling and chain suites, on a database of their own.</summary>
 [CollectionDefinition]
 public sealed class PostgreSqlJobsSchedulingCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
+
+/// <summary>The keyed-scheduling, schedule-position, seed, and claim-index suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsKeyedCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;
+
+/// <summary>
+/// The dashboard read suites and the short suites that even out the collections' run time, on a database of their own.
+/// </summary>
+[CollectionDefinition]
+public sealed class PostgreSqlJobsReadsCollection : ICollectionFixture<PostgreSqlJobsCoordinationFixture>;

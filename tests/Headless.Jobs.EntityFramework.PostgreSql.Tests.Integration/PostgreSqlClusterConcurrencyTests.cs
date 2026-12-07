@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the cluster-wide concurrency conformance suite against PostgreSql.</summary>
-[Collection<PostgreSqlJobsClaimsCollection>]
+[Collection<PostgreSqlJobsReadsCollection>]
 public sealed class PostgreSqlClusterConcurrencyTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsClusterConcurrencyConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);

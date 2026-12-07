@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the cluster-wide concurrency conformance suite against SqlServer.</summary>
-[Collection<SqlServerJobsClaimsCollection>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerClusterConcurrencyTests(SqlServerJobsCoordinationFixture fixture)
     : JobsClusterConcurrencyConformanceTests<SqlServerJobsCoordinationFixture>(fixture);

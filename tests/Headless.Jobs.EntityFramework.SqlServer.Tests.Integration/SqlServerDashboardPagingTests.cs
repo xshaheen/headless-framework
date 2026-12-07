@@ -3,6 +3,6 @@
 namespace Tests;
 
 /// <summary>Runs the dashboard paging conformance suite against SqlServer.</summary>
-[Collection<SqlServerJobsCoordinationFixture>]
+[Collection<SqlServerJobsReadsCollection>]
 public sealed class SqlServerDashboardPagingTests(SqlServerJobsCoordinationFixture fixture)
     : JobsDashboardPagingConformanceTests<SqlServerJobsCoordinationFixture>(fixture);
