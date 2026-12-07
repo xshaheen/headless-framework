@@ -38,13 +38,16 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
 #pragma warning disable CA2000 // False positive: the proxy forwards Dispose to the fixture's container, which the fixture owns.
         var stalled = StalledExecContainer.Create(fixture.Container, "delete_vhost");
 #pragma warning restore CA2000
+        // The bound also covers the real rabbitmqctl commands CreateAsync runs first (add_vhost, set_permissions),
+        // which take over 2 s while other container suites load the machine. 10 s keeps the setup clear of it and
+        // still ends the stalled delete well inside the 30 s ceiling below.
         var other = await RabbitMqVirtualHostOwnership.CreateAsync(
             stalled,
             (ushort)fixture.Port,
             fixture.UserName,
             fixture.Password,
             AbortToken,
-            commandTimeout: TimeSpan.FromSeconds(2)
+            commandTimeout: TimeSpan.FromSeconds(10)
         );
 
         var dispose = other.DisposeAsync().AsTask();
