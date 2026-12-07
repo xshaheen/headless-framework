@@ -236,7 +236,15 @@ internal static class S3Operation
         foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var separator = pair.IndexOf('=', StringComparison.Ordinal);
-            keys.Add(separator < 0 ? pair : pair[..separator]);
+            var key = separator < 0 ? pair : pair[..separator];
+
+            // AWSSDK.S3 4.1.4 tags requests with an "x-id" operation hint (PutObject?x-id=PutObject). It names the
+            // operation but is not one of S3's sub-resource keys, so counting it would read every object write as
+            // a query-carrying request and classify it as Other.
+            if (!string.Equals(key, "x-id", StringComparison.Ordinal))
+            {
+                keys.Add(key);
+            }
         }
 
         return keys;
