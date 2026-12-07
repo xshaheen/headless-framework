@@ -9,7 +9,8 @@ namespace Headless.Permissions;
 /// User/Role grant operations. The <c>Set</c>/<c>Grant</c>/<c>Revoke</c> helpers delegate to
 /// <see cref="IPermissionManager.SetAsync(string, string, string, bool, CancellationToken)"/> and therefore
 /// surface its <see cref="Headless.ConflictException"/> for undefined or disabled permissions and
-/// unknown providers.
+/// unknown providers. The <c>Unset</c> helpers accept a permission name that is no longer defined, so an
+/// application can remove the grant of a permission it retired.
 /// </summary>
 public static class PermissionManagerExtensions
 {

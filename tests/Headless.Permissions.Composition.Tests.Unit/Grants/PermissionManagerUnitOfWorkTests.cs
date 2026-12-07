@@ -303,6 +303,124 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_unset_a_retired_permission_autonomously_and_inside_a_unit()
+    {
+        // given a name the application no longer defines, still holding a stored grant
+        _definitionManager.FindAsync("Users.Retired", AbortToken).Returns((PermissionDefinition?)null);
+        _grantStore
+            .UnsetAsync(
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Retired"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(["Users.Retired"]);
+        _grantStore
+            .UnsetEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Retired"),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns(["Users.Retired"]);
+
+        // when
+        await _sut.UnsetAsync("Users.Retired", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(_unit, "Users.Retired", _ProviderName, _ProviderKey, AbortToken);
+        await _CommitAsync();
+
+        // then both paths reached the store and announced the removal
+        await _grantStore
+            .Received(1)
+            .UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken);
+        await _grantStore
+            .Received(1)
+            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken);
+        await _bus.Received(2)
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Retired"),
+                Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
+                CancellationToken.None
+            );
+    }
+
+    [Fact]
+    public async Task should_unset_a_batch_mixing_defined_and_retired_names()
+    {
+        // given one defined name and one the application retired
+        string[] names = ["Users.Create", "Users.Retired"];
+        _definitionManager.GetPermissionsAsync(AbortToken).Returns([_CreatePermission("Users.Create")]);
+        _grantStore
+            .UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken)
+            .Returns(["Users.Retired"]);
+        _grantStore
+            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken)
+            .Returns(["Users.Retired"]);
+
+        // when
+        await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(_unit, names, _ProviderName, _ProviderKey, AbortToken);
+
+        // then the store was asked to remove both names on each path
+        await _grantStore
+            .Received(1)
+            .UnsetAsync(
+                Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            );
+        await _grantStore
+            .Received(1)
+            .UnsetEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_refuse_to_unset_a_retired_permission_for_an_unregistered_provider()
+    {
+        // given
+        _definitionManager.FindAsync("Users.Retired", AbortToken).Returns((PermissionDefinition?)null);
+        _errorsDescriptor
+            .PermissionsProviderNotFound("Missing")
+            .Returns(new ErrorDescriptor("g:provider_missing", "missing"));
+
+        // when
+        var autonomous = () => _sut.UnsetAsync("Users.Retired", "Missing", _ProviderKey, AbortToken);
+        var enlisted = () => _sut.UnsetAsync(_unit, "Users.Retired", "Missing", _ProviderKey, AbortToken);
+
+        // then
+        await autonomous.Should().ThrowAsync<ConflictException>();
+        await enlisted.Should().ThrowAsync<ConflictException>();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_still_refuse_to_unset_a_defined_but_disabled_permission()
+    {
+        // given
+        var disabled = _CreatePermission("Users.Create", isEnabled: false);
+        _definitionManager.FindAsync("Users.Create", AbortToken).Returns(disabled);
+        _errorsDescriptor
+            .PermissionDisabled("Users.Create")
+            .Returns(new ErrorDescriptor("g:permission_disabled", "disabled"));
+
+        // when
+        var act = () => _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ConflictException>();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+    }
+
     private async Task _CommitAsync()
     {
         foreach (var work in _afterCommit)
@@ -311,7 +429,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         }
     }
 
-    private static PermissionDefinition _CreatePermission(string name)
+    private static PermissionDefinition _CreatePermission(string name, bool isEnabled = true)
     {
         var ctor = typeof(PermissionDefinition).GetConstructor(
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
@@ -320,7 +438,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             null
         );
 
-        return (PermissionDefinition)ctor!.Invoke([name, name, true]);
+        return (PermissionDefinition)ctor!.Invoke([name, name, isEnabled]);
     }
 
     private sealed class AutonomousOnlyProvider : IPermissionGrantProvider

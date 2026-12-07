@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Hosting;
 using Headless.Permissions;
 using Headless.UnitOfWork;
@@ -98,6 +99,49 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         (await repository.GetListAsync("Role", "admin", AbortToken))
             .Should()
             .BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_unset_the_grants_of_a_retired_permission_on_the_ef_store_while_setting_it_still_throws()
+    {
+        // given grants stored while "Users.Retired" was still defined, and a grant of a defined permission
+        await Fixture.ResetAsync();
+        using var host = _CreateHost();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "admin", isGranted: true),
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "editor", isGranted: false),
+            ],
+            AbortToken
+        );
+        await manager.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<PermissionsTestDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync(AbortToken);
+
+        // when one grant is unset autonomously and the other inside an EF unit
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        await using (var unit = await factory.BeginAsync(db, AbortToken))
+        {
+            await unit.Permissions.UnsetForRoleAsync("Users.Retired", "editor", AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // and unsetting the now absent grant again does nothing
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        // then only the defined permission's grant remains
+        (await repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Create");
+        (await repository.GetListAsync("Role", "editor", AbortToken)).Should().BeEmpty();
+
+        // and setting the retired name still throws
+        var set = () => manager.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+        await set.Should().ThrowAsync<ConflictException>();
     }
 
     private IHost _CreateHost()
