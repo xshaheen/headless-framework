@@ -222,4 +222,25 @@ public sealed class PartitionedAttemptRateLimiterTests : TestBase
         blankSubject.Should().Throw<ArgumentException>();
         nullQuota.Should().Throw<ArgumentNullException>();
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task should_reject_permit_counts_other_than_one_without_charging_the_store(int permitCount)
+    {
+        var limiter = Substitute.For<IAttemptLimiter>();
+        await using var partitioned = new PartitionedAttemptRateLimiter<string>(
+            limiter,
+            subject => new AttemptPartition("http:api", subject, _Quota)
+        );
+
+        var attempt = () => partitioned.AttemptAcquire("user-1", permitCount);
+        var acquire = async () => await partitioned.AcquireAsync("user-1", permitCount, AbortToken);
+
+        attempt.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("permitCount");
+        (await acquire.Should().ThrowAsync<ArgumentOutOfRangeException>()).WithParameterName("permitCount");
+        await limiter
+            .DidNotReceiveWithAnyArgs()
+            .AcquireAsync(default!, default!, default!, Arg.Any<CancellationToken>());
+    }
 }

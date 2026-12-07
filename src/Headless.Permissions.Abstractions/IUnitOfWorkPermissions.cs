@@ -66,32 +66,34 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// Removes the grant or explicit denial recorded for one permission on one provider subject inside
     /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
     Task UnsetAsync(
         IUnitOfWork unitOfWork,
         string permissionName,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
-    )
-    {
-        return UnsetAsync(unitOfWork, [permissionName], providerName, providerKey, cancellationToken);
-    }
+    );
 
     /// <summary>
     /// Removes the grants or explicit denials recorded for <paramref name="permissionNames" /> on one provider subject
     /// inside <paramref name="unitOfWork" />'s transaction, returning only those permissions to their undefined
     /// (inherited) state while leaving other grants intact.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="permissionNames" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
     Task UnsetAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> permissionNames,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException($"{GetType().Name} does not implement selective enlisted permission unset.");
-    }
+    );
 
     /// <summary>
     /// Deletes every grant and denial of one provider subject inside <paramref name="unitOfWork" />'s transaction.

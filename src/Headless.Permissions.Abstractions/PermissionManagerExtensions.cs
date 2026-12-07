@@ -160,4 +160,42 @@ public static class PermissionManagerExtensions
             cancellationToken
         );
     }
+
+    /// <summary>
+    /// Removes a user's own grant or prohibition of a permission, so the user inherits it again from its other
+    /// providers. Other permissions of the user stay as they are.
+    /// </summary>
+    public static Task UnsetForUserAsync(
+        this IPermissionManager permissionManager,
+        string permissionName,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionName,
+            PermissionGrantProviderNames.User,
+            userId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Removes a role's own grant or prohibition of a permission, returning it to undefined for that role. Other
+    /// permissions of the role stay as they are.
+    /// </summary>
+    public static Task UnsetForRoleAsync(
+        this IPermissionManager permissionManager,
+        string permissionName,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return permissionManager.UnsetAsync(
+            permissionName,
+            PermissionGrantProviderNames.Role,
+            roleName,
+            cancellationToken
+        );
+    }
 }

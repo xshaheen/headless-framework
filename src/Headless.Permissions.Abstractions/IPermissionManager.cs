@@ -167,10 +167,7 @@ public interface IPermissionManager
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
-    )
-    {
-        return UnsetAsync([permissionName], providerName, providerKey, cancellationToken);
-    }
+    );
 
     /// <summary>
     /// Removes the grants or explicit prohibitions recorded for <paramref name="permissionNames"/> on the given
@@ -187,10 +184,7 @@ public interface IPermissionManager
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException($"{GetType().Name} does not implement selective permission unset.");
-    }
+    );
 
     /// <summary>
     /// Removes every permission grant (both grants and explicit prohibitions) recorded for the given provider

@@ -24,6 +24,10 @@ namespace Headless.RateLimiting;
 /// touching the counter store. Rejected leases expose <see cref="MetadataName.RetryAfter" /> from
 /// <see cref="AttemptResult.RetryAfter" />.
 /// </para>
+/// <para>
+/// Every acquisition charges exactly one attempt, so a <c>permitCount</c> other than 1 throws
+/// <see cref="ArgumentOutOfRangeException" /> rather than miscounting the budget.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLimiter<TResource>
@@ -74,7 +78,12 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
     public override RateLimiterStatistics? GetStatistics(TResource resource) => null;
 
     /// <inheritdoc />
-    protected override RateLimitLease AttemptAcquireCore(TResource resource, int permitCount) => _Deferred;
+    protected override RateLimitLease AttemptAcquireCore(TResource resource, int permitCount)
+    {
+        _EnsureSinglePermit(permitCount);
+
+        return _Deferred;
+    }
 
     /// <inheritdoc />
     protected override async ValueTask<RateLimitLease> AcquireAsyncCore(
@@ -83,6 +92,8 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
         CancellationToken cancellationToken
     )
     {
+        _EnsureSinglePermit(permitCount);
+
         var partition = _partitionSelector(resource);
 
         if (partition is null)
@@ -141,6 +152,20 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
         }
 
         return attempt.IsAllowed ? _Admitted : new AttemptRateLimitLease(isAcquired: false, attempt.RetryAfter);
+    }
+
+    // IAttemptLimiter counts one attempt per call and has no availability probe, so a zero-permit check or a
+    // multi-permit charge cannot be honored without lying about the budget.
+    private static void _EnsureSinglePermit(int permitCount)
+    {
+        if (permitCount != 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(permitCount),
+                permitCount,
+                "PartitionedAttemptRateLimiter charges exactly one attempt per acquisition."
+            );
+        }
     }
 
     private void _ReportStoreUnavailable(string purpose, bool isTimeout, Exception exception)
