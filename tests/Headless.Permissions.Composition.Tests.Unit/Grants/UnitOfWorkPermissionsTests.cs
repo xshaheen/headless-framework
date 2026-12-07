@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Permissions;
+using Headless.Permissions.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 
@@ -37,15 +38,21 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
         // when
         await permissions.SetAsync("Users.Update", "Role", "admin", true, AbortToken);
         await permissions.SetAsync(names, "Role", "admin", false, AbortToken);
+        await permissions.UnsetAsync("Users.Update", "Role", "admin", AbortToken);
+        await permissions.UnsetAsync(names, "Role", "admin", AbortToken);
         await permissions.DeleteAsync("Role", "admin", AbortToken);
         await permissions.GrantToUserAsync("Users.Create", "u1", AbortToken);
         await permissions.RevokeFromUserAsync("Users.Create", "u1", AbortToken);
+        await permissions.UnsetForUserAsync("Users.Create", "u1", AbortToken);
         await permissions.GrantToRoleAsync("Users.Create", "admin", AbortToken);
         await permissions.RevokeFromRoleAsync("Users.Create", "admin", AbortToken);
+        await permissions.UnsetForRoleAsync("Users.Create", "admin", AbortToken);
 
         // then
         await _feature.Received(1).SetAsync(_unit, "Users.Update", "Role", "admin", true, AbortToken);
         await _feature.Received(1).SetAsync(_unit, names, "Role", "admin", false, AbortToken);
+        await _feature.Received(1).UnsetAsync(_unit, "Users.Update", "Role", "admin", AbortToken);
+        await _feature.Received(1).UnsetAsync(_unit, names, "Role", "admin", AbortToken);
         await _feature.Received(1).DeleteAsync(_unit, "Role", "admin", AbortToken);
         await _feature
             .Received(1)
@@ -55,10 +62,28 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
             .SetAsync(_unit, "Users.Create", PermissionGrantProviderNames.User, "u1", false, AbortToken);
         await _feature
             .Received(1)
+            .UnsetAsync(_unit, "Users.Create", PermissionGrantProviderNames.User, "u1", AbortToken);
+        await _feature
+            .Received(1)
             .SetAsync(_unit, "Users.Create", PermissionGrantProviderNames.Role, "admin", true, AbortToken);
         await _feature
             .Received(1)
             .SetAsync(_unit, "Users.Create", PermissionGrantProviderNames.Role, "admin", false, AbortToken);
+        await _feature
+            .Received(1)
+            .UnsetAsync(_unit, "Users.Create", PermissionGrantProviderNames.Role, "admin", AbortToken);
+    }
+
+    [Fact]
+    public async Task should_complete_unset_without_effect_on_the_always_allow_manager()
+    {
+        var alwaysAllow = new AlwaysAllowPermissionManager(Substitute.For<IPermissionDefinitionManager>());
+
+        var single = () => alwaysAllow.UnsetAsync("Users.Create", "Role", "admin", AbortToken);
+        var batch = () => alwaysAllow.UnsetAsync(["Users.Create"], "Role", "admin", AbortToken);
+
+        await single.Should().NotThrowAsync();
+        await batch.Should().NotThrowAsync();
     }
 
     [Fact]

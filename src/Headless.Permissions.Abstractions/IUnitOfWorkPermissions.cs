@@ -63,6 +63,39 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     );
 
     /// <summary>
+    /// Removes the grant or explicit denial recorded for one permission on one provider subject inside
+    /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Removes the grants or explicit denials recorded for <paramref name="permissionNames" /> on one provider subject
+    /// inside <paramref name="unitOfWork" />'s transaction, returning only those permissions to their undefined
+    /// (inherited) state while leaving other grants intact.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="permissionNames" /> is <see langword="null" />.</exception>
+    /// <exception cref="ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Deletes every grant and denial of one provider subject inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>

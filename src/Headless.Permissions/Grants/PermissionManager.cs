@@ -199,6 +199,39 @@ public sealed class PermissionManager(
         return committedVersion;
     }
 
+    public async Task UnsetAsync(
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ResolveAsync(permissionName, providerName, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = await grantStore
+            .UnsetAsync([permissionName], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+    }
+
+    public async Task UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var (_, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+            .ConfigureAwait(false);
+
+        var removedNames = await grantStore
+            .UnsetAsync([.. definedPermissions.Select(x => x.Name)], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+    }
+
     public async Task DeleteAsync(
         string providerName,
         string providerKey,
@@ -259,6 +292,53 @@ public sealed class PermissionManager(
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. definedPermissions.Select(x => x.Name)], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+
+        await _ResolveAsync(permissionName, providerName, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = await grantStore
+            .UnsetEnlistedAsync(unitOfWork, [permissionName], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task UnsetAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+
+        var (_, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+            .ConfigureAwait(false);
+
+        var removedNames = await grantStore
+            .UnsetEnlistedAsync(
+                unitOfWork,
+                [.. definedPermissions.Select(x => x.Name)],
+                providerName,
+                providerKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
     }
 
     /// <inheritdoc/>

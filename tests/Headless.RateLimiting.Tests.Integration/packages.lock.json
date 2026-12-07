@@ -827,7 +827,8 @@
         "dependencies": {
           "Headless.Caching.Abstractions": "[1.0.0, )",
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )"
+          "Headless.Hosting": "[1.0.0, )",
+          "System.Threading.RateLimiting": "[10.0.15, )"
         }
       },
       "headless.redis": {

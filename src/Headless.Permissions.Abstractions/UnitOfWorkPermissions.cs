@@ -82,6 +82,34 @@ public sealed class UnitOfWorkPermissions
         );
     }
 
+    /// <summary>
+    /// Removes the grant or explicit denial of one permission for a provider subject inside the bound unit's
+    /// transaction, returning it to its undefined (inherited) state.
+    /// </summary>
+    public Task UnsetAsync(
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _permissions.UnsetAsync(_unitOfWork, permissionName, providerName, providerKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the grants or explicit denials of <paramref name="permissionNames" /> for a provider subject inside the
+    /// bound unit's transaction, returning only those permissions to their undefined (inherited) state.
+    /// </summary>
+    public Task UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _permissions.UnsetAsync(_unitOfWork, permissionNames, providerName, providerKey, cancellationToken);
+    }
+
     /// <summary>Deletes every grant and denial of one provider subject inside the bound unit's transaction.</summary>
     /// <param name="providerName">The grant provider name.</param>
     /// <param name="providerKey">The provider-specific subject key.</param>
@@ -148,5 +176,17 @@ public sealed class UnitOfWorkPermissions
             isGranted: false,
             cancellationToken
         );
+    }
+
+    /// <summary>Removes a user's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
+    public Task UnsetForUserAsync(string permissionName, string userId, CancellationToken cancellationToken = default)
+    {
+        return UnsetAsync(permissionName, PermissionGrantProviderNames.User, userId, cancellationToken);
+    }
+
+    /// <summary>Removes a role's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
+    public Task UnsetForRoleAsync(string permissionName, string roleName, CancellationToken cancellationToken = default)
+    {
+        return UnsetAsync(permissionName, PermissionGrantProviderNames.Role, roleName, cancellationToken);
     }
 }

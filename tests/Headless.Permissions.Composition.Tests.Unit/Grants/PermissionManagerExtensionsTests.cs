@@ -72,4 +72,36 @@ public sealed class PermissionManagerExtensionsTests : TestBase
             .Received(1)
             .SetAsync(permissionName, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
     }
+
+    [Fact]
+    public async Task should_unset_for_user()
+    {
+        // given
+        const string permissionName = "TestPermission";
+        const string userId = "user-123";
+
+        // when
+        await _permissionManager.UnsetForUserAsync(permissionName, userId, AbortToken);
+
+        // then
+        await _permissionManager
+            .Received(1)
+            .UnsetAsync(permissionName, PermissionGrantProviderNames.User, userId, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_unset_for_role()
+    {
+        // given
+        const string permissionName = "TestPermission";
+        const string roleName = "Admin";
+
+        // when
+        await _permissionManager.UnsetForRoleAsync(permissionName, roleName, AbortToken);
+
+        // then
+        await _permissionManager
+            .Received(1)
+            .UnsetAsync(permissionName, PermissionGrantProviderNames.Role, roleName, AbortToken);
+    }
 }

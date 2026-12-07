@@ -62,6 +62,26 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
+    public Task UnsetAsync(
+        string permissionName,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.CompletedTask;
+    }
+
+    public Task UnsetAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.CompletedTask;
+    }
+
     public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)
     {
         return Task.CompletedTask;

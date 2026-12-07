@@ -5,6 +5,7 @@ using Headless.AuditLog;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -90,6 +91,60 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
             .Which.SqlState.Should()
             .Be(PostgresErrorCodes.CheckViolation);
         (await _ActionsInAsync(_Table)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_report_partition_horizon_health_as_healthy_degraded_and_unhealthy()
+    {
+        var clock = new FakeTimeProvider(_Now);
+        await _DropSchemaAsync();
+
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddHeadlessAuditLog(setup =>
+        {
+            setup.ConfigureStorage(options =>
+            {
+                options.Schema = _Schema;
+                options.TableName = _Table;
+                options.Partitioning = AuditLogPartitioning.Monthly;
+                options.PartitionMonthsAhead = 2;
+            });
+            setup.UsePostgreSql(fixture.ConnectionString);
+        });
+        builder.Services.AddHealthChecks().AddPostgreSqlAuditLogPartitions();
+
+        using var host = builder.Build();
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+        await host.StartAsync(AbortToken);
+
+        var healthChecks = host.Services.GetRequiredService<HealthCheckService>();
+
+        // 1. All 3 partitions (May, June, July) exist -> Healthy.
+        var healthy = await healthChecks.CheckHealthAsync(AbortToken);
+        healthy.Status.Should().Be(HealthStatus.Healthy);
+
+        // 2. Advance clock to June 10 (needs June, July, August; August is missing) -> Degraded.
+        clock.SetUtcNow(new DateTimeOffset(2031, 6, 10, 12, 0, 0, TimeSpan.Zero));
+        var degraded = await healthChecks.CheckHealthAsync(AbortToken);
+        degraded.Status.Should().Be(HealthStatus.Degraded);
+        degraded
+            .Entries[AuditLogPostgreSqlHealthChecksExtensions.DefaultPartitionsCheckName]
+            .Data["missing"]
+            .Should()
+            .BeEquivalentTo(new[] { "audit_log_entries_2031_08" });
+
+        // 3. Advance clock to August 10 (current month August is missing, no DEFAULT partition) -> Unhealthy.
+        clock.SetUtcNow(new DateTimeOffset(2031, 8, 10, 12, 0, 0, TimeSpan.Zero));
+        var unhealthy = await healthChecks.CheckHealthAsync(AbortToken);
+        unhealthy.Status.Should().Be(HealthStatus.Unhealthy);
+
+        // 4. Add a DEFAULT partition -> missing current month degrades instead of failing unhealthy.
+        await _ExecuteAsync(
+            $"""CREATE TABLE "{_Schema}"."{_Table}_default" PARTITION OF "{_Schema}"."{_Table}" DEFAULT;"""
+        );
+        var degradedWithDefault = await healthChecks.CheckHealthAsync(AbortToken);
+        degradedWithDefault.Status.Should().Be(HealthStatus.Degraded);
     }
 
     [Theory]

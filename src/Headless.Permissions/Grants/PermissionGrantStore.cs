@@ -424,6 +424,33 @@ public sealed class PermissionGrantStore(
         await _SyncCacheAfterWriteAsync(distinctNames, providerName, providerKey).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<string>> UnsetAsync(
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var distinctNames = _EnsureBatch(names, providerName, providerKey);
+
+        var grants = await _repository
+            .GetListAsync(distinctNames, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (grants.Count == 0)
+        {
+            return [];
+        }
+
+        await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = grants.ConvertAll(x => x.Name);
+
+        await _SyncCacheAfterWriteAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
+
+        return removedNames;
+    }
+
     public async Task<IReadOnlyList<string>> DeleteAsync(
         string providerName,
         string providerKey,
@@ -593,6 +620,34 @@ public sealed class PermissionGrantStore(
             .ConfigureAwait(false);
 
         _SyncCacheAfterCommit(unitOfWork, distinctNames, providerName, providerKey);
+    }
+
+    public async Task<IReadOnlyList<string>> UnsetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var distinctNames = _EnsureBatch(names, providerName, providerKey);
+
+        var grants = await _repository
+            .GetListEnlistedAsync(unitOfWork, distinctNames, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (grants.Count == 0)
+        {
+            return [];
+        }
+
+        await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = grants.ConvertAll(x => x.Name);
+        _SyncCacheAfterCommit(unitOfWork, removedNames, providerName, providerKey);
+
+        return removedNames;
     }
 
     public async Task<IReadOnlyList<string>> DeleteEnlistedAsync(
@@ -1179,6 +1234,21 @@ public interface IPermissionGrantStore
     Task RefreshAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Deletes the grant or denial records matching <paramref name="names" /> for the provider target and marks their
+    /// cache entries undefined, leaving other grants untouched.
+    /// </summary>
+    /// <returns>The names whose records were deleted; empty when none existed.</returns>
+    Task<IReadOnlyList<string>> UnsetAsync(
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not implement selective permission unset.");
+    }
+
+    /// <summary>
     /// Deletes every grant and denial of the provider target and marks their cache entries undefined.
     /// </summary>
     /// <returns>The names whose records were deleted; empty when the target had none.</returns>
@@ -1272,6 +1342,22 @@ public interface IPermissionGrantStore
     /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
     /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
     Task RevokeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Deletes the grant or denial records matching <paramref name="names" /> for the provider target inside
+    /// <paramref name="unitOfWork" />'s transaction, and marks their cache entries undefined after the unit commits.
+    /// </summary>
+    /// <returns>The names whose records were deleted; empty when none existed.</returns>
+    Task<IReadOnlyList<string>> UnsetEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> names,
         string providerName,
