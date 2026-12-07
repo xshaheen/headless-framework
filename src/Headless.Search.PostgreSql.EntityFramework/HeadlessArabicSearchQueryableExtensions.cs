@@ -1,10 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Linq.Expressions;
-using Headless.Checks;
 using Headless.Search;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Query;
 
 namespace System.Linq;
 
@@ -12,21 +9,8 @@ namespace System.Linq;
 [PublicAPI]
 public static class HeadlessArabicSearchQueryableExtensions
 {
-    // The key and term slots are swapped for the caller's key selector body and the captured term.
-    private static readonly Expression<Func<string?, string?, bool>> _SubstringMatch = (key, term) =>
-        EF.Functions.Like(key, "%" + ArabicSearchFunctions.Key(term) + "%")
-        && ArabicSearchFunctions.Key(term)!.Length > 0;
-
-    private static readonly Expression<Func<string?, string?, bool>> _WordSimilarityMatch = (key, term) =>
-        (
-            EF.Functions.Like(key, "%" + ArabicSearchFunctions.Key(term) + "%")
-            || EF.Functions.TrigramsAreWordSimilar(ArabicSearchFunctions.Key(term)!, key!)
-        )
-        && ArabicSearchFunctions.Key(term)!.Length > 0;
-
-    // Coalesce to 0 so a nullable key (or null term) never floats above exact matches under PostgreSQL's DESC NULLS FIRST.
-    private static readonly Expression<Func<string?, string?, double>> _Rank = (key, term) =>
-        ((double?)EF.Functions.TrigramsWordSimilarity(ArabicSearchFunctions.Key(term)!, key!)) ?? 0d;
+    private static readonly Expression<Func<string?, string?>> _ArabicNormalizer = static term =>
+        ArabicSearchFunctions.Key(term);
 
     /// <summary>
     /// Keeps the rows whose stored search key matches the search key of <paramref name="term" />. The database
@@ -72,26 +56,7 @@ public static class HeadlessArabicSearchQueryableExtensions
         SearchMatchMode mode = SearchMatchMode.Substring
     )
     {
-        Argument.IsNotNull(query);
-        Argument.IsNotNull(searchKey);
-
-        var template = mode switch
-        {
-            SearchMatchMode.Substring => _SubstringMatch,
-            SearchMatchMode.WordSimilarity => _WordSimilarityMatch,
-            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown search match mode."),
-        };
-
-        // A captured variable, not a constant: EF Core sends it as a parameter, so every term shares one plan.
-        Expression<Func<string?>> termAccess = () => term;
-
-        var body = ReplacingExpressionVisitor.Replace(
-            [template.Parameters[0], template.Parameters[1]],
-            [searchKey.Body, termAccess.Body],
-            template.Body
-        );
-
-        return query.Where(Expression.Lambda<Func<T, bool>>(body, searchKey.Parameters));
+        return query.WhereNormalizedSearchMatches(searchKey, term, _ArabicNormalizer, mode);
     }
 
     /// <summary>
@@ -120,10 +85,7 @@ public static class HeadlessArabicSearchQueryableExtensions
         string? term
     )
     {
-        Argument.IsNotNull(query);
-        Argument.IsNotNull(searchKey);
-
-        return query.OrderByDescending(_RankSelector(searchKey, term));
+        return query.OrderByNormalizedSearchRank(searchKey, term, _ArabicNormalizer);
     }
 
     /// <summary>
@@ -145,23 +107,6 @@ public static class HeadlessArabicSearchQueryableExtensions
         string? term
     )
     {
-        Argument.IsNotNull(query);
-        Argument.IsNotNull(searchKey);
-
-        return query.ThenByDescending(_RankSelector(searchKey, term));
-    }
-
-    private static Expression<Func<T, double>> _RankSelector<T>(Expression<Func<T, string?>> searchKey, string? term)
-    {
-        // A captured variable, not a constant: EF Core sends it as a parameter, so every term shares one plan.
-        Expression<Func<string?>> termAccess = () => term;
-
-        var body = ReplacingExpressionVisitor.Replace(
-            [_Rank.Parameters[0], _Rank.Parameters[1]],
-            [searchKey.Body, termAccess.Body],
-            _Rank.Body
-        );
-
-        return Expression.Lambda<Func<T, double>>(body, searchKey.Parameters);
+        return query.ThenByNormalizedSearchRank(searchKey, term, _ArabicNormalizer);
     }
 }

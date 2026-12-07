@@ -55,7 +55,7 @@ public sealed class PostgreSqlSearchFixture : HeadlessPostgreSqlFixture, ICollec
     public static IHost CreateHost(string connectionString, Action<IServiceCollection>? configure = null)
     {
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
+        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString).AddArabicSearch());
         configure?.Invoke(builder.Services);
 
         return builder.Build();

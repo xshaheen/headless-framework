@@ -2,14 +2,129 @@
 
 using System.Linq.Expressions;
 using Headless.Checks;
+using Headless.Search.PostgreSql;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Microsoft.EntityFrameworkCore;
 
-/// <summary>Configures PostgreSQL <c>pg_trgm</c> trigram indexes in an EF Core model.</summary>
+/// <summary>Configures PostgreSQL <c>pg_trgm</c> trigram indexes and normalized search keys in an EF Core model.</summary>
 [PublicAPI]
 public static class HeadlessPostgreSqlSearchModelBuilderExtensions
 {
+    /// <summary>
+    /// Declares <paramref name="key" /> as a stored generated search key computed by <paramref name="functionName" />
+    /// over <paramref name="source" />, with a GIN <c>gin_trgm_ops</c> index and <c>pg_trgm</c> extension declaration.
+    /// </summary>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <param name="builder">The entity type builder.</param>
+    /// <param name="source">The text property the key is built from; it keeps the original text for display.</param>
+    /// <param name="key">The key property. The database writes it; the application only reads it.</param>
+    /// <param name="functionName">
+    /// The immutable PostgreSQL normalization function name (for example <c>"latin_norm_v1"</c>).
+    /// </param>
+    /// <param name="functionSchema">
+    /// Optional schema holding <paramref name="functionName" /> (for example <c>"headless"</c>); <see langword="null" />
+    /// for an unqualified function call.
+    /// </param>
+    /// <param name="sourceColumn">
+    /// The source's column name, when it is configured after this call or renamed by a convention that runs later.
+    /// The default is the source's column name at the time of this call.
+    /// </param>
+    /// <returns>The entity type builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="functionName" /> is blank, or <paramref name="functionSchema" /> is provided and blank.
+    /// </exception>
+    public static EntityTypeBuilder<TEntity> HasNormalizedSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, string?>> source,
+        Expression<Func<TEntity, string?>> key,
+        string functionName,
+        string? functionSchema = null,
+        string? sourceColumn = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(key);
+
+        return _HasNormalizedSearchKey(
+            builder,
+            source,
+            builder.Property(key),
+            functionName,
+            functionSchema,
+            sourceColumn
+        );
+    }
+
+    /// <summary>
+    /// Declares a shadow <see cref="string" /> property named <paramref name="keyProperty" /> as a stored generated
+    /// search key computed by <paramref name="functionName" /> over <paramref name="source" />, with a GIN
+    /// <c>gin_trgm_ops</c> index.
+    /// </summary>
+    /// <typeparam name="TEntity">The entity type.</typeparam>
+    /// <param name="builder">The entity type builder.</param>
+    /// <param name="source">The text property the key is built from.</param>
+    /// <param name="keyProperty">The shadow key property; query it with <c>EF.Property&lt;string&gt;(entity, name)</c>.</param>
+    /// <param name="functionName">The immutable PostgreSQL normalization function name.</param>
+    /// <param name="functionSchema">Optional schema holding <paramref name="functionName" />.</param>
+    /// <param name="sourceColumn">The source's column name, when it differs from its name at the time of this call.</param>
+    /// <returns>The entity type builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="keyProperty" /> or <paramref name="functionName" /> is blank, or
+    /// <paramref name="functionSchema" /> is provided and blank.
+    /// </exception>
+    public static EntityTypeBuilder<TEntity> HasNormalizedSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, string?>> source,
+        string keyProperty,
+        string functionName,
+        string? functionSchema = null,
+        string? sourceColumn = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNullOrWhiteSpace(keyProperty);
+
+        return _HasNormalizedSearchKey(
+            builder,
+            source,
+            builder.Property<string?>(keyProperty),
+            functionName,
+            functionSchema,
+            sourceColumn
+        );
+    }
+
+    private static EntityTypeBuilder<TEntity> _HasNormalizedSearchKey<TEntity>(
+        EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, string?>> source,
+        PropertyBuilder<string?> key,
+        string functionName,
+        string? functionSchema,
+        string? sourceColumn
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+
+        if (functionSchema is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(functionSchema);
+        }
+
+        var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
+        key.HasComputedColumnSql(PostgreSqlSearchFunction.Call(functionSchema, functionName, column), stored: true);
+        builder.HasTrigramIndex(key.Metadata.Name);
+
+        return builder;
+    }
+
     /// <summary>
     /// Declares a GIN <c>gin_trgm_ops</c> trigram index on <paramref name="property" /> and ensures the model declares
     /// the <c>pg_trgm</c> PostgreSQL extension.

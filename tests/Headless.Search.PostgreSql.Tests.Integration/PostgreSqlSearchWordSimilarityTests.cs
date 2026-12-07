@@ -499,6 +499,137 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         await command.ExecuteNonQueryAsync(AbortToken);
     }
 
+    [Fact]
+    public async Task should_provision_verify_and_query_custom_latin_search_rule_set_without_arabic_search()
+    {
+        var latinRulesBuilder = new SearchRuleSetBuilder().Output('0', '9').Output('a', 'z');
+
+        for (var c = 'A'; c <= 'Z'; c++)
+        {
+            latinRulesBuilder.Map(c, (char)(c + 0x20));
+        }
+
+        var latinRules = latinRulesBuilder
+            .MapRange('e', 0x00C8, 0x00CB)
+            .MapRange('e', 0x00E8, 0x00EB)
+            .Expand("ss", 0x00DF)
+            .Expand("oe", 0x0152, 0x0153)
+            .Delete(0x0300, 0x036F)
+            .Build();
+
+        var dbConnectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
+            await fixture.CreateDatabaseAsync(AbortToken)
+        );
+
+        var hostBuilder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
+        hostBuilder.Services.AddHeadlessSearch(setup =>
+            setup.UsePostgreSql(dbConnectionString).AddSearchFunction("LatinSearch", "1", "latin_norm_v1", latinRules)
+        );
+        using var host = hostBuilder.Build();
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+
+        await using (var setup = new NpgsqlConnection(dbConnectionString))
+        {
+            await setup.OpenAsync(AbortToken);
+            await _ExecuteAsync(
+                setup,
+                """
+                CREATE EXTENSION pg_trgm;
+                CREATE TABLE catalog_items (
+                    id int PRIMARY KEY,
+                    title text NOT NULL,
+                    title_search text GENERATED ALWAYS AS ("headless"."latin_norm_v1"(title)) STORED
+                );
+                CREATE INDEX ix_catalog_items_title_search ON catalog_items USING gin (title_search gin_trgm_ops);
+                INSERT INTO catalog_items (id, title) VALUES
+                    (1, 'Café Crème'),
+                    (2, 'Berliner Straße'),
+                    (3, 'Cœur de Lion'),
+                    (4, 'Espresso Roast');
+                """
+            );
+        }
+
+        // Readiness check verifies pg_trgm + custom latin_norm_v1 with no Arabic dependency.
+        await PostgreSqlSearch.EnsureReadyAsync(
+            dbConnectionString,
+            o => o.RequireFunction("latin_norm_v1", "Café Crème", latinRules.Normalize("Café Crème")),
+            AbortToken
+        );
+
+        var options = new DbContextOptionsBuilder<CatalogDbContext>().UseNpgsql(dbConnectionString).Options;
+        await using var db = new CatalogDbContext(options);
+
+        // Accent-insensitive exact substring match
+        var cafeIds = await db
+            .Items.WhereNormalizedSearchMatches(i => i.TitleSearch, "cafe", t => CustomLatinFunctions.LatinNorm(t))
+            .Select(i => i.Id)
+            .ToListAsync(AbortToken);
+        cafeIds.Should().Equal(1);
+
+        // Expansion + typo-tolerant word similarity match ("strasse" with typo "strase")
+        var strasseIds = await db
+            .Items.WhereNormalizedSearchMatches(
+                i => i.TitleSearch,
+                "strase",
+                t => CustomLatinFunctions.LatinNorm(t),
+                SearchMatchMode.WordSimilarity
+            )
+            .OrderByNormalizedSearchRank(i => i.TitleSearch, "strase", t => CustomLatinFunctions.LatinNorm(t))
+            .Select(i => i.Id)
+            .ToListAsync(AbortToken);
+        strasseIds.Should().Equal(2);
+
+        // Ligature expansion ("Cœur" -> "coeur")
+        var coeurIds = await db
+            .Items.WhereNormalizedSearchMatches(i => i.TitleSearch, "coeur", t => CustomLatinFunctions.LatinNorm(t))
+            .Select(i => i.Id)
+            .ToListAsync(AbortToken);
+        coeurIds.Should().Equal(3);
+    }
+
+    private static class CustomLatinFunctions
+    {
+        public static string? LatinNorm(string? value) => throw new NotSupportedException();
+    }
+
+    private sealed class CatalogItem
+    {
+        public int Id { get; set; }
+
+        public string Title { get; set; } = string.Empty;
+
+        public string? TitleSearch { get; set; }
+    }
+
+    private sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options) : DbContext(options)
+    {
+        public DbSet<CatalogItem> Items => Set<CatalogItem>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .HasDbFunction(() => CustomLatinFunctions.LatinNorm(default))
+                .HasSchema("headless")
+                .HasName("latin_norm_v1")
+                .IsNullable();
+
+            modelBuilder.Entity<CatalogItem>(entity =>
+            {
+                entity.ToTable("catalog_items");
+                entity.Property(i => i.Id).HasColumnName("id");
+                entity.Property(i => i.Title).HasColumnName("title");
+                entity.Property(i => i.TitleSearch).HasColumnName("title_search");
+                entity.HasNormalizedSearchKey(
+                    i => i.Title,
+                    i => i.TitleSearch,
+                    "latin_norm_v1",
+                    functionSchema: "headless"
+                );
+            });
+        }
+    }
+
     private sealed class Article
     {
         public int Id { get; set; }
