@@ -91,12 +91,25 @@ public sealed class TwilioSmsOptions
     /// Optional Twilio content retention policy. When <see langword="null"/>, the parameter is omitted and the
     /// account default applies.
     /// </summary>
+    /// <remarks>
+    /// Set <see cref="TwilioContentRetention.Discard"/> when message bodies carry personal data (one-time codes,
+    /// names, case details), so Twilio does not keep them in its message logs. Twilio rejects a message carrying this
+    /// parameter, with error <c>30029</c>, when the account is not enabled for Message Redaction (a Twilio Editions
+    /// feature), which is why it stays unset by default. The sender reports that rejection as
+    /// <see cref="SmsFailureKind.Configuration"/>.
+    /// </remarks>
     public TwilioContentRetention? ContentRetention { get; set; }
 
     /// <summary>
     /// Optional Twilio address retention policy. When <see langword="null"/>, the parameter is omitted and the
     /// account default applies.
     /// </summary>
+    /// <remarks>
+    /// Set <see cref="TwilioAddressRetention.Obfuscate"/> so Twilio does not keep recipients' phone numbers in its
+    /// message logs. Twilio rejects a message carrying this parameter, with error <c>30030</c>, when the account is not
+    /// enabled for Message Redaction (a Twilio Editions feature), which is why it stays unset by default. The sender
+    /// reports that rejection as <see cref="SmsFailureKind.Configuration"/>.
+    /// </remarks>
     public TwilioAddressRetention? AddressRetention { get; set; }
 
     /// <summary>

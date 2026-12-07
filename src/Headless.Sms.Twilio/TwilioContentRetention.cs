@@ -5,7 +5,9 @@ namespace Headless.Sms.Twilio;
 /// <summary>Controls whether Twilio retains or discards message body content in its logs.</summary>
 /// <remarks>
 /// Mirrors Twilio's <c>ContentRetention</c> parameter. Setting <see cref="Discard"/> requires the Message Redaction
-/// feature on the Twilio account.
+/// feature on the Twilio account;
+/// without it Twilio rejects the message with error <c>30029</c>, reported as
+/// <see cref="SmsFailureKind.Configuration"/>.
 /// </remarks>
 [PublicAPI]
 public enum TwilioContentRetention
