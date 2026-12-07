@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-query": "^5.108.6",
     "@uppy/core": "^6.3.2",
     "@uppy/dashboard": "^6.0.3",
     "@uppy/react": "^6.1.1",
@@ -22,16 +22,16 @@
     "use-tus": "^0.9.0"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "~7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.1"
   },
   "overrides": {
     "postcss": {
       ".": "8.5.23",
-      "nanoid": "3.3.18"
+      "nanoid": "6.0.2"
     }
   }
 }
