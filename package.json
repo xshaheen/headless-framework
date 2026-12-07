@@ -24,18 +24,18 @@
     "format:check": "prettier --check src/Headless.Dashboard/wwwroot src/Headless.DevInbox.Dashboard/wwwroot src/Headless.Jobs.Dashboard/wwwroot src/Headless.Messaging.Dashboard/wwwroot src/Headless.RateLimiting.Dashboard/wwwroot src/Headless.Cluster.Dashboard/wwwroot src/Headless.Idempotency.Dashboard/wwwroot src/Headless.Leases.Dashboard/wwwroot src/Headless.Sequences.Dashboard/wwwroot"
   },
   "devDependencies": {
-    "prettier": "3.10.1"
+    "prettier": "3.10.2"
   },
   "overrides": {
     "@eslint/config-array": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "eslint": {
-      "cross-spawn": "7.1.2",
-      "minimatch": "11.0.8"
+      "cross-spawn": "8.0.0",
+      "minimatch": "11.0.10"
     }
   }
 }
