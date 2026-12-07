@@ -50,6 +50,9 @@ Headless.Coordination.SqlServer
 Headless.Coordination.Sqlite
 Headless.Couchbase
 Headless.Dashboard
+Headless.Dashboard.Consul
+Headless.Dashboard.Coordination
+Headless.Dashboard.K8s
 Headless.DataProtection.Blobs
 Headless.DevInbox.Dashboard
 Headless.DistributedLocks
@@ -136,9 +139,6 @@ Headless.Messaging.Aws
 Headless.Messaging.AzureServiceBus
 Headless.Messaging.Bus.Abstractions
 Headless.Messaging.Dashboard
-Headless.Dashboard.Consul
-Headless.Dashboard.Coordination
-Headless.Dashboard.K8s
 Headless.Messaging.InMemory
 Headless.Messaging.Kafka
 Headless.Messaging.Nats
