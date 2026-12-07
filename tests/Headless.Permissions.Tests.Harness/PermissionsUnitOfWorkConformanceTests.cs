@@ -248,6 +248,43 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync()).Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_unset_a_batch_mixing_defined_and_retired_permissions_autonomously_and_inside_a_unit()
+    {
+        // given two roles, each holding a retired grant and a defined one, and a defined grant the batch leaves alone
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "admin", isGranted: true),
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "editor", isGranted: true),
+            ],
+            AbortToken
+        );
+        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "admin", isGranted: true, AbortToken);
+        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "editor", isGranted: true, AbortToken);
+        string[] batch = ["Users.Retired", "Users.Create"];
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the batch is unset autonomously for one role and inside a unit for the other
+        await manager.UnsetAsync(batch, PermissionGrantProviderNames.Role, "admin", AbortToken);
+
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            await unit.Permissions.UnsetAsync(batch, PermissionGrantProviderNames.Role, "editor", AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then each role keeps only the grant outside the batch
+        (await repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Delete");
+        (await repository.GetListAsync("Role", "editor", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Delete");
+    }
+
     private async Task<IHost> _StartHostAsync()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
