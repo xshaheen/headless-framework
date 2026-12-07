@@ -149,20 +149,20 @@
       },
       "NetVips.Native": {
         "type": "Direct",
-        "requested": "[8.18.7, )",
-        "resolved": "8.18.7",
-        "contentHash": "xkFI43xJczlO09+2vWbS3+Zy9jZpRv96fjNd0g5wqwsLqcERdi0FPAc4fHcgiw0k716CjUZnUdbf1/bx+KhcVQ==",
+        "requested": "[8.18.8, )",
+        "resolved": "8.18.8",
+        "contentHash": "oFPIJBFOMcUkdnIG3QAVfAEh66/RtbH7QXEmuVHY1XMPzeLkyEb4Tf1gSoZyor8RJ6MdiWf0pqcQutHmwkMAPA==",
         "dependencies": {
-          "NetVips.Native.linux-arm": "8.18.7",
-          "NetVips.Native.linux-arm64": "8.18.7",
-          "NetVips.Native.linux-musl-arm64": "8.18.7",
-          "NetVips.Native.linux-musl-x64": "8.18.7",
-          "NetVips.Native.linux-x64": "8.18.7",
-          "NetVips.Native.osx-arm64": "8.18.7",
-          "NetVips.Native.osx-x64": "8.18.7",
-          "NetVips.Native.win-arm64": "8.18.7",
-          "NetVips.Native.win-x64": "8.18.7",
-          "NetVips.Native.win-x86": "8.18.7"
+          "NetVips.Native.linux-arm": "8.18.8",
+          "NetVips.Native.linux-arm64": "8.18.8",
+          "NetVips.Native.linux-musl-arm64": "8.18.8",
+          "NetVips.Native.linux-musl-x64": "8.18.8",
+          "NetVips.Native.linux-x64": "8.18.8",
+          "NetVips.Native.osx-arm64": "8.18.8",
+          "NetVips.Native.osx-x64": "8.18.8",
+          "NetVips.Native.win-arm64": "8.18.8",
+          "NetVips.Native.win-x64": "8.18.8",
+          "NetVips.Native.win-x86": "8.18.8"
         }
       },
       "NSubstitute": {
@@ -206,13 +206,13 @@
       },
       "xunit.v3.mtp-v2": {
         "type": "Direct",
-        "requested": "[4.0.3, )",
-        "resolved": "4.0.3",
-        "contentHash": "lad1hGmodKkfp3AgIwHVVIYeA9GfW125tnkYj7HvOyiwbDH8gpMKPPhzHRC1wc0w4a+0UsOHx2Ero/DtLXvtqA==",
+        "requested": "[4.0.4, )",
+        "resolved": "4.0.4",
+        "contentHash": "4AdMkA8m/oao6BbRj+v/28miJVC4dc4ri+RLgPUyuqDjfzjx0EKPAGf0b40vsBeoILhXZhtVVlVotYpTz8KPwA==",
         "dependencies": {
-          "xunit.analyzers": "2.3.0",
-          "xunit.v3.assert": "[4.0.3]",
-          "xunit.v3.core.mtp-v2": "[4.0.3]"
+          "xunit.analyzers": "2.4.0",
+          "xunit.v3.assert": "[4.0.4]",
+          "xunit.v3.core.mtp-v2": "[4.0.4]"
         }
       },
       "Castle.Core": {
@@ -298,11 +298,11 @@
       },
       "Microsoft.Testing.Extensions.Telemetry": {
         "type": "Transitive",
-        "resolved": "2.5.2",
-        "contentHash": "j1XGKCBrmfNm0tmotMa05GlqVtb2cW5UaMkKCFHPyyFHz5rdOy7TD0SVXnZJ+QMrjPAHjRoRqn5qcsUjICSWwg==",
+        "resolved": "2.5.3",
+        "contentHash": "5BGGnfS4MRiftGjOhq7WAJqwf6NIpR8WbHidSFzxoJLMzLwERLDPsWO56VNeuKdhmwPrSSNrlNIXiRj40AeXTQ==",
         "dependencies": {
           "Microsoft.ApplicationInsights": "2.23.0",
-          "Microsoft.Testing.Platform": "[2.5.2, 3.0.0)"
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
         }
       },
       "Microsoft.Testing.Extensions.TrxReport.Abstractions": {
@@ -320,10 +320,10 @@
       },
       "Microsoft.Testing.Platform.MSBuild": {
         "type": "Transitive",
-        "resolved": "2.5.2",
-        "contentHash": "Jey2v0hd7WHHa7pr6MRNKtA07FvxcOMTCtIhTI7uBZ/qR5m1mgCVCo5L1rtVAtqgMhGA205bUwq9+is4LiCzpw==",
+        "resolved": "2.5.3",
+        "contentHash": "HmA8NReM+qPtk+CaYVT1WF24r0r0Xs1AXYItMZnjHysmv/5wtWvDamrIE8DCr/gCr4ZjptsmuV0ELoWHwY4l9w==",
         "dependencies": {
-          "Microsoft.Testing.Platform": "[2.5.2, 3.0.0)"
+          "Microsoft.Testing.Platform": "[2.5.3, 3.0.0)"
         }
       },
       "Microsoft.Win32.Registry": {
@@ -338,53 +338,53 @@
       },
       "NetVips.Native.linux-arm": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "yiRfPK0I5scNE4p/XpBy3U9tbG2+fgcbrCjXhmCeY1hs0hZVhIWOW3AzBpPEcPqwzrD7ScLK7XNoIQBBG04JdA=="
+        "resolved": "8.18.8",
+        "contentHash": "y54hY9vf60LFu9dXF9kMBmNDxltI61iUUl4+DHfmwP89Qy9bgZ1RmTbgMV7rEPkPr8J8qok5rZaoWBj7EUS5Vg=="
       },
       "NetVips.Native.linux-arm64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "nCKwMXFz+uyjouDskMxlF1XkgxGeGjyTTLcEcp+CeF8leqxrtylT8Thot7SUtiffEqeaVLOLH6YY6iknbiq/TA=="
+        "resolved": "8.18.8",
+        "contentHash": "8W5/3tfm76AQZWtwfzIfiKFUrrTy2oVDQtZdOgoOWhier9oD0QFKKkw1YqyWp/OZeATYU9xkzb4M48baXH55Lg=="
       },
       "NetVips.Native.linux-musl-arm64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "BsGWSChhQGSmMygaTe3mXEuT8FxKxCwYi32LckfgwnPyOla+Aph2wIXbNSlW/CX7n5Lx40h6KeEp0NB3S2/H7A=="
+        "resolved": "8.18.8",
+        "contentHash": "MHYpkpWL33r/icQLflX0NYn6z0GeSOJdoXEypkFGf9keZYVxU8pFhhGL9kZsjXNlRtRHUpBSa6KaJq/0iyIfHQ=="
       },
       "NetVips.Native.linux-musl-x64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "oX6jGZKGtc+VdhH5AF26DJgGVGiM1XDKqfJQ/bwn2xZ7I72SYKWWT4JtGlpUb02dwQ7/xKUXGZOGWoJX3QdOLw=="
+        "resolved": "8.18.8",
+        "contentHash": "8PmFvqbDf3abIwn+LjlE7QeoDEMVopWJToCMpczKbcCa3mOQdD7a4c62T41Q7y4Zae+k4FfSK3mCkN8nHrhEDQ=="
       },
       "NetVips.Native.linux-x64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "Ao/eWVNRZRM8/j8Dhp62XARwPzrTGMl4nheNQlQvp8P2Ybpdzj1+SeXRBlUCaH8phlCrEUSabz/5lpmnw3Wmig=="
+        "resolved": "8.18.8",
+        "contentHash": "yC78kI+mGIocbxcPJXXbPoOTmZtpSpGxust7EX6MqBWa94q6TJccBrYG8FpEqw8nKL6FJ7xA9AcsnBL94smnsw=="
       },
       "NetVips.Native.osx-arm64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "DMMjnEXeEpOQ8zvM47ZkvnGlDAK7oBZ8vH2zhYeuusrsqiameQ0GFmQginThqcFR4k8G7eMUARkrPbclcuKqIw=="
+        "resolved": "8.18.8",
+        "contentHash": "0AnXnNHJLX9pRcPDwlE28sFDYRPxwnhOnv+VvOHO4jMcD6GRsbz9PUP5hGzrJ1kJfUx3Id6BaX/2i/gaan/tAA=="
       },
       "NetVips.Native.osx-x64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "oiyOLIFSfmsHUEsuCsQ5At2fCTkgguQkYOFti4K1SKgIIgdoCPbEZ1GgAzZpIh0GdLOsCks9knA36rL0mS2ABg=="
+        "resolved": "8.18.8",
+        "contentHash": "chQZ0DwYlizUzygEoSMJZNipgHM4QHqhZzVDnAFhTtj4CawXLBG38ZBx3yVDnYj0tBzzVpYdh8DVUuuKBHbfVA=="
       },
       "NetVips.Native.win-arm64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "xZGa709UzaMRL6TUKXvNboEeP6rVqgPjP+5u1pXkwq1tXFcauNwXWIMy5ozsrCOf7xvxvcmWf+Y+rtCRpwmGBA=="
+        "resolved": "8.18.8",
+        "contentHash": "YB71202ctD850R1f14sg8KN9U1auqjUys7uuOoho9sNCI0lB+PyfRWpV9vOL+KIKlKaAUi5Jz6gsOBJl9szkww=="
       },
       "NetVips.Native.win-x64": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "xmJCf4GoVHOSB7nED+/JxP6nxx+a/JZTqv3VQ8ni1LdZb3dewcMwSJPjEItdzNMpKLJL/40HZG42/dP05ifEJA=="
+        "resolved": "8.18.8",
+        "contentHash": "IVtZit2XSYwHQdhCdPWQBGMp/BxUC1qy8RFaDRr7ObLoiJdYqdW1Zl5wcghPl4smENI7bWdAJDZw6WA7ZQeBGQ=="
       },
       "NetVips.Native.win-x86": {
         "type": "Transitive",
-        "resolved": "8.18.7",
-        "contentHash": "+IApKYlxKMJCM3dUCJmhdXCd5PtYyl61Dm2/Mir+PAsdxCtrG03XD2Rc51dlpU2JpRIjLMiPJZEGaItU4bQ9IQ=="
+        "resolved": "8.18.8",
+        "contentHash": "kaLl2UyBoj+KkWVeYUaypiunFupTG10ILiTZHRis+Yg0lY72/UYTNALPZ8kJv6VHGq9ak2Idv7FZiPuEXmXXCw=="
       },
       "Nito.AsyncEx.Context": {
         "type": "Transitive",
@@ -457,47 +457,47 @@
       },
       "xunit.analyzers": {
         "type": "Transitive",
-        "resolved": "2.3.0",
-        "contentHash": "FcuLqoNBgQA4MmQXOdNWsDnlw+LBysWUcWOql6MCTXXFJZPn+qjbxHA9F9KBRiPH0Y97MLr1VE6LxdH8MgKUoQ=="
+        "resolved": "2.4.0",
+        "contentHash": "fJIX+GT2UvWVSQZao3edfm39+zRfOHbXVJoU/c0OON2C3fuyO2UWXqvwd/GfDeKbsmNAkHyS34VWtQv0wnydJw=="
       },
       "xunit.v3.common": {
         "type": "Transitive",
-        "resolved": "4.0.3",
-        "contentHash": "+2qGz3rcveIxzbXeZVHU8dhMyaawt01mgm/zv1FJH2FPcvJpfTUqc1vQ3hK2V5zVt8QEDddA+B6fkf9/LWf/Pg==",
+        "resolved": "4.0.4",
+        "contentHash": "Uj5Tbb1KY7qIeGarnFx8layGNKq5iqPI6optDxtrQyzEfaZCbDPmdsb9OQbh6bfUDyjgfSrAtvWz1I90DAXocQ==",
         "dependencies": {
           "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
         }
       },
       "xunit.v3.core.mtp-v2": {
         "type": "Transitive",
-        "resolved": "4.0.3",
-        "contentHash": "CsmxEanMln1chMExl6TUjnH5kF0XUDb/SqWKXqnGD8UjpkZARAXi8JDtsUYdxuROcIIdwEfs3iHZeHmTeA8DUA==",
+        "resolved": "4.0.4",
+        "contentHash": "SNAdq3dofjYgCQHQ9RyLaOz8y49Tdzqf2BuA7LHJ8LcPTtZYOh8qdknWv6+d/FbkjYQAvQJhm5noZcn/RxLfZw==",
         "dependencies": {
-          "Microsoft.Testing.Extensions.Telemetry": "2.5.2",
-          "Microsoft.Testing.Extensions.TrxReport.Abstractions": "2.5.2",
-          "Microsoft.Testing.Platform": "2.5.2",
-          "Microsoft.Testing.Platform.MSBuild": "2.5.2",
-          "xunit.v3.extensibility.core": "[4.0.3]",
-          "xunit.v3.runner.inproc.console": "[4.0.3]"
+          "Microsoft.Testing.Extensions.Telemetry": "2.5.3",
+          "Microsoft.Testing.Extensions.TrxReport.Abstractions": "2.5.3",
+          "Microsoft.Testing.Platform": "2.5.3",
+          "Microsoft.Testing.Platform.MSBuild": "2.5.3",
+          "xunit.v3.extensibility.core": "[4.0.4]",
+          "xunit.v3.runner.inproc.console": "[4.0.4]"
         }
       },
       "xunit.v3.runner.common": {
         "type": "Transitive",
-        "resolved": "4.0.3",
-        "contentHash": "J/kkhBgJg3wu1xI8gY2Esm3oRE47gNrGmKpT/XZDPOzZ3/F33yTK/ZH1CM6qDpAHoTT3GY/JgrVbS4T1JEKYiQ==",
+        "resolved": "4.0.4",
+        "contentHash": "LgPQuxFYlpxHBGedTSmaenCUB7SiOUSWwxMu3chlQF25iKS3v0NQM3v9WiF+GN+5uYyK1FaTxbFc99LGBGVXMQ==",
         "dependencies": {
           "Microsoft.Win32.Registry": "[5.0.0]",
           "System.Security.AccessControl": "[6.0.1]",
-          "xunit.v3.common": "[4.0.3]"
+          "xunit.v3.common": "[4.0.4]"
         }
       },
       "xunit.v3.runner.inproc.console": {
         "type": "Transitive",
-        "resolved": "4.0.3",
-        "contentHash": "lDvNs5exa8rBdWXX/wdapPTp81SNCvUarXC5iXzr1qvO168+Sx/Ytrk9VSLbSD3Y9KNK8PcOjMl1q7JfCoo3LQ==",
+        "resolved": "4.0.4",
+        "contentHash": "BIP1NpHwCJ9uM3m2Mddk1FBiiw5Pg24Aqjjk31b5Cvk9PXpl+JVCtLXmfAkQDvuxswNagwis1vG4uA1YX0qo6Q==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "[4.0.3]",
-          "xunit.v3.runner.common": "[4.0.3]"
+          "xunit.v3.extensibility.core": "[4.0.4]",
+          "xunit.v3.runner.common": "[4.0.4]"
         }
       },
       "headless.checks": {
@@ -600,8 +600,8 @@
           "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.15, )",
           "Microsoft.Extensions.Logging": "[10.0.15, )",
-          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.0, )",
-          "xunit.v3.extensibility.core": "[4.0.3, )"
+          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )",
+          "xunit.v3.extensibility.core": "[4.0.4, )"
         }
       },
       "FluentValidation": {
@@ -724,9 +724,9 @@
       },
       "Microsoft.Extensions.TimeProvider.Testing": {
         "type": "CentralTransitive",
-        "requested": "[10.11.0, )",
-        "resolved": "10.11.0",
-        "contentHash": "DTivKZ2Du0dJideTTa6vPj/eXKNRu+RxtjBX7NOOUXHBtHx1ehbE+lM+j3/5M3wU6BqzcZqEEyR4+FnPKs2rTA=="
+        "requested": "[10.11.1, )",
+        "resolved": "10.11.1",
+        "contentHash": "+ao8Sj5oSSANi3rM1JN0u/76bTE61Afxb2idMhlLjB84Z/bFArnUQeRrXOqzqaqj8bxqPQQUKXwv3jai+IN+GA=="
       },
       "NetVips": {
         "type": "CentralTransitive",
@@ -771,17 +771,17 @@
       },
       "xunit.v3.assert": {
         "type": "CentralTransitive",
-        "requested": "[4.0.3, )",
-        "resolved": "4.0.3",
-        "contentHash": "RrlWQ3yXla+ud9JBWDIY9GnUS/DS44r3ObqqV7wdWt1GhS+SveCe0MBDL238VXYoV2mWnX/DhO2LdTq5FTlT7g=="
+        "requested": "[4.0.4, )",
+        "resolved": "4.0.4",
+        "contentHash": "DDFUAIz/vzEEcEmsjBJ3+CrGWQu/GTmOzVSr11+onWucsA6JKY/k25yQG9dGCOzF27DV/g+yhWeI1k7YWmYhAg=="
       },
       "xunit.v3.extensibility.core": {
         "type": "CentralTransitive",
-        "requested": "[4.0.3, )",
-        "resolved": "4.0.3",
-        "contentHash": "TBYqQKyT+XBDLSHjG6PnmQpooqatflBcWvNiESVS5ptQxWXVf/FGlkUfkNyHKRCUDSCxxHIJNgwO+SRosUmZEw==",
+        "requested": "[4.0.4, )",
+        "resolved": "4.0.4",
+        "contentHash": "HridVtNMjkbvFrsC6N5FVWs6q2PyxD6RtlCSFGTpgwnc8diFCRTnPCBgeeEzf1fOGhyPZMAXX68UPCuWWa+0yA==",
         "dependencies": {
-          "xunit.v3.common": "[4.0.3]"
+          "xunit.v3.common": "[4.0.4]"
         }
       }
     }

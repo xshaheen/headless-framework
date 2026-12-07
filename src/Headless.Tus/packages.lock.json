@@ -102,9 +102,9 @@
       },
       "tusdotnet": {
         "type": "Direct",
-        "requested": "[2.12.0, )",
-        "resolved": "2.12.0",
-        "contentHash": "q4uBCdkENl8kLRLeXe3PV5+52RwdisobobdWlB7ARoYonbozL9gdF+y4zWlZt1Deq/vZRO9F7b1r7Xz4O83cdg=="
+        "requested": "[2.13.0, )",
+        "resolved": "2.13.0",
+        "contentHash": "uyuZS1TVAka13lOFVD0EEDy3pSWvBWZ9G1Ykr7oNE04JjlFay+iQn7yyxsVfp3sU2X+TPw9DJaIbBfzKHEFF/w=="
       },
       "Microsoft.Build.Tasks.Git": {
         "type": "Transitive",
