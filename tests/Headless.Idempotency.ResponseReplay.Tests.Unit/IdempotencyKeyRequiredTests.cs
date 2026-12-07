@@ -29,6 +29,158 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_refuse_keyless_request_when_decorated_with_require_idempotency_key_attribute()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var context = _WithEndpoint(CreateContext(), new RequireIdempotencyKeyAttribute());
+        var nextCalled = false;
+
+        // when
+        await middleware.InvokeAsync(context, _ => _Run(() => nextCalled = true));
+
+        // then
+        nextCalled.Should().BeFalse();
+        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        operations.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_let_disable_response_replay_beat_require_idempotency_key_attribute_and_respect_override_order()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var disabled = _WithEndpoint(
+            CreateContext(),
+            new RequireIdempotencyKeyAttribute(),
+            new DisableResponseReplayAttribute()
+        );
+        var optedOutByOrder = _WithEndpoint(
+            CreateContext(),
+            new RequireIdempotencyKeyAttribute(),
+            new HttpIdempotencyMetadata(static o => o.KeyRequired = false)
+        );
+        var calls = 0;
+
+        // when
+        await middleware.InvokeAsync(disabled, _ => _Run(() => calls++));
+        await middleware.InvokeAsync(optedOutByOrder, _ => _Run(() => calls++));
+
+        // then
+        calls.Should().Be(2);
+        operations.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_expose_active_admission_through_ambient_accessor_and_restore_after_handler()
+    {
+        // given
+        var operations = CreateAdmittingOperations();
+        var admissionAccessor = AsyncLocalIdempotencyAdmissionAccessor.Instance;
+        var middleware = CreateMiddleware(operations: operations, admissionAccessor: admissionAccessor);
+        var context = CreateContext(idempotencyKey: "accessor-key");
+        IdempotentAdmission? observedInsideHandler = null;
+
+        admissionAccessor.Admission.Should().BeNull();
+
+        // when
+        await middleware.InvokeAsync(
+            context,
+            ctx =>
+            {
+                observedInsideHandler = admissionAccessor.Admission;
+                ctx.Response.StatusCode = StatusCodes.Status201Created;
+                return Task.CompletedTask;
+            }
+        );
+
+        // then
+        observedInsideHandler.Should().NotBeNull();
+        observedInsideHandler.Should().BeSameAs(context.GetHttpIdempotencyContext()!.Admission);
+        admissionAccessor.Admission.Should().BeNull("ambient scope is restored once the handler exits");
+    }
+
+    [Fact]
+    public void should_attach_openapi_contract_automatically_for_mvc_actions_with_require_idempotency_key_attribute()
+    {
+        // given
+        var convention = new RequireIdempotencyKeyContractConvention(Monitor(new HttpIdempotencyOptions()));
+        var controllerType = System.Reflection.IntrospectionExtensions.GetTypeInfo(typeof(ProbeIdempotentController));
+        var controller = new Microsoft.AspNetCore.Mvc.ApplicationModels.ControllerModel(controllerType, []);
+
+        var postAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.Create),
+            [new RequireIdempotencyKeyAttribute()],
+            HttpMethods.Post
+        );
+        var getAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.Read),
+            [new RequireIdempotencyKeyAttribute()],
+            HttpMethods.Get
+        );
+        var disabledAction = _CreateActionModel(
+            controller,
+            nameof(ProbeIdempotentController.OptedOut),
+            [new RequireIdempotencyKeyAttribute(), new DisableResponseReplayAttribute()],
+            HttpMethods.Post
+        );
+        controller.Actions.Add(postAction);
+        controller.Actions.Add(getAction);
+        controller.Actions.Add(disabledAction);
+
+        var app = new Microsoft.AspNetCore.Mvc.ApplicationModels.ApplicationModel();
+        app.Controllers.Add(controller);
+
+        // when
+        convention.Apply(app);
+
+        // then
+        var contract = postAction
+            .Selectors[0]
+            .EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>()
+            .Should()
+            .ContainSingle()
+            .Subject;
+        contract.RequestHeaders.Should().ContainSingle().Which.Required.Should().BeTrue();
+        getAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
+        disabledAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
+    }
+
+    private static Microsoft.AspNetCore.Mvc.ApplicationModels.ActionModel _CreateActionModel(
+        Microsoft.AspNetCore.Mvc.ApplicationModels.ControllerModel controller,
+        string methodName,
+        IReadOnlyList<object> attributes,
+        string httpMethod
+    )
+    {
+        var method = typeof(ProbeIdempotentController).GetMethod(methodName)!;
+        var action = new Microsoft.AspNetCore.Mvc.ApplicationModels.ActionModel(method, attributes)
+        {
+            Controller = controller,
+        };
+        var selector = new Microsoft.AspNetCore.Mvc.ApplicationModels.SelectorModel();
+        selector.ActionConstraints.Add(
+            new Microsoft.AspNetCore.Mvc.ActionConstraints.HttpMethodActionConstraint([httpMethod])
+        );
+        action.Selectors.Add(selector);
+        return action;
+    }
+
+    private sealed class ProbeIdempotentController
+    {
+        public void Create() { }
+
+        public void Read() { }
+
+        public void OptedOut() { }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

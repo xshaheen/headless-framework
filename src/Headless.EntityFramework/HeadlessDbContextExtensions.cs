@@ -2,6 +2,7 @@
 
 using Headless;
 using Headless.Checks;
+using Headless.EntityFramework;
 using Headless.Primitives;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 
@@ -94,7 +95,7 @@ public static class HeadlessDbContextExtensions
     /// <returns>The number of state entries written to the database.</returns>
     /// <exception cref="ConflictException">The save violated a constraint in <paramref name="conflicts" />.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
-    public static async Task<int> SaveChangesOrConflictAsync(
+    public static Task<int> SaveChangesOrConflictAsync(
         this DbContext context,
         IReadOnlyDictionary<string, ErrorDescriptor> conflicts,
         CancellationToken cancellationToken = default
@@ -103,27 +104,102 @@ public static class HeadlessDbContextExtensions
         Argument.IsNotNull(context);
         Argument.IsNotNull(conflicts);
 
+        return context.SaveChangesOrConflictAsync(
+            violation =>
+                violation.ConstraintName is not null
+                && conflicts.TryGetValue(violation.ConstraintName, out var conflict)
+                    ? conflict
+                    : null,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Saves the context's changes and turns a unique-key, foreign-key, or CHECK constraint violation for which
+    /// <paramref name="describe" /> returns an <see cref="ErrorDescriptor" /> into a <see cref="ConflictException" />.
+    /// </summary>
+    /// <remarks>
+    /// Use this overload when the conflict error is built from the failed save itself, such as naming the duplicate
+    /// value held by one of <see cref="ConstraintViolation.Entries" /> or matching constraints dynamically by name and
+    /// <see cref="ConstraintViolation.Kind" /> (including unnamed violations where
+    /// <see cref="ConstraintViolation.ConstraintName" /> is <see langword="null" />). A violation for which
+    /// <paramref name="describe" /> returns <see langword="null" /> and any other failure propagate unchanged.
+    /// </remarks>
+    /// <param name="context">The context to save.</param>
+    /// <param name="describe">
+    /// Maps the violated constraint and its failed entries to a domain conflict error, or returns
+    /// <see langword="null" /> to let the original exception propagate.
+    /// </param>
+    /// <param name="cancellationToken">The token to cancel the save.</param>
+    /// <returns>The number of state entries written to the database.</returns>
+    /// <exception cref="ConflictException">
+    /// The save violated a unique, foreign-key, or CHECK constraint and <paramref name="describe" /> returned an error.
+    /// </exception>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+    public static async Task<int> SaveChangesOrConflictAsync(
+        this DbContext context,
+        Func<ConstraintViolation, ErrorDescriptor?> describe,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(describe);
+
         try
         {
             return await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception)
-            when (_ViolatedConstraintName(exception) is { } constraintName
-                && conflicts.TryGetValue(constraintName, out var conflict)
-            )
+        catch (Exception exception) when (_TryGetConstraintViolation(exception, out var violation))
         {
-            throw new ConflictException(conflict, exception);
+            if (describe(violation) is { } conflict)
+            {
+                throw new ConflictException(conflict, exception);
+            }
+
+            throw;
         }
     }
 
-    private static string? _ViolatedConstraintName(Exception exception)
+    private static bool _TryGetConstraintViolation(
+        Exception exception,
+        [NotNullWhen(true)] out ConstraintViolation? violation
+    )
     {
         if (RelationalFaults.IsUniqueViolation(exception, out var constraintName))
         {
-            return constraintName;
+            violation = new ConstraintViolation(
+                constraintName,
+                ConstraintViolationKind.Unique,
+                exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
+            );
+
+            return true;
         }
 
-        return RelationalFaults.IsReferenceViolation(exception, out constraintName) ? constraintName : null;
+        if (RelationalFaults.IsReferenceViolation(exception, out constraintName))
+        {
+            violation = new ConstraintViolation(
+                constraintName,
+                ConstraintViolationKind.Reference,
+                exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
+            );
+
+            return true;
+        }
+
+        if (RelationalFaults.IsCheckViolation(exception, out constraintName))
+        {
+            violation = new ConstraintViolation(
+                constraintName,
+                ConstraintViolationKind.Check,
+                exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
+            );
+
+            return true;
+        }
+
+        violation = null;
+        return false;
     }
 
     /// <summary>

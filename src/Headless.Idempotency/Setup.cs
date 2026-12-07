@@ -55,6 +55,7 @@ public static class SetupHeadlessIdempotency
             // swaps it for the AsyncLocal-backed tenant unless the host registered a real one.
             services.TryAddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
             services.AddOrReplaceFallbackSingleton<ICurrentTenant, NullCurrentTenant, CurrentTenant>();
+            services.TryAddSingleton<IIdempotencyAdmissionAccessor>(AsyncLocalIdempotencyAdmissionAccessor.Instance);
 
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<IdempotencyRequestResolver>();

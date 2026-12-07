@@ -202,26 +202,32 @@ public sealed class HttpIdempotencyOptions
 
     /// <summary>
     /// Returns the options an endpoint runs with: these options when it attached no overrides, otherwise a
-    /// <see cref="Clone"/> with every attachment applied in the order the endpoint declared them, so
-    /// <c>RequireIdempotencyKey()</c> and <c>WithIdempotency(...)</c> compose instead of the last one silently replacing
-    /// the other.
+    /// <see cref="Clone"/> with every <see cref="HttpIdempotencyMetadata"/> and
+    /// <see cref="RequireIdempotencyKeyAttribute"/> applied in the order the endpoint declared them, so
+    /// <c>RequireIdempotencyKey()</c>, <c>[RequireIdempotencyKey]</c>, and <c>WithIdempotency(...)</c> compose instead
+    /// of the last one silently replacing the other.
     /// </summary>
     [Pure]
-    internal HttpIdempotencyOptions WithEndpointOverrides(IReadOnlyList<HttpIdempotencyMetadata> metadata)
+    internal HttpIdempotencyOptions WithEndpointMetadata(IReadOnlyList<object> metadata)
     {
-        if (metadata.Count == 0)
+        HttpIdempotencyOptions? cloned = null;
+
+        for (var i = 0; i < metadata.Count; i++)
         {
-            return this;
+            switch (metadata[i])
+            {
+                case HttpIdempotencyMetadata attached:
+                    cloned ??= Clone();
+                    attached.Configure(cloned);
+                    break;
+                case RequireIdempotencyKeyAttribute:
+                    cloned ??= Clone();
+                    cloned.KeyRequired = true;
+                    break;
+            }
         }
 
-        var cloned = Clone();
-
-        foreach (var attached in metadata)
-        {
-            attached.Configure(cloned);
-        }
-
-        return cloned;
+        return cloned ?? this;
     }
 
     /// <summary>

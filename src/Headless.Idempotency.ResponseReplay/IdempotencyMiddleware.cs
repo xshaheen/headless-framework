@@ -27,6 +27,7 @@ namespace Headless.Idempotency;
 internal sealed partial class IdempotencyMiddleware(
     IOptionsMonitor<HttpIdempotencyOptions> optionsMonitor,
     IIdempotentOperations operations,
+    IIdempotencyAdmissionAccessor admissionAccessor,
     ICurrentTenant currentTenant,
     ICurrentUser currentUser,
     IOptions<HttpTenantResolutionOptions> tenancyOptions,
@@ -421,6 +422,7 @@ internal sealed partial class IdempotencyMiddleware(
 
             try
             {
+                using var admissionScope = admissionAccessor.Change(admission);
                 await next(context).ConfigureAwait(false);
             }
             catch (Exception handlerEx)
@@ -768,7 +770,7 @@ internal sealed partial class IdempotencyMiddleware(
 
     private static HttpIdempotencyOptions _ResolveOptions(HttpContext context, HttpIdempotencyOptions appOptions)
     {
-        var metadata = context.GetEndpoint()?.Metadata.GetOrderedMetadata<HttpIdempotencyMetadata>();
+        var metadata = context.GetEndpoint()?.Metadata;
 
         // Clone + merge per request. A static cache keyed by metadata captured `appOptions` from
         // the first observation, which silently ignored subsequent IOptionsMonitor reloads for
@@ -776,7 +778,7 @@ internal sealed partial class IdempotencyMiddleware(
         // asymmetric drift that was very hard to debug. Cloning per request costs a struct copy
         // plus two HashSet allocations (Methods, ReplayHeaderAllowlist), well below request-flow
         // noise.
-        return metadata is null ? appOptions : appOptions.WithEndpointOverrides(metadata);
+        return metadata is null ? appOptions : appOptions.WithEndpointMetadata(metadata);
     }
 
     /// <summary>Returns the tenant the store keys this request's record under; see <see cref="IdempotencyRequestScope.StoreTenant" />.</summary>

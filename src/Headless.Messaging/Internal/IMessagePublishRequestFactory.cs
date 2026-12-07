@@ -244,7 +244,11 @@ internal sealed class MessagePublishRequestFactory(
             headers[Headers.DeliverBy] = deadline.ToString("O", CultureInfo.InvariantCulture);
         }
 
-        if (options?.RoutingAffinityKey is { } affinityKey)
+        var affinityKey =
+            options?.RoutingAffinityKey
+            ?? _ResolveRoutingAffinityKeyFromSelector(metadata, contentObj, declaredMessageType);
+
+        if (affinityKey is not null)
         {
             if (metadata is null || capabilityGate is null)
             {
@@ -258,9 +262,9 @@ internal sealed class MessagePublishRequestFactory(
         }
 
         _ApplyProviderHeaderContributions(headers, metadata, contentObj, declaredMessageType, messageName, lane);
-        if (options?.RoutingAffinityKey is { } contributedAffinityKey)
+        if (affinityKey is not null)
         {
-            capabilityGate!.ValidateRoutingAffinityKey(messageName, lane, contributedAffinityKey, headers);
+            capabilityGate!.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
         }
 
         headers[Headers.SentTime] = publishAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
@@ -447,6 +451,31 @@ internal sealed class MessagePublishRequestFactory(
         {
             throw new InvalidOperationException(
                 $"CorrelationFrom selector failed for message type '{messageType.FullName ?? messageType.Name}'.",
+                ex
+            );
+        }
+    }
+
+    private static string? _ResolveRoutingAffinityKeyFromSelector<T>(
+        MessageMetadata? metadata,
+        T? contentObj,
+        Type messageType
+    )
+    {
+        if (metadata?.RoutingAffinityKeySelector is null || contentObj is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var value = metadata.RoutingAffinityKeySelector(contentObj);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"RouteBy selector failed for message type '{messageType.FullName ?? messageType.Name}'.",
                 ex
             );
         }

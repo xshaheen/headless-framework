@@ -40,7 +40,8 @@ public sealed record MessageMetadata
         Func<object, string?>? correlationSelector,
         IReadOnlyDictionary<Type, object> providerConfigs,
         bool requiresRoutingAffinity = false,
-        bool rawPayload = false
+        bool rawPayload = false,
+        Func<object, string?>? routingAffinityKeySelector = null
     )
     {
         Route = route;
@@ -50,6 +51,7 @@ public sealed record MessageMetadata
         ProviderConfigs = providerConfigs;
         RequiresRoutingAffinity = requiresRoutingAffinity;
         RawPayload = rawPayload;
+        RoutingAffinityKeySelector = routingAffinityKeySelector;
     }
 
     /// <summary>Gets the route: contract type, resolved message name, and lane.</summary>
@@ -63,6 +65,9 @@ public sealed record MessageMetadata
 
     /// <summary>Gets the selector that reads a correlation identifier from a payload, when one was declared.</summary>
     public Func<object, string?>? CorrelationSelector { get; }
+
+    /// <summary>Gets the selector that reads a routing affinity key from a payload, when one was declared.</summary>
+    public Func<object, string?>? RoutingAffinityKeySelector { get; }
 
     /// <summary>
     /// Gets the provider configs attached to the contract, keyed by config type. A provider finds its own by type.

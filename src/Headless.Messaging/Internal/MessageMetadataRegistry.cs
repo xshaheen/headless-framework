@@ -48,6 +48,7 @@ internal sealed class MessageMetadataRegistry(
             }
 
             var correlationSelector = _MergeCorrelationSelector(group);
+            var routingAffinityKeySelector = _MergeRoutingAffinityKeySelector(group);
             var providerConfigs = _MergeProviderConfigs(group);
             var contractVersion = _MergeContractVersion(group);
 
@@ -59,7 +60,8 @@ internal sealed class MessageMetadataRegistry(
                 correlationSelector,
                 providerConfigs,
                 group.Any(static registration => registration.RequiresRoutingAffinity),
-                group.Any(static registration => registration.RawPayload)
+                group.Any(static registration => registration.RawPayload),
+                routingAffinityKeySelector
             );
         }
 
@@ -127,6 +129,25 @@ internal sealed class MessageMetadataRegistry(
             // Delegate semantic equality is not knowable here. Registration order is deterministic,
             // so repeated metadata blocks use the last explicit selector as the effective override.
             selector = registration.CorrelationSelector;
+        }
+
+        return selector;
+    }
+
+    private static Func<object, string?>? _MergeRoutingAffinityKeySelector(
+        IEnumerable<MessageRegistration> registrations
+    )
+    {
+        Func<object, string?>? selector = null;
+
+        foreach (var registration in registrations)
+        {
+            if (registration.RoutingAffinityKeySelector is null)
+            {
+                continue;
+            }
+
+            selector = registration.RoutingAffinityKeySelector;
         }
 
         return selector;
