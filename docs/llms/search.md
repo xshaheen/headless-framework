@@ -5,15 +5,19 @@ packages: Search, Search.PostgreSql, Search.PostgreSql.EntityFramework
 
 # Search
 
-> Arabic search keys. A versioned, closed rule table folds hamza seats, alef, teh marbuta, alef maksura, and Persian, Urdu, and Kurdish letter variants; deletes tashkeel, tatweel, and Quranic marks; folds Arabic presentation forms and accented Latin letters; and turns everything else into a word separator. PostgreSQL stores the key in a generated column with a trigram index and normalizes the query term with the same function, so `احمد` finds `أحمد`, `فاطمه` finds `فاطمة`, and `محمدى` finds `محمدي` through an index. The same rules run in C# for highlighting and in-memory work.
+> Language-agnostic trigram search, custom script-folding rule sets, and a built-in Arabic (+ Latin) search key preset. A closed, versioned `SearchRuleSet` compiles into both a single-pass C# normalizer and an `IMMUTABLE STRICT PARALLEL SAFE` PostgreSQL function, so in-memory highlighting and database queries never disagree. `ArabicSearchRuleSet.V1` ships out of the box (folding hamza seats, alef, teh marbuta, alef maksura, Persian/Urdu/Kurdish variants, tashkeel, tatweel, Quranic marks, presentation forms, and accented Latin letters), and `SearchRuleSetBuilder` lets any app define its own script or domain normalizer.
 
 ## Orientation
 
 `Headless.Search.PostgreSql` ships the database function and needs no EF Core. `Headless.Search.PostgreSql.EntityFramework` adds the EF Core model helpers on top of it. The default path:
 
 ```csharp
-// Ship the database function: resources provision creates it before any EF Core migration runs.
-builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
+// Ship the Arabic database function: resources provision creates ar_norm_v1 before any EF Core migration runs.
+builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString).AddArabicSearch());
+
+// Or ship a custom SearchRuleSet function (e.g. Latin accent-folding) without Arabic:
+// builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString)
+//     .AddSearchFunction("LatinSearch", "1", "latin_norm_v1", latinRules));
 
 // In the DbContext: one rule version per model, then a stored key per searchable column.
 protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -35,11 +39,19 @@ var ranked = await db.People
     .ThenBy(p => p.Id)
     .ToListAsync(ct);
 
-// Language-agnostic trigram search on any text column (no HasHeadlessArabicSearch required):
+// Language-agnostic trigram search on any text column (no HasHeadlessArabicSearch or AddArabicSearch required):
 // entity.HasTrigramIndex(a => a.Title);
 var articles = await db.Articles
     .WhereTrigramMatches(a => a.Title, term, SearchMatchMode.WordSimilarity)
     .OrderByTrigramRank(a => a.Title, term)
+    .ThenBy(a => a.Id)
+    .ToListAsync(ct);
+
+// Custom normalized search key with any EF Core-mapped DbFunction:
+// entity.HasNormalizedSearchKey(a => a.Title, a => a.TitleSearch, "latin_norm_v1", functionSchema: "headless");
+var normalized = await db.Articles
+    .WhereNormalizedSearchMatches(a => a.TitleSearch, term, t => MySearchFunctions.LatinNorm(t), SearchMatchMode.WordSimilarity)
+    .OrderByNormalizedSearchRank(a => a.TitleSearch, term, t => MySearchFunctions.LatinNorm(t))
     .ThenBy(a => a.Id)
     .ToListAsync(ct);
 ```
@@ -142,10 +154,17 @@ dotnet add package Headless.Search.PostgreSql
 ```
 
 ```csharp
+// Provider options only (for pg_trgm readiness health checks or trigram-only search):
 builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
-// or reuse the connection from services.AddPostgreSqlSql(connectionString): setup.UsePostgreSql();
-// or bind options: setup.UsePostgreSql(builder.Configuration.GetSection("Search"));
-// or: setup.UsePostgreSql(options => { options.ConnectionString = cs; options.Schema = "search"; });
+// Provision the built-in Arabic (+ Latin) search function (ar_norm_v1):
+builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString).AddArabicSearch());
+// Provision a custom SearchRuleSet function:
+builder.Services.AddHeadlessSearch(setup => setup
+    .UsePostgreSql(connectionString)
+    .AddSearchFunction("LatinSearch", "1", "latin_norm_v1", latinRules));
+// Or reuse the connection from services.AddPostgreSqlSql(connectionString): setup.UsePostgreSql().AddArabicSearch();
+// Or bind options: setup.UsePostgreSql(builder.Configuration.GetSection("Search")).AddArabicSearch();
+// Or: setup.UsePostgreSql(options => { options.ConnectionString = cs; options.Schema = "search"; }).AddArabicSearch();
 ```
 
 [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features) describes the parameterless overload and the shared `headless` schema.
@@ -194,9 +213,13 @@ dotnet add package Headless.Search.PostgreSql.EntityFramework
 | `modelBuilder.HasHeadlessArabicSearch(version, schema = "headless")` | Maps `ArabicSearchFunctions.Key` to `"schema".ar_norm_v{n}`, declares `pg_trgm`, and fixes the version and schema for the model's keys. |
 | `entity.HasArabicSearchKey(p => p.Source, p => p.Key, sourceColumn = null)` | A stored generated key column computed from the source column, with a GIN `gin_trgm_ops` index. |
 | `entity.HasArabicSearchKey(p => p.Source, "KeyProperty", sourceColumn = null)` | The same, as a shadow `string` property. Query it with `EF.Property<string>(entity, "KeyProperty")`. |
-| `entity.HasTrigramIndex(e => e.Column)` / `entity.HasTrigramIndex("Column")` | Declares `pg_trgm` on the model and adds a GIN `gin_trgm_ops` index on any text column, with no Arabic normalization required. |
+| `entity.HasTrigramIndex(e => e.Column)` / `entity.HasTrigramIndex("Column")` | Declares `pg_trgm` on the model and adds a GIN `gin_trgm_ops` index on any text column, with no normalization function required. |
+| `entity.HasNormalizedSearchKey(e => e.Source, e => e.Key, functionName, functionSchema = null, sourceColumn = null)` | A stored generated key column computed by any immutable PostgreSQL function, with a GIN `gin_trgm_ops` index. Also supports a shadow `keyProperty` overload. |
 | `query.WhereTrigramMatches(e => e.Column, term, mode = SearchMatchMode.Substring)` | Language-agnostic case-insensitive `ILIKE` (escaping `%`, `_`, `\`) or `ILIKE` + `pg_trgm` `<%` on any text column. A blank or `null` term matches no rows. |
 | `query.OrderByTrigramRank(e => e.Column, term)` / `ThenByTrigramRank(...)` | Orders descending by `COALESCE(word_similarity(@term, column), 0.0)`, putting exact matches ahead of typos and `NULL` columns last. |
+| `query.WhereNormalizedSearchMatches(e => e.Key, term, normalizer, mode = SearchMatchMode.Substring)` | Keeps rows whose stored key matches `normalizer(term)` via `LIKE` (`Substring`) or `LIKE` + `pg_trgm` `<%` (`WordSimilarity`), guarding empty normalized keys. |
+| `query.OrderByNormalizedSearchRank(e => e.Key, term, normalizer)` / `ThenByNormalizedSearchRank(...)` | Orders descending by `COALESCE(word_similarity(normalizer(@term), key), 0.0)`, coalescing nullable keys to `0.0`. |
+| `migrationBuilder.SetNormalizedSearchKeyExpression(table, column, sourceColumn, functionName, schema = null, functionSchema = null)` | Rebuilds a stored normalized search key with another SQL function through `SET EXPRESSION`. |
 | `query.WhereArabicSearchMatches(p => p.Key, term, mode = SearchMatchMode.Substring)` | Keeps rows matching the term's normalized key: `Substring` uses `LIKE`, `WordSimilarity` uses `LIKE` or `pg_trgm` `<%`. A term with an empty key, `null` included, matches no rows. |
 | `query.OrderByArabicSearchRank(p => p.Key, term)` / `ThenByArabicSearchRank(...)` | Orders descending by `COALESCE(word_similarity(ar_norm_v{n}(@term), key), 0.0)`, putting exact matches ahead of typos and nullable keys last. |
 | `ArabicSearchFunctions.Key(term)` | Translates to the mapped function in a query. Throws `InvalidOperationException` when called outside one. |

@@ -5,6 +5,8 @@ using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
 namespace Tests;
 
@@ -147,6 +149,131 @@ public sealed class PostgreSqlTrigramSearchModelTests : TestBase
         thenNullColumn.Should().Throw<ArgumentNullException>().WithParameterName("column");
     }
 
+    [Fact]
+    public void should_configure_normalized_search_key_for_mapped_and_shadow_properties()
+    {
+        using var context = new NormalizedDbContext(
+            static (_, entity) =>
+            {
+                entity.Property(a => a.Title).HasColumnName("title_text");
+                entity.HasNormalizedSearchKey(
+                    a => a.Title,
+                    a => a.TitleSearch,
+                    "latin_norm_v1",
+                    functionSchema: "headless"
+                );
+                entity.HasNormalizedSearchKey(a => a.Title, "shadow_key", "custom_norm", sourceColumn: "raw_title");
+            }
+        );
+
+        var designModel = context.GetService<IDesignTimeModel>().Model;
+        var article = designModel.FindEntityType(typeof(NormalizedArticle))!;
+        var mappedKey = article.FindProperty(nameof(NormalizedArticle.TitleSearch))!;
+        var shadowKey = article.FindProperty("shadow_key")!;
+
+        mappedKey.GetComputedColumnSql().Should().Be("\"headless\".\"latin_norm_v1\"(\"title_text\")");
+        mappedKey.GetIsStored().Should().BeTrue();
+        shadowKey.IsShadowProperty().Should().BeTrue();
+        shadowKey.GetComputedColumnSql().Should().Be("\"custom_norm\"(\"raw_title\")");
+        shadowKey.GetIsStored().Should().BeTrue();
+        article.GetIndexes().Should().HaveCount(2);
+        designModel.GetPostgresExtensions().Should().Contain(e => e.Name == "pg_trgm");
+    }
+
+    [Fact]
+    public void should_translate_normalized_search_matches_and_rank_with_custom_db_function()
+    {
+        using var context = new NormalizedDbContext();
+
+        var substringSql = context
+            .Articles.WhereNormalizedSearchMatches(a => a.TitleSearch, "Café", t => CustomSearchFunctions.LatinNorm(t))
+            .ToQueryString();
+        var wordSql = context
+            .Articles.WhereNormalizedSearchMatches(
+                a => a.TitleSearch,
+                "Cafe",
+                t => CustomSearchFunctions.LatinNorm(t),
+                SearchMatchMode.WordSimilarity
+            )
+            .OrderByNormalizedSearchRank(a => a.TitleSearch, "Cafe", t => CustomSearchFunctions.LatinNorm(t))
+            .ThenBy(a => a.Id)
+            .ToQueryString();
+        var thenBySql = context
+            .Articles.OrderBy(a => a.Id)
+            .ThenByNormalizedSearchRank(a => a.TitleSearch, "Cafe", t => CustomSearchFunctions.LatinNorm(t))
+            .ToQueryString();
+
+        substringSql.Should().Contain("-- @term='Café'");
+        substringSql.Should().Contain("\"TitleSearch\" LIKE '%' || COALESCE(headless.latin_norm_v1(@term), '') || '%'");
+        substringSql.Should().Contain("length(headless.latin_norm_v1(@term))::int > 0");
+        substringSql.Should().NotContain("<%");
+
+        wordSql.Should().Contain("headless.latin_norm_v1(@term) <% ");
+        wordSql.Should().Contain("COALESCE(word_similarity(headless.latin_norm_v1(@term");
+        wordSql.Should().Contain("0.0) DESC, ");
+
+        thenBySql.Should().Contain("ORDER BY a.\"Id\", COALESCE(word_similarity(headless.latin_norm_v1(@term), ");
+    }
+
+    [Fact]
+    public void should_reject_invalid_arguments_for_normalized_search_helpers()
+    {
+        using var context = new NormalizedDbContext();
+
+        var nullNormalizerWhere = () => context.Articles.WhereNormalizedSearchMatches(a => a.TitleSearch, "foo", null!);
+        var invalidModeWhere = () =>
+            context.Articles.WhereNormalizedSearchMatches(
+                a => a.TitleSearch,
+                "foo",
+                t => CustomSearchFunctions.LatinNorm(t),
+                (SearchMatchMode)999
+            );
+        var nullNormalizerOrder = () => context.Articles.OrderByNormalizedSearchRank(a => a.TitleSearch, "foo", null!);
+        var nullNormalizerThen = () =>
+            context.Articles.OrderBy(a => a.Id).ThenByNormalizedSearchRank(a => a.TitleSearch, "foo", null!);
+
+        nullNormalizerWhere.Should().Throw<ArgumentNullException>().WithParameterName("normalizer");
+        invalidModeWhere.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("mode");
+        nullNormalizerOrder.Should().Throw<ArgumentNullException>().WithParameterName("normalizer");
+        nullNormalizerThen.Should().Throw<ArgumentNullException>().WithParameterName("normalizer");
+    }
+
+    [Fact]
+    public void should_rebuild_normalized_search_key_with_set_expression()
+    {
+        var migration = new MigrationBuilder("Npgsql.EntityFrameworkCore.PostgreSQL");
+
+        migration.SetNormalizedSearchKeyExpression(
+            "articles",
+            "title_search",
+            "title",
+            "latin_norm_v2",
+            schema: "app",
+            functionSchema: "headless"
+        );
+        migration.SetNormalizedSearchKeyExpression("articles", "title_search", "title", "latin_norm_v2");
+
+        migration.Operations.Should().HaveCount(2);
+        migration
+            .Operations[0]
+            .Should()
+            .BeOfType<SqlOperation>()
+            .Which.Sql.Should()
+            .Be(
+                "ALTER TABLE \"app\".\"articles\" ALTER COLUMN \"title_search\" SET EXPRESSION AS "
+                    + "(\"headless\".\"latin_norm_v2\"(\"title\"));"
+            );
+        migration
+            .Operations[1]
+            .Should()
+            .BeOfType<SqlOperation>()
+            .Which.Sql.Should()
+            .Be(
+                "ALTER TABLE \"articles\" ALTER COLUMN \"title_search\" SET EXPRESSION AS "
+                    + "(\"latin_norm_v2\"(\"title\"));"
+            );
+    }
+
     private sealed class TrigramDbContext(
         Action<Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<Article>>? configure = null
     ) : DbContext
@@ -164,6 +291,37 @@ public sealed class PostgreSqlTrigramSearchModelTests : TestBase
         }
     }
 
+    private sealed class NormalizedDbContext(
+        Action<
+            ModelBuilder,
+            Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<NormalizedArticle>
+        >? configure = null
+    ) : DbContext
+    {
+        public DbSet<NormalizedArticle> Articles => Set<NormalizedArticle>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+            optionsBuilder
+                .UseNpgsql("Host=localhost;Database=search;Username=postgres;Password=unused")
+                .ReplaceService<IModelCacheKeyFactory, PerInstanceModelCacheKeyFactory>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .HasDbFunction(() => CustomSearchFunctions.LatinNorm(default))
+                .HasSchema("headless")
+                .HasName("latin_norm_v1")
+                .IsNullable();
+
+            configure?.Invoke(modelBuilder, modelBuilder.Entity<NormalizedArticle>());
+        }
+    }
+
+    private static class CustomSearchFunctions
+    {
+        public static string? LatinNorm(string? value) => throw new NotSupportedException();
+    }
+
     private sealed class PerInstanceModelCacheKeyFactory : IModelCacheKeyFactory
     {
         public object Create(DbContext context, bool designTime) => (context, designTime);
@@ -174,5 +332,14 @@ public sealed class PostgreSqlTrigramSearchModelTests : TestBase
         public int Id { get; set; }
 
         public string? Title { get; set; }
+    }
+
+    private sealed class NormalizedArticle
+    {
+        public int Id { get; set; }
+
+        public string Title { get; set; } = string.Empty;
+
+        public string? TitleSearch { get; set; }
     }
 }

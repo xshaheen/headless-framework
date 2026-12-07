@@ -31,6 +31,174 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     private static readonly Expression<Func<string?, string, double>> _Rank = (column, term) =>
         ((double?)EF.Functions.TrigramsWordSimilarity(term, column!)) ?? 0d;
 
+    // Normalized-key templates: normalizedTerm is replaced with the caller's mapped DbFunction expression.
+    private static readonly Expression<Func<string?, string?, bool>> _NormalizedSubstringMatch = (
+        key,
+        normalizedTerm
+    ) => EF.Functions.Like(key, "%" + normalizedTerm + "%") && normalizedTerm!.Length > 0;
+
+    private static readonly Expression<Func<string?, string?, bool>> _NormalizedWordSimilarityMatch = (
+        key,
+        normalizedTerm
+    ) =>
+        (
+            EF.Functions.Like(key, "%" + normalizedTerm + "%")
+            || EF.Functions.TrigramsAreWordSimilar(normalizedTerm!, key!)
+        )
+        && normalizedTerm!.Length > 0;
+
+    private static readonly Expression<Func<string?, string?, double>> _NormalizedRank = (key, normalizedTerm) =>
+        ((double?)EF.Functions.TrigramsWordSimilarity(normalizedTerm!, key!)) ?? 0d;
+
+    /// <summary>
+    /// Keeps the rows whose stored normalized <paramref name="searchKey" /> matches the normalized
+    /// <paramref name="term" />, normalizing <paramref name="term" /> in the database via <paramref name="normalizer" />.
+    /// </summary>
+    /// <typeparam name="T">The entity type.</typeparam>
+    /// <param name="query">The query to filter.</param>
+    /// <param name="searchKey">
+    /// The stored search key column, declared with <c>HasNormalizedSearchKey</c> or <c>HasArabicSearchKey</c>.
+    /// </param>
+    /// <param name="term">The text the user searched for.</param>
+    /// <param name="normalizer">
+    /// An expression invoking the EF Core-mapped database normalization function (for example
+    /// <c>t =&gt; MySearchFunctions.Normalize(t)</c>).
+    /// </param>
+    /// <param name="mode">
+    /// Whether to require a normalized substring match (<see cref="SearchMatchMode.Substring" />, the default) or also
+    /// accept <c>pg_trgm</c> word-similarity matches (<see cref="SearchMatchMode.WordSimilarity" />).
+    /// </param>
+    /// <returns>The filtered query.</returns>
+    /// <remarks>
+    /// <para>
+    /// A term whose normalized key is empty or <see langword="null" /> matches no rows, avoiding a bare
+    /// <c>LIKE '%%'</c> that would match every row. Expects a search-key normalizer that strips punctuation and
+    /// <c>LIKE</c> metacharacters (such as a function compiled from <see cref="SearchRuleSet" />); for raw un-normalized
+    /// text columns, use <see cref="WhereTrigramMatches{T}" /> instead.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="query" />, <paramref name="searchKey" />, or <paramref name="normalizer" /> is
+    /// <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
+    [MustUseReturnValue]
+    public static IQueryable<T> WhereNormalizedSearchMatches<T>(
+        this IQueryable<T> query,
+        Expression<Func<T, string?>> searchKey,
+        string? term,
+        Expression<Func<string?, string?>> normalizer,
+        SearchMatchMode mode = SearchMatchMode.Substring
+    )
+    {
+        Argument.IsNotNull(query);
+        Argument.IsNotNull(searchKey);
+        Argument.IsNotNull(normalizer);
+
+        var template = mode switch
+        {
+            SearchMatchMode.Substring => _NormalizedSubstringMatch,
+            SearchMatchMode.WordSimilarity => _NormalizedWordSimilarityMatch,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown search match mode."),
+        };
+
+        var normalizedTerm = _BindNormalizer(normalizer, term);
+
+        var body = ReplacingExpressionVisitor.Replace(
+            [template.Parameters[0], template.Parameters[1]],
+            [searchKey.Body, normalizedTerm],
+            template.Body
+        );
+
+        return query.Where(Expression.Lambda<Func<T, bool>>(body, searchKey.Parameters));
+    }
+
+    /// <summary>
+    /// Orders the rows by PostgreSQL <c>pg_trgm</c> word similarity between <paramref name="searchKey" /> and the
+    /// database-normalized <paramref name="term" />, highest first.
+    /// </summary>
+    /// <typeparam name="T">The entity type.</typeparam>
+    /// <param name="query">The query to order.</param>
+    /// <param name="searchKey">The stored search key column.</param>
+    /// <param name="term">The text the user searched for.</param>
+    /// <param name="normalizer">
+    /// An expression invoking the EF Core-mapped database normalization function (for example
+    /// <c>t =&gt; MySearchFunctions.Normalize(t)</c>).
+    /// </param>
+    /// <returns>The ordered query. Chain <c>ThenBy</c> for deterministic tie-breaking.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="query" />, <paramref name="searchKey" />, or <paramref name="normalizer" /> is
+    /// <see langword="null" />.
+    /// </exception>
+    [MustUseReturnValue]
+    public static IOrderedQueryable<T> OrderByNormalizedSearchRank<T>(
+        this IQueryable<T> query,
+        Expression<Func<T, string?>> searchKey,
+        string? term,
+        Expression<Func<string?, string?>> normalizer
+    )
+    {
+        Argument.IsNotNull(query);
+        Argument.IsNotNull(searchKey);
+        Argument.IsNotNull(normalizer);
+
+        return query.OrderByDescending(_NormalizedRankSelector(searchKey, term, normalizer));
+    }
+
+    /// <summary>
+    /// Performs a subsequent descending ordering by PostgreSQL <c>pg_trgm</c> word similarity between
+    /// <paramref name="searchKey" /> and the database-normalized <paramref name="term" />.
+    /// </summary>
+    /// <typeparam name="T">The entity type.</typeparam>
+    /// <param name="query">The already-ordered query.</param>
+    /// <param name="searchKey">The stored search key column.</param>
+    /// <param name="term">The text the user searched for.</param>
+    /// <param name="normalizer">An expression invoking the EF Core-mapped database normalization function.</param>
+    /// <returns>The ordered query.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="query" />, <paramref name="searchKey" />, or <paramref name="normalizer" /> is
+    /// <see langword="null" />.
+    /// </exception>
+    [MustUseReturnValue]
+    public static IOrderedQueryable<T> ThenByNormalizedSearchRank<T>(
+        this IOrderedQueryable<T> query,
+        Expression<Func<T, string?>> searchKey,
+        string? term,
+        Expression<Func<string?, string?>> normalizer
+    )
+    {
+        Argument.IsNotNull(query);
+        Argument.IsNotNull(searchKey);
+        Argument.IsNotNull(normalizer);
+
+        return query.ThenByDescending(_NormalizedRankSelector(searchKey, term, normalizer));
+    }
+
+    private static Expression _BindNormalizer(Expression<Func<string?, string?>> normalizer, string? term)
+    {
+        // A captured variable, not a constant: EF Core sends it as a parameter, so every term shares one plan.
+        Expression<Func<string?>> termAccess = () => term;
+
+        return ReplacingExpressionVisitor.Replace(normalizer.Parameters[0], termAccess.Body, normalizer.Body);
+    }
+
+    private static Expression<Func<T, double>> _NormalizedRankSelector<T>(
+        Expression<Func<T, string?>> searchKey,
+        string? term,
+        Expression<Func<string?, string?>> normalizer
+    )
+    {
+        var normalizedTerm = _BindNormalizer(normalizer, term);
+
+        var body = ReplacingExpressionVisitor.Replace(
+            [_NormalizedRank.Parameters[0], _NormalizedRank.Parameters[1]],
+            [searchKey.Body, normalizedTerm],
+            _NormalizedRank.Body
+        );
+
+        return Expression.Lambda<Func<T, double>>(body, searchKey.Parameters);
+    }
+
     /// <summary>
     /// Keeps the rows whose <paramref name="column" /> matches <paramref name="term" /> case-insensitively using
     /// PostgreSQL <c>pg_trgm</c>.

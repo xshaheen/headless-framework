@@ -42,6 +42,11 @@ public static class SetupSearch
                 extension.AddServices(services);
             }
 
+            foreach (var action in setup.PostProviderActions)
+            {
+                action(services);
+            }
+
             return services;
         }
     }

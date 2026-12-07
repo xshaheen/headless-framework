@@ -105,11 +105,85 @@ public sealed class PostgreSqlArabicSearchSchemaTests : TestBase
         options.Schema.Should().Be("headless");
     }
 
+    [Fact]
+    public async Task should_not_register_any_schema_contribution_when_only_use_postgresql_is_called()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessSearch(setup => setup.UsePostgreSql(_ConnectionString));
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetServices<SchemaContribution>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_export_a_custom_search_rule_set_function_step()
+    {
+        var rules = new SearchRuleSetBuilder()
+            .Output('a', 'z')
+            .Output('-')
+            .Map('A', 'a')
+            .Map('e', 0x00E9)
+            .Expand("ss", 0x00DF)
+            .Delete(0x0300, 0x036F)
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessSearch(setup =>
+            setup
+                .UsePostgreSql(options =>
+                {
+                    options.ConnectionString = _ConnectionString;
+                    options.Schema = "search";
+                })
+                .AddSearchFunction("LatinSearch", "1", "latin_norm_v1", rules)
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        var script = provider.GetRequiredService<SchemaRunner>().ExportScript(PostgreSqlSchemaDialect.Instance);
+
+        script.Should().Contain("-- LatinSearch/1: Create latin_norm_v1.");
+        script.Should().Contain("CREATE FUNCTION \"search\".\"latin_norm_v1\"(value text)");
+        script.Should().Contain("n.nspname = 'search' AND p.proname = 'latin_norm_v1'");
+        script.Should().NotContain("CREATE OR REPLACE");
+    }
+
+    [Fact]
+    public void should_format_qualified_names_and_calls_for_custom_functions()
+    {
+        Headless
+            .Search.PostgreSql.PostgreSqlSearchFunction.QualifiedName("headless", "latin_norm_v1")
+            .Should()
+            .Be("\"headless\".\"latin_norm_v1\"");
+        Headless
+            .Search.PostgreSql.PostgreSqlSearchFunction.QualifiedName(null, "latin_norm_v1")
+            .Should()
+            .Be("\"latin_norm_v1\"");
+        Headless
+            .Search.PostgreSql.PostgreSqlSearchFunction.Call("headless", "latin_norm_v1", "Title")
+            .Should()
+            .Be("\"headless\".\"latin_norm_v1\"(\"Title\")");
+        Headless
+            .Search.PostgreSql.PostgreSqlSearchFunction.Call(null, "latin_norm_v1", "Title")
+            .Should()
+            .Be("\"latin_norm_v1\"(\"Title\")");
+
+        var blankSchema = () => Headless.Search.PostgreSql.PostgreSqlSearchFunction.QualifiedName(" ", "latin_norm_v1");
+        var blankFn = () => Headless.Search.PostgreSql.PostgreSqlSearchFunction.QualifiedName("headless", " ");
+        var blankColumn = () =>
+            Headless.Search.PostgreSql.PostgreSqlSearchFunction.Call("headless", "latin_norm_v1", " ");
+
+        blankSchema.Should().Throw<ArgumentException>().WithParameterName("schema");
+        blankFn.Should().Throw<ArgumentException>().WithParameterName("functionName");
+        blankColumn.Should().Throw<ArgumentException>().WithParameterName("column");
+    }
+
     private static ServiceProvider _Provider(Action<Headless.Search.PostgreSql.PostgreSqlSearchOptions> configure)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessSearch(setup => setup.UsePostgreSql(configure));
+        services.AddHeadlessSearch(setup => setup.UsePostgreSql(configure).AddArabicSearch());
 
         return services.BuildServiceProvider();
     }

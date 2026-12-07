@@ -80,7 +80,7 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
             _AddPeopleContext(builder.Services, connectionString);
         }
 
-        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString));
+        builder.Services.AddHeadlessSearch(setup => setup.UsePostgreSql(connectionString).AddArabicSearch());
 
         if (!migrationsFirst)
         {
