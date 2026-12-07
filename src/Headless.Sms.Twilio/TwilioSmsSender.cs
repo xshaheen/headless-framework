@@ -53,6 +53,18 @@ internal sealed class TwilioSmsSender(
         30006, // Landline or unreachable carrier.
     ]);
 
+    // Sender or account configuration the provider refuses on every send until someone changes it.
+    private static readonly FrozenSet<int> _ConfigurationErrors = FrozenSet.ToFrozenSet([
+        21212, // Invalid 'From' number.
+        21606, // 'From' number is not a valid message-capable Twilio number for this account.
+        21659, // 'From' is not a Twilio phone number, or short code country mismatch.
+        21660, // Mismatch between the 'From' number and the account.
+        21703, // The Messaging Service has no phone number available to send the message.
+        21704, // The Messaging Service contains no phone numbers.
+        30029, // Invalid ContentRetention: the account is not enabled for Message Redaction.
+        30030, // Invalid AddressRetention: the account is not enabled for Message Redaction.
+    ]);
+
     // Snapshot for this instance's options name — never CurrentValue, which binds the default options and
     // would bleed configuration across keyed instances.
     private readonly TwilioSmsOptions _options = optionsMonitor.Get(optionsName);
@@ -167,6 +179,7 @@ internal sealed class TwilioSmsSender(
             401 => SmsFailureKind.AuthFailure,
             _ when _AuthErrors.Contains(code) => SmsFailureKind.AuthFailure,
             _ when _InvalidRecipientErrors.Contains(code) => SmsFailureKind.InvalidRecipient,
+            _ when _ConfigurationErrors.Contains(code) => SmsFailureKind.Configuration,
             429 => SmsFailureKind.RateLimited,
             _ when code == _TooManyRequestsError => SmsFailureKind.RateLimited,
             >= 500 and < 600 => SmsFailureKind.Transient,

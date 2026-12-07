@@ -158,7 +158,15 @@ public interface IPermissionManager
     /// Removes the grant or explicit prohibition recorded for a single permission on the given provider target,
     /// returning it to its undefined (inherited) state.
     /// </summary>
-    /// <exception cref="Headless.ConflictException">The permission or provider is not defined, or the permission is disabled.</exception>
+    /// <remarks>
+    /// A name that is no longer defined is accepted, so an application can remove the grant of a permission it retired;
+    /// unsetting a name with no grant does nothing. <see cref="SetAsync(string, string, string, bool, CancellationToken)"/>
+    /// still refuses an undefined name.
+    /// </remarks>
+    /// <exception cref="Headless.ConflictException">
+    /// No grant provider with <paramref name="providerName"/> is registered, or the permission is defined but disabled or
+    /// does not allow <paramref name="providerName"/>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>
@@ -174,7 +182,14 @@ public interface IPermissionManager
     /// provider target, returning only those permissions to their undefined (inherited) state while leaving other
     /// grants intact.
     /// </summary>
-    /// <exception cref="Headless.ConflictException">A permission or the provider is not defined, or a permission is disabled.</exception>
+    /// <remarks>
+    /// Names that are no longer defined are accepted, so an application can remove the grants of permissions it retired;
+    /// a name with no grant is skipped.
+    /// </remarks>
+    /// <exception cref="Headless.ConflictException">
+    /// No grant provider with <paramref name="providerName"/> is registered, or a defined permission is disabled or does
+    /// not allow <paramref name="providerName"/>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="permissionNames"/> is empty, or <paramref name="providerName"/> or <paramref name="providerKey"/>
     /// is text some provider would not keep unchanged as a key.

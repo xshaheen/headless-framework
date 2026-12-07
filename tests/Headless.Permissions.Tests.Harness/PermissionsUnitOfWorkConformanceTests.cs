@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless;
 using Headless.DistributedLocks;
 using Headless.Permissions;
 using Headless.Testing.Tests;
@@ -197,6 +198,91 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync())
             .Should()
             .Be(0);
+    }
+
+    [Fact]
+    public async Task should_unset_the_grants_of_a_retired_permission_while_setting_it_still_throws()
+    {
+        // given grants stored while "Users.Retired" was still defined, and a grant of a defined permission
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "admin", isGranted: true),
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "editor", isGranted: false),
+            ],
+            AbortToken
+        );
+        await manager.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when one grant is unset autonomously and the other inside a unit
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            await unit.Permissions.UnsetForRoleAsync("Users.Retired", "editor", AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // and unsetting the now absent grant again does nothing
+        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+
+        // then only the defined permission's grant remains
+        (await repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Create");
+        (await repository.GetListAsync("Role", "editor", AbortToken)).Should().BeEmpty();
+
+        // and setting the retired name still throws, autonomously and inside a unit, without writing
+        var set = () => manager.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+        await set.Should().ThrowAsync<ConflictException>();
+
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            var enlistedSet = () => unit.Permissions.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+            await enlistedSet.Should().ThrowAsync<ConflictException>();
+        }
+
+        (await _CountGrantsAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_unset_a_batch_mixing_defined_and_retired_permissions_autonomously_and_inside_a_unit()
+    {
+        // given two roles, each holding a retired grant and a defined one, and a defined grant the batch leaves alone
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "admin", isGranted: true),
+                new PermissionGrantRecord(Guid.NewGuid(), "Users.Retired", "Role", "editor", isGranted: true),
+            ],
+            AbortToken
+        );
+        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "admin", isGranted: true, AbortToken);
+        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "editor", isGranted: true, AbortToken);
+        string[] batch = ["Users.Retired", "Users.Create"];
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the batch is unset autonomously for one role and inside a unit for the other
+        await manager.UnsetAsync(batch, PermissionGrantProviderNames.Role, "admin", AbortToken);
+
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            await unit.Permissions.UnsetAsync(batch, PermissionGrantProviderNames.Role, "editor", AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then each role keeps only the grant outside the batch
+        (await repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Delete");
+        (await repository.GetListAsync("Role", "editor", AbortToken))
+            .Should()
+            .ContainSingle(x => x.Name == "Users.Delete");
     }
 
     private async Task<IHost> _StartHostAsync()

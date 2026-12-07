@@ -206,7 +206,7 @@ public sealed class PermissionManager(
         CancellationToken cancellationToken = default
     )
     {
-        await _ResolveAsync(permissionName, providerName, cancellationToken).ConfigureAwait(false);
+        await _EnsureUnsettableAsync([permissionName], providerName, cancellationToken).ConfigureAwait(false);
 
         var removedNames = await grantStore
             .UnsetAsync([permissionName], providerName, providerKey, cancellationToken)
@@ -222,11 +222,12 @@ public sealed class PermissionManager(
         CancellationToken cancellationToken = default
     )
     {
-        var (_, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
-            .ConfigureAwait(false);
+        Argument.IsNotNull(permissionNames);
+
+        await _EnsureUnsettableAsync(permissionNames, providerName, cancellationToken).ConfigureAwait(false);
 
         var removedNames = await grantStore
-            .UnsetAsync([.. definedPermissions.Select(x => x.Name)], providerName, providerKey, cancellationToken)
+            .UnsetAsync(permissionNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
@@ -305,7 +306,7 @@ public sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        await _ResolveAsync(permissionName, providerName, cancellationToken).ConfigureAwait(false);
+        await _EnsureUnsettableAsync([permissionName], providerName, cancellationToken).ConfigureAwait(false);
 
         var removedNames = await grantStore
             .UnsetEnlistedAsync(unitOfWork, [permissionName], providerName, providerKey, cancellationToken)
@@ -325,17 +326,12 @@ public sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var (_, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
-            .ConfigureAwait(false);
+        Argument.IsNotNull(permissionNames);
+
+        await _EnsureUnsettableAsync(permissionNames, providerName, cancellationToken).ConfigureAwait(false);
 
         var removedNames = await grantStore
-            .UnsetEnlistedAsync(
-                unitOfWork,
-                [.. definedPermissions.Select(x => x.Name)],
-                providerName,
-                providerKey,
-                cancellationToken
-            )
+            .UnsetEnlistedAsync(unitOfWork, permissionNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
@@ -370,15 +366,7 @@ public sealed class PermissionManager(
             await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.PermissionIsNotDefined(permissionName));
 
-        if (!permission.IsEnabled)
-        {
-            throw new ConflictException(errorsDescriptor.PermissionDisabled(permission.Name));
-        }
-
-        if (permission.Providers.Count != 0 && !permission.Providers.Contains(providerName, StringComparer.Ordinal))
-        {
-            throw new ConflictException(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
-        }
+        _EnsureWritable(permission, providerName);
 
         return (_FindProvider(providerName), permission);
     }
@@ -405,6 +393,61 @@ public sealed class PermissionManager(
             throw new ConflictException(errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions));
         }
 
+        _EnsureWritable(definedPermissions, providerName);
+
+        return (_FindProvider(providerName), definedPermissions);
+    }
+
+    /// <summary>
+    /// Checks an unset: a name no longer defined passes, so an application can remove the grant of a permission it
+    /// retired, while a defined one keeps the checks a write has. The provider must still be registered.
+    /// </summary>
+    private async Task _EnsureUnsettableAsync(
+        IReadOnlyCollection<string> permissionNames,
+        string providerName,
+        CancellationToken cancellationToken
+    )
+    {
+        if (permissionNames.Count == 1)
+        {
+            var permission = await definitionManager
+                .FindAsync(permissionNames.First(), cancellationToken)
+                .ConfigureAwait(false);
+
+            if (permission is not null)
+            {
+                _EnsureWritable(permission, providerName);
+            }
+        }
+        else
+        {
+            var allDefinitions = await definitionManager.GetPermissionsAsync(cancellationToken).ConfigureAwait(false);
+
+            var definedPermissions = allDefinitions
+                .Where(x => permissionNames.Contains(x.Name, StringComparer.Ordinal))
+                .ToList();
+
+            _EnsureWritable(definedPermissions, providerName);
+        }
+
+        _FindProvider(providerName);
+    }
+
+    private void _EnsureWritable(PermissionDefinition permission, string providerName)
+    {
+        if (!permission.IsEnabled)
+        {
+            throw new ConflictException(errorsDescriptor.PermissionDisabled(permission.Name));
+        }
+
+        if (permission.Providers.Count != 0 && !permission.Providers.Contains(providerName, StringComparer.Ordinal))
+        {
+            throw new ConflictException(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
+        }
+    }
+
+    private void _EnsureWritable(List<PermissionDefinition> definedPermissions, string providerName)
+    {
         var disabledPermissions = definedPermissions.Where(x => !x.IsEnabled).Select(x => x.Name).ToList();
 
         if (disabledPermissions.Count != 0)
@@ -412,7 +455,6 @@ public sealed class PermissionManager(
             throw new ConflictException(errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions));
         }
 
-        // Check if all permissions are granted
         var notDefinedProviderPermissions = definedPermissions
             .Where(x => x.Providers.Count != 0 && !x.Providers.Contains(providerName, StringComparer.Ordinal))
             .Select(x => x.Name)
@@ -424,8 +466,6 @@ public sealed class PermissionManager(
                 errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName)
             );
         }
-
-        return (_FindProvider(providerName), definedPermissions);
     }
 
     private IPermissionGrantProvider _FindProvider(string providerName)

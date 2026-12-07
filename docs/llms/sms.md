@@ -45,6 +45,7 @@ builder.Services.AddHeadlessSms(setup =>
 - Check `response.Success` after every send. A provider or transport failure returns a failed `SendSingleSmsResponse`. Only cancellation and argument validation (a null request, a null destination, empty text) throw. The response has `Success` and `FailureError`, not `IsSuccess` or `ErrorMessage`.
 - Never retry an `Unknown` failure automatically: a timeout or reset after sending is `Unknown`, because the provider may have delivered the message, and a retry can send it twice. A `Transient` failure means the request never left the process, so a retry is safe.
 - Handle `SmsFailureKind.Unknown` and a `default` branch whenever you `switch` on `SmsFailureKind`. The enum can gain members in a minor version.
+- Never retry a `Configuration` failure. The provider refused the sender or account setup (a sender the account does not own, an empty Messaging Service, a redaction option the account lacks), so every retry fails the same way. Alert an operator, and treat it as permanent like `InvalidRecipient` and `AuthFailure`.
 - Twilio and AWS SNS do not support bulk sends. Resolving `IBulkSmsSender` for them fails, so loop `SendAsync` instead. For a bulk-capable named sender, resolve `[FromKeyedServices("name")] IBulkSmsSender`.
 - HTTP providers never retry a send automatically, because a retried POST can deliver the message twice. Pass `configureResilience` to opt back in only when the provider deduplicates by an idempotency key.
 - Use the exact option names. Twilio: `Sid`, `AuthToken` (or `ApiKeySid` + `ApiKeySecret`), and `From` or `MessagingServiceSid` (not `AccountSid` or `PhoneNumber`). Infobip: `BasePath` and `Sender` (not `BaseUrl` or `SenderName`). Vodafone: `AccountId`, `Password`, and `SecureHash` (not OAuth client credentials).
@@ -93,7 +94,7 @@ For several recipients, `SendBulkSmsRequest` has `Destinations` (a list), `Text`
 - `Success`.
 - `FailureError`: non-null when `Success` is `false`. The compiler knows this after `if (!response.Success)`.
 - `ProviderMessageId`: the backend's id on success when it returns one (the Twilio SID, the SNS message id, or the Infobip bulk id), otherwise `null`.
-- `FailureKind`: an `SmsFailureKind` value. `None` on success. On failure, one of `Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, or `OutOfCredit`.
+- `FailureKind`: an `SmsFailureKind` value. `None` on success. On failure, one of `Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `OutOfCredit`, or `Configuration`.
 
 `FailureKind` is `Transient` only for a failure before the request left the process: a connection, name-resolution, or TLS error, a refused or unreachable socket, an open circuit, or a rate-limiter rejection. Any other transport fault is `Unknown`. A provider sets a finer kind only from its own documented signals ([Choosing a Provider](#choosing-a-provider) lists them) and never guesses from a generic HTTP status. No provider reports `OutOfCredit` yet.
 
@@ -113,7 +114,7 @@ Each HTTP provider's client is named `Headless:{Provider}Sms` for the default se
 
 | Provider | Region | Credentials | Bulk | Price cap | `FailureKind` beyond `Transient` and `Unknown` |
 | --- | --- | --- | --- | --- | --- |
-| Twilio | Global | `Sid` + `AuthToken` or `ApiKeySid`/`ApiKeySecret` | No | No | `AuthFailure`, `InvalidRecipient`, `RateLimited`, `Transient` (5xx and pre-send faults) |
+| Twilio | Global | `Sid` + `AuthToken` or `ApiKeySid`/`ApiKeySecret` | No | No | `AuthFailure`, `InvalidRecipient`, `Configuration`, `RateLimited`, `Transient` (5xx and pre-send faults) |
 | AWS SNS | Global | AWS credential chain | No | `MaxPrice` | `AuthFailure`, `RateLimited`, `InvalidRecipient` (opted out) |
 | Infobip | Global | `ApiKey`, account `BasePath` | Yes, per-recipient results | No | `InvalidRecipient` (undeliverable, expired, rejected) |
 | Cequens | MENA | `ApiKey`, `UserName` (token fetched for you) | Yes | No | `AuthFailure` |
@@ -575,14 +576,14 @@ builder.Services.AddHeadlessSms(setup => setup.UseTwilio(builder.Configuration.G
 | `ValidityPeriod` | No | Maximum time Twilio keeps the message queued before dropping it (whole seconds between `00:00:01` and `10:00:00` / 36,000 s). |
 | `SmartEncoded` | No | Replaces Unicode lookalikes with GSM-7 equivalents to avoid unintended UCS-2 splitting. |
 | `ShortenUrls` | No | Enables Twilio Messaging Services link shortening. Requires `MessagingServiceSid` when `true`. |
-| `ContentRetention` | No | `TwilioContentRetention` (`Retain` or `Discard`). Omitted when `null`. `Discard` requires Twilio Message Redaction on the account. |
-| `AddressRetention` | No | `TwilioAddressRetention` (`Retain` or `Obfuscate`). Omitted when `null`. `Obfuscate` requires Twilio Message Redaction on the account. |
+| `ContentRetention` | No | `TwilioContentRetention` (`Retain` or `Discard`). Omitted when `null`, the default. Set `Discard` when bodies carry personal data and the account has Twilio Message Redaction (a Twilio Editions feature). Without it, Twilio rejects every send carrying the parameter with `30029`, returned as `Configuration`. |
+| `AddressRetention` | No | `TwilioAddressRetention` (`Retain` or `Obfuscate`). Omitted when `null`, the default. Set `Obfuscate` to keep recipients' numbers out of Twilio's logs when the account has Message Redaction. Without it, Twilio rejects every send carrying the parameter with `30030`, returned as `Configuration`. |
 
 ### Design and runtime behavior
 
 - **Cancellation.** The sender does not pass your token to the Twilio send call. A token already cancelled throws before the call. Cancelling during the call does not stop it.
 - **Success.** `ProviderMessageId` is the Twilio message SID.
-- **Failure classification and PII safety.** Every failure returns a code-only `FailureError` (`twilio:{code}`, `twilio:http-{status}`, `twilio:connection`, or `twilio:unknown`) and logs only that code and `FailureKind`, never Twilio's error text or HTML error bodies that can echo the destination number. Status `401`, `403`, or codes `20003`, `20005`, `20008` return `AuthFailure`; documented invalid, unreachable, unpermitted-region, landline, or opted-out recipient codes (`21211`, `21214`, `21408`, `21610`, `21612`, `21614`, `30006`) return `InvalidRecipient`; status `429` or code `20429` returns `RateLimited`; HTTP `5xx` responses (including non-JSON edge responses captured before SDK parsing) and pre-send connection errors return `Transient`; other failures return `Unknown`.
+- **Failure classification and PII safety.** Every failure returns a code-only `FailureError` (`twilio:{code}`, `twilio:http-{status}`, `twilio:connection`, or `twilio:unknown`) and logs only that code and `FailureKind`, never Twilio's error text or HTML error bodies that can echo the destination number. Status `401`, `403`, or codes `20003`, `20005`, `20008` return `AuthFailure`; documented invalid, unreachable, unpermitted-region, landline, or opted-out recipient codes (`21211`, `21214`, `21408`, `21610`, `21612`, `21614`, `30006`) return `InvalidRecipient`; sender and account configuration codes (`21212`, `21606`, `21659`, `21660`, `21703`, `21704`, and the Message Redaction refusals `30029`, `30030`) return `Configuration`; status `429` or code `20429` returns `RateLimited`; HTTP `5xx` responses (including non-JSON edge responses captured before SDK parsing) and pre-send connection errors return `Transient`; other failures return `Unknown`.
 - **Webhook verification.** `UseTwilio` registers `ITwilioWebhookValidator` (unkeyed for the default sender, keyed for each named instance). Pass the incoming request's raw query string, form parameters, and `X-Twilio-Signature` header (`TwilioWebhookValidator.SignatureHeaderName`) to `Validate(...)`. Verification reconstructs the signed URL from the configured `StatusCallbackUrl` plus the raw query string so reverse proxies and path prefixes do not break signatures.
 - **Client.** The default sender registers `ITwilioRestClient` only if none is registered yet, so a client you register first wins. A named sender builds its own keyed client from its own options.
 

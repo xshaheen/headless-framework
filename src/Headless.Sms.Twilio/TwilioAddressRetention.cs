@@ -5,7 +5,9 @@ namespace Headless.Sms.Twilio;
 /// <summary>Controls whether Twilio retains or obfuscates phone numbers in its logs.</summary>
 /// <remarks>
 /// Mirrors Twilio's <c>AddressRetention</c> parameter. Setting <see cref="Obfuscate"/> requires the Message Redaction
-/// feature on the Twilio account.
+/// feature on the Twilio account;
+/// without it Twilio rejects the message with error <c>30030</c>, reported as
+/// <see cref="SmsFailureKind.Configuration"/>.
 /// </remarks>
 [PublicAPI]
 public enum TwilioAddressRetention
