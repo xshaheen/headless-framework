@@ -196,8 +196,65 @@ def coverage(report: ET.Element | None, assemblies: set[str]) -> list[dict[str, 
     return sorted(rows, key=lambda row: str(row["assembly"]))
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False).stdout.strip()
+class GitFailure(Exception):
+    """A git command failed where the caller cannot read an empty answer as "nothing"."""
+
+
+def git(*args: str, strict: bool = False) -> str:
+    done = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    if strict and done.returncode != 0:
+        raise GitFailure(f"git {' '.join(args)}: {done.stderr.strip() or f'exit {done.returncode}'}")
+    return done.stdout.strip()
+
+
+COVERAGE_NOT_NEEDED = 3
+
+
+def coverage_needed(directory: Path) -> int:
+    """Exit 0 when a coverage report could say something about this change, 3 when it could not.
+
+    A report answers for the changed src/ projects the settings measure (their rows in the summary and the unit floor)
+    and for every changed src/ C# line outside the unmeasured packages (the changed-line floors). The second half reads
+    the same lines the gate judges, so source no project owns in the graph, such as the folder several generators
+    compile as shared source, still gets its report. A change that edits neither (test projects, the test-helper
+    packages, build files that select no src/ project) has no floor a report could hold it to, so the gate that asks
+    collects none. With no changed src/ project the summary used to list the coverage of every assembly the selected
+    tests loaded; that list judged nothing and goes with the report.
+
+    "Not needed" is 3 and not 1, so that a failure of this command stops the gate instead of turning coverage off. A
+    bundle this cannot read, a missing base, and a failed git call are all such failures: each would otherwise leave
+    the changed lines empty and read as "not needed".
+    """
+    path = directory / "affected.json"
+    if not path.is_file():
+        print(f"[proof] {path} is missing, so the change cannot be read", file=sys.stderr)
+        return 1
+    try:
+        affected = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        print(f"[proof] {path} is not JSON, so the change cannot be read: {error}", file=sys.stderr)
+        return 1
+    projects = affected.get("changed_projects") if isinstance(affected, dict) else None
+    base = affected.get("base") if isinstance(affected, dict) else None
+    if not isinstance(projects, list) or not all(isinstance(project, str) for project in projects):
+        print(f"[proof] {path} has no changed_projects list, so the change cannot be read", file=sys.stderr)
+        return 1
+    if not isinstance(base, str) or not base:
+        print(f"[proof] {path} names no base, so the changed lines cannot be read", file=sys.stderr)
+        return 1
+    if any(project.startswith("src/") and not UNMEASURED_ASSEMBLY.search(Path(project).stem) for project in projects):
+        return 0
+    try:
+        sources = changed_source_lines(base, strict=True)
+    except GitFailure as error:
+        print(f"[proof] the changed lines cannot be read: {error}", file=sys.stderr)
+        return 1
+    for source in sources:
+        parts = Path(source).parts
+        if not UNMEASURED_ASSEMBLY.search(parts[1] if len(parts) > 2 else ""):
+            return 0
+    print("[proof] coverage not collected: the change edits no src/ code the coverage settings measure", file=sys.stderr)
+    return COVERAGE_NOT_NEEDED
 
 
 DEFAULT_FLOORS = {"unit": 60.0, "line": 80.0, "branch": 70.0}
@@ -215,19 +272,21 @@ class LineHit:
     branches: int = 0
 
 
-def changed_source_lines(base: str | None) -> dict[str, set[int]]:
+def changed_source_lines(base: str | None, strict: bool = False) -> dict[str, set[int]]:
     """Lines this side adds or changes in src/ C# files, including uncommitted and untracked work.
 
     Diffing the merge base rather than BASE itself keeps commits upstream has, and this branch does not, out of the set.
+    A caller that would act on an empty answer passes strict, so a base that does not resolve or a failed git call
+    raises GitFailure instead of looking like a change with no lines.
     """
     if not base:
         return {}
-    merge_base = git("merge-base", "HEAD", base)
+    merge_base = git("merge-base", "HEAD", base, strict=strict)
     if not merge_base:
         return {}
     changed: dict[str, set[int]] = {}
     current: str | None = None
-    for line in git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", merge_base, "--", "src/*.cs").splitlines():
+    for line in git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", merge_base, "--", "src/*.cs", strict=strict).splitlines():
         if line.startswith("+++ "):
             target = line[4:]
             current = target[2:] if target.startswith("b/") else None
@@ -236,7 +295,7 @@ def changed_source_lines(base: str | None) -> dict[str, set[int]]:
         if match and current:
             start, count = int(match["start"]), int(match["count"] or 1)
             changed.setdefault(current, set()).update(range(start, start + count))
-    for path in git("ls-files", "--others", "--exclude-standard", "--", "src/*.cs").splitlines():
+    for path in git("ls-files", "--others", "--exclude-standard", "--", "src/*.cs", strict=strict).splitlines():
         line_count = len((REPO_ROOT / path).read_text(encoding="utf-8", errors="replace").splitlines())
         changed[path] = set(range(1, line_count + 1))
     return {path: lines for path, lines in changed.items() if lines}
@@ -1097,6 +1156,8 @@ def main() -> int:
     reuse_mods.add_argument("--dir", required=True, type=Path)
     reuse_mods.add_argument("--root", type=Path, default=REPO_ROOT / "artifacts" / "proof", help="where the bundles live")
     reuse_mods.add_argument("--coverage", choices=("true", "false"), default="false", help="true: reuse only modules whose earlier run kept coverage")
+    needed = commands.add_parser("coverage-needed", help="exit 3 when the change edits no src/ code the coverage settings measure, so a report could judge nothing")
+    needed.add_argument("--dir", required=True, type=Path)
     keep = commands.add_parser("keep-coverage", help="gzip each keyed module's Cobertura report into coverage/modules/ before the merge deletes it")
     keep.add_argument("--dir", required=True, type=Path)
     clean = commands.add_parser("analyzers-clean", help="exit 1 when the bundle's analyzer stage reported a visible finding")
@@ -1138,6 +1199,8 @@ def main() -> int:
         return reuse_modules(args.dir, args.root, args.coverage == "true")
     if args.command == "keep-coverage":
         return keep_module_coverage(args.dir)
+    if args.command == "coverage-needed":
+        return coverage_needed(args.dir)
     if args.command == "reuse":
         return reuse_bundle(args.dir, args.root, args.key)
     floors = {"unit": args.unit_floor, "line": args.line_floor, "branch": args.branch_floor}

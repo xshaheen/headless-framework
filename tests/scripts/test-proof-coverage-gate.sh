@@ -171,3 +171,101 @@ if grep -qE -- 'make [a-z]|summary\.md|- \[ \]|<details' "$template"; then
   printf 'FAIL: the PR template names a local command, a gate file, a checkbox, or a collapsible\n' >&2
   exit 1
 fi
+
+# A report says something only about src/ code the coverage settings measure: a changed project, or a changed line
+# outside the test-helper packages. A change to test projects and the test-helper packages gets no row and no floor
+# from one, so the gate that asks collects none and still reports its verdict. "Not needed" is exit 3, so a failure of
+# the question itself never reads as that answer.
+write_bundle bundle 0.9 1 1 1 0
+if ! python3 scripts/proof.py coverage-needed --dir bundle 2> /dev/null; then
+  printf 'FAIL: coverage is not collected for a change to a measured src/ project\n' >&2
+  exit 1
+fi
+printf 'PASS: coverage is collected when a changed src/ project is measured\n'
+
+mkdir -p src/Headless.Testing
+printf 'line 1\nline 2\n' > src/Headless.Testing/Helper.cs
+git add src/Headless.Testing/Helper.cs
+git commit -qm 'Test helper'
+base=$(git rev-parse HEAD)
+printf 'line 1\nchanged 2\n' > src/Headless.Testing/Helper.cs
+rm -rf bundle
+mkdir -p bundle
+cat > bundle/affected.json <<JSON
+{"base": "$base", "changed_projects": ["src/Headless.Testing/Headless.Testing.csproj", "src/Headless.Testing.Testcontainers/Headless.Testing.Testcontainers.csproj", "tests/Headless.Core.Tests.Unit/Headless.Core.Tests.Unit.csproj"]}
+JSON
+printf '{"name": "unit-tests", "command": [], "exit_code": 0, "seconds": 1.0, "log": "", "note": ""}\n' > bundle/stages.jsonl
+needed=0
+python3 scripts/proof.py coverage-needed --dir bundle 2> /dev/null || needed=$?
+if [[ "$needed" != 3 ]]; then
+  printf 'FAIL: coverage-needed exits %s, expected 3, for a change to test projects and test-helper packages\n' "$needed" >&2
+  exit 1
+fi
+printf 'PASS: coverage is not collected when the change edits no measured src/ code\n'
+python3 scripts/proof.py skip --dir bundle --name coverage-merge --reason 'the change edits no src/ code the coverage settings measure, so no report was collected'
+expect "gate passes without a report when the change edits no measured src/ code" 0 unit "Changed lines: not applicable (0 executable changed lines)"
+# shellcheck disable=SC2016 # The backticks are literal Markdown, not command substitution.
+if ! grep -qF -- '| `coverage-merge` | SKIPPED: the change edits no src/ code the coverage settings measure' bundle/summary.md \
+  || ! grep -qF -- '| `coverage-gate` | PASS' bundle/summary.md; then
+  printf 'FAIL: an uncollected report is not named in the summary, or the gate did not pass\n' >&2
+  cat bundle/summary.md >&2
+  exit 1
+fi
+
+# Source no project owns in the graph, such as a folder several projects compile as shared source, is still judged by
+# the changed-line floors, so a change to it collects a report even when the only changed project is a test project.
+mkdir -p src/Headless.SourceGenerators.Shared
+printf 'line 1\nline 2\n' > src/Headless.SourceGenerators.Shared/Shared.cs
+git add src/Headless.SourceGenerators.Shared/Shared.cs
+git commit -qm 'Shared source'
+base=$(git rev-parse HEAD)
+printf 'line 1\nchanged 2\n' > src/Headless.SourceGenerators.Shared/Shared.cs
+cat > bundle/affected.json <<JSON
+{"base": "$base", "changed_projects": ["tests/Headless.Core.Tests.Unit/Headless.Core.Tests.Unit.csproj"]}
+JSON
+if ! python3 scripts/proof.py coverage-needed --dir bundle 2> /dev/null; then
+  printf 'FAIL: coverage is not collected for a changed src/ line that no changed project owns\n' >&2
+  exit 1
+fi
+printf 'PASS: coverage is collected for a changed src/ line that no changed project owns\n'
+
+# With only test projects changed, the summary once listed every assembly the selected tests loaded. That list held no
+# floor, so such a change collects nothing too. The shared-source edit above is committed first: it is not this change.
+git add src/Headless.SourceGenerators.Shared/Shared.cs
+git commit -qm 'Shared source becomes the comparison base'
+base=$(git rev-parse HEAD)
+cat > bundle/affected.json <<JSON
+{"base": "$base", "changed_projects": ["tests/Headless.Core.Tests.Unit/Headless.Core.Tests.Unit.csproj"]}
+JSON
+needed=0
+python3 scripts/proof.py coverage-needed --dir bundle 2> /dev/null || needed=$?
+if [[ "$needed" != 3 ]]; then
+  printf 'FAIL: coverage-needed exits %s, expected 3, for a change to test projects alone\n' "$needed" >&2
+  exit 1
+fi
+printf 'PASS: coverage is not collected when the change edits test projects alone\n'
+
+# Anything the question cannot read is an error, never "not needed": the gate stops instead of dropping coverage. Each
+# of these would otherwise leave the changed lines empty and pass a change with its lines unjudged.
+# expect_unreadable <label> <affected.json content, or empty for no file>
+expect_unreadable() {
+  local label="$1" content="$2" needed=0
+  rm -f bundle/affected.json
+  if [[ -n "$content" ]]; then
+    printf '%s\n' "$content" > bundle/affected.json
+  fi
+  python3 scripts/proof.py coverage-needed --dir bundle 2> /dev/null || needed=$?
+  if [[ "$needed" == 0 || "$needed" == 3 ]]; then
+    printf 'FAIL: coverage-needed exits %s for %s, expected an error\n' "$needed" "$label" >&2
+    exit 1
+  fi
+  printf 'PASS: coverage-needed fails, and does not answer, for %s\n' "$label"
+}
+tests='"tests/Headless.Core.Tests.Unit/Headless.Core.Tests.Unit.csproj"'
+expect_unreadable "a bundle with no affected.json" ""
+expect_unreadable "an affected.json that is not JSON" "{"
+expect_unreadable "an affected.json with no changed_projects" "{\"base\": \"$base\"}"
+expect_unreadable "a changed_projects that is not a list" "{\"base\": \"$base\", \"changed_projects\": $tests}"
+expect_unreadable "an affected.json with no base" "{\"changed_projects\": [$tests]}"
+expect_unreadable "an empty base" "{\"base\": \"\", \"changed_projects\": [$tests]}"
+expect_unreadable "a base git cannot resolve" "{\"base\": \"0000000000000000000000000000000000000001\", \"changed_projects\": [$tests]}"
