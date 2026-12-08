@@ -20,6 +20,13 @@ public abstract class TransportRequestReplyConformanceTestsBase : TestBase
         await TransportRequestReplyConformance.AssertRoundTripAsync(await CreateDriverAsync(), AbortToken);
 
     [Fact]
+    public async Task should_return_the_responder_subtype_of_a_polymorphic_response_contract() =>
+        await TransportRequestReplyConformance.AssertPolymorphicResponseRoundTripAsync(
+            await CreateDriverAsync(),
+            AbortToken
+        );
+
+    [Fact]
     public async Task should_carry_the_responder_headers_back_to_the_caller() =>
         await TransportRequestReplyConformance.AssertReplyHeadersRoundTripAsync(await CreateDriverAsync(), AbortToken);
 

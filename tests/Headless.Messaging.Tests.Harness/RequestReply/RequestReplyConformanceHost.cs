@@ -233,6 +233,8 @@ internal sealed class RequestReplyConformanceContracts
         messaging.Message<ConformancePlainRequest>(_Name("plain"));
         messaging.Message<ConformanceAuditMessage>(Audit);
         messaging.Message<ConformanceQuote>(_Name("response"));
+        messaging.Message<ConformanceStockRequest>(_Name("stock"));
+        messaging.Message<ConformanceStock>(_Name("stock-response"));
     }
 
     private string _Name(string suffix)

@@ -183,6 +183,70 @@ public sealed class CustomerNames(IRequestClient requests)
 }
 ```
 
+### Outcomes that carry different data
+
+A responder has one response type. When each outcome carries its own data, make that type an abstract record with one `[JsonDerivedType]` subtype per outcome, declare it as `TResponse` on both sides, and switch on the subtype the caller receives:
+
+```csharp
+using System.Text.Json.Serialization;
+
+public sealed record ReserveStock(string Sku, int Quantity);
+
+[JsonDerivedType(typeof(StockReserved), "reserved")]
+[JsonDerivedType(typeof(StockShort), "short")]
+public abstract record StockReservation;
+
+public sealed record StockReserved(Guid ReservationId) : StockReservation;
+
+public sealed record StockShort(int Available) : StockReservation;
+
+public interface IStockLedger
+{
+    ValueTask<int> GetAvailableAsync(string sku, CancellationToken cancellationToken);
+
+    ValueTask<Guid> ReserveAsync(string sku, int quantity, CancellationToken cancellationToken);
+}
+
+[QueueConsumer("inventory.reserve-stock")]
+public sealed class ReserveStockResponder(IStockLedger ledger) : IRespond<ReserveStock, StockReservation>
+{
+    public async ValueTask<StockReservation> RespondAsync(
+        ConsumeContext<ReserveStock> context,
+        CancellationToken cancellationToken
+    )
+    {
+        var (sku, quantity) = context.Message;
+        var available = await ledger.GetAvailableAsync(sku, cancellationToken);
+
+        return available < quantity
+            ? new StockShort(available)
+            : new StockReserved(await ledger.ReserveAsync(sku, quantity, cancellationToken));
+    }
+}
+
+public sealed class Checkout(IRequestClient requests)
+{
+    public async Task<Guid?> TryReserveAsync(string sku, int quantity, CancellationToken cancellationToken)
+    {
+        var reservation = await requests.RequestAsync<ReserveStock, StockReservation>(
+            new ReserveStock(sku, quantity),
+            cancellationToken: cancellationToken
+        );
+
+        return reservation switch
+        {
+            StockReserved reserved => reserved.ReservationId,
+            StockShort => null,
+            _ => throw new InvalidOperationException($"Unexpected reservation outcome {reservation.GetType().Name}."),
+        };
+    }
+}
+```
+
+- **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation")`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
+- **List every subtype on the base, in both services.** The serializer writes and reads the `$type` discriminator from the `[JsonDerivedType]` list. A reply whose discriminator the caller's list lacks fails the call with `MessageDeserializationException`, after the responder's work ran. When you add an outcome, deploy the callers that know the new subtype before the responder returns it.
+- **Return only a listed subtype.** A responder that returns a subtype its base does not list cannot serialize the reply. The caller gets a `response_not_sent` fault (`RequestFaultedException`), and the responder logs `ReplyBuildFailed` (EventId 117) as a warning.
+
 ## Reply headers
 
 A responder can return metadata beside the response, such as where an answer came from, without widening the response contract. It sets the header with `ConsumeContext.SetResponseHeader`, and the caller reads it from `Reply<TResponse>.Headers` through `GetReplyAsync`:

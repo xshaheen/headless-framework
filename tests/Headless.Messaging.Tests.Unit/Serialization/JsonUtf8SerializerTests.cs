@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Headless.Messaging;
 using Headless.Testing.Tests;
@@ -437,6 +438,38 @@ public sealed class JsonUtf8SerializerTests : TestBase
         // then
         content.Should().Be(serializer.Serialize(message));
     }
+
+    [Fact]
+    public async Task should_keep_the_type_discriminator_of_a_polymorphic_payload_in_the_body_and_the_stored_envelope()
+    {
+        // given — a payload whose declared contract is an abstract base, as a polymorphic publish or reply carries it
+        var message = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["headless-msg-id"] = "polymorphic" },
+            new StockShort(3)
+        );
+
+        // when — the transport body, the stored envelope that reuses it, and the full re-serialization a retry writes
+        var transport = await _serializer.SerializeToTransportMessageAsync(message, AbortToken);
+        var reused = _serializer.Serialize(message, transport.Body);
+        var refreshed = _serializer.Serialize(message);
+
+        // then — every form reads back as the subtype through the base contract
+        var read = await _serializer.DeserializeAsync(transport, typeof(StockReservation), AbortToken);
+        read.Value.Should().Be(new StockShort(3));
+        foreach (var content in new[] { reused, refreshed })
+        {
+            var stored = _serializer.Deserialize(content)!;
+            _serializer.Deserialize(stored.Value!, typeof(StockReservation)).Should().Be(new StockShort(3));
+        }
+    }
+
+    [JsonDerivedType(typeof(StockReserved), "reserved")]
+    [JsonDerivedType(typeof(StockShort), "short")]
+    private abstract record StockReservation;
+
+    private sealed record StockReserved(Guid ReservationId) : StockReservation;
+
+    private sealed record StockShort(int Available) : StockReservation;
 
     private sealed class HidingResolver(IJsonTypeInfoResolver inner, Type hidden) : IJsonTypeInfoResolver
     {
