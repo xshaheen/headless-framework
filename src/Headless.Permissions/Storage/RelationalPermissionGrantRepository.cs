@@ -24,6 +24,9 @@ internal sealed class RelationalPermissionGrantRepository(
     TimeProvider timeProvider
 ) : IPermissionGrantRepository
 {
+    private const string _ReplayPreventedReason =
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
     /// <summary>
@@ -480,7 +483,7 @@ internal sealed class RelationalPermissionGrantRepository(
         // checks passed, so a refused call leaves the unit replayable.
         if (unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
 
         return enlisted;

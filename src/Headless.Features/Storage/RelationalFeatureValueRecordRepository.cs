@@ -20,6 +20,9 @@ internal sealed class RelationalFeatureValueRecordRepository(
     TimeProvider timeProvider
 ) : IFeatureValueRecordRepository
 {
+    private const string _ReplayPreventedReason =
+        "A feature value write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The feature values changed after the version was read.";
 
     // Written text is unbounded: a parameter sized to the column would silently truncate an over-long value, where the
@@ -333,7 +336,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
         // checks passed, so a refused call leaves the unit replayable.
         if (unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
 
         await _WriteAsync(

@@ -261,11 +261,12 @@ public sealed class SqlServerReplayContext(
     }
 
     public Task RunJoinedAsync(
+        IsolationLevel isolation,
         Func<IUnitOfWork, CancellationToken, Task> operation,
         CancellationToken cancellationToken
     )
     {
-        return factory.RunAsync(connection, operation, cancellationToken);
+        return factory.RunAsync(connection, operation, isolation, cancellationToken);
     }
 
     private SqlTransaction _Transaction()

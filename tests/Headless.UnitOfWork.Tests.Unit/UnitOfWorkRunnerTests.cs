@@ -193,6 +193,154 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         logger.Entries.Should().ContainSingle(entry => entry.EventId.Id == 10 && entry.Level == LogLevel.Warning);
     }
 
+    [Fact]
+    public async Task should_warn_with_the_reason_when_a_prevented_unit_faults_under_a_strategy_that_would_replay_it()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger);
+        var attempts = 0;
+
+        var act = () =>
+            run.ExecuteAsync(
+                (unit, _) =>
+                {
+                    attempts++;
+                    unit.PreventRetry("the block wrote outside the tracker");
+
+                    return Task.FromException<int>(new TransientFaultException());
+                },
+                new ReplayOnceStrategy(),
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<TransientFaultException>();
+        attempts.Should().Be(1, "a prevented unit is never replayed");
+        logger
+            .Entries.Should()
+            .ContainSingle(entry => entry.EventId.Id == 14)
+            .Which.Should()
+            .Match<LogEntry>(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.Message.Contains("the block wrote outside the tracker", StringComparison.Ordinal)
+            );
+    }
+
+    [Fact]
+    public async Task should_name_a_missing_reason_when_the_block_prevented_replay_without_one()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger);
+
+        var act = () =>
+            run.ExecuteAsync(
+                (unit, _) =>
+                {
+                    unit.PreventRetry();
+
+                    return Task.FromException<int>(new TransientFaultException());
+                },
+                new ReplayOnceStrategy(),
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<TransientFaultException>();
+        logger
+            .Entries.Should()
+            .ContainSingle(entry => entry.EventId.Id == 14)
+            .Which.Message.Should()
+            .Contain("without a reason");
+    }
+
+    [Fact]
+    public async Task should_not_warn_when_the_strategy_would_not_have_replayed_the_fault()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger);
+
+        var act = () =>
+            run.ExecuteAsync(
+                (unit, _) =>
+                {
+                    unit.PreventRetry("the block wrote outside the tracker");
+
+                    return Task.FromException<int>(new TransientFaultException());
+                },
+                NoReplayUnitOfWorkExecutionStrategy.Instance,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<TransientFaultException>();
+        logger.Entries.Should().NotContain(entry => entry.EventId.Id == 14);
+    }
+
+    [Fact]
+    public async Task should_keep_the_first_reason_when_replay_is_prevented_twice()
+    {
+        var factory = new UnitOfWorkFactory();
+        await using var unit = await factory.BeginAsync(
+            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
+            AbortToken
+        );
+
+        unit.PreventRetry("first");
+        unit.PreventRetry("second");
+        unit.PreventRetry();
+
+        unit.IsRetryPrevented.Should().BeTrue();
+        unit.RetryPreventedReason.Should().Be("first");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_joined_call_that_passed_a_replay_policy_before_the_block_runs()
+    {
+        var factory = new UnitOfWorkFactory();
+        await using var owner = await factory.BeginAsync(
+            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
+            AbortToken
+        );
+        var blockRuns = 0;
+
+        var act = () =>
+            UnitOfWorkRunner.RunAsync(
+                () => ValueTask.FromResult<IUnitOfWork?>(owner),
+                _ => throw new InvalidOperationException("A joined call must not begin a unit."),
+                (_, _) => Task.FromResult(++blockRuns),
+                IsolationLevel.ReadCommitted,
+                hasReplayPolicy: true,
+                new ReplayOnceStrategy(),
+                NullLogger.Instance,
+                AbortToken
+            );
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*passed a retry policy*joins a live unit*");
+        blockRuns.Should().Be(0);
+        owner.State.Should().Be(UnitOfWorkState.Active, "the refusal leaves the owner's outcome to the owner");
+        owner.IsRetryPrevented.Should().BeTrue("a replay of the owner's block would reach the same refusal");
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.ReadCommitted, IsolationLevel.ReadUncommitted, true)]
+    [InlineData(IsolationLevel.Unspecified, IsolationLevel.ReadUncommitted, true)]
+    [InlineData(IsolationLevel.RepeatableRead, IsolationLevel.ReadCommitted, false)]
+    [InlineData(IsolationLevel.RepeatableRead, IsolationLevel.RepeatableRead, true)]
+    [InlineData(IsolationLevel.RepeatableRead, IsolationLevel.Serializable, true)]
+    [InlineData(IsolationLevel.RepeatableRead, IsolationLevel.Snapshot, false)]
+    [InlineData(IsolationLevel.Snapshot, IsolationLevel.RepeatableRead, false)]
+    [InlineData(IsolationLevel.Snapshot, IsolationLevel.Serializable, true)]
+    [InlineData(IsolationLevel.Serializable, IsolationLevel.ReadCommitted, false)]
+    [InlineData(IsolationLevel.Serializable, IsolationLevel.Snapshot, false)]
+    [InlineData(IsolationLevel.Serializable, IsolationLevel.Unspecified, true)]
+    public void should_judge_whether_the_owners_isolation_meets_the_joined_request(
+        IsolationLevel requested,
+        IsolationLevel owner,
+        bool satisfied
+    )
+    {
+        UnitOfWorkRunner.IsolationSatisfies(requested, owner).Should().Be(satisfied);
+    }
+
     /// <summary>Replays the attempt once, on any fault: the runner's refusal rules must hold against it.</summary>
     private sealed class ReplayOnceStrategy : IUnitOfWorkExecutionStrategy
     {
@@ -213,6 +361,11 @@ public sealed class UnitOfWorkRunnerTests : TestBase
 #pragma warning restore ERP022
             }
 #pragma warning restore ERP022
+        }
+
+        public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
+        {
+            return ValueTask.FromResult(true);
         }
     }
 
@@ -250,6 +403,8 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                     return _factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), ct);
                 },
                 operation,
+                IsolationLevel.ReadCommitted,
+                hasReplayPolicy: false,
                 strategy,
                 (ILogger?)logger ?? NullLogger.Instance,
                 cancellationToken

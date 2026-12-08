@@ -113,6 +113,8 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
             () => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
             ct => BeginAsync(factory, connection, isolation, ct),
             operation,
+            isolation,
+            hasReplayPolicy: false,
             NoReplayUnitOfWorkExecutionStrategy.Instance,
             UnitOfWorkRunner.LoggerFor(factory),
             cancellationToken

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.UnitOfWork;
 
 namespace Tests;
@@ -45,10 +46,15 @@ public interface IUnitOfWorkReplayContext : IUnitOfWorkRunContext
     Task BreakConnectionAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Calls the same provider's <c>RunAsync</c> on this attempt's resource, which joins the attempt's unit instead
-    /// of beginning another.
+    /// Calls the same provider's <c>RunAsync</c> on this attempt's resource at <paramref name="isolation" />, which
+    /// joins the attempt's unit instead of beginning another. The attempt's own unit runs at
+    /// <see cref="IsolationLevel.ReadCommitted" />.
     /// </summary>
-    Task RunJoinedAsync(Func<IUnitOfWork, CancellationToken, Task> operation, CancellationToken cancellationToken);
+    Task RunJoinedAsync(
+        IsolationLevel isolation,
+        Func<IUnitOfWork, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
+    );
 }
 
 /// <summary>The fault every replay fixture's loop classifies as transient.</summary>

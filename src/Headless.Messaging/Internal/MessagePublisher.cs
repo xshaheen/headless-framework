@@ -25,6 +25,9 @@ internal sealed class MessagePublisher(
     Func<string, PublishTarget?>? namedTargetResolver = null
 )
 {
+    private const string _ReplayPreventedReason =
+        "A message published through unit.Outbox joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
     private readonly ILogger _logger = logger ?? NullLogger.Instance;
     private readonly TimeSpan _transportPublishTimeout = transportPublishTimeout ?? TimeSpan.FromSeconds(10);
@@ -284,7 +287,7 @@ internal sealed class MessagePublisher(
                         // exempt because it re-publishes them on a replayed attempt. The one owned-mode case a
                         // replay cannot re-run — a handler publishing during the block's own SaveChanges, whose
                         // success clears the events — is the pipeline's to mark, since only it sees that drain.
-                        decision.Coordination.UnitOfWork.PreventRetry();
+                        decision.Coordination.UnitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
                     var storageId = await writer

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Headless.UnitOfWork.Internal;
 
@@ -30,8 +32,11 @@ namespace Headless.UnitOfWork.Internal;
 /// </remarks>
 internal sealed class DbContextReplayGuard(DbContext db, bool replays)
 {
+    private const int _MaxNamedTypes = 5;
+
     private int _attempts;
     private bool _startedEmpty;
+    private string? _preTrackedReason;
 
     /// <summary>Runs before each owned attempt begins its unit.</summary>
     public void BeforeAttempt()
@@ -43,7 +48,9 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
 
         if (++_attempts == 1)
         {
-            _startedEmpty = !db.ChangeTracker.Entries().Any();
+            var tracked = db.ChangeTracker.Entries().ToList();
+            _startedEmpty = tracked.Count == 0;
+            _preTrackedReason = _startedEmpty ? null : _DescribePreTracked(db, tracked);
 
             return;
         }
@@ -56,6 +63,32 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
         {
             db.ChangeTracker.Clear();
         }
+    }
+
+    private const string _SiblingTrackedReason =
+        "A second DbContext that joined the unit of work still tracks an entity, and a replay cannot clear another context's tracker. Track entities on the second context only inside the block after it joined, or keep its changes out of a block that can replay.";
+
+    /// <summary>
+    /// Names what the caller's context tracked when the block began, so the warning points at the entities to load
+    /// or add inside the block instead: the count, and the first few entity types in tracking order.
+    /// </summary>
+    private static string _DescribePreTracked(DbContext db, List<EntityEntry> tracked)
+    {
+        var types = tracked
+            .Select(static entry => entry.Metadata.DisplayName())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var named = string.Join(", ", types.Take(_MaxNamedTypes));
+
+        if (types.Count > _MaxNamedTypes)
+        {
+            named += $", and {(types.Count - _MaxNamedTypes).ToString(CultureInfo.InvariantCulture)} more";
+        }
+
+        var count =
+            tracked.Count == 1 ? "1 entity" : $"{tracked.Count.ToString(CultureInfo.InvariantCulture)} entities";
+
+        return $"{db.GetType().Name} tracked {count} ({named}) when RunAsync began, and a replay cannot clear a tracker that holds the caller's pending changes. Begin RunAsync on a fresh or cleared context, and load or add those entities inside the block.";
     }
 
     /// <summary>Runs the block, marking its fault non-replayable when the tracker cannot be restored.</summary>
@@ -72,12 +105,16 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
         catch
         {
             // No attempt began for a block that joined a live unit: its owner's block decides any replay.
-            if (
-                _attempts > 0
-                && (!_startedEmpty || DbContextUnitOfWorkBinding.HasSiblingContextWithTrackedEntities(unitOfWork))
-            )
+            if (_attempts > 0)
             {
-                unitOfWork.PreventRetry();
+                if (_preTrackedReason is not null)
+                {
+                    unitOfWork.PreventRetry(_preTrackedReason);
+                }
+                else if (DbContextUnitOfWorkBinding.HasSiblingContextWithTrackedEntities(unitOfWork))
+                {
+                    unitOfWork.PreventRetry(_SiblingTrackedReason);
+                }
             }
 
             throw;

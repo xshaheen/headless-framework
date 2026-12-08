@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -270,11 +271,12 @@ public sealed class PostgreSqlReplayContext(
     }
 
     public Task RunJoinedAsync(
+        IsolationLevel isolation,
         Func<IUnitOfWork, CancellationToken, Task> operation,
         CancellationToken cancellationToken
     )
     {
-        return factory.RunAsync(connection, operation, cancellationToken);
+        return factory.RunAsync(connection, operation, isolation, cancellationToken);
     }
 
     private NpgsqlTransaction _Transaction()
