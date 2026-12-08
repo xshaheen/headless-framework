@@ -6,12 +6,12 @@ using Microsoft.Extensions.Logging;
 
 namespace Tests.TestSetup;
 
-/// <summary>MinIO, reached as a self-hosted S3-compatible server.</summary>
+/// <summary>RustFS, reached as a self-hosted S3-compatible server.</summary>
 [UsedImplicitly]
 [CollectionDefinition]
-public sealed class TusS3MinioFixture
-    : HeadlessMinioFixture,
-        ICollectionFixture<TusS3MinioFixture>,
+public sealed class TusS3RustFsFixture
+    : HeadlessRustFsFixture,
+        ICollectionFixture<TusS3RustFsFixture>,
         ITusConformanceBackend<TusS3Store>,
         IS3TestBackend
 {

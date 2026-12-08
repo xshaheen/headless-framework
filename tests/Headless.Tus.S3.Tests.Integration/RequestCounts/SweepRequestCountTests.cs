@@ -96,8 +96,8 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioSweepRequestCountTests(TusS3MinioFixture fixture) : SweepRequestCountTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsSweepRequestCountTests(TusS3RustFsFixture fixture) : SweepRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackSweepRequestCountTests(TusS3LocalStackFixture fixture)

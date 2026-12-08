@@ -108,7 +108,7 @@ public sealed class PublishedPortProbesTests : TestBase
     [Fact]
     public async Task should_name_another_listener_when_another_object_store_refuses_every_request()
     {
-        // given - a server that refuses everything, as MinIO does an unsigned request
+        // given - a server that refuses everything, as RustFS does an unsigned request
         var reply = await _ProbeAsync(
             PublishedPortProbes.AzuriteAccount("probeaccount", tablePort: 10002),
             _Http("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>")

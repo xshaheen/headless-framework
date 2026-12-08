@@ -6,8 +6,8 @@ namespace Tests.Conformance;
 
 // The shared upload endpoint scenarios over the S3 store an application registers through UseS3, on each backend.
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3UploadLayerConformanceTests(TusS3MinioFixture fixture)
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3UploadLayerConformanceTests(TusS3RustFsFixture fixture)
     : TusUploadLayerConformanceTestsBase(() => new TusS3UploadLayerBackend(fixture))
 {
     [Fact]

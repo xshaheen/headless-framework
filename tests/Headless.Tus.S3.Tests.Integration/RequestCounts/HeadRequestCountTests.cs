@@ -137,8 +137,8 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioHeadRequestCountTests(TusS3MinioFixture fixture) : HeadRequestCountTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsHeadRequestCountTests(TusS3RustFsFixture fixture) : HeadRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackHeadRequestCountTests(TusS3LocalStackFixture fixture)

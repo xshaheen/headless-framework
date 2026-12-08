@@ -414,7 +414,7 @@ public sealed class CacheIntegrationTests(HeadlessRedisFixture redis) : IClassFi
 | `HeadlessNatsFixture` | A private container by default; opt-in shared container (`ShareContainer => true`, `EnableJetStream => true` for JetStream) with per-fixture `KeyPrefix` | No (opt-in) |
 | `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture` | A private container by default; opt-in shared container (`ShareContainer => true`) with per-fixture `KeyPrefix` | No (opt-in) |
 | `HeadlessRedisClusterFixture` | A private container: three primaries, no replicas. Kept private because tests mutate hash slots (`UnassignSlotAsync`). See [Redis Cluster](#redis-cluster). | No |
-| `HeadlessMinioFixture` | A private container. Kept private because its port probe (`ConnectionSeenInside`) requires no concurrent client on the port during startup. | No |
+| `HeadlessRustFsFixture` | A private container. Kept private because its port probe (`ConnectionSeenInside`) requires no concurrent client on the port during startup. | No |
 
 Other types:
 
@@ -423,7 +423,7 @@ Other types:
 - `HeadlessRedisFixture.FlushAllAsync(ct)` and the `RedisContainer.FlushAllAsync(ct)` extension (namespace `Testcontainers.Redis`) run `redis-cli FLUSHALL` inside the container, so the next test starts clean without a client connection or `allowAdmin`. On a `HeadlessRedisFixture` subclass that overrides `ShareContainer => true`, `FlushAllAsync` throws `InvalidOperationException` so concurrent test runs cannot wipe each other's keys; isolate keys with `KeyPrefix` (e.g. `Headless:Prefix`) instead.
 - `HeadlessNatsFixture` exposes `protected virtual bool EnableJetStream => false`. Override `EnableJetStream => true` to start NATS with `-js` (and keep JetStream shared containers separate from plain NATS shared containers).
 - `RedisBuilder.WithHostPingWaitStrategy()` holds the container start until this container's Redis answers through the mapped host port, compared by its `run_id`. Call it on a `RedisBuilder` you build yourself: the stock check pings inside the container, so a client that connects right after `StartAsync` can be refused while Docker still sets up the port forward, and StackExchange.Redis's default `abortConnect=true` turns that into `RedisConnectionException`. When another Redis or listener answers on the host port, the start fails with `InvalidOperationException`. To restart on another port instead, start the container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
-- `HeadlessMinioFixture` runs a plain `ContainerBuilder` container, because Testcontainers removed its MinIO module in 4.16. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`.
+- `HeadlessRustFsFixture` runs a plain `ContainerBuilder` container. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`.
 - `HeadlessResourceReaperFixture` starts Testcontainers' resource reaper (Ryuk) before any test runs and retries the start once. See [Resource reaper start](#resource-reaper-start).
 - `TestContextMessageSink` forwards Testcontainers diagnostics to xUnit v3.
 
@@ -438,7 +438,7 @@ Other types:
 ### Customize a fixture
 
 - xUnit calls each fixture through `IAsyncLifetime`. A subclass overrides `protected virtual ValueTask InitializeAsync()` (call `base.InitializeAsync()` first, then seed its database) and `protected virtual ValueTask DisposeAsyncCore()`.
-- The Redis, NATS, Kafka, Azurite, LocalStack, and MinIO fixtures take `protected override TBuilder Configure()`. For the five opt-in shared fixtures (`HeadlessRedisFixture`, `HeadlessNatsFixture`, `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture`), overriding `Configure()` is only allowed with `ShareContainer => false`.
+- The Redis, NATS, Kafka, Azurite, LocalStack, and RustFS fixtures take `protected override TBuilder Configure()`. For the five opt-in shared fixtures (`HeadlessRedisFixture`, `HeadlessNatsFixture`, `HeadlessKafkaFixture`, `HeadlessAzuriteFixture`, `HeadlessLocalStackFixture`), overriding `Configure()` is only allowed with `ShareContainer => false`.
 - The SQL Server, PostgreSQL, and RabbitMQ fixtures fix their server configuration so one server serves every fixture. They expose `ConnectionString` for the fixture's own database or virtual host. The PostgreSQL and RabbitMQ fixtures accept `ConfigureContainer(builder)` only together with `ShareContainer => false`.
 - To clone the PostgreSQL fixture's database from a migrated and seeded template instead of provisioning it per fixture, override `TemplateKey` and `ProvisionTemplateAsync`. See [Template databases](#template-databases).
 - Every fixture takes `protected override string Image`, defaulting to its `TestImages` pin. Override it for a server with extensions, such as PostGIS. The image must keep the official entrypoint the fixture drives: for PostgreSQL, `-c` settings and `POSTGRES_USER`/`POSTGRES_PASSWORD` (as `postgis/postgis` does); for RabbitMQ, `rabbitmqctl`; for SQL Server, the "SQL Server is now ready" log line and the `sa` password. For the shared fixtures, the image is part of the shared container's name, so a fixture on another image gets a server of its own.
@@ -556,7 +556,7 @@ A desktop Docker engine (OrbStack, Docker Desktop) hands out host ports in seque
 | `HeadlessKafkaFixture` | The cluster id the broker stored in `meta.properties` inside the container |
 | `HeadlessLocalStackFixture` | The `/_localstack/info` `session_id`, compared with the one read inside the container |
 | `HeadlessAzuriteFixture` | An account only this container serves, on the blob, queue, and table ports |
-| `HeadlessMinioFixture` | Any reply, while the container shows the probe's connection as established on its port |
+| `HeadlessRustFsFixture` | Any reply, while the container shows the probe's connection as established on its port |
 
 - Each fixture exposes the check as `PortCheck`, except Kafka. After a test stops a private container, start it with `await fixture.PortCheck.StartAsync(fixture.Container, ct)`, not `Container.StartAsync`, so a restart that lands on a held port moves on.
 - A port refused for 15 seconds, or one that accepts but never answers as the container for two minutes, counts as lost too. Three starts that all lose a port fail the fixture with `InvalidOperationException` naming each port and why.

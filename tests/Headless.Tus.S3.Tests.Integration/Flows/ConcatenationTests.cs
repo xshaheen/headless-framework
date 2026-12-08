@@ -302,8 +302,8 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioConcatenationTests(TusS3MinioFixture fixture) : ConcatenationTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsConcatenationTests(TusS3RustFsFixture fixture) : ConcatenationTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackConcatenationTests(TusS3LocalStackFixture fixture) : ConcatenationTestsBase(fixture);

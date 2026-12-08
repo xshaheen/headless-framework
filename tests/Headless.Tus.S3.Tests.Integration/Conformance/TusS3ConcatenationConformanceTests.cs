@@ -7,8 +7,8 @@ namespace Tests.Conformance;
 
 // The shared concatenation scenarios, on each backend.
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3ConcatenationConformanceTests(TusS3MinioFixture fixture)
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3ConcatenationConformanceTests(TusS3RustFsFixture fixture)
     : TusConcatenationConformanceTestsBase<TusS3Store>(fixture);
 
 [Collection<TusS3LocalStackFixture>]

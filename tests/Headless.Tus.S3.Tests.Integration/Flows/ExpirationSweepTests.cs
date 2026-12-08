@@ -451,12 +451,12 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioExpirationSweepTests(TusS3MinioFixture fixture) : ExpirationSweepTestsBase(fixture)
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsExpirationSweepTests(TusS3RustFsFixture fixture) : ExpirationSweepTestsBase(fixture)
 {
-    // No leak scenario here: MinIO lists multipart uploads only under an exact object key, so the sweep's listing
-    // over the whole prefix finds none and leaves leaks to the bucket's own abort rule. Termination lists the exact
-    // key and still aborts them.
+    [Fact]
+    public override Task should_abort_only_an_old_multipart_upload_its_upload_does_not_record() =>
+        base.should_abort_only_an_old_multipart_upload_its_upload_does_not_record();
 }
 
 [Collection<TusS3LocalStackFixture>]

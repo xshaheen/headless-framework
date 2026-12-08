@@ -116,8 +116,8 @@ public abstract class ObjectHeadersTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioObjectHeadersTests(TusS3MinioFixture fixture) : ObjectHeadersTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsObjectHeadersTests(TusS3RustFsFixture fixture) : ObjectHeadersTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackObjectHeadersTests(TusS3LocalStackFixture fixture) : ObjectHeadersTestsBase(fixture);

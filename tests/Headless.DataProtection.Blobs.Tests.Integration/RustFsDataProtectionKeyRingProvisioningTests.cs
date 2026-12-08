@@ -4,16 +4,16 @@ using Headless.Blobs;
 
 namespace Tests;
 
-[Collection<MinioFixture>]
-public sealed class MinioDataProtectionKeyRingProvisioningTests(MinioFixture fixture)
+[Collection<RustFsFixture>]
+public sealed class RustFsDataProtectionKeyRingProvisioningTests(RustFsFixture fixture)
     : DataProtectionKeyRingProvisioningTestsBase
 {
     protected override void UseBlobs(HeadlessBlobsSetupBuilder blobs)
     {
         blobs.UseS3Compatible(
             fixture.ConnectionString,
-            MinioFixture.AccessKey,
-            MinioFixture.SecretKey,
+            RustFsFixture.AccessKey,
+            RustFsFixture.SecretKey,
             options => options.AllowInsecureHttp = true
         );
     }

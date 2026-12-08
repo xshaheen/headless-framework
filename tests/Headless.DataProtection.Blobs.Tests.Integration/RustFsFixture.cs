@@ -6,4 +6,4 @@ namespace Tests;
 
 [UsedImplicitly]
 [CollectionDefinition]
-public sealed class MinioFixture : HeadlessMinioFixture, ICollectionFixture<MinioFixture>;
+public sealed class RustFsFixture : HeadlessRustFsFixture, ICollectionFixture<RustFsFixture>;

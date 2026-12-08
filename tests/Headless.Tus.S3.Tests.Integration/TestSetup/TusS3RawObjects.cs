@@ -143,27 +143,60 @@ internal sealed class TusS3RawObjects(S3TestClient client, TusS3StoreOptions opt
         CancellationToken cancellationToken
     )
     {
-        var sizes = new List<long>();
-        int? partsCount = null;
+        var key = Keys.FinishedObject(fileId);
+        var first = await client.S3.GetObjectMetadataAsync(
+            new GetObjectMetadataRequest
+            {
+                BucketName = options.Bucket,
+                Key = key,
+                PartNumber = 1,
+            },
+            cancellationToken
+        );
 
-        for (var partNumber = 1; partsCount is null || partNumber <= partsCount; partNumber++)
+        if (first.PartsCount is { } partsCount)
         {
-            var metadata = await client.S3.GetObjectMetadataAsync(
-                new GetObjectMetadataRequest
+            var sizes = new List<long>(partsCount) { first.ContentLength };
+
+            for (var partNumber = 2; partNumber <= partsCount; partNumber++)
+            {
+                var metadata = await client.S3.GetObjectMetadataAsync(
+                    new GetObjectMetadataRequest
+                    {
+                        BucketName = options.Bucket,
+                        Key = key,
+                        PartNumber = partNumber,
+                    },
+                    cancellationToken
+                );
+                sizes.Add(metadata.ContentLength);
+            }
+
+            return sizes;
+        }
+
+        // Some S3-compatible servers (such as RustFS) ignore ?partNumber=1 on HeadObject and omit
+        // x-amz-mp-parts-count, while still exposing the multipart layout through GetObjectAttributes.
+        if (first.ETag?.Contains('-', StringComparison.Ordinal) is true)
+        {
+            var attributes = await client.S3.GetObjectAttributesAsync(
+                new GetObjectAttributesRequest
                 {
                     BucketName = options.Bucket,
-                    Key = Keys.FinishedObject(fileId),
-                    PartNumber = partNumber,
+                    Key = key,
+                    ObjectAttributes = [ObjectAttributes.ObjectParts],
                 },
                 cancellationToken
             );
 
-            // A single-request object reports no part count; its "part 1" is the whole object.
-            partsCount ??= metadata.PartsCount ?? 1;
-            sizes.Add(metadata.ContentLength);
+            if (attributes.ObjectParts?.Parts is { Count: > 0 } parts)
+            {
+                return [.. parts.OrderBy(p => p.PartNumber).Select(p => p.Size ?? 0L)];
+            }
         }
 
-        return sizes;
+        // A single-request object reports no part count; its "part 1" is the whole object.
+        return [first.ContentLength];
     }
 
     /// <summary>The object's size, or <see langword="null" /> when it does not exist.</summary>
