@@ -16,12 +16,16 @@ internal sealed class RedisConsumerClientFactory(
     IServiceProvider? serviceProvider = null
 ) : IConsumerClientFactory
 {
-    // One per factory, which the container holds as a singleton, so the clients of one process never share a name. The
-    // host name, not the machine name, keeps processes apart: two processes on one machine can set different
-    // HostIdentityOptions.HostName values, and a pod gets its namespace/name.
-    private readonly RedisConsumerNames _consumerNames = new(hostIdentity.HostName);
+    // The host name, not the machine name, starts each consumer name, so a pod gets its namespace/name. Two processes
+    // that still report the same host name take different slots, because a slot is leased in Redis.
+    private readonly RedisConsumerNames _consumerNames = new(
+        hostIdentity.HostName,
+        redisOptions.Value.HostPrefix,
+        redis,
+        logger
+    );
 
-    public Task<IConsumerClient> CreateAsync(
+    public async Task<IConsumerClient> CreateAsync(
         ConsumerClientRequest request,
         CancellationToken cancellationToken = default
     )
@@ -31,23 +35,48 @@ internal sealed class RedisConsumerClientFactory(
         cancellationToken.ThrowIfCancellationRequested();
 
         // An every-instance client reads without a consumer group, so it needs no consumer name.
-        var consumerName =
-            request.Kind is ConsumerSubscriptionKind.Competing
-                ? _consumerNames.Acquire(RedisPhysicalAddress.ConsumerGroup(request.Lane, request.SubscriptionName))
-                : null;
+        RedisConsumerNameLease? consumerName = null;
+        if (request.Kind is ConsumerSubscriptionKind.Competing)
+        {
+            // Outside the try, so an invalid subscription name surfaces as itself rather than as a broker outage.
+            var consumerGroup = RedisPhysicalAddress.ConsumerGroup(request.Lane, request.SubscriptionName);
+            try
+            {
+                consumerName = await _consumerNames
+                    .AcquireAsync(request.Lane, consumerGroup, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not InvalidOperationException)
+            {
+                // Redis being unreachable is a broker outage the core retries; every slot being held is not.
+                throw BrokerConnectGuard.ConnectFailure(e, cancellationToken);
+            }
+        }
 
-        var client = new RedisConsumerClient(
-            request.SubscriptionName,
-            request.Concurrency,
-            redis,
-            redisOptions,
-            logger,
-            request.Lane,
-            kind: request.Kind,
-            consumerName: consumerName,
-            serviceProvider: serviceProvider,
-            provisionsTopology: request.ProvisionsTopology
-        );
-        return Task.FromResult<IConsumerClient>(client);
+        try
+        {
+            return new RedisConsumerClient(
+                request.SubscriptionName,
+                request.Concurrency,
+                redis,
+                redisOptions,
+                logger,
+                request.Lane,
+                kind: request.Kind,
+                consumerName: consumerName,
+                serviceProvider: serviceProvider,
+                provisionsTopology: request.ProvisionsTopology
+            );
+        }
+        catch
+        {
+            // The lease renews itself until released, so a client that never came to be must not keep the name.
+            if (consumerName is not null)
+            {
+                await consumerName.DisposeAsync().ConfigureAwait(false);
+            }
+
+            throw;
+        }
     }
 }

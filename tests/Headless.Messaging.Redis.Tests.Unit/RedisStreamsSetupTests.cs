@@ -175,6 +175,9 @@ public sealed class RedisStreamsSetupTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(opt => opt.UseRedis());
 
+        // A competing client leases its consumer name in Redis when created; no server runs here.
+        services.AddSingleton(new InMemoryConsumerNameLeases().Streams());
+
         // when
         await using var provider = services.BuildServiceProvider();
         var factory = provider.GetRequiredService<IConsumerClientFactory>();

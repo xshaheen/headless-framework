@@ -47,6 +47,22 @@ internal sealed class RedisStreamManager(
         return deleted
         """;
 
+    // Compare and act in one step: a separate GET would let the key expire and pass to another client between the
+    // check and the PEXPIRE or DEL, which would then extend or delete that client's lease.
+    private const string _RenewConsumerNameLeaseScript = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+        end
+        return 0
+        """;
+
+    private const string _ReleaseConsumerNameLeaseScript = """
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0
+        """;
+
     // Whether each published-to stream has a consumer group. A stream with one keeps it while the host runs (only the
     // deploy step deletes a group), so that answer is cached for good; a stream without one is checked again later.
     private readonly ConcurrentDictionary<string, StreamGroupCheck> _streamGroups = new(StringComparer.Ordinal);
@@ -694,6 +710,55 @@ internal sealed class RedisStreamManager(
         var jitterMs = Random.Shared.Next(0, (int)Math.Max(1, capped.TotalMilliseconds / 4));
 #pragma warning restore CA5394
         return capped + TimeSpan.FromMilliseconds(jitterMs);
+    }
+
+    public async Task<bool> TryLeaseConsumerNameAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _redis!
+            .GetDatabase()
+            .StringSetAsync(key, token, expiry: leaseTime, when: When.NotExists)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> RenewConsumerNameLeaseAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        var renewed = await _redis!
+            .GetDatabase()
+            .ScriptEvaluateAsync(_RenewConsumerNameLeaseScript, [key], [token, _ToRedisMilliseconds(leaseTime)])
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return (long)renewed == 1;
+    }
+
+    public async Task ReleaseConsumerNameLeaseAsync(
+        string key,
+        string token,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        await _redis!
+            .GetDatabase()
+            .ScriptEvaluateAsync(_ReleaseConsumerNameLeaseScript, [key], [token])
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _ConnectAsync(CancellationToken cancellationToken = default)

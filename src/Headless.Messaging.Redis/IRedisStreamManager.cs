@@ -74,6 +74,31 @@ internal interface IRedisStreamManager
     );
 
     Task Ack(string stream, string consumerGroup, string messageId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sets <paramref name="key"/> to <paramref name="token"/> for <paramref name="leaseTime"/> unless the key exists,
+    /// and returns whether it did, so only one live client holds a consumer name.
+    /// </summary>
+    Task<bool> TryLeaseConsumerNameAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Extends <paramref name="key"/> to <paramref name="leaseTime"/> while it still holds <paramref name="token"/>, and
+    /// returns <see langword="false"/> when the key expired or another client holds it.
+    /// </summary>
+    Task<bool> RenewConsumerNameLeaseAsync(
+        string key,
+        string token,
+        TimeSpan leaseTime,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Deletes <paramref name="key"/> only while it still holds <paramref name="token"/>.</summary>
+    Task ReleaseConsumerNameLeaseAsync(string key, string token, CancellationToken cancellationToken = default);
 }
 
 internal readonly record struct RedisStreamMessages(RedisKey Key, StreamEntry[] Entries);
