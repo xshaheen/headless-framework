@@ -176,6 +176,31 @@ public sealed class OutboxStoreBatchTests : TestBase
     }
 
     [Fact]
+    public async Task should_store_only_the_targeted_row_on_its_own_when_the_app_added_typed_middleware_straight_into_di_beside_tenant_propagation()
+    {
+        // given — the app's typed middleware wraps one message type only, so the other type stays batch-safe
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+            services.AddScoped<IPublishMiddleware<PublishContext<WrappedMessage>>, RecordingMiddleware>();
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("c"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then
+        harness.Log.Should().Equal("batch:1", "middleware:before", "single", "middleware:after", "batch:1");
+    }
+
+    [Fact]
     public async Task should_surface_the_store_error_from_the_flush_and_hand_off_no_row()
     {
         // given
