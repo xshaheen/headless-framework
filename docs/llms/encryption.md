@@ -42,7 +42,7 @@ Packages:
 
 - **`Headless.Encryption.Abstractions`**: `IFieldEncryptor`, `FieldContext`, `EncryptedValue`, `FieldDecryption`, `FieldDecryptionException`, `IBlindIndexer`, `BlindIndexContext`, `BlindIndex`, `IDataKeyManager`, and the provider interfaces `IKeyEncryptionKeyProvider` and `IDataKeyStore`.
 - **`Headless.Encryption`**: `AddHeadlessEncryption`, the cipher, the blind indexer, the in-process key cache, `IDataKeyManager`, the `EncryptionKeys` resource, the KEK warm-up, and the local KEK (`UseLocalKey`).
-- **`Headless.Encryption.AzureKeyVault`**: a KEK held in Azure Key Vault (`UseAzureKeyVault`).
+- **`Headless.Encryption.AzureKeyVault`**: a KEK held in Azure Key Vault: an RSA key in any vault (`UseAzureKeyVault`), or an AES-256 key in a Premium vault or a Managed HSM (`UseAzureKeyVaultAesKey`).
 - **`Headless.Encryption.EntityFramework`**: maps `EncryptedValue` properties to binary columns (`configurationBuilder.AddEncryptedValueConversions()`) and never decrypts.
 - **`Headless.Encryption.PostgreSql`**, **`Headless.Encryption.SqlServer`**: the wrapped-key tables.
 
@@ -60,6 +60,7 @@ Packages:
 - Treat `FieldDecryptionException` with `Failure = KeyNotFound` as "this tenant's data was shredded", not as corruption.
 - A shred is final. Encrypting for a shredded scope throws `DataKeyScopeShreddedException` and creates no key. To reopen the scope, call `IDataKeyManager.EnsureAsync`. It creates new keys, and the values from before the shred stay unreadable.
 - To switch key-encryption-key providers (for example from `UseLocalKey` to `UseAzureKeyVault`), keep the old one registered with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. Removing it earlier leaves every key it wrapped unreadable.
+- On Azure, choose `UseAzureKeyVaultAesKey` when the key can live in a Premium vault or a Managed HSM. With `UseAzureKeyVault`, anyone who can read the RSA public key and write the key table can plant a data key that hosts then encrypt new values with. With an AES key, a planted key fails to unwrap.
 - Keep KEK material out of the database and out of source control. With `UseLocalKey`, whoever reads the configured key reads every value. Prefer a key service in production when one is available.
 - Run `resources provision` (or `deploy`) on every release. It creates the key tables and the host-scope keys. A starting host only verifies them.
 
@@ -312,7 +313,7 @@ The `EncryptionKeys` resource refuses `resources purge` and `resources delete`, 
 
 A host calls the KEK about once per data key per `KeyCacheDuration`: an unwrap when a key is first used or its cache entry expires, and a wrap when a key is created. Concurrent misses for one key share one unwrap. Expect a burst of roughly hosts × active tenants unwraps after a deployment, when every cache starts empty, then a steady trickle as entries expire.
 
-Size the key service for that burst. Azure Key Vault allows 2,000 RSA-2048 or 500 RSA-3072 operations per 10 seconds per vault for HSM-protected keys (twice that for software keys), but only 250 for RSA-4096. Prefer a 2048-bit or 3072-bit KEK. AWS KMS shares 10,000 to 100,000 symmetric-key requests per second per Region across operations. A longer `KeyCacheDuration` lowers the load, at the cost of slower shredding and rotation on other hosts.
+Size the key service for that burst. Azure Key Vault allows 2,000 RSA-2048, AES (`oct-HSM`), or 500 RSA-3072 operations per 10 seconds per vault for HSM-protected keys (twice that for RSA software keys), but only 250 for RSA-4096. Prefer a 2048-bit or 3072-bit KEK. AWS KMS shares 10,000 to 100,000 symmetric-key requests per second per Region across operations. A longer `KeyCacheDuration` lowers the load, at the cost of slower shredding and rotation on other hosts.
 
 ### Limits
 
@@ -335,7 +336,8 @@ It does not protect against:
 - an attacker with the application's KMS identity;
 - an injection that returns decrypted data;
 - same-tenant, same-column row swaps unless `Binding` is set;
-- someone with database write access corrupting key rows.
+- someone with database write access corrupting key rows;
+- with `UseAzureKeyVault` only, someone with database write access and the RSA public key planting a data key they know. `UseLocalKey` and `UseAzureKeyVaultAesKey` refuse such a key.
 
 ### Testing
 
@@ -351,7 +353,8 @@ Use `UseLocalKey` with a fixed test key in tests. Cached keys expire on the regi
 | Key-encryption key | Use when | Trade-off |
 | --- | --- | --- |
 | `UseLocalKey` (in `Headless.Encryption`) | Development, tests, or a host whose secret store holds the key | The host process and its configuration hold the KEK itself |
-| `UseAzureKeyVault` (`Headless.Encryption.AzureKeyVault`) | Production on Azure | One Key Vault call per data key per host per cache duration. The KEK never leaves the vault |
+| `UseAzureKeyVaultAesKey` (`Headless.Encryption.AzureKeyVault`) | Production on Azure with a Premium vault or a Managed HSM | One Key Vault call per data key per host per cache duration. The KEK never leaves the vault, and only an identity with its wrapKey permission can produce a key hosts accept |
+| `UseAzureKeyVault` (`Headless.Encryption.AzureKeyVault`) | Production on Azure with a Standard vault | The same call rate. Anyone who holds the RSA public key can wrap a key hosts accept, so database write access becomes a way to plant a data key |
 
 Keep the key tables in the application's database (the default), so tenant creation and backups stay consistent. A separate connection string is allowed.
 
@@ -447,7 +450,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 
 ## Headless.Encryption.AzureKeyVault
 
-Wraps data keys with an RSA key held in Azure Key Vault.
+Wraps data keys with a key held in Azure Key Vault: an RSA key with `UseAzureKeyVault`, or an AES-256 key in a Premium vault or a Managed HSM with `UseAzureKeyVaultAesKey`.
 
 ```bash
 dotnet add package Headless.Encryption.AzureKeyVault
@@ -469,18 +472,51 @@ builder.Services.AddHeadlessEncryption(setup =>
 
 **Verify:** after `resources provision -k EncryptionKeys`, the `KeyEncryptionKey` warm-up unwraps the host key through the vault and the `warmup` readiness check reports `Healthy`. A missing permission or a wrong key name keeps it `Unhealthy`.
 
+### Use an AES key in a Premium vault or a Managed HSM
+
+Create an AES-256 key (`oct-HSM`) with the wrapKey and unwrapKey operations, for example `az keyvault key create --vault-name pii-kv --name pii-aes --kty oct-HSM --size 256 --ops wrapKey unwrapKey` (for a Managed HSM, pass `--hsm-name` instead of `--vault-name`). Then point the `KeyClient` at that vault or Managed HSM and call `UseAzureKeyVaultAesKey`:
+
+```csharp no-compile
+using Azure.Identity;
+using Azure.Security.KeyVault.Keys;
+
+builder.Services.AddSingleton(new KeyClient(new Uri("https://pii-hsm.managedhsm.azure.net/"), new DefaultAzureCredential()));
+builder.Services.AddHeadlessEncryption(setup =>
+{
+    setup.UsePostgreSql();
+    setup.UseAzureKeyVaultAesKey(builder.Configuration.GetSection("Headless:Encryption:AzureKeyVaultAes")); // { "KeyName": "pii-aes" }
+});
+```
+
+`UseAzureKeyVaultAesKey` has the same three overloads as `UseAzureKeyVault`, over `AzureKeyVaultAesKeyOptions`, each with the optional `clientFactory`.
+
+To move from an RSA key or the local key, register the AES key as the active provider and keep the old one with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. Pass a `clientFactory` to the previous provider when it lives in another vault:
+
+```csharp no-compile
+setup.UseAzureKeyVaultAesKey(o => o.KeyName = "pii-aes")
+    .KeepPreviousKeyEncryptionKey(previous =>
+        previous.UseAzureKeyVault(o => o.KeyName = "pii-kek", _ => new KeyClient(oldVaultUri, credential))
+    );
+```
+
+**Verify:** the `warmup` readiness check reports `Healthy` as for the RSA key, and after `RewrapAsync` returns 0 every key row stores the provider name `AzureKeyVaultAes`.
+
 ### Configuration
 
 | Option | Default | Notes |
 | --- | --- | --- |
 | `AzureKeyVaultKeyEncryptionKeyOptions.KeyName` | required | An RSA key (2048 or 3072 bits) in the vault the `KeyClient` reaches, with the wrapKey and unwrapKey operations |
+| `AzureKeyVaultAesKeyOptions.KeyName` | required | An AES-256 key (`oct-HSM`) in the Premium vault or Managed HSM the `KeyClient` reaches, with the wrapKey and unwrapKey operations |
 
 ### Design and runtime behavior
 
-- New data keys are wrapped with RSA-OAEP-256 under the key's current version. Each key row stores the versioned key identifier, and unwrap uses exactly that version. Rotating the key in Key Vault (a new version) never breaks old keys. Keep old versions enabled until `RewrapAsync` returns 0.
-- A wrapped key moved to another row fails to unwrap with `CryptographicException`. Wrapping needs only the public key, so anyone who holds it can wrap a key they chose. A symmetric key wrap (Managed HSM) would close that and is not supported.
+- `UseAzureKeyVault` wraps new data keys with RSA-OAEP-256 and `UseAzureKeyVaultAesKey` with AES key wrap (`A256KW`), under the key's current version. Each key row stores the versioned key identifier, and unwrap uses exactly that version. Rotating the key (a new version) never breaks old keys. Keep old versions enabled until `RewrapAsync` returns 0.
+- A wrapped key moved to another row fails to unwrap with `CryptographicException`.
+- With `UseAzureKeyVault`, wrapping needs only the public key, so anyone who holds it can wrap a key they chose. With `UseAzureKeyVaultAesKey`, only an identity with the key's wrapKey permission can, and a stored key that names an RSA key, or was wrapped under another AES key, fails to unwrap with `CryptographicException`.
 - Unwrapping a key wrapped in another vault than the `KeyClient` reaches, or under an identifier without a version, throws `CryptographicException` naming the vault.
-- The identity needs only wrapKey and unwrapKey on the key (the "Key Vault Crypto User" role). Headless never creates or deletes vault keys. The provider name stored with each key is `AzureKeyVault`.
+- When Key Vault refuses an unwrap because the ciphertext or key type does not match (400) or the key or version is gone (404), both providers throw `CryptographicException` with the `RequestFailedException` as its inner exception. Access, throttling, and outage failures stay `RequestFailedException`.
+- The identity needs only wrapKey and unwrapKey on the key: "Key Vault Crypto User" in a vault, "Managed HSM Crypto User" in a Managed HSM. Headless never creates or deletes vault keys. The provider name stored with each key is `AzureKeyVault` for the RSA key and `AzureKeyVaultAes` for the AES key, so the two can be registered together while keys move.
+- AES keys in a Premium vault entered public preview on 2026-07-30. Check their current status on Azure's key types page before you rely on one in production.
 - Size the vault for the unwraps described in [Key service load](#key-service-load).
 
 ---

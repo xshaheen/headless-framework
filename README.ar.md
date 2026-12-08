@@ -197,7 +197,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory`، `UseCache` |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
-| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault` |
+| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault`، `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
@@ -411,7 +411,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 |---------|-------|
 | [Headless.Encryption.Abstractions](src/Headless.Encryption.Abstractions/README.md) | `IFieldEncryptor` والـ frame بتاع `EncryptedValue` و`IDataKeyManager` والـ provider interfaces |
 | [Headless.Encryption](src/Headless.Encryption/README.md) | الـ registration، وAES-256-GCM تحت HKDF subkeys، والـ key cache، والـ local key-encryption key |
-| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Key-encryption key في Azure Key Vault بـ RSA-OAEP-256 |
+| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Key-encryption key في Azure Key Vault بـ RSA-OAEP-256، أو بـ AES key wrap في Premium vault أو Managed HSM |
 | [Headless.Encryption.EntityFramework](src/Headless.Encryption.EntityFramework/README.md) | بيربط خصايص `EncryptedValue` بأعمدة binary في EF Core |
 | [Headless.Encryption.PostgreSql](src/Headless.Encryption.PostgreSql/README.md) | Store في PostgreSQL للـ wrapped data keys |
 | [Headless.Encryption.SqlServer](src/Headless.Encryption.SqlServer/README.md) | Store في SQL Server للـ wrapped data keys |

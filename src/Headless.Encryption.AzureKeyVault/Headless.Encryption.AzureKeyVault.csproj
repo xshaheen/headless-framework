@@ -1,6 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Azure Key Vault key-encryption key for Headless field-level encryption: wraps data keys with RSA-OAEP-256 under a vault key, bound to their scope, id, and kind.</Description>
+    <Description>Azure Key Vault key-encryption keys for Headless field-level encryption: wraps data keys with RSA-OAEP-256 under a vault RSA key, or with AES key wrap under an AES-256 key in Key Vault Premium or Managed HSM, bound to their scope, id, and kind.</Description>
     <PackageTags>headless;encryption;envelope-encryption;azure;key-vault;dotnet</PackageTags>
     <RootNamespace>Headless.Encryption.AzureKeyVault</RootNamespace>
   </PropertyGroup>
