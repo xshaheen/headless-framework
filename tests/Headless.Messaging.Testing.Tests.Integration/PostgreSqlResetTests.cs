@@ -117,6 +117,30 @@ public sealed class PostgreSqlResetTests(PostgreSqlHarnessFixture fixture) : Tes
         }
     }
 
+    [Fact]
+    public async Task should_not_wait_for_a_delayed_publish_that_is_not_yet_due_on_postgresql_storage()
+    {
+        // given: a delay under one minute is stored Queued and parked until due, so no thread works on it yet
+        await using var provider = await _StartHostAsync("reset_parked");
+        var harness = provider.GetRequiredService<MessagingTestHarness>();
+        var monitoring = provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        var queued = new MessageListQuery { MessageType = MessageType.Publish, Status = StatusName.Queued };
+
+        await harness.Publisher.PublishAsync(
+            new GatedEvent("G3"),
+            new PublishOptions { Delay = TimeSpan.FromSeconds(30) },
+            AbortToken
+        );
+        (await monitoring.CountMessagesAsync(queued, cancellationToken: AbortToken)).Count.Should().Be(1);
+
+        // when
+        var act = () => harness.ResetAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        // then: the reset does not wait for it, and the relational store keeps the parked row
+        await act.Should().NotThrowAsync();
+        (await monitoring.CountMessagesAsync(queued, cancellationToken: AbortToken)).Count.Should().Be(1);
+    }
+
     private async Task<ServiceProvider> _StartHostAsync(string databaseSuffix)
     {
         var database = fixture.DerivedDatabaseName(databaseSuffix);
