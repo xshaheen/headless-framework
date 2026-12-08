@@ -3,6 +3,7 @@
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using NCrontab;
 
 namespace Tests;
 
@@ -283,6 +284,60 @@ public sealed class JobsIncrementalSourceGeneratorTests
     public void should_report_an_invalid_literal_cron_expression()
     {
         var diagnostics = _Diagnostics(_Job("billing.close-day", "CloseDay", ", Cron = \"not a cron\""));
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF003");
+    }
+
+    [Theory]
+    [InlineData("0 0 9 * * MON-FRI")]
+    [InlineData("0 0 0 1 JAN,JUL *")]
+    [InlineData("0 0 9 * * mon")]
+    [InlineData("0 0 9 * * Monday")]
+    [InlineData("0 0 9 * * M")]
+    [InlineData("0 0 9 * * THURS")]
+    [InlineData("0 0 9 * * SUN-SAT")]
+    [InlineData("0 0 9 * * MON,WED,FRI")]
+    [InlineData("0 0 9 * * MON-FRI/2")]
+    [InlineData("0 0 9 * * 1-FRI")]
+    [InlineData("0 0 0 1 jan-Mar *")]
+    [InlineData("0 0 0 1 SEPT *")]
+    [InlineData("0 0 0 1 JAN/2 *")]
+    public void should_accept_the_cron_names_the_scheduler_accepts(string cron)
+    {
+        _RuntimeAccepts(cron).Should().BeTrue("the scheduler is the reference for which names are valid");
+
+        _Diagnostics(_Job("billing.close-day", "CloseDay", $", Cron = \"{cron}\"")).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("0 0 9 * * FUNDAY")]
+    [InlineData("0 0 9 * * MONX")]
+    [InlineData("0 0 9 * * MONDAYX")]
+    [InlineData("0 0 9 * * MÖN")]
+    [InlineData("0 0 9 * * MON1")]
+    [InlineData("0 0 9 * * MON*")]
+    [InlineData("0 0 9 * * MON,")]
+    [InlineData("0 0 9 * * 5*")]
+    [InlineData("0 0 9 * * 1,")]
+    [InlineData("0 0 9 * * */MON")]
+    [InlineData("0 0 9 * * JAN")]
+    [InlineData("0 0 0 1 MON *")]
+    [InlineData("0 MON 9 * * *")]
+    public void should_report_the_cron_names_the_scheduler_rejects(string cron)
+    {
+        _RuntimeAccepts(cron).Should().BeFalse("the scheduler is the reference for which names are valid");
+
+        var diagnostics = _Diagnostics(_Job("billing.close-day", "CloseDay", $", Cron = \"{cron}\""));
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF003");
+    }
+
+    [Theory]
+    [InlineData("0 0 9 * * FRI-MON")]
+    [InlineData("0 0 9 * * 5-1")]
+    public void should_report_a_reversed_range_whether_it_uses_names_or_numbers(string cron)
+    {
+        var diagnostics = _Diagnostics(_Job("billing.close-day", "CloseDay", $", Cron = \"{cron}\""));
 
         diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF003");
     }
@@ -845,6 +900,10 @@ public sealed class JobsIncrementalSourceGeneratorTests
 
     private static ImmutableArray<Diagnostic> _Diagnostics(string source) =>
         GeneratorTestHelper.Run(_Usings + source).GetRunResult().Diagnostics;
+
+    // The scheduler parses with NCrontab in seconds-first mode, so the generator's verdict must match it.
+    private static bool _RuntimeAccepts(string cron) =>
+        CrontabSchedule.TryParse(cron, new CrontabSchedule.ParseOptions { IncludingSeconds = true }) is not null;
 
     private static string _GeneratedSource(GeneratorDriver driver) =>
         driver.GetRunResult().Results.Single().GeneratedSources.SingleOrDefault().SourceText?.ToString()
