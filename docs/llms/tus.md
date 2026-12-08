@@ -726,7 +726,7 @@ tusdotnet's `MapTus` works beside `MapHeadlessTus` for a `DefaultTusConfiguratio
 
 For `UseFileSystem`, cleanup serializes with a raw endpoint only when both use the same upload lock. Set `FileLockProvider` to the registered `ITusFileLockProvider` when the host has one. If the host has no registered provider, both use tusdotnet's in-process lock by default.
 
-The two do not mix over one store. `MapHeadlessTus` and `ITusUploads` never find a raw upload, unless its client sent `headless-` entries of its own choosing, which a raw endpoint does not refuse. A raw endpoint serves a `MapHeadlessTus` upload to anyone who holds its id and echoes its stamp in HEAD. With tenant scoping on, a `UseS3` or `UseAzure` store still scopes a raw request by tenant and throws `MissingTenantContextException` with none.
+The two do not mix over one store. `MapHeadlessTus` and `ITusUploads` never find a raw upload, unless its client sent `headless-` entries of its own choosing, which a raw endpoint does not refuse. A raw endpoint serves a `MapHeadlessTus` upload to anyone who holds its id and echoes its stamp in HEAD. With tenant scoping on, a `UseS3`, `UseAzure`, or `UseFileSystem` store still scopes a raw request by tenant and throws `MissingTenantContextException` with none.
 
 ```csharp
 using tusdotnet;

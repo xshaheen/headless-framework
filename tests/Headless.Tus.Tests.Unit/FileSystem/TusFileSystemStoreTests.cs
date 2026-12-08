@@ -5,6 +5,8 @@ using Headless.Tus;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using tusdotnet.FileLocks;
+using tusdotnet.Interfaces;
 
 namespace Tests.FileSystem;
 
@@ -27,18 +29,25 @@ public sealed class TusFileSystemStoreTests : TestBase
         await base.DisposeAsyncCore();
     }
 
-    private TusFileSystemStore _Store(TusTenantScope? tenantScope = null)
+    private TusFileSystemStore _Store(
+        TusTenantScope? tenantScope = null,
+        ITusFileLockProvider? locks = null,
+        int retentionLockAttempts = 50
+    )
     {
         var store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
             tenantScope,
             fileIdProvider: null,
-            fileLockProvider: null,
+            locks,
             LoggerFactory,
             _clock,
             httpContextAccessor: null,
             availableFreeSpace: null
-        );
+        )
+        {
+            RetentionLockAttempts = retentionLockAttempts,
+        };
         _stores.Add(store);
 
         return store;
@@ -327,5 +336,135 @@ public sealed class TusFileSystemStoreTests : TestBase
         (await store.GetExpiredFilesAsync(AbortToken)).Should().Equal(fileId);
         (await store.RemoveExpiredFilesAsync(AbortToken)).Should().Be(1);
         (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_keep_when_a_pass_removed_the_upload_while_the_keep_waited_for_the_lock()
+    {
+        // given - a finished upload past its deadline, and a pass that runs whole while the keep waits for the lock
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        var removedWhileWaiting = 0;
+        locks.WhileFirstHeld = async () =>
+            removedWhileWaiting = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // when
+        var kept = await store.SetRetentionDeadlineAsync(fileId, null, AbortToken);
+
+        // then - the pass removed it while the keep waited, the keep is refused, and it wrote nothing beside it
+        removedWhileWaiting.Should().Be(1);
+        kept.Should().BeFalse();
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_leave_a_due_upload_to_a_later_pass_while_its_retention_lock_is_held()
+    {
+        // given - a finished upload past its deadline whose retention lock an application call holds
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        locks.Held.Add(fileId);
+
+        // when
+        var first = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then - the pass neither claimed nor removed it
+        first.Should().Be(0);
+        File.Exists(_Path(fileId + ".removing")).Should().BeFalse();
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+
+        // when - the lock is free again
+        locks.Held.Remove(fileId);
+        var second = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        second.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_give_up_setting_a_deadline_when_the_retention_lock_stays_held()
+    {
+        // given - a finished upload with a deadline, whose retention lock never frees
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks, retentionLockAttempts: 1);
+        var fileId = await _CreateFinishedAsync(store);
+        var deadline = _clock.GetUtcNow().AddDays(1);
+        await store.SetRetentionDeadlineAsync(fileId, deadline, AbortToken);
+        locks.Held.Add(fileId);
+
+        // when
+        var act = () => store.SetRetentionDeadlineAsync(fileId, null, AbortToken);
+
+        // then - the call fails and the deadline stays
+        await act.Should().ThrowAsync<TimeoutException>();
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(deadline);
+    }
+
+    [Fact]
+    public async Task should_finish_a_removal_that_stopped_after_the_data_file_was_deleted()
+    {
+        // given - a claimed upload whose data file a stopped delete already removed, leaving its other files
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(1), AbortToken);
+        await File.WriteAllTextAsync(_Path(fileId + ".removing"), string.Empty, AbortToken);
+        File.Delete(_Path(fileId));
+
+        // when
+        await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then - nothing of the upload is left
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The default upload lock, except for the retention lock of the uploads in <see cref="Held"/>, which another
+    /// caller holds, and a first retention lock request that finds the lock busy while
+    /// <see cref="WhileFirstHeld"/> runs, as when a pass holds it.
+    /// </summary>
+    private sealed class InterposedRetentionLocks : ITusFileLockProvider
+    {
+        private const string _RetentionPrefix = "retention:";
+        private int _fired;
+
+        public HashSet<string> Held { get; } = new(StringComparer.Ordinal);
+
+        public Func<Task>? WhileFirstHeld { get; set; }
+
+        public async Task<ITusFileLock> AquireLock(string fileId)
+        {
+            var inner = await InMemoryFileLockProvider.Instance.AquireLock(fileId);
+
+            return fileId.StartsWith(_RetentionPrefix, StringComparison.Ordinal)
+                ? new InterposedLock(this, fileId[_RetentionPrefix.Length..], inner)
+                : inner;
+        }
+
+        private sealed class InterposedLock(InterposedRetentionLocks owner, string uploadId, ITusFileLock inner)
+            : ITusFileLock
+        {
+            public async Task<bool> Lock()
+            {
+                if (owner.Held.Contains(uploadId))
+                {
+                    return false;
+                }
+
+                if (owner.WhileFirstHeld is { } whileHeld && Interlocked.Exchange(ref owner._fired, 1) == 0)
+                {
+                    await whileHeld();
+
+                    return false;
+                }
+
+                return await inner.Lock();
+            }
+
+            public Task ReleaseIfHeld() => inner.ReleaseIfHeld();
+        }
     }
 }

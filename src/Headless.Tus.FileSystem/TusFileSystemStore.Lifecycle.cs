@@ -11,8 +11,10 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 {
     // Setting a deadline waits this long, in real time, for a cleanup pass that holds the upload's retention lock
     // for the few file operations it needs; a pass never holds it across an observer call.
-    private const int _RetentionLockAttempts = 50;
     private static readonly TimeSpan _RetentionLockRetryDelay = TimeSpan.FromMilliseconds(20);
+
+    /// <summary>How many times setting a deadline tries the retention lock before it gives up.</summary>
+    internal int RetentionLockAttempts { get; init; } = 50;
 
     /// <summary>
     /// Records the instant after which <see cref="RemoveExpiredUploadsAsync"/> removes a finished upload, in a
@@ -51,7 +53,12 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 
         try
         {
-            if (File.Exists(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension)))
+            // Checked again under the lock: a pass may have claimed and removed the upload while this call waited.
+            if (
+                File.Exists(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension))
+                || !await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false)
+                || !await _IsFinishedAsync(store, fileId, cancellationToken).ConfigureAwait(false)
+            )
             {
                 return false;
             }
@@ -126,6 +133,8 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 
         foreach (var (folder, _) in TusFileSystemPaths.EnumerateFolders(_root).ToList())
         {
+            _FinishInterruptedRemovals(folder);
+
             foreach (var fileId in TusFileSystemPaths.EnumerateFileIds(folder).ToList())
             {
                 if (cancellationToken.IsCancellationRequested)
@@ -313,7 +322,7 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
                 return retentionLock;
             }
 
-            if (attempt == _RetentionLockAttempts)
+            if (attempt >= RetentionLockAttempts)
             {
                 throw new TimeoutException(
                     $"The retention deadline of upload '{fileId}' could not be set: a cleanup pass kept its lock."
@@ -323,6 +332,41 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 #pragma warning disable MA0166 // False positive: a lock retry waits real time, and the app clock may be one a test never advances.
             await Task.Delay(_RetentionLockRetryDelay, cancellationToken).ConfigureAwait(false);
 #pragma warning restore MA0166
+        }
+    }
+
+    /// <summary>
+    /// Finishes the removals a pass committed to and could not complete: tusdotnet deletes an upload's data file
+    /// first, so a delete that stopped after it leaves the claim and some sidecars that no data file leads to.
+    /// </summary>
+    private void _FinishInterruptedRemovals(string folder)
+    {
+        foreach (var claim in Directory.EnumerateFiles(folder, "*" + TusFileSystemPaths.RemovingExtension).ToList())
+        {
+            var fileId = Path.GetFileNameWithoutExtension(claim);
+
+            if (File.Exists(Path.Combine(folder, fileId)))
+            {
+                // The upload is still whole; the claim's own pass, or the next one, removes it the usual way.
+                continue;
+            }
+
+            try
+            {
+                foreach (var leftover in Directory.EnumerateFiles(folder, fileId + ".*"))
+                {
+                    if (!string.Equals(leftover, claim, StringComparison.Ordinal))
+                    {
+                        File.Delete(leftover);
+                    }
+                }
+
+                File.Delete(claim);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                LogUploadNotRemoved(_logger, e, fileId);
+            }
         }
     }
 
