@@ -93,7 +93,7 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 
 ### Step through failure waits
 
-Messaging runs the waits that ride out an unresponsive store or broker on a back-off clock, registered apart from the app clock under `MessagingOptions.BackoffClockServiceKey`. `AddHeadlessMessaging` registers `TimeProvider.System` there, so these waits keep real time when the app registers a `FakeTimeProvider`. They are the in-process inbox admission retries, the in-memory transport's redelivery delay and shutdown drain, the timeout around each lease renewal, `TransportPublishTimeout`, and `RetryPolicy.OnTerminalTimeout`.
+Messaging runs the waits that ride out an unresponsive store or broker on a back-off clock, registered apart from the app clock under `MessagingOptions.BackoffClockServiceKey`. `AddHeadlessMessaging` registers `TimeProvider.System` there, so these waits keep real time when the app registers a `FakeTimeProvider`. They are the in-process inbox admission retries, the in-memory transport's redelivery delay and shutdown drain, the timeout around each lease renewal, `TransportPublishTimeout` (on durable, Direct, and reply sends), `RetryPolicy.OnTerminalTimeout`, and `SubscriptionEstablishedTimeout`.
 
 To step through them without sleeping, register your own clock under that key, before or after `AddHeadlessMessaging`, and advance it:
 

@@ -11,6 +11,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.RequestReply;
 
@@ -331,8 +332,10 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_finish_the_attempt_after_the_transport_publish_timeout_when_the_reply_send_never_completes()
     {
         // given — a broker that accepts the reply write but never completes it
-        await using var host = ResponderExecutorHost.Create(options =>
-            options.TransportPublishTimeout = TimeSpan.FromSeconds(3)
+        var backoffClock = new FakeTimeProvider();
+        await using var host = ResponderExecutorHost.Create(
+            options => options.TransportPublishTimeout = TimeSpan.FromSeconds(3),
+            backoffClock: backoffClock
         );
         host.Replies.StallSends = true;
         host.OnInvoke(() => Task.FromResult(ResponderExecutorHost.Replied(new PriceQuote(42))));
@@ -344,8 +347,10 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         );
         await host.Replies.SendStalled.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        // when
+        // when — the app clock alone never ends the send; the timeout waits on the back-off clock
         host.Clock.Advance(TimeSpan.FromSeconds(3));
+        execution.IsCompleted.Should().BeFalse();
+        backoffClock.Advance(TimeSpan.FromSeconds(3));
 
         // then — the reply is given up, the consumed message stays done
         var result = await execution.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);

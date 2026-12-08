@@ -307,7 +307,8 @@ public static class SetupMessaging
                 sp.GetRequiredService<IOptions<MessagingOptions>>().Value.DefaultDeliveryMode,
                 sp.GetRequiredService<ConsumerRegistry>().DeclaredRoutes,
                 sp.GetService<ILogger<MessagePublisher>>(),
-                ResolveNamedTarget
+                ResolveNamedTarget,
+                BackoffClock.Resolve(sp)
             );
         });
         // Singleton: these facades are autonomous, so they hold no scope-bound state and framework singletons

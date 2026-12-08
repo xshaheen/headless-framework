@@ -479,8 +479,10 @@ internal sealed class RelationalMembershipStore : IMembershipStore
     // The prune removes rows older than the retention threshold, so running it more often than a fraction of
     // that window cannot remove anything new; it ran as two DELETE transactions before EVERY liveness read
     // (every heartbeat of every node). The Redis provider moved its prune to a background service for the
-    // same reason; here a time-based throttle keeps it on the read path without per-tick transactions.
-    private long _lastPruneTicks;
+    // same reason; here a time-based throttle keeps it on the read path without per-tick transactions. The throttle
+    // measures elapsed time on the registered clock, so a test that advances a fake clock steps it like every other
+    // schedule; the DELETE itself still compares rows against the store's clock.
+    private long _lastPruneTimestamp = long.MinValue;
 
     // Deterministic seam for the membership oracle, which compares the stored rows after every step and so needs
     // each snapshot read to prune. Production keeps the one-minute throttle.
@@ -488,12 +490,14 @@ internal sealed class RelationalMembershipStore : IMembershipStore
 
     private async ValueTask _PruneAsync()
     {
-        var now = DateTimeOffset.UtcNow;
+        var last = Volatile.Read(ref _lastPruneTimestamp);
 
-        if (now.UtcTicks - Volatile.Read(ref _lastPruneTicks) < MinPruneInterval.Ticks)
+        if (last != long.MinValue && _timeProvider.GetElapsedTime(last) < MinPruneInterval)
         {
             return;
         }
+
+        var startedAt = _timeProvider.GetTimestamp();
 
         // Best-effort cleanup the next read retries: not cancelled with the caller's read, and a failure that outlives
         // the deadlock retries is logged instead of failing the read it precedes.
@@ -516,7 +520,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 )
                 .ConfigureAwait(false);
 
-            Volatile.Write(ref _lastPruneTicks, now.UtcTicks);
+            Volatile.Write(ref _lastPruneTimestamp, startedAt);
         }
         catch (DbException ex)
         {

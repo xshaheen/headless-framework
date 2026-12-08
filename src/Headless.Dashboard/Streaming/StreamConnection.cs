@@ -56,6 +56,7 @@ internal sealed class StreamConnection(
     )
     {
         using var lease = settings.Lease;
+        // CloseAfter counts down to the session's expiry, an instant on the registered clock, so it waits on that clock.
         using var deadline = settings.CloseAfter is { } closeAfter
             ? new CancellationTokenSource(closeAfter > TimeSpan.Zero ? closeAfter : TimeSpan.Zero, timeProvider)
             : new CancellationTokenSource();

@@ -22,12 +22,16 @@ internal sealed class MessagePublisher(
     DeliveryMode defaultDeliveryMode = DeliveryMode.Durable,
     IEnumerable<MessageRegistration>? registrations = null,
     ILogger? logger = null,
-    Func<string, PublishTarget?>? namedTargetResolver = null
+    Func<string, PublishTarget?>? namedTargetResolver = null,
+    TimeProvider? backoffClock = null
 )
 {
     private const string _ReplayPreventedReason =
         "A message published through unit.Outbox joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
 
+    // The publish timeout rides out an unresponsive broker, so it runs on the back-off clock, never the app clock a
+    // test may hold still; a publisher built outside the container has no back-off registration and keeps real time.
+    private readonly TimeProvider _backoffClock = backoffClock ?? TimeProvider.System;
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
     private readonly ILogger _logger = logger ?? NullLogger.Instance;
     private readonly TimeSpan _transportPublishTimeout = transportPublishTimeout ?? TimeSpan.FromSeconds(10);
@@ -245,6 +249,7 @@ internal sealed class MessagePublisher(
                                 _telemetry,
                                 _transportPublishTimeout,
                                 timeProvider,
+                                _backoffClock,
                                 ct
                             )
                             .ConfigureAwait(false);

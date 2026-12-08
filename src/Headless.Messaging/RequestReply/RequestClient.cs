@@ -238,6 +238,8 @@ internal sealed class RequestClient(
 
     private async Task<string> _WaitForAddressAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
+        // This wait spends the caller's request timeout, whose pending timer and remaining budget run on the app clock,
+        // so it stays on that clock: a test that advances it sees one consistent request deadline.
         using var readiness = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readiness.Token);
 
