@@ -140,6 +140,11 @@ public abstract class BrokerFaultTestsBase : TransportConsumerConformanceSession
             .Should()
             .BeTrue("a read fault the client cannot recover from must end ListeningAsync");
 
+        // The consumer register shuts the failed client down before it builds the replacement. A client left open keeps
+        // its broker membership: on Kafka it stays in the consumer group and keeps the partition the rebuilt consumer
+        // needs, so the replacement owns nothing and receives nothing.
+        await session.StopAsync(TimeSpan.FromSeconds(2));
+
         await using var rebuilt = await session.CreateReplacementAsync(AbortToken);
         await rebuilt.StartAsync(cancellationToken: AbortToken);
 
