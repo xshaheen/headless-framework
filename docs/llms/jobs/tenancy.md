@@ -53,7 +53,7 @@ Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A 
 
 ### Cron fan-out
 
-Cron is system scope, so tenant-scoped recurring work is application code: a system-scope cron handler lists tenants and schedules one tenant-scoped time job per tenant with an explicit `JobOptions.TenantId`.
+Cron is system scope, so tenant-scoped recurring work is application code: a system-scope cron handler lists tenants and schedules one tenant-scoped time job per tenant with an explicit `JobOptions.TenantId`. Key each enqueue by the cron occurrence, because the handler can run again for the same occurrence (a retry, a crash re-run under `NodeDeathPolicy.Retry`, or a requeue), and an unkeyed enqueue schedules every tenant's job a second time.
 
 ```csharp
 using Headless.Jobs;
@@ -78,13 +78,25 @@ public sealed class NightlyReportFanOutJob(
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
     {
+        // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
+        // and the next night's occurrence sees a new one.
+        var occurrenceKey = $"nightly-report:{context.ScheduledFor:O}";
+
         foreach (var tenantId in await tenants.ListActiveTenantIdsAsync(ct))
         {
             // An explicit TenantId is required: the cron handler runs as system scope, so there is no
             // ambient tenant for PropagateTenant() to capture. Relying on capture here persists tenantless jobs.
             await scheduler.EnqueueAsync(
                 new TenantReportRequest("nightly"),
-                new JobOptions { TenantId = tenantId, Description = $"nightly-report-{tenantId}" },
+                new JobOptions
+                {
+                    TenantId = tenantId,
+                    Description = $"nightly-report-{tenantId}",
+                    // The reservation is scoped per tenant, so one key per occurrence serves every tenant.
+                    IdempotencyKey = occurrenceKey,
+                    // Required with a key. Longer than the one-day cron period, so a late re-run still finds it.
+                    IdempotencyTtl = TimeSpan.FromDays(2),
+                },
                 ct
             );
         }
@@ -92,6 +104,11 @@ public sealed class NightlyReportFanOutJob(
 }
 ```
 
+- **Key.** Build the idempotency key from `JobContext.ScheduledFor`, never from the current time, which differs on every run. A dashboard "run now" creates a new occurrence stamped with the instant it was requested, so it gets its own key and fans out again.
+- **Scope.** The reservation is (tenant, function, contract version, key), so the same key under two tenants reserves two separate jobs. You do not need the tenant id in the key.
+- **TTL.** `IdempotencyTtl` is required whenever `IdempotencyKey` is set: without it, `EnqueueAsync` throws `ArgumentException`. Make it longer than the cron period so the window covers the occurrence's re-runs. It may run from 1 second to 30 days ([scheduling.md](scheduling.md#deduplicate-an-enqueue)).
+- **Re-run.** When the occurrence runs again inside the window, each `EnqueueAsync` returns the job id the first run created and schedules nothing new, so each tenant still has one job for that occurrence.
+
 `IAppTenantDirectory` stands for an application-owned tenant list. When the host configures a tenant catalog with `.Catalog(...)`, use the framework's `Headless.MultiTenancy.ITenantDirectory.GetAllAsync()` instead ([multi-tenancy.md](../multi-tenancy/background-work.md#cron-fan-out)). The framework ships no per-tenant cron rows or per-tenant cron expressions.
 
-**Verify:** after one fan-out run, the store holds one time job per tenant, each with its `TenantId`.
+**Verify:** after one fan-out run, the store holds one time job per tenant, each with its `TenantId`. Run the same occurrence again: the store still holds one time job per tenant for it.
