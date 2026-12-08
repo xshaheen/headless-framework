@@ -74,7 +74,18 @@ internal sealed class TusConfigurationFactory(
                     .ValidateAsync(create, endpoint, endpointOptions, TusUploadStamp.RequireOwner(caller))
                     .ConfigureAwait(false);
 
-                _CountRefusal(create, endpoint);
+                if (create.HasFailed)
+                {
+                    _CountRefusal(create, endpoint);
+
+                    return;
+                }
+
+                if (store is ITusCapacityStore capacityStore)
+                {
+                    await _ReserveCapacityAsync(create, endpoint, capacityStore, endpointOptions.MaxSize)
+                        .ConfigureAwait(false);
+                }
             },
             OnBeforeWriteAsync = async write =>
             {
@@ -119,6 +130,33 @@ internal sealed class TusConfigurationFactory(
         {
             metrics.UploadRefused(endpoint.Name, TusMetrics.StageCreate);
         }
+    }
+
+    /// <summary>
+    /// Asks the store for room after every other rule accepted the creating request, so a request refused for its
+    /// content never holds a reservation. A deferred length reserves the endpoint's maximum size, the most the
+    /// upload can grow to.
+    /// </summary>
+    private async Task _ReserveCapacityAsync(
+        BeforeCreateContext context,
+        TusEndpointRegistration endpoint,
+        ITusCapacityStore capacityStore,
+        long maxSize
+    )
+    {
+        var bytes = context.UploadLengthIsDeferred ? maxSize : context.UploadLength;
+
+        var refusal = await capacityStore
+            .ReserveCapacityAsync(context.HttpContext, bytes, context.CancellationToken)
+            .ConfigureAwait(false);
+
+        if (refusal is null)
+        {
+            return;
+        }
+
+        context.FailRequest(HttpStatusCode.InsufficientStorage, refusal);
+        metrics.UploadRefused(endpoint.Name, TusMetrics.StageCapacity);
     }
 
     private void _CountRefusal(BeforeWriteContext context, TusEndpointRegistration endpoint)
