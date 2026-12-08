@@ -178,7 +178,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
     }
 
     [Fact]
-    public async Task should_put_a_row_back_when_its_immediate_retry_finds_no_permit_on_the_pickup_task()
+    public async Task should_put_a_row_back_when_its_immediate_retry_finds_no_permit()
     {
         // given: one permit an hour, and a throttled delivery that fails. A row runs immediate retries only on its first
         // dispatch, so a pickup runs them only for a row whose delivery never ran: here, one that was still waiting
