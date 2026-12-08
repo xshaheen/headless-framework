@@ -106,8 +106,18 @@ public sealed class SimulationClockTests : TestBase
         // given: a matching timer due inside the window, and one outside the match due sooner
         var clock = new SimulationClock();
         var watched = new object();
-        using var deadline = clock.CreateTimer(_ => { }, watched, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
-        using var other = clock.CreateTimer(_ => { }, state: null, TimeSpan.FromSeconds(0.5), Timeout.InfiniteTimeSpan);
+        await using var deadline = clock.CreateTimer(
+            _ => { },
+            watched,
+            TimeSpan.FromSeconds(1),
+            Timeout.InfiniteTimeSpan
+        );
+        await using var other = clock.CreateTimer(
+            _ => { },
+            state: null,
+            TimeSpan.FromSeconds(0.5),
+            Timeout.InfiniteTimeSpan
+        );
         var clear = clock.WhenNoTimerDueWithinAsync(TimeSpan.FromSeconds(1), state => state == watched, AbortToken);
         clear.IsCompleted.Should().BeFalse("the watched timer is due within the window");
 
