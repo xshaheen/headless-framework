@@ -191,8 +191,8 @@ public sealed class GeneratedDispatchTests : TestBase
         var probe = provider.GetRequiredService<DispatchProbe>();
 
         // when
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken);
 
         // then
         probe
@@ -225,7 +225,7 @@ public sealed class GeneratedDispatchTests : TestBase
 
         await using var provider = new ServiceCollection().AddSingleton<DispatchProbe>().BuildServiceProvider();
         var unrelated = _Context(typeof(UnrelatedMessage), "X-1");
-        var dispatch = () => declarations[0].Dispatch(provider, unrelated, AbortToken).AsTask();
+        var dispatch = () => declarations[0].Dispatch!(provider, unrelated, AbortToken).AsTask();
         await dispatch
             .Should()
             .ThrowAsync<InvalidOperationException>()
@@ -251,8 +251,8 @@ public sealed class GeneratedDispatchTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken);
 
         // then - one container instance served both deliveries, and the dispatcher never disposed it
         probe
@@ -321,7 +321,7 @@ public sealed class GeneratedDispatchTests : TestBase
             new SubscriptionEstablishedContext(_PriceCache, ["prices"], IsReconnect: false, 1),
             AbortToken
         );
-        await priceCache.Dispatch(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken);
+        await priceCache.Dispatch!(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken);
 
         // then
         probe.Calls.Should().Equal("resolved", "established:1", "price:SKU-1");
@@ -354,7 +354,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "7");
 
         // when
-        await responder.Dispatch(provider, context, AbortToken);
+        await responder.Dispatch!(provider, context, AbortToken);
 
         // then
         provider.GetRequiredService<DispatchProbe>().Calls.Should().Equal("quote:7");
@@ -375,7 +375,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "NONE");
 
         // when
-        await responder.Dispatch(provider, context, AbortToken);
+        await responder.Dispatch!(provider, context, AbortToken);
 
         // then
         context.Reply.Should().BeNull();
@@ -391,7 +391,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["InvoicePaid"], "INV-2");
 
         // when
-        await declarations[0].Dispatch(provider, context, AbortToken);
+        await declarations[0].Dispatch!(provider, context, AbortToken);
 
         // then
         context.Reply.Should().BeNull();
@@ -403,7 +403,7 @@ public sealed class GeneratedDispatchTests : TestBase
     {
         // given
         var declarations = _RegisterGeneratedModule(_OverloadedConstructorSource, out var messageTypes);
-        var dispatch = declarations.Single().Dispatch;
+        var dispatch = declarations.Single().Dispatch!;
         var probe = new DispatchProbe();
         await using var withoutClock = new ServiceCollection().AddSingleton(probe).BuildServiceProvider();
         await using var withClock = new ServiceCollection()
@@ -424,7 +424,7 @@ public sealed class GeneratedDispatchTests : TestBase
     {
         // given
         var declarations = _RegisterGeneratedModule(_PreferredConstructorSource, out var messageTypes);
-        var dispatch = declarations.Single().Dispatch;
+        var dispatch = declarations.Single().Dispatch!;
         var probe = new DispatchProbe();
         await using var provider = new ServiceCollection()
             .AddSingleton(probe)

@@ -71,7 +71,8 @@ public class ConsumeDispatchBenchmarks
         var catalog = new MessagingCatalogBuilder();
         catalog.AddModule(typeof(TModule), TModule.Register);
 
-        return catalog.Consumers.Single().Dispatch;
+        return catalog.Consumers.Single().Dispatch
+            ?? throw new InvalidOperationException($"{typeof(TModule).Name} declares no single-message consumer.");
     }
 
     private static ConsumerContext _BuildConsumerContext(BenchmarkPayload payload)

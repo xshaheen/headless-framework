@@ -103,9 +103,20 @@ public sealed class ConsumerExecutorDescriptor
 
     /// <summary>
     /// The generated dispatch of an attribute-declared consumer, which builds the consumer class and calls the typed
-    /// <see cref="IConsume{TMessage}.ConsumeAsync"/>; <see langword="null"/> for a runtime subscription.
+    /// <see cref="IConsume{TMessage}.ConsumeAsync"/>; <see langword="null"/> for a runtime subscription and for a batch
+    /// consumer.
     /// </summary>
     internal MessageConsumerDispatch? Dispatch { get; init; }
+
+    /// <summary>
+    /// The generated batch dispatch of an attribute-declared <see cref="IConsumeBatch{TMessage}"/> consumer, which builds
+    /// the consumer class and calls the typed <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/>; <see langword="null"/>
+    /// for a consumer that handles one message at a time.
+    /// </summary>
+    internal MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
+    /// <summary>Whether this consumer receives its messages in batches through <see cref="BatchDispatch"/>.</summary>
+    internal bool IsBatch => BatchDispatch is not null;
 
     /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements

@@ -107,6 +107,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
                 Lane = consumer.Lane,
                 EveryInstance = consumer.EveryInstance,
                 Dispatch = consumer.Dispatch,
+                BatchDispatch = consumer.BatchDispatch,
                 OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                 ResponseType = consumer.ResponseType,
                 Middleware = consumer.Middleware,

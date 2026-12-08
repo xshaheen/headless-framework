@@ -33,6 +33,17 @@ internal interface IMiddlewareDescriptorRegistry
         MessageLane lane,
         out IReadOnlyList<MiddlewareDescriptor> descriptors
     );
+
+    /// <summary>
+    /// Gets the batch middleware of <paramref name="messageType"/> on <paramref name="lane"/>: the lane-wide entries,
+    /// then the ones registered for that message type, each group in priority order. Returns <see langword="false"/>
+    /// when none applies.
+    /// </summary>
+    bool TryGetConsumeBatchDescriptors(
+        Type messageType,
+        MessageLane lane,
+        out IReadOnlyList<MiddlewareDescriptor> descriptors
+    );
 }
 
 internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegistry
@@ -145,6 +156,7 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
         {
             MiddlewareDirection.Publish => _ComputePublish(messageType, lane, out descriptors),
             MiddlewareDirection.Consume => _ComputeConsume(messageType, lane, out descriptors),
+            MiddlewareDirection.ConsumeBatch => _ComputeConsumeBatch(messageType, lane, out descriptors),
             _ => _ComputeReceive(messageType, lane, out descriptors),
         };
 
@@ -235,6 +247,47 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
             descriptors = _Sort(bus).Concat(_Sort(typed)).ToArray();
 
             return hasConsumeDescriptors;
+        }
+    }
+
+    public bool TryGetConsumeBatchDescriptors(
+        Type messageType,
+        MessageLane lane,
+        out IReadOnlyList<MiddlewareDescriptor> descriptors
+    ) => _Lookup(MiddlewareDirection.ConsumeBatch, messageType, lane, out descriptors);
+
+    private bool _ComputeConsumeBatch(
+        Type messageType,
+        MessageLane lane,
+        out IReadOnlyList<MiddlewareDescriptor> descriptors
+    )
+    {
+        lock (_lock)
+        {
+            var bus = new List<MiddlewareDescriptor>();
+            var typed = new List<MiddlewareDescriptor>();
+
+            foreach (var descriptor in _descriptors)
+            {
+                if (descriptor.Direction != MiddlewareDirection.ConsumeBatch || descriptor.Lane != lane)
+                {
+                    continue;
+                }
+
+                if (descriptor.Scope == MiddlewareScope.Bus)
+                {
+                    bus.Add(descriptor);
+                }
+                else if (descriptor.MessageType == messageType)
+                {
+                    typed.Add(descriptor);
+                }
+            }
+
+            descriptors = _Sort(bus).Concat(_Sort(typed)).ToArray();
+
+            // Batch middleware resolves from the registry alone, so the result means "middleware will run".
+            return descriptors.Count > 0;
         }
     }
 
@@ -356,6 +409,7 @@ internal enum MiddlewareDirection
     Publish,
     Consume,
     Receive,
+    ConsumeBatch,
 }
 
 internal enum MiddlewareScope

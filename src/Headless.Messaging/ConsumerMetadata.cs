@@ -74,8 +74,20 @@ public sealed record ConsumerMetadata(
     /// </summary>
     internal ConsumeMessageBinding? MessageBinding { get; init; }
 
-    /// <summary>The generated dispatch that runs the consumer class.</summary>
+    /// <summary>
+    /// The generated dispatch that runs the consumer class, or <see langword="null"/> for a batch consumer, which runs
+    /// through <see cref="BatchDispatch"/>.
+    /// </summary>
     internal MessageConsumerDispatch? Dispatch { get; init; }
+
+    /// <summary>
+    /// The generated batch dispatch of an <see cref="IConsumeBatch{TMessage}"/> consumer, or <see langword="null"/> for a
+    /// consumer that handles one message at a time.
+    /// </summary>
+    internal MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
+    /// <summary>Whether this consumer implements <see cref="IConsumeBatch{TMessage}"/> and receives messages in batches.</summary>
+    internal bool IsBatch => BatchDispatch is not null;
 
     /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements

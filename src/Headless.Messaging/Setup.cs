@@ -487,6 +487,7 @@ public static class SetupMessaging
                     OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                     ResponseType = consumer.ResponseType,
                     FailurePolicyFactory = consumer.FailurePolicyFactory,
+                    BatchDispatch = consumer.BatchDispatch,
                 },
                 contractVersions.GetValueOrDefault(
                     (consumer.MessageType, consumer.Lane),
@@ -536,6 +537,7 @@ public static class SetupMessaging
                     MessageBinding = consumer.MessageBinding,
                     EveryInstance = consumer.EveryInstance,
                     Dispatch = consumer.Dispatch,
+                    BatchDispatch = consumer.BatchDispatch,
                     OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                     DeclaringModule = consumer.DeclaringModule,
                     ResponseType = consumer.ResponseType,
@@ -550,7 +552,8 @@ public static class SetupMessaging
                     resolved.MessageContractVersion,
                     resolved.EveryInstance,
                     resolved.ResponseType,
-                    policy?.Type
+                    policy?.Type,
+                    resolved.IsBatch
                 );
 
                 if (registeredKeys.TryGetValue(key, out var existing))
@@ -768,7 +771,8 @@ public static class SetupMessaging
         string MessageContractVersion,
         bool EveryInstance,
         Type? ResponseType,
-        Type? FailurePolicy
+        Type? FailurePolicy,
+        bool Batch
     );
 
     /// <summary>The failure policy one consumer identity declares, built once.</summary>

@@ -139,6 +139,65 @@ public sealed class MessagingBuilder(IServiceCollection services)
         );
     }
 
+    /// <summary>Registers batch middleware that wraps every batch consumer call on the bus lane.</summary>
+    /// <typeparam name="T">The middleware implementation type.</typeparam>
+    /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
+    /// <remarks>
+    /// Batch middleware runs once per batch. Per-message consume middleware does not run for a batch consumer, so a
+    /// concern registered through <see cref="AddBusConsumeMiddleware{T}"/> that must also cover batches needs a batch
+    /// middleware registered here.
+    /// </remarks>
+    public MiddlewareRegistration AddBusConsumeBatchMiddleware<T>()
+        where T : class, IConsumeBatchMiddleware<ConsumeBatchContext> => _AddLaneBatchMiddleware<T>(MessageLane.Bus);
+
+    /// <summary>Registers batch middleware that wraps every batch consumer call on the queue lane.</summary>
+    /// <typeparam name="T">The middleware implementation type.</typeparam>
+    /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
+    /// <remarks>
+    /// A middleware type registered through both this method and <see cref="AddBusConsumeBatchMiddleware{T}"/> is
+    /// resolved from one scoped registration and runs on both lanes.
+    /// </remarks>
+    public MiddlewareRegistration AddQueueConsumeBatchMiddleware<T>()
+        where T : class, IConsumeBatchMiddleware<ConsumeBatchContext> => _AddLaneBatchMiddleware<T>(MessageLane.Queue);
+
+    // The constraint already pins the untyped context, so unlike per-message middleware there is no context type to
+    // discover, and a typed batch middleware cannot be registered lane-wide by mistake.
+    private MiddlewareRegistration _AddLaneBatchMiddleware<T>(MessageLane lane)
+        where T : class, IConsumeBatchMiddleware<ConsumeBatchContext>
+    {
+        return _AddMiddleware<T>(
+            MiddlewareDirection.ConsumeBatch,
+            MiddlewareScope.Bus,
+            typeof(IConsumeBatchMiddleware<ConsumeBatchContext>),
+            typeof(ConsumeBatchContext),
+            messageType: null,
+            lane
+        );
+    }
+
+    /// <summary>Registers batch middleware that wraps batch consumer calls for a specific message type.</summary>
+    /// <typeparam name="TMiddleware">The middleware implementation type.</typeparam>
+    /// <typeparam name="TMessage">The message type whose batch consumers this middleware wraps.</typeparam>
+    /// <param name="lane">The message lane this middleware targets.</param>
+    /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
+    /// <remarks>
+    /// The middleware runs once per batch for every batch consumer of <typeparamref name="TMessage"/> on
+    /// <paramref name="lane"/>, after the lane-wide batch middleware.
+    /// </remarks>
+    public MiddlewareRegistration AddConsumeBatchMiddlewareFor<TMiddleware, TMessage>(MessageLane lane)
+        where TMiddleware : class, IConsumeBatchMiddleware<ConsumeBatchContext<TMessage>>
+        where TMessage : class
+    {
+        return _AddMiddleware<TMiddleware>(
+            MiddlewareDirection.ConsumeBatch,
+            MiddlewareScope.Message,
+            typeof(IConsumeBatchMiddleware<ConsumeBatchContext<TMessage>>),
+            typeof(ConsumeBatchContext<TMessage>),
+            typeof(TMessage),
+            lane
+        );
+    }
+
     /// <summary>Registers receive middleware that intercepts every inbound delivery before deserialization, on both lanes.</summary>
     /// <typeparam name="T">The middleware implementation type.</typeparam>
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
