@@ -138,12 +138,16 @@ internal sealed class ResponderExecutorHost : IAsyncDisposable
     /// Runs the descriptor's dispatch through the real consume pipeline instead of a substituted invoker.
     /// </param>
     /// <param name="services">A collection to build on, such as a host builder's with tenancy registered.</param>
+    /// <param name="backoffClock">
+    /// The clock of messaging's failure waits, such as the reply send timeout; real time when omitted.
+    /// </param>
     public static ResponderExecutorHost Create(
         Action<MessagingOptions>? configure = null,
         Action<IServiceCollection>? configureServices = null,
         bool stateWriteTakesEffect = true,
         bool realInvoker = false,
-        IServiceCollection? services = null
+        IServiceCollection? services = null,
+        TimeProvider? backoffClock = null
     )
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 2, 12, 0, 0, TimeSpan.Zero));
@@ -168,6 +172,11 @@ internal sealed class ResponderExecutorHost : IAsyncDisposable
         // Registered last, so they replace the provider defaults.
         services.AddSingleton<TimeProvider>(clock);
         services.AddSingleton<IReplyTransport>(replies);
+
+        if (backoffClock is not null)
+        {
+            services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, backoffClock);
+        }
 
         var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;

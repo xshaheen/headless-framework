@@ -83,7 +83,9 @@ internal sealed partial class ConsumerRegister
 
             cancellationToken.ThrowIfCancellationRequested();
             var timeout = _options.SubscriptionEstablishedTimeout;
-            using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
+            // The bound rides out a hook that hangs, like RetryPolicy.OnTerminalTimeout, so it runs on the back-off
+            // clock: a host whose app clock a test holds still must still finish startup past a stuck hook.
+            using var timeoutCts = new CancellationTokenSource(timeout, _backoffClock);
             using var hookCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
             var hook = _InvokeSubscriptionEstablishedAsync(onSubscriptionEstablished, context, hookCts.Token);
 

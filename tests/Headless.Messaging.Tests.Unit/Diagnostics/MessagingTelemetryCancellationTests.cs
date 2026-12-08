@@ -57,6 +57,7 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
                 MessagingTelemetry.Default,
                 TimeSpan.FromSeconds(10),
                 TimeProvider.System,
+                backoffClock: TimeProvider.System,
                 AbortToken
             );
 

@@ -84,7 +84,9 @@ internal sealed class ModuleFanOut(
     {
         var timeout = options.Value.AggregationTimeout;
 
-        // The timer starts before the module is called, so the wait is bounded from the call itself.
+        // The timer starts before the module is called, so the wait is bounded from the call itself. It runs on the
+        // registered clock, unlike most I/O timeouts: the dashboard has no separate failure-wait clock, and its tests
+        // step a stuck module's timeout by advancing that clock. Production registers the system clock either way.
         using var timeoutSource = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
         Task<TResult>? task = null;

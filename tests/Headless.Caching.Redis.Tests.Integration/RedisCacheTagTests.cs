@@ -297,9 +297,8 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         await FlushAsync();
         var prefix = $"{Faker.Random.AlphaNumeric(8)}:";
         var clock = CreateFakeClock();
-        // One-tick refresh window: the cache measures a marker snapshot's age on its own Stopwatch, which a test cannot
-        // advance, so a window this small is already elapsed at the next read and the deleted marker is re-resolved
-        // (and seen as absent) without waiting.
+        // One-tick refresh window: the cache ages a marker snapshot on the injected clock, so advancing it one
+        // millisecond before a read makes that read re-resolve the deleted marker (and see it absent).
         using var cache = CreateCache(prefix, TimeSpan.FromTicks(1), clock);
         var key = Faker.Random.AlphaNumeric(10);
         var tag = Faker.Random.AlphaNumeric(8);
@@ -322,6 +321,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         // resurrect stale data. So a process that saw the RemoveByTag keeps the entry invalidated even after the
         // marker key is gone (the entry's own physical TTL is the ultimate backstop).
         await Database.KeyDeleteAsync($"{prefix}{_TagMarkerNamespace}{tag}");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
 
         var cached = await cache.GetAsync<string>(key, AbortToken);
         cached
@@ -337,8 +337,8 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         await FlushAsync();
         var prefix = $"{Faker.Random.AlphaNumeric(8)}:";
         var clock = CreateFakeClock();
-        // One-tick refresh window: the prune's stale threshold (window * 8) is measured on the cache's own Stopwatch,
-        // which a test cannot advance, so it is already elapsed at each read and the prune runs on every read.
+        // One-tick refresh window: the prune's stale threshold (window * 8) is measured on the injected clock, so
+        // advancing it one millisecond before the reads below makes the next read run the prune.
         using var cache = CreateCache(prefix, TimeSpan.FromTicks(1), clock);
         var key = Faker.Random.AlphaNumeric(10);
         var tag = Faker.Random.AlphaNumeric(8);
@@ -366,8 +366,9 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
 
         // Lose the durable marker (in production only a maxmemory eviction can do this — markers carry no TTL).
         await Database.KeyDeleteAsync($"{prefix}{_TagMarkerNamespace}{tag}");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
 
-        // `tag`'s raised local snapshot is already past the stale threshold, so reading a DIFFERENT tag makes
+        // `tag`'s raised local snapshot is now past the stale threshold, so reading a DIFFERENT tag makes
         // _PruneMarkerCacheIfDue run while `tag` is stale. Raised invalidation markers are exempt from the
         // age-prune (they are the raise-only floor); before that exemption these prunes evicted the floor, and
         // with the durable marker also gone the next read of `key` resurrected the invalidated entry.
@@ -410,10 +411,13 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         clock.Advance(TimeSpan.FromMilliseconds(1));
         await writer.RemoveByTagAsync(tag, AbortToken);
 
-        // After the reader's refresh window elapses it re-resolves the marker and sees the invalidation.
-        // A one-tick window would let the marker-cache prune hide a broken freshness check, so this one keeps real time.
-        // real-wait: RedisCache ages the reader's marker snapshot on its own Stopwatch, which no test clock reaches
-        await Task.Delay(window + TimeSpan.FromMilliseconds(50), AbortToken);
+        // Inside the window the reader still serves its cached marker; past it, it re-resolves and sees the
+        // invalidation. Both instances age their marker snapshots on the shared injected clock.
+        (await reader.GetAsync<string>(key, AbortToken))
+            .HasValue.Should()
+            .BeTrue();
+
+        clock.Advance(window);
 
         (await reader.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }

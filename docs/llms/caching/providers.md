@@ -168,7 +168,7 @@ builder.Services.AddHeadlessCaching(setup =>
 | `KeyPrefix` | `""` | Prefix for all cache keys and for the tag and clear marker keys. |
 | `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
 | `ReadMode` | `CommandFlags.None` | StackExchange.Redis flags for read operations, such as `PreferReplica`. |
-| `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
+| `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again, measured on the registered `TimeProvider`. A test with a `FakeTimeProvider` advances it past the window to make one instance see another's invalidation. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
 
 ### Runtime behavior
 

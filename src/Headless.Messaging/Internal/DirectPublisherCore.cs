@@ -26,6 +26,7 @@ internal static class DirectPublisherCore
         MessagingTelemetry telemetry,
         TimeSpan transportPublishTimeout,
         TimeProvider timeProvider,
+        TimeProvider backoffClock,
         CancellationToken cancellationToken
     )
     {
@@ -40,7 +41,8 @@ internal static class DirectPublisherCore
             return false;
         }
 
-        using var timeoutCts = new CancellationTokenSource(transportPublishTimeout, timeProvider);
+        // The deadline above is an app-clock instant; the publish timeout waits out the broker on the back-off clock.
+        using var timeoutCts = new CancellationTokenSource(transportPublishTimeout, backoffClock);
 
         // A caller token that can never be cancelled contributes nothing to the linked source, so skip
         // building one — the timeout source alone carries identical cancellation semantics.

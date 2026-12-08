@@ -65,6 +65,7 @@ internal static class PayloadEndpoints
         };
 
         var limit = services.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value.AggregationTimeout;
+        // The registered clock, as ModuleFanOut uses for the same AggregationTimeout.
         using var timeout = new CancellationTokenSource(limit, services.GetRequiredService<TimeProvider>());
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         DashboardPayload? raw;

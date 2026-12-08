@@ -1304,10 +1304,15 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_cancel_direct_transport_when_publish_timeout_elapses()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
+        var backoffClock = new FakeTimeProvider();
         var transport = new BlockingTransport();
         var timeout = TimeSpan.FromSeconds(5);
-        await using var harness = _CreateHarness(timeProvider, timeout, transport);
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(),
+            timeout,
+            transport,
+            backoffClock: backoffClock
+        );
 
         // when
         var publishTask = harness.Publisher.PublishAsync(
@@ -1319,10 +1324,40 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             AbortToken
         );
         await transport.Started.Task.Bounded();
-        timeProvider.Advance(timeout);
+        backoffClock.Advance(timeout);
         var act = async () => await publishTask;
 
         // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_not_time_out_direct_transport_when_only_the_app_clock_advances()
+    {
+        // given
+        var appClock = new FakeTimeProvider();
+        var backoffClock = new FakeTimeProvider();
+        var transport = new BlockingTransport();
+        var timeout = TimeSpan.FromSeconds(5);
+        await using var harness = _CreateHarness(appClock, timeout, transport, backoffClock: backoffClock);
+
+        // when
+        var publishTask = harness.Publisher.PublishAsync(
+            MessageLane.Bus,
+            new DeliveryMessage("app-clock"),
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
+            unitOfWork: null,
+            requireCoordination: false,
+            AbortToken
+        );
+        await transport.Started.Task.Bounded();
+        appClock.Advance(timeout * 2);
+
+        // then
+        publishTask.IsCompleted.Should().BeFalse("the publish timeout waits on the back-off clock, not the app clock");
+
+        backoffClock.Advance(timeout);
+        var act = async () => await publishTask;
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
@@ -1357,11 +1392,17 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_start_transport_timeout_only_after_serialization_completes()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
+        var backoffClock = new FakeTimeProvider();
         var serializer = new BlockingTransportSerializer();
         var transport = new BlockingTransport();
         var timeout = TimeSpan.FromSeconds(5);
-        await using var harness = _CreateHarness(timeProvider, timeout, transport, serializer);
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(),
+            timeout,
+            transport,
+            serializer,
+            backoffClock: backoffClock
+        );
 
         // when
         var publishTask = harness.Publisher.PublishAsync(
@@ -1373,7 +1414,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             AbortToken
         );
         await serializer.Started.Task.Bounded();
-        timeProvider.Advance(timeout);
+        backoffClock.Advance(timeout);
 
         // then
         publishTask.IsCompleted.Should().BeFalse("serialization uses only the caller cancellation token");
@@ -1382,7 +1423,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         await transport.Started.Task.Bounded();
         publishTask.IsCompleted.Should().BeFalse("the transport receives a fresh timeout budget");
 
-        timeProvider.Advance(timeout);
+        backoffClock.Advance(timeout);
         var act = async () => await publishTask;
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -1396,7 +1437,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         DeliveryMode defaultDeliveryMode = DeliveryMode.Durable,
         IPublishMiddleware<PublishContext>? middleware = null,
         IEnumerable<Headless.Messaging.MessageRegistration>? registrations = null,
-        ILogger? logger = null
+        ILogger? logger = null,
+        TimeProvider? backoffClock = null
     )
     {
         timeProvider ??= TimeProvider.System;
@@ -1490,7 +1532,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             transportPublishTimeout,
             defaultDeliveryMode,
             registrations,
-            logger
+            logger,
+            backoffClock: backoffClock
         );
 
         return new MessagePublisherHarness(

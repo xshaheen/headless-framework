@@ -4,7 +4,6 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using Headless.Caching.Scripts;
@@ -2092,7 +2091,7 @@ public sealed class RedisCache(
         // next read observes it without waiting for the refresh window (mirrors RemoveByTagAsync's own-read stamp).
         // Raise-only: never lower a marker we already know to be newer.
         var ms = RedisCacheEntryFrame.ToUnixTimeMilliseconds(invalidatedAt.UtcDateTime);
-        var ticks = _StopwatchTicks();
+        var ticks = _ClockTicks();
 
         _RaiseTagMarker(tag, ms, ticks);
     }
@@ -2119,7 +2118,7 @@ public sealed class RedisCache(
         }
 
         var values = await _BulkStringGetOrderedAsync(keys, CommandFlags.DemandMaster).ConfigureAwait(false);
-        var ticks = _StopwatchTicks();
+        var ticks = _ClockTicks();
         var confirmed = new Dictionary<string, DateTime>(tags.Count, StringComparer.Ordinal);
 
         for (var i = 0; i < tags.Count; i++)
@@ -2145,7 +2144,7 @@ public sealed class RedisCache(
 
         // Raise-only: a stale push must not lower a newer clear generation this node already observed.
         _clearMarkerMs.InterlockedRaiseTo(ms);
-        Interlocked.Exchange(ref _clearMarkerFetchedTicks, _StopwatchTicks());
+        Interlocked.Exchange(ref _clearMarkerFetchedTicks, _ClockTicks());
     }
 
     /// <inheritdoc />
@@ -2155,7 +2154,7 @@ public sealed class RedisCache(
 
         // Raise-only: a stale push must not lower a newer remove generation this node already observed.
         _removeMarkerMs.InterlockedRaiseTo(ms);
-        Interlocked.Exchange(ref _removeMarkerFetchedTicks, _StopwatchTicks());
+        Interlocked.Exchange(ref _removeMarkerFetchedTicks, _ClockTicks());
     }
 
     /// <inheritdoc />
@@ -2489,9 +2488,11 @@ public sealed class RedisCache(
         return string.Concat(_keyPrefix, _RemoveMarkerSuffix);
     }
 
-    private static long _StopwatchTicks()
+    // Marker freshness is a cache window, so it follows the registered clock like every other expiry here: a test that
+    // advances a fake clock ages the cached markers instead of waiting real time.
+    private long _ClockTicks()
     {
-        return Stopwatch.GetTimestamp();
+        return timeProvider.GetTimestamp();
     }
 
     private bool _MarkerIsFresh(long fetchedTicks)
@@ -2501,7 +2502,7 @@ public sealed class RedisCache(
             return false;
         }
 
-        var elapsed = Stopwatch.GetElapsedTime(fetchedTicks);
+        var elapsed = timeProvider.GetElapsedTime(fetchedTicks);
         return elapsed < cacheOptions.TagMarkerRefreshWindow;
     }
 
@@ -2588,7 +2589,7 @@ public sealed class RedisCache(
             }
 
             var values = await _BulkStringGetOrderedAsync(markerKeys).ConfigureAwait(false);
-            var fetchedTicks = _StopwatchTicks();
+            var fetchedTicks = _ClockTicks();
             index = 0;
 
             if (!clearIsFresh)
@@ -2746,7 +2747,7 @@ public sealed class RedisCache(
         var refreshWindow = cacheOptions.TagMarkerRefreshWindow;
         var last = Interlocked.Read(ref _lastMarkerCachePruneTicks);
 
-        if (last != long.MinValue && Stopwatch.GetElapsedTime(last) < refreshWindow)
+        if (last != long.MinValue && timeProvider.GetElapsedTime(last) < refreshWindow)
         {
             return;
         }
@@ -2759,7 +2760,7 @@ public sealed class RedisCache(
 
         try
         {
-            Interlocked.Exchange(ref _lastMarkerCachePruneTicks, _StopwatchTicks());
+            Interlocked.Exchange(ref _lastMarkerCachePruneTicks, _ClockTicks());
 
             var staleThreshold = refreshWindow * _MarkerCacheStaleMultiplier;
 
@@ -2775,7 +2776,7 @@ public sealed class RedisCache(
 
                 if (
                     entry.FetchedTicks != long.MinValue
-                    && Stopwatch.GetElapsedTime(entry.FetchedTicks) < staleThreshold
+                    && timeProvider.GetElapsedTime(entry.FetchedTicks) < staleThreshold
                 )
                 {
                     continue;
@@ -2874,7 +2875,7 @@ public sealed class RedisCache(
         }
 
         var values = await _BulkStringGetOrderedAsync(markerKeys).ConfigureAwait(false);
-        var fetchedTicks = _StopwatchTicks();
+        var fetchedTicks = _ClockTicks();
 
         for (var i = 0; i < staleList.Count; i++)
         {
