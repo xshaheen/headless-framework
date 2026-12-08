@@ -7,7 +7,7 @@ namespace Headless.Tus;
 /// <summary>
 /// What an upload store adds to tusdotnet's <see cref="ITusExpirationStore"/> so that a finished upload can carry
 /// a removal deadline and so that the expired-uploads cleanup can announce an upload before it deletes it.
-/// <c>TusS3Store</c> and <c>TusAzureStore</c> implement it. A custom store implements it beside
+/// <c>TusS3Store</c>, <c>TusAzureStore</c>, and <c>TusFileSystemStore</c> implement it. A custom store implements it beside
 /// <see cref="ITusExpirationStore"/> to support <see cref="TusUploadEndpointOptions.FinishedUploadRetention"/> and
 /// to have <see cref="ITusUploadObserver"/> told about the uploads it expires.
 /// </summary>

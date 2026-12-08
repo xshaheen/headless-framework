@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Local file-system store for Headless TUS uploads.</Description>
+    <PackageTags>headless;tus;file-system;dotnet</PackageTags>
+    <RootNamespace>Headless.Tus</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tus.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- TreatAsUsed: supplies the tusdotnet store contracts and the disk store this package wraps. -->
+    <ProjectReference Include="..\Headless.Tus\Headless.Tus.csproj" TreatAsUsed="true" />
+  </ItemGroup>
+</Project>

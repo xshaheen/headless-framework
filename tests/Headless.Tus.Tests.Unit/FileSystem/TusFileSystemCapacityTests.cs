@@ -1,0 +1,184 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Net;
+using Headless.Testing.Tests;
+using Headless.Tus;
+using Headless.Tus.Internal;
+using Microsoft.AspNetCore.Http;
+using Tests.Endpoint;
+using tusdotnet.Stores;
+
+namespace Tests.FileSystem;
+
+public sealed class TusFileSystemCapacityTests : TestBase
+{
+    private const long _Floor = 100;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("headless-tus-fs-capacity-");
+    private readonly HttpContextAccessor _accessor = new();
+    private TusFileSystemStore? _store;
+
+    /// <summary>The free bytes the volume reports; a test sets it instead of filling a disk.</summary>
+    private long _free = 1_000;
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        _store?.Dispose();
+        _root.Delete(recursive: true);
+        await base.DisposeAsyncCore();
+    }
+
+    private TusFileSystemStore _Store(long? floor = _Floor) =>
+        _store = new TusFileSystemStore(
+            new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName, MinimumFreeBytes = floor },
+            tenantScope: null,
+            fileIdProvider: null,
+            fileLockProvider: null,
+            LoggerFactory,
+            timeProvider: null,
+            _accessor,
+            _ => _free
+        );
+
+    private static ValueTask<string?> _ReserveAsync(TusFileSystemStore store, HttpContext context, long bytes) =>
+        ((ITusCapacityStore)store).ReserveCapacityAsync(context, bytes, AbortToken);
+
+    [Fact]
+    public async Task should_refuse_a_create_that_would_leave_less_than_the_floor()
+    {
+        // given
+        var store = _Store();
+
+        // when
+        var fits = await _ReserveAsync(store, new DefaultHttpContext(), 900);
+        var overflows = await _ReserveAsync(store, new DefaultHttpContext(), 1);
+
+        // then - 1000 free minus 900 reserved leaves exactly the floor, and one byte more would not
+        fits.Should().BeNull();
+        overflows.Should().Contain("no room for 1 more bytes").And.Contain("keeps 100 bytes free");
+    }
+
+    [Fact]
+    public async Task should_count_what_an_unfinished_upload_still_owes_and_release_it_as_bytes_arrive()
+    {
+        // given - an upload of 600 bytes, created under a reservation and holding none of them yet
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // when, then - its 600 owed bytes leave room for 300 more and no more
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301))
+            .Should()
+            .NotBeNull();
+
+        // when - 400 of its bytes arrive, which the volume reports as used
+        await using (var body = new MemoryStream(new byte[400]))
+        {
+            await store.AppendDataAsync(fileId, body, AbortToken);
+        }
+
+        _free -= 400;
+
+        // then - the upload owes 200, so the room is the same
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301))
+            .Should()
+            .NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_a_deferred_uploads_reservation_until_it_is_removed()
+    {
+        // given - an upload with a deferred length, created under a reservation of 500
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 500)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(-1, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // when, then - the reservation outlives the request: 400 more is the most that fits
+        (await _ReserveAsync(store, new DefaultHttpContext(), 401))
+            .Should()
+            .NotBeNull();
+
+        // when - the upload is removed
+        await store.DeleteFileAsync(fileId, AbortToken);
+
+        // then
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900))
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public async Task should_release_a_reservation_when_its_request_ends_without_creating_an_upload()
+    {
+        // given - a request reserved 900 bytes, then failed before the store created anything
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        (await _ReserveAsync(store, context, 900)).Should().BeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 1)).Should().NotBeNull();
+
+        // when - the request ends, which disposes what it registered for disposal
+        foreach (var reservation in context.Items.Values.OfType<IDisposable>())
+        {
+            reservation.Dispose();
+        }
+
+        // then
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900))
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public async Task should_admit_every_create_when_no_floor_is_set()
+    {
+        // given
+        var store = _Store(floor: null);
+        _free = 0;
+
+        // when
+        var refusal = await _ReserveAsync(store, new DefaultHttpContext(), long.MaxValue);
+
+        // then
+        refusal.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_answer_507_through_the_registered_store_when_the_volume_cannot_keep_the_floor()
+    {
+        // given - a floor no volume can keep, on the store an application registers
+        string? root = null;
+        await using var host = await TusEndpointTestHost.StartAsync(
+            new TusEndpointTestHostSetup
+            {
+                CreateStore = directory =>
+                {
+                    root = directory;
+
+                    return new TusDiskStore(directory);
+                },
+                ConfigureTus = (tus, _) =>
+                    tus.UseFileSystem(options =>
+                        {
+                            options.BaseDirectoryPath = root!;
+                            options.MinimumFreeBytes = long.MaxValue / 2;
+                        })
+                        .AddUploadEndpoint(static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize),
+            },
+            AbortToken
+        );
+
+        // when
+        using var response = await host.CreateAsync(10);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage);
+        Directory.EnumerateFiles(host.Directory).Should().BeEmpty();
+    }
+}

@@ -57,6 +57,7 @@
         <Project Path="demo\Headless.Tus.Demo\Headless.Tus.Demo.csproj" />
         <Project Path="src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />
         <Project Path="src\Headless.Tus.DistributedLocks\Headless.Tus.DistributedLocks.csproj" />
+        <Project Path="src\Headless.Tus.FileSystem\Headless.Tus.FileSystem.csproj" />
         <Project Path="src\Headless.Tus.S3\Headless.Tus.S3.csproj" />
         <Project Path="src\Headless.Tus\Headless.Tus.csproj" />
     </Folder>

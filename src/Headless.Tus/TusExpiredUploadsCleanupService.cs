@@ -6,16 +6,14 @@ using Headless.Tus.Internal;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
-using tusdotnet.Stores;
 
 namespace Headless.Tus;
 
 /// <summary>
 /// Periodically removes expired <em>incomplete</em> uploads, and the finished uploads whose retention deadline
-/// passed on a store that holds one. Disk uploads are rechecked under the upload's file lock. Other stores own the
-/// safety of <see cref="ITusUploadLifecycleStore.RemoveExpiredUploadsAsync"/> or
+/// passed on a store that holds one. The store owns the safety of
+/// <see cref="ITusUploadLifecycleStore.RemoveExpiredUploadsAsync"/> or
 /// <see cref="ITusExpirationStore.RemoveExpiredFilesAsync"/>.
 /// </summary>
 /// <remarks>
@@ -24,8 +22,8 @@ namespace Headless.Tus;
 /// <see cref="ITusStore"/>. It does nothing when <see cref="TusExpiredUploadsCleanupOptions.Enabled"/> is
 /// <see langword="false"/> or the store implements neither <see cref="ITusUploadLifecycleStore"/> nor
 /// <see cref="ITusExpirationStore"/>. The application's observers are told before each removal on a store that
-/// implements the first and on the disk store; any other store deletes in one call that names no upload. Otherwise the
-/// first pass runs immediately at startup (reclaiming
+/// implements the first; any other store deletes in one call that names no upload. Otherwise the first pass runs
+/// immediately at startup (reclaiming
 /// uploads that expired while the app was down, matching tusdotnet's sample cleanup service),
 /// then every <see cref="TusExpiredUploadsCleanupOptions.Interval"/>; failures are logged and
 /// the loop continues. When a cleanup gate is registered (by <c>UseDistributedLocks</c>),
@@ -38,12 +36,9 @@ internal sealed partial class TusExpiredUploadsCleanupService(
     TusUploadLifecycle lifecycle,
     TusMetrics metrics,
     ILogger<TusExpiredUploadsCleanupService> logger,
-    ITusExpiredUploadsCleanupGate? gate = null,
-    ITusFileLockProvider? fileLockProvider = null
+    ITusExpiredUploadsCleanupGate? gate = null
 ) : BackgroundService
 {
-    private readonly ITusFileLockProvider _fileLockProvider = fileLockProvider ?? InMemoryFileLockProvider.Instance;
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.Enabled)
@@ -60,7 +55,7 @@ internal sealed partial class TusExpiredUploadsCleanupService(
             return;
         }
 
-        if (lifecycle.HasObservers && store is not ITusUploadLifecycleStore and not TusDiskStore)
+        if (lifecycle.HasObservers && store is not ITusUploadLifecycleStore)
         {
             LogExpiryNotObserved(logger, store.GetType().Name);
         }
@@ -103,8 +98,6 @@ internal sealed partial class TusExpiredUploadsCleanupService(
                 {
                     ITusUploadLifecycleStore lifecycleStore => await lifecycleStore
                         .RemoveExpiredUploadsAsync(_NotifyRemovingAsync, stoppingToken)
-                        .ConfigureAwait(false),
-                    TusDiskStore diskStore => await _RemoveExpiredDiskUploadsAsync(diskStore, stoppingToken)
                         .ConfigureAwait(false),
                     _ => await ((ITusExpirationStore)store)
                         .RemoveExpiredFilesAsync(stoppingToken)
@@ -159,79 +152,6 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         }
     }
 
-    private async Task<int> _RemoveExpiredDiskUploadsAsync(TusDiskStore diskStore, CancellationToken cancellationToken)
-    {
-        var candidates = await diskStore.GetExpiredFilesAsync(cancellationToken).ConfigureAwait(false);
-        var removed = 0;
-
-        foreach (var fileId in candidates)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var fileLock = await _fileLockProvider.AquireLock(fileId).ConfigureAwait(false);
-
-            if (!await fileLock.Lock().ConfigureAwait(false))
-            {
-                continue;
-            }
-
-            try
-            {
-                if (!await diskStore.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
-                {
-                    continue;
-                }
-
-                // TusDiskStore selects candidates against the system clock, which also drives tusdotnet expiry.
-                var expiresAt = await diskStore.GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
-
-                if (expiresAt is null || expiresAt >= TimeProvider.System.GetUtcNow())
-                {
-                    continue;
-                }
-
-                var length = await diskStore.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
-
-                if (
-                    length is not null
-                    && length == await diskStore.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false)
-                )
-                {
-                    continue;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (lifecycle.HasObservers)
-                {
-                    var upload = new TusExpiredUpload
-                    {
-                        FileId = fileId,
-                        Metadata = await diskStore
-                            .GetUploadMetadataAsync(fileId, cancellationToken)
-                            .ConfigureAwait(false),
-                    };
-
-                    await _NotifyRemovingAsync(upload, cancellationToken).ConfigureAwait(false);
-                }
-
-                await diskStore.DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
-                removed++;
-            }
-            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                // One upload's failure, an observer's included, must not keep the pass from the rest.
-                LogUploadNotRemoved(logger, e, fileId);
-            }
-            finally
-            {
-                await fileLock.ReleaseIfHeld().ConfigureAwait(false);
-            }
-        }
-
-        return removed;
-    }
-
     [LoggerMessage(EventId = 3260, Level = LogLevel.Information, Message = "Removed {Count} expired upload(s)")]
     private static partial void LogRemovedExpiredUploads(ILogger logger, int count);
 
@@ -241,13 +161,6 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         Message = "An upload observer failed before the removal of expired upload {FileId}; the upload is kept and tried again on the next pass"
     )]
     private static partial void LogObserverFailed(ILogger logger, Exception exception, string fileId);
-
-    [LoggerMessage(
-        EventId = 3310,
-        Level = LogLevel.Error,
-        Message = "Could not remove expired upload {FileId}; it is tried again on the next pass"
-    )]
-    private static partial void LogUploadNotRemoved(ILogger logger, Exception exception, string fileId);
 
     [LoggerMessage(
         EventId = 3311,

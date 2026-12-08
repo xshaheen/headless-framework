@@ -1,0 +1,331 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Testing.Tests;
+using Headless.Tus;
+using Headless.Tus.Internal;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Tests.FileSystem;
+
+public sealed class TusFileSystemStoreTests : TestBase
+{
+    private const string _Metadata = "filename Y2F0LnBuZw==";
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("headless-tus-fs-store-");
+    private readonly FakeTimeProvider _clock = new();
+    private readonly List<TusFileSystemStore> _stores = [];
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        foreach (var store in _stores)
+        {
+            store.Dispose();
+        }
+
+        _root.Delete(recursive: true);
+        await base.DisposeAsyncCore();
+    }
+
+    private TusFileSystemStore _Store(TusTenantScope? tenantScope = null)
+    {
+        var store = new TusFileSystemStore(
+            new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
+            tenantScope,
+            fileIdProvider: null,
+            fileLockProvider: null,
+            LoggerFactory,
+            _clock,
+            httpContextAccessor: null,
+            availableFreeSpace: null
+        );
+        _stores.Add(store);
+
+        return store;
+    }
+
+    private static async Task<string> _CreateFinishedAsync(TusFileSystemStore store)
+    {
+        var fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        await using var body = new MemoryStream([1, 2, 3]);
+        await store.AppendDataAsync(fileId, body, AbortToken);
+
+        return fileId;
+    }
+
+    private string _Path(string name) => Path.Combine(_root.FullName, name);
+
+    [Fact]
+    public async Task should_keep_an_upload_in_the_files_tusdotnets_disk_store_names()
+    {
+        // given - the store reads tusdotnet's sidecars directly, so a rename in tusdotnet must fail here first
+        var store = _Store();
+
+        // when
+        var fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddHours(1), AbortToken);
+
+        // then
+        File.Exists(_Path(fileId)).Should().BeTrue();
+        File.Exists(_Path(fileId + ".uploadlength")).Should().BeTrue();
+        File.Exists(_Path(fileId + ".metadata")).Should().BeTrue();
+        File.Exists(_Path(fileId + ".expiration")).Should().BeTrue();
+        (await store.GetExpirationAsync(fileId, AbortToken)).Should().Be(_clock.GetUtcNow().AddHours(1));
+    }
+
+    [Fact]
+    public async Task should_keep_a_tenants_uploads_in_its_own_folder_out_of_reach_of_other_tenants()
+    {
+        // given - uploads scoped by tenant
+        var scope = new TusTenantScope(
+            Options.Create(new TusTenantScopingOptions { Enabled = true }),
+            Substitute.For<IServiceProvider>()
+        );
+        var store = _Store(scope);
+        string fileId;
+
+        // when - acme creates an upload
+        using (scope.Bind("acme"))
+        {
+            fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        }
+
+        // then - it lives under acme's folder, and globex and the uploads outside any tenant do not see it
+        File.Exists(Path.Combine(_root.FullName, ".tenants", "acme", fileId)).Should().BeTrue();
+        File.Exists(_Path(fileId)).Should().BeFalse();
+
+        using (scope.Bind("globex"))
+        {
+            (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        }
+
+        using (scope.Bind(null))
+        {
+            (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.GetUnixFileMode(Path.Combine(_root.FullName, ".tenants", "acme"))
+                .Should()
+                .Be(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public async Task should_remove_a_tenants_finished_upload_past_its_deadline_in_a_pass_with_no_tenant()
+    {
+        // given - a finished upload of acme, past its deadline
+        var scope = new TusTenantScope(
+            Options.Create(new TusTenantScopingOptions { Enabled = true }),
+            Substitute.For<IServiceProvider>()
+        );
+        var store = _Store(scope);
+        string fileId;
+
+        using (scope.Bind("acme"))
+        {
+            fileId = await _CreateFinishedAsync(store);
+            (await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken))
+                .Should()
+                .BeTrue();
+        }
+
+        // when - a pass runs with no tenant bound
+        var offered = new List<TusExpiredUpload>();
+        var removed = await store.RemoveExpiredUploadsAsync(
+            (upload, _) =>
+            {
+                offered.Add(upload);
+
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        // then - the pass found it in acme's folder and left nothing of it there
+        removed.Should().Be(1);
+        offered.Should().ContainSingle().Which.Metadata.Should().Be(_Metadata);
+        Directory.EnumerateFiles(Path.Combine(_root.FullName, ".tenants", "acme")).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_to_keep_an_upload_once_a_pass_claimed_it()
+    {
+        // given - a finished upload past its deadline
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        bool? keptDuringRemoval = null;
+
+        // when - the application tries to keep it from inside the pass's observer
+        var removed = await store.RemoveExpiredUploadsAsync(
+            async (upload, cancellationToken) =>
+                keptDuringRemoval = await store.SetRetentionDeadlineAsync(upload.FileId, null, cancellationToken),
+            AbortToken
+        );
+
+        // then - the claim decided first, so the keep is refused and the removal goes ahead
+        keptDuringRemoval.Should().BeFalse();
+        removed.Should().Be(1);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_an_upload_whose_deadline_was_cleared_before_the_pass()
+    {
+        // given - a finished upload past its deadline, which the application kept
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        (await store.SetRetentionDeadlineAsync(fileId, null, AbortToken)).Should().BeTrue();
+
+        // when
+        var removed = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        removed.Should().Be(0);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_finish_on_the_next_pass_a_removal_whose_observer_threw_even_when_kept_meanwhile()
+    {
+        // given - a finished upload past its deadline, and an observer that fails once
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        var offers = 0;
+
+        // when - the first pass claims it and the observer throws
+        var first = await store.RemoveExpiredUploadsAsync(
+            (_, _) =>
+            {
+                offers++;
+
+                throw new InvalidOperationException("database is down");
+            },
+            AbortToken
+        );
+
+        // then - the upload is kept for now, but no longer the application's to keep
+        first.Should().Be(0);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+        (await store.SetRetentionDeadlineAsync(fileId, null, AbortToken)).Should().BeFalse();
+
+        // when - the next pass runs with a working observer
+        var second = await store.RemoveExpiredUploadsAsync(
+            (_, _) =>
+            {
+                offers++;
+
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        // then - the committed removal finished, and the observer was told each time
+        second.Should().Be(1);
+        offers.Should().Be(2);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_finish_a_removal_a_crashed_pass_claimed()
+    {
+        // given - a finished upload with a far deadline, which a pass claimed before its process died
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(30), AbortToken);
+        await File.WriteAllTextAsync(_Path(fileId + ".removing"), string.Empty, AbortToken);
+        var offered = new List<TusExpiredUpload>();
+
+        // when - a pass on a restarted store
+        var removed = await _Store()
+            .RemoveExpiredUploadsAsync(
+                (upload, _) =>
+                {
+                    offered.Add(upload);
+
+                    return ValueTask.CompletedTask;
+                },
+                AbortToken
+            );
+
+        // then
+        removed.Should().Be(1);
+        offered.Should().ContainSingle().Which.IsFinished.Should().BeTrue();
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_keep_a_deadline_across_a_restart()
+    {
+        // given
+        var deadline = _clock.GetUtcNow().AddDays(7);
+        var fileId = await _CreateFinishedAsync(_Store());
+        await _Store().SetRetentionDeadlineAsync(fileId, deadline, AbortToken);
+
+        // when
+        var read = await _Store().GetRetentionDeadlineAsync(fileId, AbortToken);
+
+        // then
+        read.Should().Be(deadline);
+    }
+
+    [Fact]
+    public async Task should_remove_the_stores_own_files_with_the_upload()
+    {
+        // given - a finished upload with a deadline
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(1), AbortToken);
+
+        // when
+        await store.DeleteFileAsync(fileId, AbortToken);
+
+        // then
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_remove_an_upload_a_crash_left_half_created_only_after_the_orphan_grace_period()
+    {
+        // given - two data files with no sidecars, last written 25 and 23 hours ago on the store's clock
+        var store = _Store();
+        var old = Guid.NewGuid().ToString("N");
+        var recent = Guid.NewGuid().ToString("N");
+        await File.WriteAllBytesAsync(_Path(old), [1], AbortToken);
+        await File.WriteAllBytesAsync(_Path(recent), [1], AbortToken);
+        File.SetLastWriteTimeUtc(_Path(old), _clock.GetUtcNow().AddHours(-25).UtcDateTime);
+        File.SetLastWriteTimeUtc(_Path(recent), _clock.GetUtcNow().AddHours(-23).UtcDateTime);
+
+        // when
+        var removed = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        removed.Should().Be(1);
+        File.Exists(_Path(old)).Should().BeFalse();
+        File.Exists(_Path(recent)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_judge_an_unfinished_uploads_expiry_on_the_stores_clock()
+    {
+        // given - an unfinished upload that expires in an hour on the store's clock
+        var store = _Store();
+        var fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddHours(1), AbortToken);
+
+        // when, then - not before the hour
+        (await store.GetExpiredFilesAsync(AbortToken))
+            .Should()
+            .BeEmpty();
+
+        // when, then - after it
+        _clock.Advance(TimeSpan.FromHours(2));
+        (await store.GetExpiredFilesAsync(AbortToken)).Should().Equal(fileId);
+        (await store.RemoveExpiredFilesAsync(AbortToken)).Should().Be(1);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+}

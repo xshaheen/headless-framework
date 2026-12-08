@@ -20,7 +20,7 @@ Headless tenancy keeps one canonical tenant id ambient for the current async flo
 | `Headless.EntityFramework` | Tenant query filters, `.EntityFramework(ef => ef.GuardTenantWrites().GuardTenantReads())`. |
 | `Headless.Messaging`, `Headless.Jobs` | `.Messaging(...)` and `.Jobs(...)`: capture the tenant when a message is published or a job is scheduled, restore it around the handler, and optionally require one. |
 | `Headless.Blobs.MultiTenancy` | `.Blobs(blobs => blobs.ScopeByTenant())`: tenant-scoped blob paths. |
-| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseS3` and `UseAzure` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
+| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseS3`, `UseAzure`, and `UseFileSystem` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
 | `Headless.Permissions` | Scopes permission grant cache keys by tenant with no setup. |
 
 Pick how HTTP requests get their tenant:
@@ -134,7 +134,7 @@ A test that builds the host, such as one using `WebApplicationFactory`, runs the
 - `UseHeadlessTenancy()` before `UseAuthentication()` sees no authenticated principal, so no request gets a tenant.
 - The host-level permission cache scope `t:` is shared, not tenant-isolated.
 - `ScopeByTenant()` does not wrap a store registered directly as `IBlobStorage`, and never wraps `IBlobContainerManager`.
-- `.Tus(tus => tus.ScopeByTenant())` gives a per-tenant path only to the `UseS3` and `UseAzure` stores. A store passed to `UseStore` keeps its own layout, and an endpoint mapped with tusdotnet's `MapTus` checks no tenant at all.
+- `.Tus(tus => tus.ScopeByTenant())` gives a per-tenant path only to the `UseS3`, `UseAzure`, and `UseFileSystem` stores. A store passed to `UseStore` keeps its own layout, and an endpoint mapped with tusdotnet's `MapTus` checks no tenant at all.
 - `RemoveByTagAsync`, `ClearAsync`, and `FlushAsync` on a tenant-scoped `ICache<T>` act on the whole underlying cache.
 - `IgnoreMultiTenancyFilter()` bypasses reads only. Guarded writes still fail.
 

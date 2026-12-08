@@ -394,6 +394,12 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
             return count;
         }
 
+        // A request body serves the array overload too, which a store that reads into its own buffer calls.
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
             throw new NotSupportedException();
