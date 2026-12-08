@@ -198,6 +198,48 @@ public sealed class GeneratedSourceSnapshotTests
         );
     }
 
+    [Fact]
+    public Task should_emit_a_batch_registration_and_a_batch_dispatcher_for_a_batch_consumer()
+    {
+        return _VerifyGenerated(
+            """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Messaging;
+            using Headless.Reliability;
+
+            namespace Sales.Batches;
+
+            public sealed record Order(string Id);
+            public sealed record OrderLine(string Sku);
+            public sealed record OrderNote(string Text);
+
+            public sealed class ProjectionPolicy : FailurePolicy
+            {
+                protected override void Configure(FailurePolicyBuilder policy) =>
+                    policy.Delayed(retries: 3, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1));
+            }
+
+            [BusConsumer("sales.order-projection")]
+            public sealed class OrderProjection : IConsumeBatch<Order>, IConsumerLifecycle, IAsyncDisposable
+            {
+                public ValueTask ConsumeAsync(ConsumeBatchContext<Order> context, CancellationToken cancellationToken) => default;
+                public ValueTask OnStartingAsync(CancellationToken cancellationToken) => default;
+                public ValueTask OnStoppingAsync(CancellationToken cancellationToken) => default;
+                public ValueTask DisposeAsync() => default;
+            }
+
+            [QueueConsumer("sales.line-import", FailurePolicy = typeof(ProjectionPolicy))]
+            public sealed class LineImport : IConsumeBatch<OrderLine>, IConsumeBatch<OrderNote>
+            {
+                public ValueTask ConsumeAsync(ConsumeBatchContext<OrderLine> context, CancellationToken cancellationToken) => default;
+                ValueTask IConsumeBatch<OrderNote>.ConsumeAsync(ConsumeBatchContext<OrderNote> context, CancellationToken cancellationToken) => default;
+            }
+            """
+        );
+    }
+
     private static Task _VerifyGenerated(string source)
     {
         var driver = GeneratorTestHelper.Run(source, out var diagnostics);

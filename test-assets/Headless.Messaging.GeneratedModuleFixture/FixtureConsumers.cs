@@ -10,6 +10,8 @@ public sealed record LedgerEntryPosted(string Entry);
 
 public sealed record LedgerEntryReversed(string Entry);
 
+public sealed record OrderPlaced(string OrderId);
+
 /// <summary>Records what the generated dispatchers did, so a test can see each consumer ran with its dependencies.</summary>
 public sealed class FixtureProbe
 {
@@ -98,6 +100,31 @@ public sealed class LedgerProjection(FixtureProbe probe) : IConsume<LedgerEntryP
     public ValueTask ConsumeAsync(ConsumeContext<LedgerEntryReversed> context, CancellationToken cancellationToken)
     {
         probe.Record($"reversed {context.Message.Entry}");
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>A batch consumer, so the host registers it with a batch dispatch and no single-message dispatch.</summary>
+[QueueConsumer(Identity)]
+public sealed class OrderProjection(FixtureProbe probe) : IConsumeBatch<OrderPlaced>, IConsumerLifecycle
+{
+    public const string Identity = "fixture.order-projection";
+
+    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    {
+        probe.Record($"projected batch {string.Join(',', context.Messages.Select(x => x.Message.OrderId))}");
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnStartingAsync(CancellationToken cancellationToken)
+    {
+        probe.Record("order batch starting");
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnStoppingAsync(CancellationToken cancellationToken)
+    {
+        probe.Record("order batch stopping");
         return ValueTask.CompletedTask;
     }
 }
