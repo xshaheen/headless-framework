@@ -64,6 +64,13 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
                 nameof(SimulatorBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
             new(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                typeof(SimulatorBrokerFaultTests),
+                nameof(
+                    SimulatorBrokerFaultTests.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription
+                )
+            ),
+            new(
                 TransportConformanceScenario.ConnectionDropRecovery,
                 typeof(SimulatorNetworkFaultTests),
                 nameof(SimulatorNetworkFaultTests.should_resume_delivery_once_after_the_connection_is_dropped)
