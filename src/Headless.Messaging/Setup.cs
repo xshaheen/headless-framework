@@ -428,7 +428,9 @@ public static class SetupMessaging
             .GetServices<MessagingTransportRegistration>()
             .Select(static registration => registration.Name)
             .ToArray();
-        var consumeFilter = _RegisterConsumers(registrations, options, registry, controls, transportNames);
+        // Read from the descriptors recorded while configuring services, so the check needs no middleware instance.
+        var middleware = provider.GetService<IMiddlewareDescriptorRegistry>()?.Descriptors ?? [];
+        var consumeFilter = _RegisterConsumers(registrations, options, registry, controls, transportNames, middleware);
         registry.Complete(declarations, consumeFilter);
 
         return registry;
@@ -507,7 +509,8 @@ public static class SetupMessaging
         MessagingOptions options,
         ConsumerRegistry registry,
         MessagingHostControls controls,
-        IReadOnlyList<string> transportNames
+        IReadOnlyList<string> transportNames,
+        IReadOnlyList<MiddlewareDescriptor> middleware
     )
     {
         var registeredKeys =
@@ -595,6 +598,8 @@ public static class SetupMessaging
         var errors = new List<string>();
         var tuned = ConsumerTuningApplier.Apply(consumers, controls, errors);
         _BindTransports(tuned, transportNames, errors);
+        _RejectInvalidBatchConsumers(tuned, options.RetryPolicy.InitialDispatchGrace, errors);
+        _RejectUnreachableConsumeMiddleware(tuned, middleware, errors);
         var circuitBreakerKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var consumer in tuned)
         {
@@ -676,6 +681,140 @@ public static class SetupMessaging
             }
 
             tuned[index] = consumer with { TransportName = registered };
+        }
+    }
+
+    /// <summary>
+    /// Reports every batch consumer whose settings the batch dispatch cannot honor. Each identity is reported once per
+    /// rule, because tuning applies by identity and every entry of one identity carries the same settings.
+    /// </summary>
+    /// <remarks>Reads only the registered metadata, so it touches no store or broker.</remarks>
+    private static void _RejectInvalidBatchConsumers(
+        ConsumerMetadata[] tuned,
+        TimeSpan initialDispatchGrace,
+        List<string> errors
+    )
+    {
+        foreach (var group in tuned.GroupBy(static x => x.ConsumerIdentity, StringComparer.Ordinal))
+        {
+            var identity = group.ToArray();
+            var batches = Array.FindAll(identity, static x => x.IsBatch);
+            if (batches.Length == 0)
+            {
+                continue;
+            }
+
+            var name = group.Key;
+            var first = batches[0];
+
+            // The concurrency limit, circuit breaker, and rate limiter belong to the identity, so one identity cannot
+            // count batches for some messages and single deliveries for others. A responder answers each request on
+            // its own, which a batch cannot do.
+            if (Array.Exists(identity, static x => x.IsResponder))
+            {
+                errors.Add(
+                    $"Consumer '{name}' handles messages in batches and also responds to requests. A reply answers one "
+                        + "request, so a responder cannot batch; declare the responder under its own identity."
+                );
+            }
+            else if (batches.Length != identity.Length)
+            {
+                errors.Add(
+                    $"Consumer '{name}' implements both IConsume<TMessage> and IConsumeBatch<TMessage>. Its "
+                        + "concurrency, circuit breaker, and rate limit apply to the whole identity, so one identity "
+                        + "handles every message one at a time or every message in batches; split the consumer."
+                );
+            }
+
+            if (Array.Exists(batches, static x => x.EveryInstance))
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is an every-instance consumer. An every-instance subscription has no "
+                        + "inbox to batch from; make the consumer competing or consume one message at a time."
+                );
+
+                // An every-instance consumer has no inbox, retry, or per-key order, so the rules below cannot apply.
+                continue;
+            }
+
+            if (first.BatchMaxWait >= initialDispatchGrace)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' waits up to {first.BatchMaxWait} for a batch, which is not shorter than "
+                        + $"RetryPolicy.InitialDispatchGrace ({initialDispatchGrace}). A message still waiting in a batch "
+                        + "after that grace is dispatched again as crash recovery; shorten the batch wait or lengthen "
+                        + "the grace."
+                );
+            }
+
+            if (first.Sequential)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is also sequential. A batch mixes routing affinity keys, so it cannot "
+                        + "keep per-key order; turn off Sequential or consume one message at a time."
+                );
+            }
+
+            // A member that fails inside a batch is retried on its own through a delayed retry, so a policy without
+            // one would end the message on its first failure.
+            if (Array.Exists(batches, static x => x.FailurePolicy is not { DelayedRetries: > 0 }))
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' runs under a failure policy with no delayed retries. A message that "
+                        + "fails inside a batch is retried on its own later, so the policy needs at least one delayed "
+                        + "retry; add one through Tune(...).FailurePolicy(...) or "
+                        + $"'{ConsumerTuningApplier.TuningConfigurationSection}:{name}:FailurePolicy:DelayedRetries'."
+                );
+            }
+
+            if (first.Middleware.Count != 0)
+            {
+                errors.Add(
+                    $"Batch consumer '{name}' is tuned with consume middleware "
+                        + $"{string.Join(", ", first.Middleware.Select(static x => x.FullName ?? x.Name))}. "
+                        + "Per-message consume middleware never runs around a batch; use "
+                        + "Tune(...).UseBatchMiddleware<TMiddleware>() instead."
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reports per-message consume middleware registered for a message whose every consumer on that lane batches, so
+    /// it could never run.
+    /// </summary>
+    /// <remarks>
+    /// Lane-wide consume middleware is not reported: it still runs for the lane's single-message consumers, and is
+    /// skipped for its batch consumers.
+    /// </remarks>
+    private static void _RejectUnreachableConsumeMiddleware(
+        ConsumerMetadata[] tuned,
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        List<string> errors
+    )
+    {
+        foreach (
+            var descriptor in middleware.Where(static x =>
+                x is { Direction: MiddlewareDirection.Consume, Scope: MiddlewareScope.Message, MessageType: not null }
+            )
+        )
+        {
+            var consumers = Array.FindAll(
+                tuned,
+                x => x.MessageType == descriptor.MessageType && x.Lane == descriptor.Lane
+            );
+
+            // A message nobody consumes on the lane is left alone, as it is for a host without batch consumers.
+            if (consumers.Length != 0 && Array.TrueForAll(consumers, static x => x.IsBatch))
+            {
+                var messageType = descriptor.MessageType!;
+                errors.Add(
+                    $"Consume middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} is "
+                        + $"registered for {messageType.FullName ?? messageType.Name} on lane {descriptor.Lane}, where "
+                        + "every consumer of that message handles it in batches, so it would never run. Register batch "
+                        + "middleware through AddConsumeBatchMiddlewareFor instead."
+                );
+            }
         }
     }
 

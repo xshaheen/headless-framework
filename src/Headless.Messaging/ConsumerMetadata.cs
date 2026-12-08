@@ -90,6 +90,24 @@ public sealed record ConsumerMetadata(
     internal bool IsBatch => BatchDispatch is not null;
 
     /// <summary>
+    /// The most messages one batch holds, from <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Batch:MaxSize</c>
+    /// configuration. Read only for a batch consumer.
+    /// </summary>
+    internal int BatchMaxSize { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxSize;
+
+    /// <summary>
+    /// How long the first message of a batch waits for more before the batch is handed over, from <c>Tune</c> or
+    /// <c>Headless:Messaging:Consumers:{identity}:Batch:MaxWait</c> configuration. Read only for a batch consumer.
+    /// </summary>
+    internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
+
+    /// <summary>
+    /// Batch middleware types that <c>Tune</c> attached to this batch consumer alone, in the order they run inside the
+    /// lane-wide and per-message batch middleware.
+    /// </summary>
+    internal IReadOnlyList<Type> BatchMiddleware { get; init; } = [];
+
+    /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements
     /// the hook, or <see langword="null"/>.
     /// </summary>
