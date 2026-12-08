@@ -37,6 +37,9 @@ internal sealed class MembershipService(
     private readonly CancellationTokenSource _registrationLifetime = new();
     private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _gate = new();
+
+    // Leaf lock: held only to drop a lost lease and mark the loss, or to publish a new one, never while taking another.
+    private readonly Lock _lossGate = new();
     private readonly Lock _timerGate = new();
     private Task<NodeIdentity>? _registration;
     private ITimer? _fenceTimer;
@@ -78,9 +81,7 @@ internal sealed class MembershipService(
             // would hand ownership-sensitive work an identity while LocalMembershipLostToken stays cancelled.
             if (Volatile.Read(ref _membershipLost) != 0)
             {
-                throw new InvalidOperationException(
-                    "Local coordination membership was lost; restart the process to register a new incarnation."
-                );
+                throw _MembershipLostException();
             }
 
             // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
@@ -126,7 +127,18 @@ internal sealed class MembershipService(
         }
 
         var lease = new MembershipLease(identity, anchor);
-        _lease = lease;
+        lock (_lossGate)
+        {
+            // RegisterAsync can start this registration after a fail-stop dropped the previous lease but before the
+            // loss was visible to it. Publishing then would hand out an identity after LocalMembershipLostToken fired.
+            if (_membershipLost != 0)
+            {
+                throw _MembershipLostException();
+            }
+
+            _lease = lease;
+        }
+
         _ArmFence(lease);
         _registered.TrySetResult();
 
@@ -157,7 +169,7 @@ internal sealed class MembershipService(
 
         if (!accepted)
         {
-            if (_TryReplaceLease(lease, replacement: null))
+            if (_TryLoseLease(lease))
             {
                 await _SignalLocalMembershipLostAsync(lease.Identity).ConfigureAwait(false);
             }
@@ -261,7 +273,7 @@ internal sealed class MembershipService(
     // matching by identity alone would let a deadline seen on the old lease fence the renewed one.
     private async ValueTask _FailStopLeaseAsync(MembershipLease lease)
     {
-        if (!_TryReplaceLease(lease, replacement: null))
+        if (!_TryLoseLease(lease))
         {
             return;
         }
@@ -384,6 +396,32 @@ internal sealed class MembershipService(
         return _fenceEnabled && _FenceRemaining(lease) <= TimeSpan.Zero;
     }
 
+    // Drops the lease and marks the process lost in one step that a registration's publish cannot fall between, so a
+    // register-if-null racing the fence (the heartbeat service's, on a host without the Jobs startup gate) never slips a
+    // fresh incarnation in after LocalMembershipLostToken fires. Only one caller wins the exchange for a lease, and no
+    // lease can follow a loss, so the loss is signalled once.
+    private bool _TryLoseLease(MembershipLease lease)
+    {
+        lock (_lossGate)
+        {
+            if (!_TryReplaceLease(lease, replacement: null))
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _membershipLost, 1);
+
+            return true;
+        }
+    }
+
+    private static InvalidOperationException _MembershipLostException()
+    {
+        return new InvalidOperationException(
+            "Local coordination membership was lost; restart the process to register a new incarnation."
+        );
+    }
+
     private bool _TryReplaceLease(MembershipLease expected, MembershipLease? replacement)
     {
         return ReferenceEquals(Interlocked.CompareExchange(ref _lease, replacement, expected), expected);
@@ -452,11 +490,6 @@ internal sealed class MembershipService(
 
     private async ValueTask _SignalLocalMembershipLostAsync(NodeIdentity identity)
     {
-        if (Interlocked.Exchange(ref _membershipLost, 1) != 0)
-        {
-            return;
-        }
-
         try
         {
             await _localMembershipLost.CancelAsync().ConfigureAwait(false);

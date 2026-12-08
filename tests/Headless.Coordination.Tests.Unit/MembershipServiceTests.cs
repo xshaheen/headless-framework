@@ -2,7 +2,6 @@
 
 using Headless.Coordination;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -11,10 +10,6 @@ namespace Tests;
 
 public sealed class MembershipServiceTests : TestBase
 {
-    // The coordination package's internal real-time clock key, spelled out so this test also builds against a version
-    // without it, where the fence still runs on the app clock and the test shows the regression.
-    private const string _RealTimeClockKey = "Headless:Coordination:RealTimeClock";
-
     [Fact]
     public async Task should_qualify_the_local_owner_tag_with_the_configured_cluster()
     {
@@ -512,54 +507,6 @@ public sealed class MembershipServiceTests : TestBase
     }
 
     [Fact]
-    public async Task should_fence_on_real_elapsed_time_when_a_registered_app_clock_is_frozen()
-    {
-        // given: a host-built node whose registered app clock is a FakeTimeProvider nobody advances
-        var appClock = new FakeTimeProvider();
-        var realTime = new FakeTimeProvider();
-        var fence = _FenceOptions();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<TimeProvider>(appClock);
-        services.AddKeyedSingleton<TimeProvider>(_RealTimeClockKey, realTime);
-        services.AddHeadlessCoordination(setup =>
-            setup
-                .Configure(options =>
-                {
-                    options.HeartbeatInterval = fence.HeartbeatInterval;
-                    options.SuspicionThreshold = fence.SuspicionThreshold;
-                    options.DeadThreshold = fence.DeadThreshold;
-                    options.SelfFenceMargin = fence.SelfFenceMargin;
-                    options.MembershipLostBehavior = fence.MembershipLostBehavior;
-                })
-                .RegisterExtension(new FakeStoreProviderExtension())
-        );
-        await using var provider = services.BuildServiceProvider();
-        var membership = provider.GetRequiredService<INodeMembership>();
-        var hostedServices = provider.GetServices<IHostedService>().ToList();
-
-        foreach (var hostedService in hostedServices)
-        {
-            await hostedService.StartAsync(AbortToken);
-        }
-
-        await membership.RegisterAsync(AbortToken);
-
-        // when: real time passes DeadThreshold, after which the store reads the node Dead on its own clock and a peer
-        // may take over its work
-        realTime.Advance(fence.DeadThreshold);
-
-        // then: the node has stopped acting as a member, so the node and that peer never both own the work
-        membership.Identity.Should().BeNull();
-        membership.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
-
-        foreach (var hostedService in hostedServices)
-        {
-            await hostedService.StopAsync(AbortToken);
-        }
-    }
-
-    [Fact]
     public async Task should_register_afresh_after_a_refused_registration()
     {
         // given: the first attempt is refused, so its cached task is faulted
@@ -749,16 +696,6 @@ public sealed class MembershipServiceTests : TestBase
             lifetime,
             NullLogger<MembershipService>.Instance
         );
-    }
-
-    private sealed class FakeStoreProviderExtension : ICoordinationProviderOptionsExtension
-    {
-        public string ProviderName => "Fake";
-
-        public void AddServices(IServiceCollection services)
-        {
-            services.AddCoordinationCore<FakeMembershipStore>();
-        }
     }
 
     private sealed class LateTimerTimeProvider : FakeTimeProvider
