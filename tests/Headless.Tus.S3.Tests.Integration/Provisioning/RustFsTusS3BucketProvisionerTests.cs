@@ -4,6 +4,6 @@ using Tests.TestSetup;
 
 namespace Tests.Provisioning;
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3BucketProvisionerTests(TusS3MinioFixture fixture)
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3BucketProvisionerTests(TusS3RustFsFixture fixture)
     : TusS3BucketProvisionerTestsBase(fixture);

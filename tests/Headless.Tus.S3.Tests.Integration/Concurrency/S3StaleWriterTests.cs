@@ -181,8 +181,8 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioS3StaleWriterTests(TusS3MinioFixture fixture) : S3StaleWriterTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsS3StaleWriterTests(TusS3RustFsFixture fixture) : S3StaleWriterTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackS3StaleWriterTests(TusS3LocalStackFixture fixture) : S3StaleWriterTestsBase(fixture);

@@ -27,7 +27,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
     protected abstract S3TestClient CreateClient();
 
     /// <summary>
-    /// How the backend rejects an <c>If-Match</c> write to a key that does not exist. AWS, MinIO and LocalStack answer
+    /// How the backend rejects an <c>If-Match</c> write to a key that does not exist. AWS, RustFS, and LocalStack answer
     /// 404 <c>NoSuchKey</c>; Cloudflare R2 answers 412. The store treats both as a stale write, so each backend pins
     /// its own shape here to catch a change in it.
     /// </summary>

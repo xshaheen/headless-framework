@@ -5,7 +5,7 @@ using Tests.TestSetup;
 
 namespace Tests.R2;
 
-// The shared tus conformance scenarios against a real Cloudflare R2 account, the same set the MinIO and LocalStack
+// The shared tus conformance scenarios against a real Cloudflare R2 account, the same set the RustFS and LocalStack
 // classes run. TusS3R2Fixture skips each one without R2 credentials; R2CapabilityProbeTests holds the credential-free
 // fact that keeps the module from reporting zero tests.
 

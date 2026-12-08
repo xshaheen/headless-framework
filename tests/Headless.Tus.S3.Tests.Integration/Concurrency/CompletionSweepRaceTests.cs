@@ -337,8 +337,8 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioCompletionSweepRaceTests(TusS3MinioFixture fixture) : CompletionSweepRaceTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsCompletionSweepRaceTests(TusS3RustFsFixture fixture) : CompletionSweepRaceTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCompletionSweepRaceTests(TusS3LocalStackFixture fixture)

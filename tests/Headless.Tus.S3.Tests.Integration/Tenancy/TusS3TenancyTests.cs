@@ -451,11 +451,12 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3TenancyTests(TusS3MinioFixture fixture) : TusS3TenancyTestsBase(fixture)
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3TenancyTests(TusS3RustFsFixture fixture) : TusS3TenancyTestsBase(fixture)
 {
-    // No leak scenario here: MinIO lists multipart uploads only under an exact object key, so the sweep's listing
-    // over a whole prefix finds none, for a tenant as for the uploads kept outside one.
+    [Fact]
+    public override Task should_judge_a_multipart_upload_only_against_the_uploads_of_its_own_tenant() =>
+        base.should_judge_a_multipart_upload_only_against_the_uploads_of_its_own_tenant();
 }
 
 [Collection<TusS3LocalStackFixture>]

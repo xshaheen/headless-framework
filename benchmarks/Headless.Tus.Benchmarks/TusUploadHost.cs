@@ -46,14 +46,14 @@ internal sealed class TusUploadHost : IAsyncDisposable
     /// <summary>Every storage request the store under test sends.</summary>
     public StorageRequestCounter Counter { get; }
 
-    public static async Task<TusUploadHost> StartAsync(TusStoreKind kind, MinioServer minio)
+    public static async Task<TusUploadHost> StartAsync(TusStoreKind kind, RustFsServer rustFs)
     {
         var bucket = kind == TusStoreKind.Headless ? "headless-tus" : "tusdotnet-s3";
-        await minio.CreateBucketAsync(bucket);
+        await rustFs.CreateBucketAsync(bucket);
 
 #pragma warning disable CA2000 // Owned by the host: disposed with the S3 client in DisposeAsync.
         var counter = new StorageRequestCounter();
-        var s3 = minio.CreateClient(new CountingHttpClientFactory(counter));
+        var s3 = rustFs.CreateClient(new CountingHttpClientFactory(counter));
 #pragma warning restore CA2000
 
         var builder = WebApplication.CreateSlimBuilder();

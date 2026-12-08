@@ -182,15 +182,15 @@ public sealed class AwsBlobStorageMultipartCopyTests(AwsBlobStorageFixture fixtu
 }
 
 /// <summary>
-/// The multipart copy against MinIO, which enforces the 5 MiB minimum part size and the per-part ETag precondition.
+/// The multipart copy against RustFS, which enforces the 5 MiB minimum part size and the per-part ETag precondition.
 /// </summary>
-[Collection<MinioFixture>]
-public sealed class MinioMultipartCopyTests(MinioFixture fixture) : S3MultipartCopyTestsBase
+[Collection<RustFsFixture>]
+public sealed class RustFsMultipartCopyTests(RustFsFixture fixture) : S3MultipartCopyTestsBase
 {
     protected override AmazonS3Client CreateClient()
     {
         return new AmazonS3Client(
-            new BasicAWSCredentials(MinioFixture.AccessKey, MinioFixture.SecretKey),
+            new BasicAWSCredentials(RustFsFixture.AccessKey, RustFsFixture.SecretKey),
             new AmazonS3Config
             {
                 RegionEndpoint = RegionEndpoint.USEast1,

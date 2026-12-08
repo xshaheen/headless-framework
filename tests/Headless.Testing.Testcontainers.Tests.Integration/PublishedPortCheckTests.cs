@@ -77,13 +77,13 @@ public sealed class PublishedPortCheckTests : TestBase
     }
 
     [Fact]
-    public async Task should_move_a_minio_off_a_port_another_minio_answers()
+    public async Task should_move_a_rustfs_off_a_port_another_rustfs_answers()
     {
-        await using var own = new HeadlessMinioFixture();
-        await using var other = new HeadlessMinioFixture();
+        await using var own = new HeadlessRustFsFixture();
+        await using var other = new HeadlessRustFsFixture();
         await _StartAsync(own, other);
 
-        await _AssertMovesOffAsync(own.Container, other.Container, HeadlessMinioFixture.MinioPort, own.PortCheck);
+        await _AssertMovesOffAsync(own.Container, other.Container, HeadlessRustFsFixture.RustFsPort, own.PortCheck);
     }
 
     // The shared-server fixtures hold an owner session that a restart would cut, so these probes run on bare servers

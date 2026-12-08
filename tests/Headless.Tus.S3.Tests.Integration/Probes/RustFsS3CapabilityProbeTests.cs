@@ -4,8 +4,8 @@ using Tests.TestSetup;
 
 namespace Tests.Probes;
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioS3CapabilityProbeTests(TusS3MinioFixture fixture) : S3CapabilityProbeTestsBase
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsS3CapabilityProbeTests(TusS3RustFsFixture fixture) : S3CapabilityProbeTestsBase
 {
     protected override S3TestClient CreateClient() => fixture.CreateClient();
 }

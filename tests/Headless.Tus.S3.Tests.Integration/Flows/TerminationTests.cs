@@ -152,8 +152,8 @@ public abstract class TerminationTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTerminationTests(TusS3MinioFixture fixture) : TerminationTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTerminationTests(TusS3RustFsFixture fixture) : TerminationTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackTerminationTests(TusS3LocalStackFixture fixture) : TerminationTestsBase(fixture);

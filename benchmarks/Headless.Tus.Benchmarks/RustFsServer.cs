@@ -8,41 +8,39 @@ using DotNet.Testcontainers.Containers;
 
 namespace Headless.Tus.Benchmarks;
 
-/// <summary>One MinIO container both stores upload to, each into its own bucket.</summary>
-internal sealed class MinioServer : IAsyncDisposable
+/// <summary>One RustFS container both stores upload to, each into its own bucket.</summary>
+internal sealed class RustFsServer : IAsyncDisposable
 {
-    // The image the MinIO integration fixtures pin: Docker Hub removed minio/minio, and the digest keeps a fresh pull
-    // from changing server behavior between runs.
+    // The image the RustFS integration fixtures pin: the multi-arch digest keeps a fresh pull from changing server
+    // behavior between runs.
     private const string _Image =
-        "chainguard/minio:latest@sha256:4cf4831a2bbcf13ddca09c1cbcc9faff716dd3c4247e0babc32864b8ee8e0034";
+        "rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c";
 
     private const ushort _Port = 9000;
-    private const string _AccessKey = "minio-benchmark";
-    private const string _SecretKey = "minio-benchmark-secret";
+    private const string _AccessKey = "rustfs-benchmark";
+    private const string _SecretKey = "rustfs-benchmark-secret";
 
     private readonly IContainer _container;
 
-    private MinioServer(IContainer container)
+    private RustFsServer(IContainer container)
     {
         _container = container;
     }
 
-    public static async Task<MinioServer> StartAsync()
+    public static async Task<RustFsServer> StartAsync()
     {
-        // A plain container: Testcontainers removed its MinIO module, and the last release fails against a newer core.
         var container = new ContainerBuilder(_Image)
             .WithPortBinding(_Port, assignRandomHostPort: true)
-            .WithCommand("server", "/data")
-            .WithEnvironment("MINIO_ROOT_USER", _AccessKey)
-            .WithEnvironment("MINIO_ROOT_PASSWORD", _SecretKey)
+            .WithEnvironment("RUSTFS_ACCESS_KEY", _AccessKey)
+            .WithEnvironment("RUSTFS_SECRET_KEY", _SecretKey)
             .WithWaitStrategy(
                 Wait.ForUnixContainer()
-                    .UntilHttpRequestIsSucceeded(request => request.ForPath("/minio/health/ready").ForPort(_Port))
+                    .UntilHttpRequestIsSucceeded(request => request.ForPath("/health/ready").ForPort(_Port))
             )
             .Build();
         await container.StartAsync();
 
-        return new MinioServer(container);
+        return new RustFsServer(container);
     }
 
     /// <summary>

@@ -535,8 +535,8 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioCompletionRecoveryTests(TusS3MinioFixture fixture) : CompletionRecoveryTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsCompletionRecoveryTests(TusS3RustFsFixture fixture) : CompletionRecoveryTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCompletionRecoveryTests(TusS3LocalStackFixture fixture)

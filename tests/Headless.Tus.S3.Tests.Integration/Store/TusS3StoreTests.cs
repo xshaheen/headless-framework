@@ -351,8 +351,8 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioTusS3StoreTests(TusS3MinioFixture fixture) : TusS3StoreTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsTusS3StoreTests(TusS3RustFsFixture fixture) : TusS3StoreTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackTusS3StoreTests(TusS3LocalStackFixture fixture) : TusS3StoreTestsBase(fixture);

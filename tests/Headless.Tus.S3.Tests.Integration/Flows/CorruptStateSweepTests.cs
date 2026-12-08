@@ -81,8 +81,8 @@ public abstract class CorruptStateSweepTestsBase(IS3TestBackend backend) : TestB
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioCorruptStateSweepTests(TusS3MinioFixture fixture) : CorruptStateSweepTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsCorruptStateSweepTests(TusS3RustFsFixture fixture) : CorruptStateSweepTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackCorruptStateSweepTests(TusS3LocalStackFixture fixture)

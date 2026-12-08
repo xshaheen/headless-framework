@@ -43,12 +43,12 @@ public static class TestImages
         "localstack/localstack:4.4.0@sha256:b52c16663c70b7234f217cb993a339b46686e30a1a5d9279cb5feeb2202f837c";
 
     /// <summary>
-    /// MinIO (S3-compatible object storage) image tag.
-    /// Docker Hub removed <c>minio/minio</c>, so this uses Chainguard's build. Its free tier publishes only
-    /// <c>latest</c>, and the digest is what keeps a fresh pull from changing server behavior.
+    /// RustFS (S3-compatible object storage) image tag.
+    /// Pinned to a versioned release with its multi-arch manifest index digest so a fresh pull cannot change
+    /// server behavior.
     /// </summary>
-    public const string Minio =
-        "chainguard/minio:latest@sha256:4cf4831a2bbcf13ddca09c1cbcc9faff716dd3c4247e0babc32864b8ee8e0034";
+    public const string RustFs =
+        "rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c";
 
     /// <summary>
     /// SQL Server 2022 image tag (used on x86_64 hosts).

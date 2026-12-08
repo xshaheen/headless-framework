@@ -107,8 +107,8 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
     }
 }
 
-[Collection<TusS3MinioFixture>]
-public sealed class MinioPatchRequestCountTests(TusS3MinioFixture fixture) : PatchRequestCountTestsBase(fixture);
+[Collection<TusS3RustFsFixture>]
+public sealed class RustFsPatchRequestCountTests(TusS3RustFsFixture fixture) : PatchRequestCountTestsBase(fixture);
 
 [Collection<TusS3LocalStackFixture>]
 public sealed class LocalStackPatchRequestCountTests(TusS3LocalStackFixture fixture)

@@ -9,11 +9,11 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Tests;
 
 /// <summary>
-/// Runs the cross-provider conformance suite against MinIO through the public <c>UseS3Compatible</c> registration, so
+/// Runs the cross-provider conformance suite against RustFS through the public <c>UseS3Compatible</c> registration, so
 /// the S3-compatible client and storage defaults are exercised end to end rather than hand-built.
 /// </summary>
-[Collection<MinioFixture>]
-public sealed class S3CompatibleMinioBlobStorageTests(MinioFixture fixture) : BlobStorageTestsBase
+[Collection<RustFsFixture>]
+public sealed class S3CompatibleRustFsBlobStorageTests(RustFsFixture fixture) : BlobStorageTestsBase
 {
     private readonly List<ServiceProvider> _providers = [];
 
@@ -25,8 +25,8 @@ public sealed class S3CompatibleMinioBlobStorageTests(MinioFixture fixture) : Bl
         services.AddHeadlessBlobs(blobs =>
             blobs.UseS3Compatible(
                 fixture.ConnectionString,
-                MinioFixture.AccessKey,
-                MinioFixture.SecretKey,
+                RustFsFixture.AccessKey,
+                RustFsFixture.SecretKey,
                 options => options.AllowInsecureHttp = true
             )
         );
@@ -140,7 +140,7 @@ public sealed class S3CompatibleMinioBlobStorageTests(MinioFixture fixture) : Bl
     [Fact]
     public async Task presigned_upload_url_enforces_the_signed_content_type()
     {
-        // MinIO validates presigned signatures; LocalStack skips that check by default, so it cannot prove this.
+        // RustFS validates presigned signatures; LocalStack skips that check by default, so it cannot prove this.
         await using var storage = GetStorage();
         var presigned = (IPresignedUrlBlobStorage)storage;
 
