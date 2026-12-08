@@ -6,12 +6,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Headless.Coordination;
 
+/// <summary>
+/// The process's coordination membership: registers the node, renews it on each accepted beat, and fences it once the
+/// renewal deadline passes without one.
+/// </summary>
+/// <param name="timeProvider">
+/// The registered app clock: stamps the liveness reads the dead-owner bridges reuse, whose age they judge on the same
+/// clock as their own reconcile cadence.
+/// </param>
+/// <param name="realTimeProvider">
+/// Real elapsed time (<see cref="CoordinationRealTimeClock"/>): the fence anchors, the budget left on them, and the
+/// fence timer, because the store judges this node dead on its own clock however a test moves the app clock.
+/// </param>
 internal sealed class MembershipService(
     IMembershipStore store,
     INodeIdProvider nodeIdProvider,
     CoordinationOptions options,
     MembershipEventSource eventSource,
     TimeProvider timeProvider,
+    TimeProvider realTimeProvider,
     IHostApplicationLifetime? hostApplicationLifetime,
     ILogger<MembershipService> logger
 ) : INodeMembership, IDisposable
@@ -103,7 +116,7 @@ internal sealed class MembershipService(
 
         // Anchor before the write: the store stamps the initial LastBeat mid-call, so measuring from here keeps the
         // local fence no later than any peer's view of that LastBeat.
-        var anchor = timeProvider.GetTimestamp();
+        var anchor = realTimeProvider.GetTimestamp();
 
         // UpsertDescriptorAsync durably establishes both the cold descriptor and the initial guarded liveness row, so
         // registration writes once. The heartbeat loop owns every subsequent beat.
@@ -139,7 +152,7 @@ internal sealed class MembershipService(
         // Capture BEFORE issuing the beat: the store stamps LastBeat mid-call and peers classify Dead from
         // LastBeat + DeadThreshold, so anchoring the next fence to the call's return would grant this node overhang
         // equal to the beat's completion latency.
-        var started = timeProvider.GetTimestamp();
+        var started = realTimeProvider.GetTimestamp();
         var accepted = await store.HeartbeatAsync(lease.Identity, cancellationToken).ConfigureAwait(false);
 
         if (!accepted)
@@ -363,7 +376,7 @@ internal sealed class MembershipService(
 
     private TimeSpan _FenceRemaining(MembershipLease lease)
     {
-        return FenceBudget - timeProvider.GetElapsedTime(lease.AnchorTimestamp);
+        return FenceBudget - realTimeProvider.GetElapsedTime(lease.AnchorTimestamp);
     }
 
     private bool _IsPastFence(MembershipLease lease)
@@ -394,7 +407,7 @@ internal sealed class MembershipService(
                 return;
             }
 
-            _fenceTimer ??= timeProvider.CreateTimer(
+            _fenceTimer ??= realTimeProvider.CreateTimer(
                 static state => ((MembershipService)state!)._OnFenceTimer(),
                 this,
                 Timeout.InfiniteTimeSpan,

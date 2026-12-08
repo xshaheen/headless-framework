@@ -405,6 +405,7 @@ public sealed class MembershipEventLogTests : TestBase
             new CoordinationOptions { MembershipLostBehavior = MembershipLostBehavior.StopMembershipOnly },
             source,
             new FakeTimeProvider(_Start),
+            new FakeTimeProvider(_Start),
             new FakeHostApplicationLifetime(),
             NullLogger<MembershipService>.Instance
         );
@@ -422,7 +423,6 @@ public sealed class MembershipEventLogTests : TestBase
             _CreateMembership(store, source),
             source,
             new CoordinationOptions(),
-            new FakeTimeProvider(_Start),
             new FakeTimeProvider(_Start),
             [],
             NullLogger<MembershipHeartbeatBackgroundService>.Instance
