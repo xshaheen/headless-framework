@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -50,10 +51,14 @@ public static class SharedTestContainers
     /// </summary>
     public const string LeaseLabel = "org.headless.testing.shared.lease";
 
-    private const int _MaxAttachAttempts = 5;
+    // A loser of the create race finds the winner's container only once Docker lists it, which on a host that has
+    // just pulled the image can take several seconds: about 23 s of backoff in total before giving up.
+    private const int _MaxAttachAttempts = 16;
+    private const int _MaxAttachDelayMilliseconds = 2_000;
 
     private static readonly SemaphoreSlim _LeaseGate = new(1, 1);
     private static readonly Dictionary<string, IVolume> _Leases = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> _StartGates = new(StringComparer.Ordinal);
     private static bool _releaseOnExit;
 
     // Part of every shared container's name. Bump it whenever owner naming, locking, or the sweep changes, so a
@@ -146,13 +151,52 @@ public static class SharedTestContainers
     )
         where TContainer : IContainer
     {
-        if (sharedName is not null)
+        if (sharedName is null)
         {
-            // Before the attach, not after: a cleanup that runs between the two would otherwise see no lease and
-            // remove the container this process is about to use.
-            await LeaseAsync(sharedName, cancellationToken).ConfigureAwait(false);
+            return await _StartWithRetryAsync(build, cancellationToken).ConfigureAwait(false);
         }
 
+        // Before the attach, not after: a cleanup that runs between the two would otherwise see no lease and
+        // remove the container this process is about to use.
+        await LeaseAsync(sharedName, cancellationToken).ConfigureAwait(false);
+
+        return await StartSharedAsync(sharedName, build, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts the shared container <paramref name="sharedName"/> for one fixture at a time in this process. Every
+    /// collection fixture of a test assembly initializes at once, so without the gate a cold host sees dozens of
+    /// creates for one name: all but one get 409 Conflict while the winner's container is still being created, and
+    /// they can exhaust their retries before Docker lists it. Behind the gate the first fixture creates the container
+    /// and the rest attach to it; the conflict retry is left for a race with another process.
+    /// </summary>
+    internal static async Task<TContainer> StartSharedAsync<TContainer>(
+        string sharedName,
+        Func<TContainer> build,
+        CancellationToken cancellationToken
+    )
+        where TContainer : IContainer
+    {
+        var gate = _StartGates.GetOrAdd(sharedName, static _ => new SemaphoreSlim(1, 1));
+
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            return await _StartWithRetryAsync(build, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task<TContainer> _StartWithRetryAsync<TContainer>(
+        Func<TContainer> build,
+        CancellationToken cancellationToken
+    )
+        where TContainer : IContainer
+    {
         for (var attempt = 1; ; attempt++)
         {
             var container = build();
@@ -164,9 +208,10 @@ public static class SharedTestContainers
             }
             catch (DockerApiException e) when (e.StatusCode == HttpStatusCode.Conflict && attempt < _MaxAttachAttempts)
             {
-                // Another process won the create race; its container now carries the name and reuse label, so the
-                // next build finds and attaches to it.
-                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+                // Another process won the create race; its container now carries the name and reuse label, so a
+                // later build finds and attaches to it once Docker lists it.
+                var delay = Math.Min(250 * attempt, _MaxAttachDelayMilliseconds);
+                await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken).ConfigureAwait(false);
             }
         }
     }
