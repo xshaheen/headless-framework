@@ -94,8 +94,8 @@ internal sealed class AzureKeyVaultKeyEncryptionKeyProvider(
             // as the interface's CryptographicException; auth, throttling, and outages stay RequestFailedException.
             throw new CryptographicException(
                 $"Key Vault refused to unwrap with '{wrapped.KekId}' under {_scheme.Algorithm} "
-                    + $"({e.Status.ToString(CultureInfo.InvariantCulture)} {e.ErrorCode}): the wrapped key was changed, or that key or version is not a "
-                    + "usable key of this provider.",
+                    + $"({e.Status.ToString(CultureInfo.InvariantCulture)} {e.ErrorCode ?? "no error code"}): the "
+                    + "wrapped key was changed, or that version is not a usable version of this provider's key.",
                 e
             );
         }
@@ -144,6 +144,17 @@ internal sealed class AzureKeyVaultKeyEncryptionKeyProvider(
             throw new CryptographicException(
                 $"The wrapped data key was wrapped in vault '{identifier.VaultUri.Host}', but the registered KeyClient "
                     + $"reaches '{_client.VaultUri.Host}'."
+            );
+        }
+
+        // Only versions of the configured key unwrap. Any other key the identity can use in the same vault (another
+        // application's AES key in a shared Managed HSM, say) would let someone with wrapKey on it and write access to
+        // the key table plant a data key here. Key Vault object names compare case-insensitively.
+        if (!string.Equals(identifier.Name, _keyName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new CryptographicException(
+                $"The wrapped data key was wrapped by key '{identifier.Name}', but this provider uses key '{_keyName}'. "
+                    + "Rotate by adding versions of the configured key."
             );
         }
 

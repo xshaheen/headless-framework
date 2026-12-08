@@ -95,10 +95,36 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
 
         var act = () => provider.UnwrapAsync(forged, context, AbortToken).AsTask();
 
-        (await act.Should().ThrowAsync<CryptographicException>())
-            .WithInnerException<RequestFailedException>()
-            .Which.Status.Should()
-            .Be(400);
+        await act.Should().ThrowAsync<CryptographicException>().WithMessage($"*'{_RsaKeyName}'*'{_KeyName}'*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_key_wrapped_under_another_aes_key_in_the_same_vault()
+    {
+        const string otherKeyName = "other-app-aes";
+        _vault.AddAesKey(_KeyName);
+        _vault.AddAesKey(otherKeyName);
+        var context = _Context("charity-a");
+        // Someone with wrapKey on another key the host identity can also unwrap with produces a correctly bound payload.
+        var planted = await _Provider(otherKeyName).WrapAsync(RandomNumberGenerator.GetBytes(32), context, AbortToken);
+
+        var act = () => _Provider().UnwrapAsync(planted, context, AbortToken).AsTask();
+
+        await act.Should().ThrowAsync<CryptographicException>().WithMessage($"*'{otherKeyName}'*");
+    }
+
+    [Fact]
+    public async Task should_unwrap_a_key_whose_identifier_names_the_key_in_another_case()
+    {
+        _vault.AddAesKey(_KeyName);
+        var context = _Context("charity-a");
+        var dataKey = RandomNumberGenerator.GetBytes(32);
+        var wrapped = await _Provider().WrapAsync(dataKey, context, AbortToken);
+
+        // Key Vault treats object names case-insensitively, so the configured name may differ in case from the stored id.
+        var unwrapped = await _Provider(_KeyName.ToUpperInvariant()).UnwrapAsync(wrapped, context, AbortToken);
+
+        unwrapped.Should().Equal(dataKey);
     }
 
     [Fact]
@@ -116,7 +142,10 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
 
         var act = () => provider.UnwrapAsync(forged, _Context("charity-a"), AbortToken).AsTask();
 
-        await act.Should().ThrowAsync<CryptographicException>();
+        (await act.Should().ThrowAsync<CryptographicException>())
+            .WithInnerException<RequestFailedException>()
+            .Which.Status.Should()
+            .Be(400);
     }
 
     [Fact]
@@ -211,7 +240,8 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
                         .AsTask()
                 )
                 .Should()
-                .ThrowAsync<Exception>();
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*'AzureKeyVault'*");
         }
 
         await using (
@@ -299,14 +329,14 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
         act.Should().Throw<OptionsValidationException>().WithMessage("*KeyName*");
     }
 
-    private IKeyEncryptionKeyProvider _Provider()
+    private IKeyEncryptionKeyProvider _Provider(string keyName = _KeyName)
     {
         var services = new ServiceCollection();
         services.AddSingleton(_vault.Client);
         services.AddHeadlessEncryption(setup =>
         {
             setup.RegisterKeyStore(new InMemoryDataKeyStore().AsExtension());
-            setup.UseAzureKeyVaultAesKey(o => o.KeyName = _KeyName);
+            setup.UseAzureKeyVaultAesKey(o => o.KeyName = keyName);
         });
 
         return services.BuildServiceProvider().GetRequiredService<IKeyEncryptionKeyProvider>();

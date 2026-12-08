@@ -337,7 +337,7 @@ It does not protect against:
 - an injection that returns decrypted data;
 - same-tenant, same-column row swaps unless `Binding` is set;
 - someone with database write access corrupting key rows;
-- with `UseAzureKeyVault` only, someone with database write access and the RSA public key planting a data key they know. `UseLocalKey` and `UseAzureKeyVaultAesKey` refuse such a key.
+- with `UseAzureKeyVault`, including while it is kept as a previous provider, someone with database write access and the RSA public key planting a data key they know. `UseLocalKey` and `UseAzureKeyVaultAesKey` refuse such a key.
 
 ### Testing
 
@@ -490,7 +490,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 
 `UseAzureKeyVaultAesKey` has the same three overloads as `UseAzureKeyVault`, over `AzureKeyVaultAesKeyOptions`, each with the optional `clientFactory`.
 
-To move from an RSA key or the local key, register the AES key as the active provider and keep the old one with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. Pass a `clientFactory` to the previous provider when it lives in another vault:
+To move from an RSA key or the local key, register the AES key as the active provider and keep the old one with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. While `UseAzureKeyVault` stays registered as a previous provider, a key wrapped with its public key still unwraps, so run `RewrapAsync` right after the deploy and remove the previous provider as soon as it returns 0. Pass a `clientFactory` to the previous provider when it lives in another vault:
 
 ```csharp no-compile
 setup.UseAzureKeyVaultAesKey(o => o.KeyName = "pii-aes")
@@ -510,9 +510,10 @@ setup.UseAzureKeyVaultAesKey(o => o.KeyName = "pii-aes")
 
 ### Design and runtime behavior
 
-- `UseAzureKeyVault` wraps new data keys with RSA-OAEP-256 and `UseAzureKeyVaultAesKey` with AES key wrap (`A256KW`), under the key's current version. Each key row stores the versioned key identifier, and unwrap uses exactly that version. Rotating the key (a new version) never breaks old keys. Keep old versions enabled until `RewrapAsync` returns 0.
+- `UseAzureKeyVault` wraps new data keys with RSA-OAEP-256 and `UseAzureKeyVaultAesKey` with AES key wrap (`A256KW`), under the key's current version. Each key row stores the versioned key identifier, and unwrap uses exactly that version. Rotating the key (a new version) never breaks old keys. Keep old versions enabled until `RewrapAsync` returns 0: Key Vault refuses an unwrap under a disabled version as forbidden (403), which surfaces as `RequestFailedException`, not `CryptographicException`.
 - A wrapped key moved to another row fails to unwrap with `CryptographicException`.
-- With `UseAzureKeyVault`, wrapping needs only the public key, so anyone who holds it can wrap a key they chose. With `UseAzureKeyVaultAesKey`, only an identity with the key's wrapKey permission can, and a stored key that names an RSA key, or was wrapped under another AES key, fails to unwrap with `CryptographicException`.
+- With `UseAzureKeyVault`, wrapping needs only the public key, so anyone who holds it can wrap a key they chose. With `UseAzureKeyVaultAesKey`, only an identity with the key's wrapKey permission can.
+- Each provider unwraps only versions of its configured `KeyName`. A stored key that names another key, in the same vault or not, fails with `CryptographicException`. Rotate by adding a new version of the same key, never by changing `KeyName`, which leaves every key wrapped under the old name unreadable.
 - Unwrapping a key wrapped in another vault than the `KeyClient` reaches, or under an identifier without a version, throws `CryptographicException` naming the vault.
 - When Key Vault refuses an unwrap because the ciphertext or key type does not match (400) or the key or version is gone (404), both providers throw `CryptographicException` with the `RequestFailedException` as its inner exception. Access, throttling, and outage failures stay `RequestFailedException`.
 - The identity needs only wrapKey and unwrapKey on the key: "Key Vault Crypto User" in a vault, "Managed HSM Crypto User" in a Managed HSM. Headless never creates or deletes vault keys. The provider name stored with each key is `AzureKeyVault` for the RSA key and `AzureKeyVaultAes` for the AES key, so the two can be registered together while keys move.
