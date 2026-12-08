@@ -623,7 +623,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
                 if (decision.Kind is CircuitRetryDecisionKind.Closed)
                 {
-                    if (_IsConsumerBusy(consumerIdentity, busyConsumers))
+                    if (_IsConsumerBusy(state.Key.Lane, consumerIdentity, busyConsumers))
                     {
                         deferred.Add(
                             new DeferredRetryWork(message, consumerIdentity, state.CurrentInterval, ConsumerBusy: true)
@@ -814,7 +814,8 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     /// Whether <paramref name="consumerIdentity"/>'s retries from an earlier pickup are still queued or running on this
     /// host. A dispatcher that does not queue retries reports none.
     /// </summary>
-    private bool _IsConsumerBusy(string? consumerIdentity, Dictionary<string, bool> busyConsumers)
+    // One pickup serves one lane, so its answers are kept by identity alone.
+    private bool _IsConsumerBusy(MessageLane lane, string? consumerIdentity, Dictionary<string, bool> busyConsumers)
     {
         if (_dispatcher is not IRetryDispatcher retryDispatcher)
         {
@@ -824,7 +825,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         var key = consumerIdentity ?? string.Empty;
         if (!busyConsumers.TryGetValue(key, out var busy))
         {
-            busy = retryDispatcher.HasPendingRetries(consumerIdentity);
+            busy = retryDispatcher.HasPendingRetries(lane, consumerIdentity);
             busyConsumers.Add(key, busy);
         }
 

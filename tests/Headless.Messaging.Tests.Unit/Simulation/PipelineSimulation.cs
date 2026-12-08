@@ -616,11 +616,12 @@ internal static class PipelineHosts
     /// outrun the attempt's lease. Waiting on the pickup itself keeps every step at rest without waiting real time.
     /// </para>
     /// <para>
-    /// A pickup hands each received retry to its consumer's retry queue, or a sequential consumer's sequencer, and
-    /// returns, so the wait also covers the handed-over retries until they finish and write their outcomes. A test whose
-    /// handler is held open passes <paramref name="awaitHandedOffWork"/> as <see langword="false"/> and waits on what it
-    /// needs. A published row that never failed is the exception: its pickup hands it to the publish channel, so wait on
-    /// the send itself.
+    /// A pickup hands each received retry to its consumer's retry queue and returns, so the wait also covers those retries
+    /// until they finish and write their outcomes. A test whose handler is held open passes
+    /// <paramref name="awaitHandedOffWork"/> as <see langword="false"/> and waits on what it needs. A sequential
+    /// consumer's row goes to its sequencer instead, which this wait does not cover; see
+    /// <see cref="RunRetryPickupsUntilAsync"/>. A published row that never failed is the exception too: its pickup hands it
+    /// to the publish channel, so wait on the send itself.
     /// </para>
     /// </remarks>
     /// <param name="host">The host whose retry pickup runs.</param>
@@ -630,7 +631,7 @@ internal static class PipelineHosts
     /// The claim the released pickup must finish: received rows by default, or
     /// <see cref="StorageOperation.GetPublishedMessagesOfNeedRetry"/> for the outbox relay.
     /// </param>
-    /// <param name="awaitHandedOffWork">Whether to wait for the retries the pickup handed over to finish.</param>
+    /// <param name="awaitHandedOffWork">Whether to wait for the retries the pickup handed to retry queues to finish.</param>
     public static async Task RunRetryPickupAsync(
         this SimulationHost host,
         TimeSpan advance,
@@ -663,14 +664,14 @@ internal static class PipelineHosts
         if (awaitHandedOffWork)
         {
             var dispatcher = (Dispatcher)host.Services.GetRequiredService<IDispatcher>();
-            await host.WithinBoundAsync(dispatcher.WhenHandedOffWorkIdleAsync(), cancellationToken)
-                .ConfigureAwait(false);
+            await host.WithinBoundAsync(dispatcher.WhenRetryQueuesIdleAsync(), cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>
     /// Runs one retry pickup per poll interval until <paramref name="effect"/> completes, at most
-    /// <paramref name="polls"/> times, each pickup's handed-over rows finishing before the clock moves again.
+    /// <paramref name="polls"/> times. A pickup hands a sequential consumer's row to its sequencer and returns, so each
+    /// poll also waits for the handed-over rows to finish before the clock moves again.
     /// </summary>
     public static async Task RunRetryPickupsUntilAsync(
         this SimulationHost host,
@@ -679,9 +680,13 @@ internal static class PipelineHosts
         CancellationToken cancellationToken
     )
     {
+        var dispatcher = (Dispatcher)host.Services.GetRequiredService<IDispatcher>();
+
         for (var poll = 0; poll < polls && !effect.IsCompleted; poll++)
         {
             await host.RunRetryPickupAsync(PollInterval, cancellationToken).ConfigureAwait(false);
+            await host.WithinBoundAsync(dispatcher.WhenSequencedWorkIdleAsync(), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         await host.WithinBoundAsync(effect, cancellationToken).ConfigureAwait(false);

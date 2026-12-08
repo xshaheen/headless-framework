@@ -94,7 +94,7 @@ public sealed class DispatcherTests : TestBase
         var message = _CreateRetryMessage(owner: "node-a", leaseExpiresAt: DateTimeOffset.UtcNow.AddMinutes(5));
 
         await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
-        await dispatcher.WhenHandedOffWorkIdleAsync().Bounded();
+        await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
 
         await _executor
             .Received(1)
@@ -618,7 +618,7 @@ public sealed class DispatcherTests : TestBase
         message.Retries = 1;
 
         await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
-        await dispatcher.WhenHandedOffWorkIdleAsync().Bounded();
+        await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
 
         await _executor
             .Received(1)

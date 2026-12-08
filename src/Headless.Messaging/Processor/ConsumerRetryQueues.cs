@@ -9,6 +9,7 @@ namespace Headless.Messaging.Processor;
 /// <summary>
 /// The dispatch stage of persisted consume retries: each consumer runs its retries one at a time, in the order they were
 /// handed over, and different consumers run side by side up to <see cref="RetryPolicyOptions.ConsumeRetryConcurrency"/>.
+/// A consumer is one identity on one lane, as its circuit is: an identity that consumes on both lanes has two queues.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,7 +27,7 @@ namespace Headless.Messaging.Processor;
 internal sealed class ConsumerRetryQueues
 #pragma warning restore CA1001
 {
-    private readonly ConcurrentDictionary<string, ConsumerQueue> _queues = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(MessageLane Lane, string Identity), ConsumerQueue> _queues = new();
     private readonly Func<RetryQueueWork, Task> _run;
     private readonly WaitingRows _waiting;
     private readonly SemaphoreSlim _slots;
@@ -82,10 +83,10 @@ internal sealed class ConsumerRetryQueues
         }
     }
 
-    /// <summary>Whether <paramref name="consumerIdentity"/> has a retry queued or running on this host.</summary>
-    public bool IsBusy(string? consumerIdentity)
+    /// <summary>Whether <paramref name="consumerIdentity"/> on <paramref name="lane"/> has a retry queued or running on this host.</summary>
+    public bool IsBusy(MessageLane lane, string? consumerIdentity)
     {
-        if (!_queues.TryGetValue(_Key(consumerIdentity), out var queue))
+        if (!_queues.TryGetValue(_Key(lane, consumerIdentity), out var queue))
         {
             return false;
         }
@@ -108,7 +109,7 @@ internal sealed class ConsumerRetryQueues
             return false;
         }
 
-        var queue = _queues.GetOrAdd(_Key(work.ConsumerIdentity), static _ => new ConsumerQueue());
+        var queue = _queues.GetOrAdd(_Key(work.Message.Lane, work.ConsumerIdentity), static _ => new ConsumerQueue());
         bool start;
         lock (queue.Sync)
         {
@@ -166,7 +167,8 @@ internal sealed class ConsumerRetryQueues
         return unstarted;
     }
 
-    private static string _Key(string? consumerIdentity) => consumerIdentity ?? string.Empty;
+    private static (MessageLane, string) _Key(MessageLane lane, string? consumerIdentity) =>
+        (lane, consumerIdentity ?? string.Empty);
 
     private void _StartWorker(ConsumerQueue queue)
     {
@@ -271,7 +273,7 @@ internal sealed class ConsumerRetryQueues
 
 /// <summary>One claimed retry handed to its consumer's retry queue.</summary>
 /// <param name="Message">The claimed message.</param>
-/// <param name="ConsumerIdentity">The consumer the row belongs to; its queue's key.</param>
+/// <param name="ConsumerIdentity">The consumer the row belongs to; with the row's lane, its queue's key.</param>
 /// <param name="Attempt">The claim the pickup handed over, queued until the retry starts.</param>
 internal sealed record RetryQueueWork(MediumMessage Message, string? ConsumerIdentity, RetryDispatchAttempt Attempt)
 {

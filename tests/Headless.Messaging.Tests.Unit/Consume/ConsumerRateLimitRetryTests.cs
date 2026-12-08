@@ -240,6 +240,60 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
         deferred.LockedUntil.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_put_a_sequential_consumers_persisted_retry_back_when_it_finds_no_permit()
+    {
+        // given: a sequential consumer with one permit an hour, whose first delivery takes it and fails
+        var probe = new PipelineProbe
+        {
+            Behavior = static (_, attempt, _) =>
+                attempt == 1 ? throw new InvalidOperationException("boom") : ValueTask.CompletedTask,
+        };
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            static setup =>
+            {
+                setup.AddConsumer<ThrottledPipelineOrderConsumer>();
+                setup.DefaultFailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
+                setup.Tune(
+                    ThrottledPipelineOrderConsumer.Identity,
+                    consumer => consumer.Sequential().RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+                );
+            },
+            configureServices: _ConfigureServices
+        );
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IQueue>()
+                .EnqueueAsync(
+                    new ThrottledPipelineOrder(_FirstThrottled),
+                    new QueueOptions { RoutingAffinityKey = "key-a" },
+                    AbortToken
+                );
+        }
+
+        await _WaitForThrottledRowAsync(
+            host,
+            row => row.StatusName == StatusName.Failed && row.NextRetryAt > host.Clock.GetUtcNow()
+        );
+        var failed = (await _ThrottledRowsAsync(host)).Should().ContainSingle().Subject;
+
+        // when: retry pickup hands the due row to the consumer's key sequencer, and its retry finds no permit. The pickup
+        // does not wait for a sequencer, so the test waits for the row's deferral.
+        await host.RunRetryPickupAsync(_PastRetryDelay, AbortToken);
+        await host.WaitForCallsAsync(StorageOperation.DeferReceivedRetry, 1, AbortToken);
+
+        // then: the handler did not run again, and the row is back unclaimed with its retry unspent
+        probe.Attempts(_FirstThrottled).Should().Be(1);
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedRetry).Should().Be(1);
+        var deferred = (await _ThrottledRowsAsync(host)).Should().ContainSingle().Subject;
+        deferred.Retries.Should().Be(failed.Retries, "a retry that found no permit spends nothing");
+        deferred.NextRetryAt.Should().BeAfter(host.Clock.GetUtcNow());
+        deferred.LockedUntil.Should().BeNull();
+    }
+
     private static void _ConfigureThrottled(MessagingSetupBuilder setup)
     {
         setup.AddConsumer<ThrottledPipelineOrderConsumer>();

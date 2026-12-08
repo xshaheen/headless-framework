@@ -1433,7 +1433,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             .Returns(ValueTask.FromResult(true));
         var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
         var retryDispatcher = (IRetryDispatcher)dispatcher;
-        retryDispatcher.HasPendingRetries("busy-consumer").Returns(true);
+        retryDispatcher.HasPendingRetries(MessageLane.Bus, "busy-consumer").Returns(true);
         retryDispatcher
             .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(true));
@@ -1474,8 +1474,8 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         }
 
         // and: the consumer is asked about once per pickup, before any row of the pickup is handed over
-        retryDispatcher.Received(1).HasPendingRetries("busy-consumer");
-        retryDispatcher.Received(1).HasPendingRetries("other-consumer");
+        retryDispatcher.Received(1).HasPendingRetries(MessageLane.Bus, "busy-consumer");
+        retryDispatcher.Received(1).HasPendingRetries(MessageLane.Bus, "other-consumer");
     }
 
     [Fact]
@@ -1489,7 +1489,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
         var retryDispatcher = (IRetryDispatcher)dispatcher;
         var handedOver = false;
-        retryDispatcher.HasPendingRetries("orders").Returns(_ => handedOver);
+        retryDispatcher.HasPendingRetries(MessageLane.Bus, "orders").Returns(_ => handedOver);
         retryDispatcher
             .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
@@ -1526,7 +1526,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var releaseStorage = (IGracefulLeaseReleaseStorage)storage;
         _SetupReceivedMessages(storage, busy);
         var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
-        ((IRetryDispatcher)dispatcher).HasPendingRetries("busy-consumer").Returns(true);
+        ((IRetryDispatcher)dispatcher).HasPendingRetries(MessageLane.Bus, "busy-consumer").Returns(true);
         var sut = _CreateCircuitAwareProcessor(Substitute.For<ICircuitBreakerStateManager>(), dispatcher);
         await using var context = _CreateContext(
             new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
@@ -1559,7 +1559,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 11L));
         var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
         var retryDispatcher = (IRetryDispatcher)dispatcher;
-        retryDispatcher.HasPendingRetries("probe-consumer").Returns(true);
+        retryDispatcher.HasPendingRetries(MessageLane.Bus, "probe-consumer").Returns(true);
         retryDispatcher
             .DispatchReceivedAsync(probe, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(true));

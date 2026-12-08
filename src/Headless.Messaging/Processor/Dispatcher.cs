@@ -562,9 +562,9 @@ internal sealed class Dispatcher
         }
     }
 
-    bool IRetryDispatcher.HasPendingRetries(string? consumerIdentity)
+    bool IRetryDispatcher.HasPendingRetries(MessageLane lane, string? consumerIdentity)
     {
-        return Volatile.Read(ref _retryQueues)?.IsBusy(consumerIdentity) ?? false;
+        return Volatile.Read(ref _retryQueues)?.IsBusy(lane, consumerIdentity) ?? false;
     }
 
     public ValueTask DisposeAsync()
@@ -1238,16 +1238,16 @@ internal sealed class Dispatcher
         }
     }
 
-    /// <summary>
-    /// Completes once every message handed to a sequential consumer's sequencer, and every retry handed to a consumer's
-    /// retry queue, has finished.
-    /// </summary>
-    internal Task WhenHandedOffWorkIdleAsync()
+    /// <summary>Completes once every message handed to a sequential consumer's sequencer has finished.</summary>
+    internal Task WhenSequencedWorkIdleAsync()
     {
-        return Task.WhenAll(
-            _sequencers?.WhenIdleAsync() ?? Task.CompletedTask,
-            _retryQueues?.WhenIdleAsync() ?? Task.CompletedTask
-        );
+        return _sequencers?.WhenIdleAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>Completes once every retry handed to a consumer's retry queue has finished.</summary>
+    internal Task WhenRetryQueuesIdleAsync()
+    {
+        return _retryQueues?.WhenIdleAsync() ?? Task.CompletedTask;
     }
 
     /// <summary>

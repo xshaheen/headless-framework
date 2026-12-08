@@ -80,6 +80,48 @@ public sealed class ConsumerRetryQueuesTests : TestBase
     }
 
     [Fact]
+    public async Task should_hold_another_consumers_retry_until_a_slot_frees()
+    {
+        // given: one slot, held by the first consumer's retry
+        var sut = _CreateSut(concurrency: 1);
+        var holder = _Work("o-1", _Orders);
+        var waiting = _Work("i-1", _Invoices);
+        sut.Enqueue(holder);
+        await _Gate(holder).Started.Task.Bounded();
+
+        // when
+        sut.Enqueue(waiting);
+
+        // then: the other consumer's retry starts only once the slot is given back
+        _Gate(waiting).Started.Task.IsCompleted.Should().BeFalse("the only slot is held");
+        _Gate(holder).Release.TrySetResult();
+        await _Gate(waiting).Started.Task.Bounded();
+        _Gate(holder).Finished.Task.IsCompleted.Should().BeTrue();
+        await _FinishAsync(sut, holder, waiting);
+    }
+
+    [Fact]
+    public async Task should_queue_one_identitys_retries_apart_on_each_lane()
+    {
+        // given: one identity consuming on both lanes, its bus retry held open
+        var sut = _CreateSut(concurrency: 2);
+        var onBus = _Work("o-bus", _Orders, MessageLane.Bus);
+        var onQueue = _Work("o-queue", _Orders, MessageLane.Queue);
+        sut.Enqueue(onBus);
+        await _Gate(onBus).Started.Task.Bounded();
+
+        // when
+        sut.Enqueue(onQueue);
+
+        // then: the queue-lane retry runs beside it, as another consumer's would
+        _Gate(onQueue).Release.TrySetResult();
+        await _Gate(onQueue).Finished.Task.Bounded();
+        _Gate(onBus).Finished.Task.IsCompleted.Should().BeFalse();
+        sut.IsBusy(MessageLane.Bus, _Orders).Should().BeTrue();
+        await _FinishAsync(sut, onBus, onQueue);
+    }
+
+    [Fact]
     public async Task should_report_a_consumer_busy_while_its_retry_is_queued_or_running()
     {
         // given
@@ -93,15 +135,15 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         sut.Enqueue(queued);
 
         // then
-        sut.IsBusy(_Orders).Should().BeTrue("its retry waits in the queue");
-        sut.IsBusy("unknown.consumer").Should().BeFalse();
+        sut.IsBusy(MessageLane.Bus, _Orders).Should().BeTrue("its retry waits in the queue");
+        sut.IsBusy(MessageLane.Bus, "unknown.consumer").Should().BeFalse();
         _Gate(blocker).Release.TrySetResult();
         await _Gate(queued).Started.Task.Bounded();
-        sut.IsBusy(_Orders).Should().BeTrue("its retry runs");
+        sut.IsBusy(MessageLane.Bus, _Orders).Should().BeTrue("its retry runs");
         _Gate(queued).Release.TrySetResult();
         await sut.WhenIdleAsync().Bounded();
-        sut.IsBusy(_Orders).Should().BeFalse();
-        sut.IsBusy(_Invoices).Should().BeFalse();
+        sut.IsBusy(MessageLane.Bus, _Orders).Should().BeFalse();
+        sut.IsBusy(MessageLane.Bus, _Invoices).Should().BeFalse();
         await _FinishAsync(sut, blocker, queued);
     }
 
@@ -120,7 +162,7 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         // then
         await _Gate(first).Started.Task.Bounded();
         _Gate(second).Started.Task.IsCompleted.Should().BeFalse();
-        sut.IsBusy(consumerIdentity: null).Should().BeTrue();
+        sut.IsBusy(MessageLane.Bus, consumerIdentity: null).Should().BeTrue();
         await _FinishAsync(sut, first, second);
     }
 
@@ -267,7 +309,7 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         await sut.Completion.Bounded();
     }
 
-    private RetryQueueWork _Work(string id, string? consumerIdentity)
+    private RetryQueueWork _Work(string id, string? consumerIdentity, MessageLane lane = MessageLane.Bus)
     {
         var message = new MediumMessage
         {
@@ -277,7 +319,7 @@ public sealed class ConsumerRetryQueuesTests : TestBase
                 null
             ),
             Content = "{}",
-            Lane = MessageLane.Bus,
+            Lane = lane,
             Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, _clock.GetUtcNow().AddSeconds(90), "node-a", 0),
         };
         var attempt = RetryDispatchAttempt.TryCreate(_storage, MessageType.Subscribe, message);

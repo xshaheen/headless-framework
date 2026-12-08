@@ -233,7 +233,7 @@ A received-retry pickup claims up to `RetryBatchSize` due rows, hands each one t
 | --- | --- | --- |
 | `RetryPolicy.ConsumeRetryConcurrency` | `Environment.ProcessorCount` | Persisted consume retries that run at once on one host, across all consumers (1 to 1,024). |
 
-- **One consumer runs one retry at a time per host,** in the order its pickups claimed the rows, which is `NextRetryAt` order within one claim.
+- **One consumer runs one retry at a time per host,** in the order its pickups claimed the rows, which is `NextRetryAt` order within one claim. A consumer here is one identity on one lane, as for its circuit, so an identity that consumes on both lanes runs one retry per lane.
 - **Different consumers run side by side,** up to `ConsumeRetryConcurrency` retries at once. A consumer gives its slot back after each retry, so a long queue on one consumer does not keep a slot from the others.
 - **No order across consumers or hosts.** Two hosts can each run a retry of the same consumer at once. Use [`Sequential()`](ordering.md#sequential-consumers) when one key's messages must run in order.
 - **A slow consumer does not hold another consumer's retry.** A due row runs in the pickup that claims it, as soon as a slot is free. A consumer that still has retries queued or running from an earlier pickup gets its newly claimed rows put back unleased, due one poll interval later, with no retry spent.
