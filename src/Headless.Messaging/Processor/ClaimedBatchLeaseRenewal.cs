@@ -6,15 +6,16 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Messaging.Processor;
 
 /// <summary>
-/// Keeps the claim lease of retry rows that wait their turn in a serially dispatched pickup batch.
+/// Keeps the claim lease of retry rows that wait their turn to be handed over by a pickup batch.
 /// </summary>
 /// <remarks>
 /// <para>
-/// One pickup claims a whole batch for <see cref="RetryPolicyOptions.DispatchTimeout"/>, and the batch is dispatched one
-/// row after another. Each attempt's reservation re-stamps its own row's lease, but only while the claim is still live,
-/// so without renewal a row reached after the claim ran out is skipped and released, and the batch behind a slow or
-/// rate-limited consumer churns through claims instead of running. This renews every row still waiting on the
-/// policy's renewal cadence, until the row is taken for dispatch.
+/// One pickup claims a whole batch for <see cref="RetryPolicyOptions.DispatchTimeout"/> and hands it over one row after
+/// another. A hand-over can wait, for room in a sequential consumer's sequencer or the parallel execute channel, or, for
+/// a published row, for the send itself. Each attempt's reservation re-stamps its own row's lease, but only while the
+/// claim is still live, so without renewal a row reached after the claim ran out is skipped and released, and the batch
+/// churns through claims instead of running. This renews every row still waiting on the policy's renewal cadence, until
+/// the row is taken for its hand-over.
 /// </para>
 /// <para>
 /// A row is renewed and taken under one gate, so its lease identity never changes while its dispatch reads it. A

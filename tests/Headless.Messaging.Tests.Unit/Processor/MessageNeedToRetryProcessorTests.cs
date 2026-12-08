@@ -1343,58 +1343,16 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     }
 
     [Fact]
-    public async Task should_defer_a_row_whose_consumer_has_no_permit_and_dispatch_the_row_behind_it()
+    public async Task should_hand_over_a_rate_limited_row_without_taking_its_permit()
     {
         // given: the limited consumer's permit is spent, and its row sits ahead of another consumer's
         var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
         using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
         var limited = _CreateClaimedMessage("limited-consumer");
         var other = _CreateClaimedMessage("other-consumer");
 
         var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
         _SetupReceivedMessages(storage, limited, other);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when: the cycle completes, which a wait on the hour-long window would prevent
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        // then
-        await dispatcher.Received(1).EnqueueToExecute(other, null, Arg.Any<CancellationToken>());
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        limited.HoldsRateLimitPermit.Should().BeFalse();
-        await deferralStorage
-            .Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request =>
-                    request.Identity.StorageId == limited.StorageId
-                    && request.Identity.Generation == limited.Lease.Generation
-                    // The rate adds no permit sooner than its hour, so the row waits the dispatch grace, not the hour:
-                    // a restart or another host must still find it soon.
-                    && request.Delay == new MessagingOptions().RetryPolicy.InitialDispatchGrace
-                ),
-                CancellationToken.None
-            );
-    }
-
-    [Fact]
-    public async Task should_dispatch_a_rate_limited_row_on_the_permit_the_pickup_took()
-    {
-        // given
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        _SetupReceivedMessages(storage, limited);
         var dispatcher = Substitute.For<IDispatcher>();
         var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
         await using var context = _CreateContext(
@@ -1405,10 +1363,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         // when
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        // then: the row carries the one permit, so its attempt does not ask the limiter for a second
+        // then: both rows are handed over, and the one permit is still there for the attempt to take when it starts
         await dispatcher.Received(1).EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        limited.HoldsRateLimitPermit.Should().BeTrue();
-        rateLimiters.TryAcquire(descriptor).Should().BeFalse();
+        await dispatcher.Received(1).EnqueueToExecute(other, null, Arg.Any<CancellationToken>());
+        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
         await ((ICircuitRetryDeferralStorage)storage)
             .DidNotReceive()
             .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
@@ -1459,25 +1417,34 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     }
 
     [Fact]
-    public async Task should_give_back_an_acquired_probe_when_its_consumer_has_no_permit()
+    public async Task should_defer_a_busy_consumers_rows_by_one_poll_and_hand_over_another_consumers_row()
     {
-        // given: a half-open circuit hands this row the probe, and the consumer's permit is spent
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
-        var limited = _CreateClaimedMessage("limited-consumer");
+        // given: the busy consumer still has retries queued from an earlier pickup
+        // A short poll keeps the cycle's closing wait off the wall clock; it differs from every other deferral delay.
+        var poll = TimeSpan.FromMilliseconds(7);
+        var busy = _CreateClaimedMessage("busy-consumer");
+        var busyAgain = _CreateClaimedMessage("busy-consumer");
+        var other = _CreateClaimedMessage("other-consumer");
         var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
         var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        _SetupReceivedMessages(storage, limited);
+        _SetupReceivedMessages(storage, busy, other, busyAgain);
         deferralStorage
             .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(true));
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "limited-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 57L));
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor, stateManager);
+        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
+        var retryDispatcher = (IRetryDispatcher)dispatcher;
+        retryDispatcher.HasPendingRetries("busy-consumer").Returns(true);
+        retryDispatcher
+            .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        var sut = new MessageNeedToRetryProcessor(
+            Options.Create(new MessagingOptions()),
+            Options.Create(new RetryProcessorOptions { BaseInterval = poll, AdaptivePolling = false }),
+            NullLogger<MessageNeedToRetryProcessor>.Instance,
+            dispatcher,
+            Substitute.For<IDistributedLock>()
+        );
+        sut.SetCurrentIntervalForTest(MessageType.Subscribe, MessageLane.Bus, poll);
         await using var context = _CreateContext(
             new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
             cancellationToken: AbortToken
@@ -1486,30 +1453,81 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         // when
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
-        // then: the probe slot is free for the next pickup instead of being held by a row that did not run
-        stateManager.Received(1).ReleaseHalfOpenProbe(_CircuitKey("limited-consumer"), 57L);
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        await deferralStorage
-            .Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request => request.Identity.StorageId == limited.StorageId),
-                CancellationToken.None
-            );
+        // then: the other consumer's row is handed over
+        await retryDispatcher.Received(1).DispatchReceivedAsync(other, Arg.Any<CancellationToken>());
+        await retryDispatcher.DidNotReceive().DispatchReceivedAsync(busy, Arg.Any<CancellationToken>());
+        await retryDispatcher.DidNotReceive().DispatchReceivedAsync(busyAgain, Arg.Any<CancellationToken>());
+
+        // and: the busy consumer's rows fall due one poll later through the fenced deferral, which spends no retry
+        foreach (var row in new[] { busy, busyAgain })
+        {
+            await deferralStorage
+                .Received(1)
+                .DeferReceivedRetryAsync(
+                    Arg.Is<CircuitRetryDeferral>(request =>
+                        request.Identity.StorageId == row.StorageId
+                        && request.Identity.Generation == row.Lease.Generation
+                        && request.Delay == poll
+                    ),
+                    CancellationToken.None
+                );
+        }
+
+        // and: the consumer is asked about once per pickup, before any row of the pickup is handed over
+        retryDispatcher.Received(1).HasPendingRetries("busy-consumer");
+        retryDispatcher.Received(1).HasPendingRetries("other-consumer");
     }
 
     [Fact]
-    public async Task should_release_a_throttled_claim_when_the_store_cannot_defer_it()
+    public async Task should_hand_over_all_of_one_claims_rows_of_a_consumer_that_was_idle_when_the_pickup_began()
+    {
+        // given: the consumer becomes busy as soon as its first row is handed over
+        var first = _CreateClaimedMessage("orders");
+        var second = _CreateClaimedMessage("orders");
+        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
+        _SetupReceivedMessages(storage, first, second);
+        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
+        var retryDispatcher = (IRetryDispatcher)dispatcher;
+        var handedOver = false;
+        retryDispatcher.HasPendingRetries("orders").Returns(_ => handedOver);
+        retryDispatcher
+            .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                handedOver = true;
+                return ValueTask.FromResult(true);
+            });
+        var sut = _CreateCircuitAwareProcessor(Substitute.For<ICircuitBreakerStateManager>(), dispatcher);
+        await using var context = _CreateContext(
+            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
+            cancellationToken: AbortToken
+        );
+
+        // when
+        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+
+        // then: both rows of the claim reach the consumer's queue, in claim order
+        Received.InOrder(() =>
+        {
+            _ = retryDispatcher.DispatchReceivedAsync(first, Arg.Any<CancellationToken>());
+            _ = retryDispatcher.DispatchReceivedAsync(second, Arg.Any<CancellationToken>());
+        });
+        await ((ICircuitRetryDeferralStorage)storage)
+            .DidNotReceive()
+            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_release_a_busy_consumers_claim_when_the_store_cannot_defer_it()
     {
         // given: a store with no deferral, so the claim can only be released as it is
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
-        var limited = _CreateClaimedMessage("limited-consumer");
+        var busy = _CreateClaimedMessage("busy-consumer");
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
         var releaseStorage = (IGracefulLeaseReleaseStorage)storage;
-        _SetupReceivedMessages(storage, limited);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
+        _SetupReceivedMessages(storage, busy);
+        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
+        ((IRetryDispatcher)dispatcher).HasPendingRetries("busy-consumer").Returns(true);
+        var sut = _CreateCircuitAwareProcessor(Substitute.For<ICircuitBreakerStateManager>(), dispatcher);
         await using var context = _CreateContext(
             new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
             cancellationToken: AbortToken
@@ -1519,13 +1537,48 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
 
         // then
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
+        await ((IRetryDispatcher)dispatcher).DidNotReceive().DispatchReceivedAsync(busy, Arg.Any<CancellationToken>());
         await releaseStorage
             .Received(1)
             .ReleaseReceivedLeaseAsync(
-                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == limited.StorageId),
+                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == busy.StorageId),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_hand_over_a_busy_consumers_acquired_probe()
+    {
+        // given: a half-open circuit hands this row the probe while the consumer still has queued retries
+        var probe = _CreateClaimedMessage("probe-consumer");
+        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
+        _SetupReceivedMessages(storage, probe);
+        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
+        stateManager
+            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
+            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 11L));
+        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
+        var retryDispatcher = (IRetryDispatcher)dispatcher;
+        retryDispatcher.HasPendingRetries("probe-consumer").Returns(true);
+        retryDispatcher
+            .DispatchReceivedAsync(probe, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        var sut = _CreateCircuitAwareProcessor(stateManager, dispatcher);
+        await using var context = _CreateContext(
+            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
+            cancellationToken: AbortToken
+        );
+
+        // when
+        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+
+        // then: the probe decides the circuit, so a busy queue does not put it back
+        await retryDispatcher
+            .Received(1)
+            .DispatchReceivedAsync(probe, Arg.Any<Action?>(), Arg.Any<CancellationToken>());
+        await ((ICircuitRetryDeferralStorage)storage)
+            .DidNotReceive()
+            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

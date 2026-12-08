@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -535,10 +536,14 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
     }
 
     [Fact]
-    public async Task should_run_a_dispatch_on_the_permit_the_retry_pickup_already_took()
+    public async Task should_put_a_persisted_retry_back_when_it_finds_no_permit_at_start()
     {
         // given - a consumer allowed one delivery an hour, with that permit spent
-        var storage = Substitute.For<IDataStorage>();
+        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
+        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
+        deferralStorage
+            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
         var invoker = Substitute.For<ISubscribeInvoker>();
         invoker
             .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
@@ -557,18 +562,31 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             RateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
         };
         await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, descriptor, AbortToken);
-        var prepaid = _CreateMediumMessage();
-        prepaid.HoldsRateLimitPermit = true;
+        var retry = _CreateMediumMessage();
+        retry.Retries = 1;
+        // The executor runs on the system clock here, so the claim is stamped far enough out to be live whenever it runs.
+        var claimedUntil = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        retry.Lease = new RowLeaseSnapshot(3, RowLeaseState.Active, claimedUntil, "node-a", 0);
+        var executionState = new RetryExecutionState { DefersWhenThrottled = true };
 
-        // when - a wait here would last the hour
+        // when - a wait here would last the hour, holding the row's claim and its consumer's turn
         var result = await executor
-            .ExecuteAsync(prepaid, _EmptyScope, descriptor, AbortToken)
+            .ExecuteRetryAsync(retry, _EmptyScope, executionState, descriptor, AbortToken)
             .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then - the handler ran, and the permit is spent with the attempt that used it
+        // then - the handler did not run, and the row is put back unleased with its retry count unchanged
         result.Succeeded.Should().BeTrue();
-        prepaid.HoldsRateLimitPermit.Should().BeFalse();
-        await invoker.Received(2).InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
+        await invoker.Received(1).InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
+        retry.Retries.Should().Be(1);
+        executionState.LeaseClearedByTransition.Should().BeTrue();
+        await deferralStorage
+            .Received(1)
+            .DeferReceivedRetryAsync(
+                Arg.Is<CircuitRetryDeferral>(request =>
+                    request.Identity.StorageId == retry.StorageId && request.Identity.Generation == 3
+                ),
+                CancellationToken.None
+            );
     }
 }
 

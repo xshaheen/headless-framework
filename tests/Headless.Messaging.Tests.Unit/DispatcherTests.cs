@@ -94,6 +94,7 @@ public sealed class DispatcherTests : TestBase
         var message = _CreateRetryMessage(owner: "node-a", leaseExpiresAt: DateTimeOffset.UtcNow.AddMinutes(5));
 
         await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
+        await dispatcher.WhenHandedOffWorkIdleAsync().Bounded();
 
         await _executor
             .Received(1)
@@ -583,9 +584,9 @@ public sealed class DispatcherTests : TestBase
     [Fact]
     public async Task should_execute_once_and_release_lease_once_when_sequential_retry_receive_succeeds()
     {
-        // Received-side sequential path: with EnableSubscriberParallelExecute left at its default
-        // (false), DispatchReceivedAsync must invoke the executor directly and release the exact
-        // lease exactly once via CompleteAsync's Running→Completed transition.
+        // Received-side path with EnableSubscriberParallelExecute left at its default (false): the
+        // retry runs from its consumer's retry queue and releases the exact lease exactly once via
+        // CompleteAsync's Running→Completed transition.
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
         var releaser = (IGracefulLeaseReleaseStorage)storage;
         _executor
@@ -617,6 +618,7 @@ public sealed class DispatcherTests : TestBase
         message.Retries = 1;
 
         await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
+        await dispatcher.WhenHandedOffWorkIdleAsync().Bounded();
 
         await _executor
             .Received(1)
