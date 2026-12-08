@@ -18,12 +18,17 @@ internal sealed class MessageStateObservers
         _observers = new Lazy<IMessageStateObserver[]>(() => [.. services.GetServices<IMessageStateObserver>()]);
     }
 
-    /// <summary>Tells every observer that <paramref name="message"/>'s state write landed.</summary>
-    public void Notify(MessageType messageType, MediumMessage message)
+    /// <summary>Tells every observer that <paramref name="message"/>'s state write landed and committed.</summary>
+    public void Notify(
+        MessageType messageType,
+        MediumMessage message,
+        StatusName? status = null,
+        bool isTerminal = false
+    )
     {
         foreach (var observer in _observers.Value)
         {
-            observer.OnStateWritten(messageType, message);
+            observer.OnStateWritten(messageType, message, status, isTerminal);
         }
     }
 }

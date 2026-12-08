@@ -554,7 +554,7 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Failed, isTerminal: true);
         }
 
         _logger.StoredMessageMissingLaneTransport(ex, message.StorageId, message.Lane.ToString("D"));
@@ -613,7 +613,7 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Failed, isTerminal: true);
         }
 
         // A write the storage guard refused means another worker already settled the row, so this drop is not ours to
@@ -668,7 +668,7 @@ internal sealed class MessageSender : IMessageSender
 
         if (updated)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(MessageType.Publish, message, StatusName.Succeeded, isTerminal: true);
         }
         else
         {
@@ -876,7 +876,12 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Publish, message);
+            _stateObservers.Notify(
+                MessageType.Publish,
+                message,
+                state.NextStatus,
+                isTerminal: decision.Outcome != MessagingRetryDecision.Kind.Continue
+            );
         }
 
         // Stop and Exhausted both end the row; counting only a write that landed counts each message once, whichever

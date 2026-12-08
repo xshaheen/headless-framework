@@ -168,7 +168,7 @@ public sealed class MessageSenderTests : TestBase
 
         // then
         result.Succeeded.Should().BeTrue();
-        observer.Received(1).OnStateWritten(MessageType.Publish, message);
+        observer.Received(1).OnStateWritten(MessageType.Publish, message, StatusName.Succeeded, true);
     }
 
     [Fact]
