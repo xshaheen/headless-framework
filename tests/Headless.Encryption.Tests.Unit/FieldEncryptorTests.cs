@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Cryptography;
 using System.Text;
 using Headless.Encryption;
 using Headless.MultiTenancy;
@@ -26,6 +27,27 @@ public sealed class FieldEncryptorTests : TestBase
         decrypted.GetString().Should().Be(_NationalId);
         decrypted.KeyIsCurrent.Should().BeTrue();
         encrypted.Length.Should().Be(Encoding.UTF8.GetByteCount(_NationalId) + EncryptedValue.Overhead);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_older_data_key_renumbered_to_become_the_active_one()
+    {
+        // given: the scope rotated, so its first data key is no longer the one new values use
+        using (var writer = new EncryptionTestHost(_store))
+        {
+            await writer.Encryptor.EncryptAsync(_NationalId, FieldContext.Host(_Purpose), AbortToken);
+            await writer.Manager.RotateAsync(FieldContext.HostScope, DataKeyKind.Data, AbortToken);
+        }
+
+        var retired = _store.Snapshot().Single(k => k.Kind == DataKeyKind.Data && k.Version == 1);
+
+        // when: someone with write access to the key table makes the retired key the newest version again
+        _store.RenumberVersion(retired.KeyId, 3);
+        using var host = new EncryptionTestHost(_store);
+        var act = () => host.Encryptor.EncryptAsync(_NationalId, FieldContext.Host(_Purpose), AbortToken).AsTask();
+
+        // then: the host refuses the key instead of encrypting new values with it
+        await act.Should().ThrowAsync<CryptographicException>();
     }
 
     [Fact]

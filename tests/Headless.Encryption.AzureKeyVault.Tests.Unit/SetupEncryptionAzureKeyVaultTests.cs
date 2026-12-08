@@ -70,6 +70,7 @@ public sealed class SetupEncryptionAzureKeyVaultTests : TestBase
                 Scope = "charity-a",
                 KeyId = Guid.CreateVersion7(),
                 Kind = DataKeyKind.Data,
+                Version = 1,
             },
             AbortToken
         );

@@ -336,7 +336,7 @@ It does not protect against:
 - an attacker with the application's KMS identity;
 - an injection that returns decrypted data;
 - same-tenant, same-column row swaps unless `Binding` is set;
-- someone with database write access corrupting key rows;
+- someone with database write access corrupting or deleting key rows. Moving a wrapped key to another row, or renumbering a key's version to make an older key active again, fails to unwrap instead;
 - with `UseAzureKeyVault`, including while it is kept as a previous provider, someone with database write access and the RSA public key planting a data key they know. `UseLocalKey` and `UseAzureKeyVaultAesKey` refuse such a key.
 
 ### Testing
@@ -385,7 +385,7 @@ dotnet add package Headless.Encryption.Abstractions
 
 To add a KEK provider or a key store, implement `IKeyEncryptionKeyProvider` (`Name`, `WrapAsync`, `UnwrapAsync`) or `IDataKeyStore`. Register it from a `Use…` extension member through `HeadlessEncryptionSetupBuilder.RegisterKeyEncryptionKeyProvider` or `RegisterKeyStore`, with an `IEncryptionProviderOptionsExtension`.
 
-- A KEK provider binds the wrapped key to `KeyWrapContext` (scope, key id, kind) where its key service supports it. It returns a `WrappedDataKey.KekId` that names the exact KEK version, so `UnwrapAsync` never depends on which version is current.
+- A KEK provider binds the wrapped key to `KeyWrapContext` (scope, key id, kind, version) where its key service supports it, so a row moved or renumbered in the key table fails to unwrap with `CryptographicException`. It returns a `WrappedDataKey.KekId` that names the exact KEK version, so `UnwrapAsync` never depends on which version is current.
 - A key store serializes `TryInsertAsync` and `ShredScopeAsync` per scope. An insert racing a shred either commits first or returns `DataKeyInsertResult.ScopeShredded`. Only an insert with `reopenShreddedScope: true` clears the shredded marker. `DeleteSupersededVersionAsync` deletes a version only while a newer version of the same scope and kind exists.
 
 ---
@@ -442,7 +442,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 - `AddHeadlessEncryption` throws `InvalidOperationException` with no key store or several, no key-encryption key or several, or on a second call.
 - Unwrapped data keys live only in process memory, never in a distributed cache. An evicted key is zeroed once no running operation uses it. Concurrent misses for one key share one unwrap.
 - Cached keys expire on the registered `TimeProvider`.
-- The local KEK wraps with AES-256-GCM under the active key, bound to the data key's scope, id, and kind. Its provider name is `Local`.
+- The local KEK wraps with AES-256-GCM under the active key, bound to the data key's scope, id, kind, and version. Its provider name is `Local`.
 - A data key wrapped by another provider (the stored `KekProvider` differs from the configured one) fails with `InvalidOperationException` naming that provider, unless it is kept with `KeepPreviousKeyEncryptionKey`.
 - Log events: 4300 `DataKeyCreated`, 4301 `DataKeysShredded` (warning), 4302 `DataKeysRewrapped`, and 4303 `DataKeyRetired`.
 
@@ -511,7 +511,7 @@ setup.UseAzureKeyVaultAesKey(o => o.KeyName = "pii-aes")
 ### Design and runtime behavior
 
 - `UseAzureKeyVault` wraps new data keys with RSA-OAEP-256 and `UseAzureKeyVaultAesKey` with AES key wrap (`A256KW`), under the key's current version. Each key row stores the versioned key identifier, and unwrap uses exactly that version. Rotating the key (a new version) never breaks old keys. Keep old versions enabled until `RewrapAsync` returns 0: Key Vault refuses an unwrap under a disabled version as forbidden (403), which surfaces as `RequestFailedException`, not `CryptographicException`.
-- A wrapped key moved to another row fails to unwrap with `CryptographicException`.
+- A wrapped key moved to another row, or whose version was renumbered, fails to unwrap with `CryptographicException`.
 - With `UseAzureKeyVault`, wrapping needs only the public key, so anyone who holds it can wrap a key they chose. With `UseAzureKeyVaultAesKey`, only an identity with the key's wrapKey permission can.
 - Each provider unwraps only versions of its configured `KeyName`. A stored key that names another key, in the same vault or not, fails with `CryptographicException`. Rotate by adding a new version of the same key, never by changing `KeyName`, which leaves every key wrapped under the old name unreadable.
 - Unwrapping a key wrapped in another vault than the `KeyClient` reaches, or under an identifier without a version, throws `CryptographicException` naming the vault.

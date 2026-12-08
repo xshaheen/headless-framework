@@ -11,8 +11,8 @@ namespace Headless.Encryption.AzureKeyVault;
 
 /// <summary>
 /// Wraps data keys under a Key Vault key with the scheme's algorithm. Neither RSA-OAEP nor AES key wrap takes
-/// associated data, so the wrapped payload is the data key followed by a SHA-256 of its context (scope, id, kind),
-/// checked on unwrap: a wrapped key moved to another row fails to unwrap.
+/// associated data, so the wrapped payload is the data key followed by a SHA-256 of its context (scope, id, kind, version),
+/// checked on unwrap: a wrapped key moved to another row, or renumbered, fails to unwrap.
 /// </summary>
 /// <remarks>
 /// Under <see cref="AzureKeyVaultWrapScheme.Rsa" /> the binding cannot stop someone who holds the public key from
@@ -113,7 +113,7 @@ internal sealed class AzureKeyVaultKeyEncryptionKeyProvider(
             )
             {
                 throw new CryptographicException(
-                    "The unwrapped data key does not belong to this scope, id, and kind; the wrapped key was moved or "
+                    "The unwrapped data key does not belong to this scope, id, kind, and version; the wrapped key was moved or "
                         + "changed."
                 );
             }

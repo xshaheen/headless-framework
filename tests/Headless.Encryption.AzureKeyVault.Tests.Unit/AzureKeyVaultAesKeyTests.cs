@@ -41,9 +41,10 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
     }
 
     [Theory]
-    [InlineData("charity-b", DataKeyKind.Data)]
-    [InlineData("charity-a", DataKeyKind.Lookup)]
-    public async Task should_refuse_a_wrapped_key_moved_to_another_context(string scope, DataKeyKind kind)
+    [InlineData("charity-b", DataKeyKind.Data, 1)]
+    [InlineData("charity-a", DataKeyKind.Lookup, 1)]
+    [InlineData("charity-a", DataKeyKind.Data, 2)]
+    public async Task should_refuse_a_wrapped_key_moved_to_another_context(string scope, DataKeyKind kind, int version)
     {
         _vault.AddAesKey(_KeyName);
         var provider = _Provider();
@@ -54,6 +55,7 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
             Scope = scope,
             KeyId = original.KeyId,
             Kind = kind,
+            Version = version,
         };
 
         var act = () => provider.UnwrapAsync(wrapped, moved, AbortToken).AsTask();
@@ -362,5 +364,6 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
             Scope = scope,
             KeyId = Guid.CreateVersion7(),
             Kind = DataKeyKind.Data,
+            Version = 1,
         };
 }

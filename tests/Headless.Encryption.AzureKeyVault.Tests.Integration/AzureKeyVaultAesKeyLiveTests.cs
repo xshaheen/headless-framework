@@ -157,6 +157,7 @@ public sealed class AzureKeyVaultAesKeyLiveTests : TestBase
             Scope = scope,
             KeyId = Guid.CreateVersion7(),
             Kind = DataKeyKind.Data,
+            Version = 1,
         };
 
     private sealed class LiveKeys

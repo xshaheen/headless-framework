@@ -30,6 +30,7 @@ public sealed class AzureKeyVaultRsaKeyTests : TestBase
             Scope = "charity-a",
             KeyId = Guid.CreateVersion7(),
             Kind = DataKeyKind.Data,
+            Version = 1,
         };
         var wrapped = await provider.WrapAsync(RandomNumberGenerator.GetBytes(32), context, AbortToken);
         var changed = wrapped.Ciphertext.ToArray();
