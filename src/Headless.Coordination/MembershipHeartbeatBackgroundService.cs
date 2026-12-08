@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -40,16 +41,58 @@ internal sealed class MembershipHeartbeatBackgroundService(
     TimeProvider realTimeProvider,
     IReadOnlyList<INodeDrainParticipant> drainParticipants,
     ILogger<MembershipHeartbeatBackgroundService> logger
-) : BackgroundService, IHostedLifecycleService
+) : BackgroundService, IHostedLifecycleService, IMembershipHeartbeat
 {
     private static readonly TimeSpan _LeaveBudget = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _loopCts = new();
+    private readonly SemaphoreSlim _cycleSemaphore = new(1, 1);
+    private readonly Lock _cycleGate = new();
+    private TaskCompletionSource _nextCycleTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _completedCycles;
     private Dictionary<NodeIdentity, NodeLivenessState> _previous = [];
     private Task? _loop;
     private int _loopStarted;
     private int _lifecycleStop;
     private int _disposed;
+
+    public long CompletedCycles => Volatile.Read(ref _completedCycles);
+
+    public Task<long> WaitForNextCycleAsync(CancellationToken cancellationToken = default)
+    {
+        var target = Volatile.Read(ref _completedCycles) + 1;
+
+        return WaitForCycleAsync(target, cancellationToken);
+    }
+
+    public async Task<long> WaitForCycleAsync(long targetCycle, CancellationToken cancellationToken = default)
+    {
+        Argument.IsPositive(targetCycle);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        while (true)
+        {
+            Task waitTask;
+            lock (_cycleGate)
+            {
+                if (_completedCycles >= targetCycle)
+                {
+                    return _completedCycles;
+                }
+
+                waitTask = _nextCycleTcs.Task;
+            }
+
+            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<long> TriggerAsync(CancellationToken cancellationToken = default)
+    {
+        await RunOnceAsync(cancellationToken).ConfigureAwait(false);
+
+        return CompletedCycles;
+    }
 
     public Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -205,6 +248,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
         _loopCts.Cancel();
         _loopCts.Dispose();
+        _cycleSemaphore.Dispose();
         base.Dispose();
     }
 
@@ -306,6 +350,49 @@ internal sealed class MembershipHeartbeatBackgroundService(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        await _cycleSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var completed = false;
+        try
+        {
+            await _RunOnceCoreAsync(cancellationToken).ConfigureAwait(false);
+            completed = true;
+        }
+        finally
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                try
+                {
+                    _cycleSemaphore.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disposed concurrently with a trailing cycle.
+                }
+            }
+
+            if (completed)
+            {
+                _NotifyCycleCompleted();
+            }
+        }
+    }
+
+    private void _NotifyCycleCompleted()
+    {
+        TaskCompletionSource toComplete;
+        lock (_cycleGate)
+        {
+            _completedCycles++;
+            toComplete = _nextCycleTcs;
+            _nextCycleTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        toComplete.TrySetResult();
+    }
+
+    private async Task _RunOnceCoreAsync(CancellationToken cancellationToken)
+    {
         if (membership.TryGetFence(out var identity, out var remaining))
         {
             if (remaining <= TimeSpan.Zero)

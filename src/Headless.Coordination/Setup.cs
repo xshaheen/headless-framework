@@ -186,6 +186,10 @@ public static class SetupCoordinationCore
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipHeartbeatBackgroundService>>()
             ));
 
+            services.TryAddSingleton<IMembershipHeartbeat>(static sp =>
+                sp.GetRequiredService<MembershipHeartbeatBackgroundService>()
+            );
+
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IHostedService, MembershipHeartbeatBackgroundService>(static sp =>
                     sp.GetRequiredService<MembershipHeartbeatBackgroundService>()

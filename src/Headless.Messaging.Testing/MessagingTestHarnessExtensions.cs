@@ -75,6 +75,22 @@ public static class MessagingTestHarnessExtensions
     }
 
     /// <summary>
+    /// Registers a transport-agnostic <see cref="MessageStateObserver"/> into <paramref name="services"/> so tests
+    /// running against any broker (RabbitMQ, Kafka, Redis, Amazon SQS, Azure Service Bus, NATS, or in-memory) and any
+    /// storage can await post-commit outbox and inbox status transitions without replacing the transport or polling
+    /// storage tables.
+    /// </summary>
+    /// <param name="services">The service collection to register into.</param>
+    /// <returns>The same <paramref name="services"/> instance for chaining.</returns>
+    public static IServiceCollection AddMessagingStateObserver(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        MessageStateObserver.ConfigureServices(services);
+        return services;
+    }
+
+    /// <summary>
     /// Replaces the broker transport the application registered through <c>AddHeadlessMessaging</c>, such as RabbitMQ,
     /// Kafka, Amazon SQS, Azure Service Bus, NATS, or Redis, with the in-memory transport, so the application's
     /// own registration runs in a test without a broker.

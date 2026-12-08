@@ -19,6 +19,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             {
                 results.Add(_BuildQueuedTimeJobContext(updatedTimeJob));
 
+                _NotifyStateChanged(
+                    updatedTimeJob.Id,
+                    JobType.TimeJob,
+                    updatedTimeJob.Status,
+                    updatedTimeJob.ParentId,
+                    updatedTimeJob.Function,
+                    updatedTimeJob.RetryCount,
+                    updatedTimeJob.ExceptionMessage
+                );
+
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateTimeJobNotifyAsync(updatedTimeJob),
                         updatedTimeJob.Id
@@ -72,6 +82,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     }
                 );
 
+                _NotifyStateChanged(
+                    occurrence.Id,
+                    JobType.CronJobOccurrence,
+                    occurrence.Status,
+                    occurrence.CronJobId,
+                    occurrence.Function,
+                    occurrence.RetryCount,
+                    occurrence.ExceptionMessage
+                );
+
                 await _NotifyBestEffortAsync(
                         () =>
                             occurrence.CreatedAt == occurrence.UpdatedAt
@@ -104,6 +124,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             )
             {
                 results.Add(_BuildQueuedTimeJobContext(timedOutTimeJob));
+
+                _NotifyStateChanged(
+                    timedOutTimeJob.Id,
+                    JobType.TimeJob,
+                    timedOutTimeJob.Status,
+                    timedOutTimeJob.ParentId,
+                    timedOutTimeJob.Function,
+                    timedOutTimeJob.RetryCount,
+                    timedOutTimeJob.ExceptionMessage
+                );
 
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateTimeJobNotifyAsync(timedOutTimeJob),
@@ -139,6 +169,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                 };
 
                 results.Add(functionContext);
+
+                _NotifyStateChanged(
+                    timedOutCronJob.Id,
+                    JobType.CronJobOccurrence,
+                    timedOutCronJob.Status,
+                    timedOutCronJob.CronJobId,
+                    timedOutCronJob.Function,
+                    timedOutCronJob.RetryCount,
+                    timedOutCronJob.ExceptionMessage
+                );
 
                 await _NotifyBestEffortAsync(
                         () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),
