@@ -376,8 +376,8 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         await context.Feature.AdmitAsync(owned, Key, Fingerprint, cancellationToken: AbortToken);
 
         // then
-        observed.Received(1).PreventRetry();
-        owned.DidNotReceive().PreventRetry();
+        observed.Received(1).PreventRetry(Arg.Any<string>());
+        owned.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -395,7 +395,7 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("other database");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         await context
             .Store.DidNotReceiveWithAnyArgs()
             .LockOrInsertAsync(default!, default, default!, default, AbortToken);
@@ -418,7 +418,7 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         // then — no execution strategy replays a resource-less unit, so nothing marks it
         admission.IsAdmitted.Should().BeTrue();
         context.Store.Received(1).ValidateEnlistment(unit);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     private void _GivenRecord(IdempotencyTestContext context, IUnitOfWork unit, IdempotencyRecordState state)

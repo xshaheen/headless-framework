@@ -227,7 +227,7 @@ public sealed class UnitOfWorkIdempotencySettlementTests : TestBase
 
         // then
         await context.Store.Received(1).LockAsync(unit, RecordKey, AbortToken);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Theory]

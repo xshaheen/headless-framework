@@ -44,7 +44,7 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
                 AbortToken
             );
         });
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         await context.Feature.SetRecoveryPointAsync(unit, Admitted(), _Point, _State, _Contract, AbortToken);
 
         // then
-        unit.Received(1).PreventRetry();
+        unit.Received(1).PreventRetry(Arg.Any<string>());
     }
 
     public static TheoryData<NotOwnedRecord, IdempotentLeaseStatus> NotOwned =>
@@ -150,7 +150,7 @@ public sealed class UnitOfWorkIdempotencyRecoveryPointTests : TestBase
         // then - refused before the unit is judged, so it stays retryable
         await act.Should().ThrowAsync<ArgumentException>();
         context.Store.ReceivedCalls().Should().BeEmpty();
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
