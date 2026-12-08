@@ -67,6 +67,16 @@ public abstract class BlobStorageTestsBase : TestBase
     #region List / Round-trip
 
     [Fact]
+    public virtual async Task default_storage_without_public_base_urls_does_not_expose_public_url_capability()
+    {
+        await using var storage = GetStorage();
+
+        // Providers without public-URL support (Azure, FileSystem, Redis, SshNet) and unconfigured S3/R2 stores
+        // must honestly report false on capability checks.
+        storage.Should().NotBeAssignableTo<IPublicUrlBlobStorage>();
+    }
+
+    [Fact]
     public virtual async Task can_get_empty_file_list_on_missing_directory()
     {
         await using var storage = GetStorage();

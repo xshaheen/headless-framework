@@ -575,6 +575,88 @@ public sealed class TenantScopedBlobStorageTests : TestBase
 
     #endregion
 
+    #region Public URL capability preservation
+
+    [Fact]
+    public async Task should_preserve_all_four_capability_combinations_of_presigned_and_public_url()
+    {
+        var cases = new (IBlobStorage Inner, bool ExpectPresigned, bool ExpectPublic)[]
+        {
+            (Substitute.For<IBlobStorage>(), false, false),
+            (Substitute.For<IBlobStorage, IPresignedUrlBlobStorage>(), true, false),
+            (Substitute.For<IBlobStorage, IPublicUrlBlobStorage>(), false, true),
+            (Substitute.For<IBlobStorage, IPresignedUrlBlobStorage, IPublicUrlBlobStorage>(), true, true),
+        };
+
+        foreach (var (inner, expectPresigned, expectPublic) in cases)
+        {
+            var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+            builder.Services.AddHeadlessBlobs(blobs => blobs.RegisterDefaultProvider(s => s.AddSingleton(inner)));
+            builder.AddHeadlessTenancy(tenancy => tenancy.Blobs(b => b.ScopeByTenant()));
+
+            await using var sp = builder.Services.BuildServiceProvider();
+            var storage = sp.GetRequiredService<IBlobStorage>();
+
+            (storage is IPresignedUrlBlobStorage).Should().Be(expectPresigned);
+            (storage is IPublicUrlBlobStorage).Should().Be(expectPublic);
+        }
+    }
+
+    [Fact]
+    public void should_rewrite_location_with_tenant_prefix_when_resolving_public_url()
+    {
+        // given
+        var inner = Substitute.For<IBlobStorage, IPresignedUrlBlobStorage, IPublicUrlBlobStorage>();
+        var expected = new Uri("https://cdn.example.com/media/acme/hero%20image%231.png");
+        ((IPublicUrlBlobStorage)inner)
+            .GetPublicUrl(new BlobLocation("assets", "acme/hero image#1.png"))
+            .Returns(expected);
+
+        var (storage, tenant) = _Build(inner);
+
+        // when
+        Uri? actual;
+
+        using (tenant.Change(_Tenant))
+        {
+            actual = ((IPublicUrlBlobStorage)storage).GetPublicUrl(new BlobLocation("assets", "hero image#1.png"));
+        }
+
+        // then
+        actual.Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_return_null_from_public_url_for_unmapped_container_per_tenant_bucket()
+    {
+        // given
+        var inner = Substitute.For<IBlobStorage, IPublicUrlBlobStorage>();
+        ((IPublicUrlBlobStorage)inner).GetPublicUrl(new BlobLocation("app-acme", "avatars/1.png")).Returns((Uri?)null);
+
+        var (storage, tenant) = _Build(
+            inner,
+            options =>
+            {
+                options.Strategy = TenantBlobScopingStrategy.ContainerPerTenant;
+                options.ContainerPrefix = "app-";
+            }
+        );
+
+        // when
+        Uri? actual;
+
+        using (tenant.Change(_Tenant))
+        {
+            actual = ((IPublicUrlBlobStorage)storage).GetPublicUrl(_Avatar);
+        }
+
+        // then
+        actual.Should().BeNull();
+        ((IPublicUrlBlobStorage)inner).Received(1).GetPublicUrl(new BlobLocation("app-acme", "avatars/1.png"));
+    }
+
+    #endregion
+
     private (IBlobStorage Storage, ICurrentTenant Tenant) _Build(
         IBlobStorage? inner = null,
         Action<TenantBlobScopingOptions>? configure = null

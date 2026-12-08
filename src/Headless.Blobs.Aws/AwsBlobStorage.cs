@@ -24,7 +24,7 @@ namespace Headless.Blobs.Aws;
 /// type is reused as-is by the Cloudflare R2 provider, which cannot manage buckets; keeping bucket lifecycle off this
 /// type is what lets R2 stay honestly capability-less. <see cref="UploadAsync"/> never auto-creates a missing bucket.
 /// </remarks>
-internal sealed class AwsBlobStorage(
+internal class AwsBlobStorage(
     IAmazonS3 s3,
     IMimeTypeProvider mimeTypeProvider,
     TimeProvider timeProvider,
@@ -33,7 +33,6 @@ internal sealed class AwsBlobStorage(
     ILogger<AwsBlobStorage>? logger = null
 ) : IBlobStorage, IPresignedUrlBlobStorage
 {
-    private const string _DefaultCacheControl = "must-revalidate, max-age=7776000";
     private const string _MetaDataHeaderPrefix = "x-amz-meta-";
     private const int _MaxDeleteObjectsBatchSize = 1000;
 
@@ -56,6 +55,15 @@ internal sealed class AwsBlobStorage(
     /// multipart branch without a 5 GiB object.
     /// </summary>
     internal long MultipartCopyThreshold { get; init; } = _MaxSingleCopySize;
+
+    protected IBlobNamingNormalizer Normalizer => normalizer;
+
+    /// <summary>
+    /// Whether <see cref="DisposeAsync"/> disposes the injected <see cref="IAmazonS3"/> client. Defaults to
+    /// <see langword="true"/> (owned by this store); set to <see langword="false"/> when a DI holder shares and
+    /// disposes the client across the store and its readiness health check.
+    /// </summary>
+    internal bool OwnsClient { get; init; } = true;
 
     /// <summary>
     /// Whether the endpoint honours the ETag preconditions a multipart part copy (<c>x-amz-copy-source-if-match</c>)
@@ -115,9 +123,13 @@ internal sealed class AwsBlobStorage(
             ContentType = contentType ?? mimeTypeProvider.GetMimeType(location.Path),
             UseChunkEncoding = _options.UseChunkEncoding,
             CannedACL = _options.CannedAcl,
-            Headers = { CacheControl = _DefaultCacheControl },
             DisablePayloadSigning = _options.DisablePayloadSigning,
         };
+
+        if (!string.IsNullOrWhiteSpace(_options.CacheControl))
+        {
+            request.Headers.CacheControl = _options.CacheControl;
+        }
 
         // Copy the caller's metadata + framework keys into the S3 request (the helper never mutates the caller's
         // dictionary); S3 needs the entries in its MetadataCollection, which prefixes keys with "x-amz-meta-".
@@ -322,9 +334,13 @@ internal sealed class AwsBlobStorage(
             ContentType = contentType ?? mimeTypeProvider.GetMimeType(location.Path),
             UseChunkEncoding = _options.UseChunkEncoding,
             CannedACL = _options.CannedAcl,
-            Headers = { CacheControl = _DefaultCacheControl },
             DisablePayloadSigning = _options.DisablePayloadSigning,
         };
+
+        if (!string.IsNullOrWhiteSpace(_options.CacheControl))
+        {
+            request.Headers.CacheControl = _options.CacheControl;
+        }
 
         _AddMetadata(request.Metadata, metadata, location);
 
@@ -348,8 +364,12 @@ internal sealed class AwsBlobStorage(
             Key = objectKey,
             ContentType = contentType ?? mimeTypeProvider.GetMimeType(location.Path),
             CannedACL = _options.CannedAcl,
-            Headers = { CacheControl = _DefaultCacheControl },
         };
+
+        if (!string.IsNullOrWhiteSpace(_options.CacheControl))
+        {
+            request.Headers.CacheControl = _options.CacheControl;
+        }
 
         _AddMetadata(request.Metadata, metadata, location);
 
@@ -1574,9 +1594,11 @@ internal sealed class AwsBlobStorage(
 
         _disposed = true;
 
-        // The S3 client is built per-store by the DI factory and handed to this engine to own (it is not a
-        // container-tracked service), so this instance is responsible for releasing its HTTP handler/sockets.
-        s3?.Dispose();
+        // When this engine owns the S3 client (not shared with a DI-managed holder), release its HTTP handler/sockets.
+        if (OwnsClient)
+        {
+            s3?.Dispose();
+        }
 
         return ValueTask.CompletedTask;
     }
