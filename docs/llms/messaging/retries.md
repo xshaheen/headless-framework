@@ -225,6 +225,28 @@ await retryMonitor.ResetBackpressureAsync(cancellationToken);
 
 `ResetBackpressureAsync` resets all four loops.
 
+## Retry concurrency and ordering
+
+A received-retry pickup claims up to `RetryBatchSize` due rows, hands each one to its consumer's retry queue, and goes back to polling. It does not wait for handlers. Published retries are not queued this way.
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `RetryPolicy.ConsumeRetryConcurrency` | `Environment.ProcessorCount` | Persisted consume retries that run at once on one host, across all consumers (1 to 1,024). |
+
+- **One consumer runs one retry at a time per host,** in the order its pickups claimed the rows, which is `NextRetryAt` order within one claim.
+- **Different consumers run side by side,** up to `ConsumeRetryConcurrency` retries at once. A consumer gives its slot back after each retry, so a long queue on one consumer does not keep a slot from the others.
+- **No order across consumers or hosts.** Two hosts can each run a retry of the same consumer at once. Use [`Sequential()`](ordering.md#sequential-consumers) when one key's messages must run in order.
+- **A slow consumer does not hold another consumer's retry.** A due row runs in the pickup that claims it, as soon as a slot is free. A consumer that still has retries queued or running from an earlier pickup gets its newly claimed rows put back unleased, due one poll interval later, with no retry spent.
+- **Two limits remain.** A busy consumer whose own backlog exceeds one claim (`RetryBatchSize` rows) still fills claims, so another consumer's due row can wait about one poll per claim-sized block of that backlog. When every `ConsumeRetryConcurrency` slot is busy, other consumers wait for a slot.
+- **A put-back row loses its place.** The rows a pickup puts back share one due time, so their order among themselves is not kept.
+- **A queued row keeps its claim.** Its lease is renewed every `RetryPolicy.LeaseRenewalInterval` until the row starts, so a long queue does not outlive `DispatchTimeout`.
+- **A rate-limited retry takes its permit when it starts,** not when it is claimed. See [Consumer Rate Limit](ordering.md#consumer-rate-limit).
+- **Sequential consumers keep their key order.** Their retries go to the key's sequencer instead of the retry queue, and `ConsumeRetryConcurrency` does not apply to them.
+- **Shutdown gives queued claims back.** A queued retry that has not started has its lease cleared when the host stops, so the next pickup on any host claims it. A started retry finishes or observes the host's cancellation.
+- **`UseStorageLock` serializes claims, not handlers.** With the lock, one replica claims each loop per tick, and the claimed retries still run concurrently as described above.
+
+**Verify:** block one consumer's handler while another consumer on the same lane has a due retry. The other consumer's row reaches `Succeeded` on the next poll. The blocked consumer's later rows log Debug EventId 3133 `RetryDeferredForBusyConsumer`, and their `Retries` count does not change.
+
 ## Circuit Breaker
 
 A per-consumer circuit breaker pauses transport consumption when a dependency is unhealthy, preventing retry storms. A circuit belongs to one consumer identity on one lane: it opens on that consumer's failures and pauses every client that delivers to it.
