@@ -43,4 +43,69 @@ public sealed class R2BlobStorageOptionsTests : TestBase
 
         options.GetEffectiveEndpointUrl().Should().Be("https://acc123.custom.example.com");
     }
+
+    [Fact]
+    public void default_options_preserve_ninety_day_cache_control_and_null_health_check()
+    {
+        var options = new R2BlobStorageOptions();
+
+        options.CacheControl.Should().Be("must-revalidate, max-age=7776000");
+        options.HealthCheckContainerName.Should().BeNull();
+        options.PublicContainerBaseUrls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void validator_rejects_empty_or_whitespace_health_check_container_name(string containerName)
+    {
+        var options = new R2BlobStorageOptions
+        {
+            AccountId = "acc123",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            HealthCheckContainerName = containerName,
+        };
+
+        new R2BlobStorageOptionsValidator().Validate(options).IsValid.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("", "https://cdn.example.com")]
+    [InlineData("   ", "https://cdn.example.com")]
+    [InlineData("assets", "http://cdn.example.com")]
+    [InlineData("assets", "/relative")]
+    [InlineData("assets", "https://cdn.example.com?q=1")]
+    [InlineData("assets", "https://cdn.example.com#frag")]
+    public void validator_rejects_invalid_public_container_base_urls(string container, string baseUrl)
+    {
+        var options = new R2BlobStorageOptions
+        {
+            AccountId = "acc123",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            PublicContainerBaseUrls = new Dictionary<string, string>(StringComparer.Ordinal) { [container] = baseUrl },
+        };
+
+        new R2BlobStorageOptionsValidator().Validate(options).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void validator_rejects_r2_colliding_normalized_container_keys()
+    {
+        // R2 strips dots, so "my.assets" and "myassets" normalize to the same bucket.
+        var options = new R2BlobStorageOptions
+        {
+            AccountId = "acc123",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            PublicContainerBaseUrls = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["my.assets"] = "https://cdn-a.example.com",
+                ["myassets"] = "https://cdn-b.example.com",
+            },
+        };
+
+        new R2BlobStorageOptionsValidator().Validate(options).IsValid.Should().BeFalse();
+    }
 }
