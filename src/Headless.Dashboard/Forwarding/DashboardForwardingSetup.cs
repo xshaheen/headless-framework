@@ -119,4 +119,15 @@ internal static class DashboardForwarding
             string.Equals(claim.Type, ForwardingProtocol.AccessClaim, StringComparison.Ordinal)
             && string.Equals(claim.Value, ForwardingProtocol.AccessOperate, StringComparison.Ordinal)
         );
+
+    /// <summary>
+    /// Returns whether <paramref name="user"/> is a forwarded call whose serving node decided the operator may read
+    /// the module's payloads.
+    /// </summary>
+    public static bool MayReadPayload(ClaimsPrincipal? user) =>
+        IsForwarded(user)
+        && user!.HasClaim(static claim =>
+            string.Equals(claim.Type, ForwardingProtocol.PayloadClaim, StringComparison.Ordinal)
+            && string.Equals(claim.Value, ForwardingProtocol.PayloadAllowed, StringComparison.Ordinal)
+        );
 }

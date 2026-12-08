@@ -58,12 +58,17 @@ internal sealed class ForwardingStartupValidator(
             var moduleOptions = module.ResolveOptions(services);
             dashboardPolicies.Add(moduleOptions.ViewPolicy);
             dashboardPolicies.Add(moduleOptions.OperatePolicy);
+
+            if (moduleOptions is IDashboardPayloadPolicyOptions payload)
+            {
+                dashboardPolicies.Add(payload.PayloadPolicy);
+            }
         }
 
         if (dashboardPolicies.Exists(policy => string.Equals(policy, name, StringComparison.Ordinal)))
         {
             throw new InvalidOperationException(
-                $"Forwarding.Policy '{name}' is also a view or operate policy of the dashboard. Name a policy that "
+                $"Forwarding.Policy '{name}' is also a view, operate, or payload policy of the dashboard. Name a policy that "
                     + "admits only the deployment's service identity."
             );
         }

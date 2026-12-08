@@ -70,6 +70,7 @@ internal sealed class MessagingForwarding(
         string path,
         ClaimsPrincipal? user,
         bool operate,
+        bool payload,
         byte[]? json,
         CancellationToken cancellationToken
     ) =>
@@ -81,6 +82,7 @@ internal sealed class MessagingForwarding(
             path,
             user,
             operate,
+            payload,
             json,
             cancellationToken
         );
@@ -301,6 +303,7 @@ internal sealed class MessagingForwarding(
                 "/peer/operations/" + Uri.EscapeDataString(request.CommandId) + "/scope",
                 request.User,
                 operate: true,
+                payload: request.CanReadPayload,
                 body,
                 cancellationToken
             )
@@ -343,6 +346,7 @@ internal sealed class MessagingForwarding(
                 "/peer/operations/" + Uri.EscapeDataString(request.CommandId) + "/chunk",
                 request.User,
                 operate: true,
+                payload: request.CanReadPayload,
                 body,
                 cancellationToken
             )
@@ -502,6 +506,8 @@ internal sealed class MessagingForwarding(
                 "/peer/payload?kind=" + Uri.EscapeDataString(target.Kind) + "&id=" + Uri.EscapeDataString(target.Id),
                 user: null,
                 operate: false,
+                // The shell reaches this only after it found the user may read payloads.
+                payload: true,
                 json: null,
                 cancellationToken
             )
@@ -535,6 +541,7 @@ internal sealed class MessagingForwarding(
                     + Uri.EscapeDataString(consumer),
                 user: null,
                 operate: false,
+                payload: false,
                 json: null,
                 cancellationToken
             )
@@ -558,6 +565,7 @@ internal sealed class MessagingForwarding(
                 path,
                 user: null,
                 operate: false,
+                payload: false,
                 json: null,
                 cancellationToken
             )
@@ -648,6 +656,7 @@ internal sealed class MessagingForwarding(
                     "/peer/trace",
                     user: null,
                     operate: false,
+                    payload: false,
                     body,
                     deadline.Token
                 )
@@ -705,6 +714,7 @@ internal sealed class MessagingForwarding(
                     "/peer/resolve",
                     user: null,
                     operate: false,
+                    payload: false,
                     body,
                     deadline.Token
                 )
@@ -749,6 +759,7 @@ internal sealed class MessagingForwarding(
                 "/peer/attention",
                 user: null,
                 operate: false,
+                payload: false,
                 json: null,
                 cancellationToken
             )
@@ -811,6 +822,7 @@ internal sealed class MessagingForwarding(
                 "/commands/" + Uri.EscapeDataString(request.CommandId),
                 request.User,
                 operate: true,
+                payload: false,
                 body,
                 cancellationToken
             )
@@ -893,6 +905,7 @@ internal sealed class MessagingForwarding(
                     query,
                     user,
                     operate: true,
+                    payload: false,
                     json: null,
                     cancellationToken
                 )

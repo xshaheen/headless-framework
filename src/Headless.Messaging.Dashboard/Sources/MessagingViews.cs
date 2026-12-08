@@ -472,13 +472,38 @@ internal sealed record MessagingRowView
         };
 }
 
-/// <summary>One row with everything its detail page shows: headers, content, and the failure.</summary>
+/// <summary>
+/// One row with everything its detail page shows: headers, content, the failure, and the correlation id. For a user
+/// without the payload permission the headers and content are withheld and <see cref="PayloadWithheld"/> is set.
+/// </summary>
 internal sealed record MessagingMessageDetail(
     MessagingRowView Row,
     IReadOnlyDictionary<string, string?> Headers,
     string Content,
     string? ExceptionInfo
-);
+)
+{
+    /// <summary>
+    /// The correlation id from the stored headers. It is served apart from them, because a user who may not read the
+    /// headers may still search by it and open its trace.
+    /// </summary>
+    public string? CorrelationId { get; init; } = Headers.GetValueOrDefault(Messaging.Headers.CorrelationId);
+
+    /// <summary>Whether the headers and content were withheld from a user without the payload permission.</summary>
+    public bool PayloadWithheld { get; init; }
+
+    /// <summary>
+    /// Returns this detail with its headers and content withheld, keeping the row, the failure, and the correlation id.
+    /// </summary>
+    public MessagingMessageDetail Withheld() =>
+        this with
+        {
+            Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
+            Content = string.Empty,
+            CorrelationId = CorrelationId ?? Headers.GetValueOrDefault(Messaging.Headers.CorrelationId),
+            PayloadWithheld = true,
+        };
+}
 
 /// <summary>
 /// One page of a list over one table of one or more stores: the rows, the stores' summed capped count, and the stores

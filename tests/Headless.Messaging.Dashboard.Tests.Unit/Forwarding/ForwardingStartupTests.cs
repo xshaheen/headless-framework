@@ -132,7 +132,7 @@ public sealed class ForwardingStartupTests : TestBase
 
     [Theory]
     [InlineData("Missing", "which the host does not register")]
-    [InlineData("MessagingViewers", "is also a view or operate policy")]
+    [InlineData("MessagingViewers", "is also a view, operate, or payload policy")]
     public async Task should_refuse_to_start_when_the_forwarding_policy_is_missing_or_a_dashboard_policy(
         string policy,
         string expected
@@ -158,6 +158,34 @@ public sealed class ForwardingStartupTests : TestBase
         (await _StartupFailureAsync(start))
             .Should()
             .Contain(expected);
+    }
+
+    [Fact]
+    public async Task should_refuse_to_start_when_the_forwarding_policy_is_the_messaging_payload_policy()
+    {
+        // when: the payload policy admits people, so a node passing it could read every payload as them
+        var start = () =>
+            ForwardingHost.StartAsync(
+                "node-a",
+                _network,
+                _discovery,
+                _time,
+                _log,
+                AbortToken,
+                options =>
+                {
+                    options.Key = null;
+                    options.Policy = "PayloadReaders";
+                },
+                configure: services =>
+                    services.AddAuthorizationBuilder().AddPolicy("PayloadReaders", policy => policy.RequireRole("ops")),
+                moduleOptions: module => module.PayloadPolicy = "PayloadReaders"
+            );
+
+        // then
+        (await _StartupFailureAsync(start))
+            .Should()
+            .Contain("is also a view, operate, or payload policy");
     }
 
     [Fact]

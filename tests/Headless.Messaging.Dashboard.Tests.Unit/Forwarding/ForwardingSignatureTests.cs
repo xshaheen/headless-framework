@@ -96,12 +96,50 @@ public sealed class ForwardingSignatureTests : TestBase
     }
 
     [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    [InlineData(true, HttpStatusCode.NotFound)]
+    public async Task should_serve_a_peer_payload_read_only_when_the_signed_call_carries_the_payload_permission(
+        bool payload,
+        HttpStatusCode expected
+    )
+    {
+        // given: a payload read for a row node B does not hold, so a call past the permission check finds nothing
+        await using var nodeB = await _StartBAsync();
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            new Uri(
+                _Api + "/peer/payload?kind=published&id=node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f",
+                UriKind.Relative
+            )
+        );
+        _AddForwardedHeaders(request, ForwardingProtocol.AccessView);
+
+        if (payload)
+        {
+            request.Headers.TryAddWithoutValidation(
+                ForwardingProtocol.PayloadHeader,
+                ForwardingProtocol.PayloadAllowed
+            );
+        }
+
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData("body")]
     [InlineData("path")]
     [InlineData("query")]
     [InlineData("actor")]
     [InlineData("access")]
     [InlineData("hop")]
+    [InlineData("payload")]
     public async Task should_refuse_with_401_key_rejected_when_a_signed_part_of_the_call_changed_after_signing(
         string tampered
     )
@@ -417,6 +455,10 @@ public sealed class ForwardingSignatureTests : TestBase
                 break;
             case "hop":
                 _Replace(request, ForwardingProtocol.HopHeader, "node-c");
+                break;
+            case "payload":
+                // The call was signed without the payload permission, so adding it afterwards breaks the signature.
+                _Replace(request, ForwardingProtocol.PayloadHeader, ForwardingProtocol.PayloadAllowed);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(part), part, "Not a signed part of the call.");

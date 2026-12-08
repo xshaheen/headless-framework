@@ -276,6 +276,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 CountLimit = 100,
                 SampleSize = 5,
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );
@@ -288,6 +289,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 ChunkSize = 500,
                 Reason = "billing broker recovered",
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );
@@ -328,6 +330,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                     CountLimit = 100,
                     SampleSize = 5,
                     User = _Operator(),
+                    CanReadPayload = true,
                 },
                 AbortToken
             );
@@ -391,6 +394,7 @@ public sealed class MessagingCommandRuleTests : TestBase
                 CountLimit = 100,
                 SampleSize = 5,
                 User = _Operator(),
+                CanReadPayload = true,
             },
             AbortToken
         );

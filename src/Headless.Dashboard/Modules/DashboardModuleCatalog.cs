@@ -23,8 +23,8 @@ internal sealed class DashboardModuleCatalog(
     public IReadOnlyList<string> ModuleIds { get; } = [.. registration.Modules.Select(static module => module.Id)];
 
     /// <summary>
-    /// Returns the view and operate policies the module requires under host authentication: the module's own, else the
-    /// shell's. A <see langword="null"/> policy means the host's default policy.
+    /// Returns the view, operate, and payload policies the module requires under host authentication: the module's
+    /// own, else the shell's. A <see langword="null"/> policy means the host's default policy.
     /// </summary>
     /// <exception cref="KeyNotFoundException">No module is registered under <paramref name="moduleId"/>.</exception>
     public DashboardModulePolicy GetPolicy(string moduleId)
@@ -40,11 +40,15 @@ internal sealed class DashboardModuleCatalog(
         var options = module.ResolveOptions(services);
         var moduleView = _NullIfEmpty(options.ViewPolicy);
         var moduleOperate = _NullIfEmpty(options.OperatePolicy);
+        var view = moduleView ?? shellView;
 
         return new DashboardModulePolicy
         {
-            ViewPolicy = moduleView ?? shellView,
+            ViewPolicy = view,
             OperatePolicy = moduleOperate ?? moduleView ?? shellOperate,
+            PayloadPolicy = options is IDashboardPayloadPolicyOptions payload
+                ? _NullIfEmpty(payload.PayloadPolicy) ?? view
+                : view,
         };
     }
 
@@ -93,4 +97,7 @@ internal sealed record DashboardModulePolicy
     public required string? ViewPolicy { get; init; }
 
     public required string? OperatePolicy { get; init; }
+
+    /// <summary>The policy a user must pass, beside <see cref="ViewPolicy"/>, to read the module's payloads.</summary>
+    public required string? PayloadPolicy { get; init; }
 }

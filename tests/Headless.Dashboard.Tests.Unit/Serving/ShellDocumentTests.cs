@@ -97,7 +97,15 @@ public sealed class ShellDocumentTests : TestBase
         const string name = "</script><b>";
         var session = ServingHost.Session(
             name,
-            ("diag", new DashboardModuleAccess { CanView = true, CanOperate = true })
+            (
+                "diag",
+                new DashboardModuleAccess
+                {
+                    CanView = true,
+                    CanOperate = true,
+                    CanReadPayload = true,
+                }
+            )
         );
         await using var app = await ServingHost.StartAsync(configure: null, session, beforeRouting: null, AbortToken);
         using var client = app.GetTestClient();
@@ -154,7 +162,15 @@ public sealed class ShellDocumentTests : TestBase
     {
         var session = ServingHost.Session(
             "viewer",
-            ("diag", new DashboardModuleAccess { CanView = true, CanOperate = false })
+            (
+                "diag",
+                new DashboardModuleAccess
+                {
+                    CanView = true,
+                    CanOperate = false,
+                    CanReadPayload = true,
+                }
+            )
         );
         await using var app = await ServingHost.StartAsync(configure: null, session, beforeRouting: null, AbortToken);
         using var client = app.GetTestClient();

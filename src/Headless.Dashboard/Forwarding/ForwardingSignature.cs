@@ -13,8 +13,10 @@ namespace Headless.Dashboard;
 /// </summary>
 /// <remarks>
 /// The signed string is the version tag, the timestamp, the nonce, the method, the request target as sent (path and
-/// query, escaped), the hex SHA-256 of the body, and the hop, actor, and access headers, joined with <c>\n</c>. None of
-/// those values can hold a raw line break, so two different calls never give the same string.
+/// query, escaped), the hex SHA-256 of the body, and the hop, actor, and access headers, joined with <c>\n</c>. A call
+/// that carries the payload header appends its value as one more line; a call without it signs the same string an
+/// older node signs, so a rollout keeps working while the header can be neither added nor stripped in transit. None
+/// of those values can hold a raw line break, so two different calls never give the same string.
 /// </remarks>
 internal static class ForwardingSignature
 {
@@ -56,7 +58,8 @@ internal static class ForwardingSignature
             body,
             _Header(request, ForwardingProtocol.HopHeader),
             _Header(request, ForwardingProtocol.ActorHeader),
-            _Header(request, ForwardingProtocol.AccessHeader)
+            _Header(request, ForwardingProtocol.AccessHeader),
+            _Header(request, ForwardingProtocol.PayloadHeader)
         );
 
         var signature = Base64Url.EncodeToString(Compute(key, canonical));
@@ -80,10 +83,11 @@ internal static class ForwardingSignature
         string bodyHash,
         string hop,
         string actor,
-        string access
+        string access,
+        string payload
     )
     {
-        return string.Join(
+        var canonical = string.Join(
             '\n',
             Version,
             timestamp.ToString(CultureInfo.InvariantCulture),
@@ -95,6 +99,8 @@ internal static class ForwardingSignature
             actor,
             access
         );
+
+        return payload.Length == 0 ? canonical : canonical + "\n" + payload;
     }
 
     /// <summary>The HMAC-SHA256 of <paramref name="canonical"/> under the key derived from <paramref name="key"/>.</summary>
