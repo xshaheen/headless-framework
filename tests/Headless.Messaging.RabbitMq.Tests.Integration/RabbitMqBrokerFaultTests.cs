@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Messaging.RabbitMq;
+
 namespace Tests;
 
 [Collection<RabbitMqTopologyCollection>]
@@ -12,6 +14,20 @@ public sealed class RabbitMqBrokerFaultTests(RabbitMqFixture fixture) : BrokerFa
     )
     {
         return fixture.CreateConformanceSessionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the session's queue as an operator would. The broker cancels the consumer and leaves its channel open, so
+    /// listening ends naming the cancel; the replacement session declares the queue again, as a deploy that restores it
+    /// does.
+    /// </summary>
+    protected override Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        var queueName = ((RabbitMqConsumerClient)session.Consumer).QueueNames.Single();
+        return fixture.DeleteQueueAsOperatorAsync(queueName, cancellationToken);
     }
 
     protected override async ValueTask<InterruptibleTransportSession> CreateInterruptibleSessionAsync(

@@ -3,6 +3,7 @@
 using Amazon.Runtime;
 using Amazon.SQS;
 using Amazon.SQS.Model;
+using Headless.Messaging.Aws;
 
 namespace Tests;
 
@@ -16,6 +17,26 @@ public sealed class AmazonSqsBrokerFaultTests(LocalStackTestFixture fixture) : B
     )
     {
         return fixture.CreateConformanceSessionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the session's queue. The client's next receive fails with <see cref="QueueDoesNotExistException"/>, which
+    /// ends listening naming <c>resources provision</c>; the replacement session creates the queue again, as a deploy
+    /// that restores it does. LocalStack allows that at once, where SQS makes a name wait 60 seconds after its delete.
+    /// </summary>
+    protected override async Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        using var sqs = new AmazonSQSClient(
+            new BasicAWSCredentials("test", "test"),
+            new AmazonSQSConfig { ServiceURL = fixture.ConnectionString, AuthenticationRegion = "us-east-1" }
+        );
+        var queueUrl = (
+            await sqs.GetQueueUrlAsync(AwsPhysicalAddress.QueueDestination("", session.Destination), cancellationToken)
+        ).QueueUrl;
+        await sqs.DeleteQueueAsync(queueUrl, cancellationToken);
     }
 
     protected override async ValueTask<InterruptibleTransportSession> CreateInterruptibleSessionAsync(

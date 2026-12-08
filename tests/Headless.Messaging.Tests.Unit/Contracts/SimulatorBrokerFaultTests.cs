@@ -4,7 +4,7 @@ using Tests.Simulation;
 
 namespace Tests.Contracts;
 
-/// <summary>The shared pause and broker-restart recovery scenarios, run against the simulated broker.</summary>
+/// <summary>The shared pause, broker-restart, and read-fault recovery scenarios, run against the simulated broker.</summary>
 public sealed class SimulatorBrokerFaultTests : BrokerFaultTestsBase
 {
     private readonly SimulatorConformance _simulator = new();
@@ -14,6 +14,19 @@ public sealed class SimulatorBrokerFaultTests : BrokerFaultTestsBase
     protected override ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
         CancellationToken cancellationToken
     ) => _simulator.CreateQueueSessionAsync(cancellationToken);
+
+    /// <summary>
+    /// Closes the channels of the session's subscription, the simulator's read fault: the client stops receiving and
+    /// its listening returns, while the subscription's queue survives for the rebuilt client.
+    /// </summary>
+    protected override Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        _simulator.Broker.CloseChannels(((SimulatedConsumerClient)session.Consumer).Subscription);
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// A restart drops every connection while the broker's queues survive, so it is the simulator's connection loss,

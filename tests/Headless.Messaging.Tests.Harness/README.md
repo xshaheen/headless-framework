@@ -145,7 +145,7 @@ That policy holds only while the real brokers keep passing, so `.github/workflow
 | `BrokerInterruptionRecovery` | S | S | S | S | N/A | S‡ | N/A | S | S |
 | `ConnectionDropRecovery` | S | S | S | S | U | S‡ | N/A | S | S |
 | `PublishDuringOutage` | S | S | S | S | U | S‡ | N/A | S | S |
-| `ReadFaultEndsListening` | S | U | U | S | U | N/A | N/A | S | U |
+| `ReadFaultEndsListening` | S | S | S | S | U | N/A | N/A | S | S |
 | `StaleSettlement` | S | S | S | S | U | S‡ | S | S | S |
 | `HandlerFailureRedelivery` | S | S | S | S | U | S‡ | S | S | S |
 | `BoundedGracefulShutdown` | S | S | S | S | S† | S‡ | S | S | S |
