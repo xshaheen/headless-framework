@@ -480,13 +480,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("Kafka")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.ReadFaultEndsListening,
-                    ConformanceSupport.Unsupported(
-                        "A topic deleted mid-listen ends listening, but a rebuilt subscription on the topic created again under the same name often receives nothing.",
-                        "https://github.com/xshaheen/headless-framework/issues/2035"
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
