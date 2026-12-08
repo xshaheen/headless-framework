@@ -61,8 +61,13 @@ internal sealed class RedisConsumerClient(
     // Cancelled by shutdown, so the read loops stop on their own when the caller never cancels listening.
     private readonly CancellationTokenSource _stopReading = new();
 
+    // A client built outside the factory competes with nothing in the process, so it reads under the first slot
+    // without a lease.
     private readonly RedisConsumerNameLease _consumerName =
-        consumerName ?? new RedisConsumerNames().Acquire(RedisPhysicalAddress.ConsumerGroup(lane, subscriptionName));
+        consumerName
+        ?? RedisConsumerNameLease.Unleased(
+            $"{RedisPhysicalAddress.ConsumerGroup(lane, subscriptionName)}:{Environment.MachineName}:0"
+        );
 
     private int _disposed;
     private string[] _messageNames = null!;
@@ -158,7 +163,12 @@ internal sealed class RedisConsumerClient(
 
         try
         {
-            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopReading.Token);
+            // A lost consumer name stops the reads at once: from then on another client may read under it.
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _stopReading.Token,
+                _consumerName.Lost
+            );
 
             // An every-instance client resumes from the last id it read after a lost connection, so it misses nothing
             // the stream still holds. A stream no group reads holds entries only for EveryInstanceStreamMaxAge, so a
@@ -201,6 +211,21 @@ internal sealed class RedisConsumerClient(
                 {
                     logger.RedisReadFailed(ex, _groupName);
                 }
+            }
+
+            // A lost name stops the reads the way shutdown does, but nobody asked listening to stop, so it fails and
+            // the consumer register rebuilds the client, which leases a free name.
+            if (
+                _consumerName.Lost.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested
+                && !_stopReading.IsCancellationRequested
+            )
+            {
+                var lost = new InvalidOperationException(
+                    $"Redis consumer '{_consumerName.Name}' lost the lease on its name, so it stopped reading group '{_groupName}'."
+                );
+                _ready.TrySetException(lost);
+                throw lost;
             }
         }
         finally
@@ -278,7 +303,7 @@ internal sealed class RedisConsumerClient(
         _stopReading.Dispose();
 
         // Released last, so a client created while this one drains cannot read under the same name.
-        _consumerName.Release();
+        await _consumerName.DisposeAsync().ConfigureAwait(false);
     }
 
     private void _ReleaseSemaphore()

@@ -554,8 +554,8 @@ public sealed class RedisConsumerClientTests : TestBase
                 PendingClaimMinIdleTime = TimeSpan.FromSeconds(42),
             }
         );
-        var names = new RedisConsumerNames("host-a");
-        var lease = names.Acquire("orders");
+        var lease = await _Names(new InMemoryConsumerNameLeases())
+            .AcquireAsync(MessageLane.Queue, "orders", AbortToken);
         _SetupGroupReads();
         await using var client = new RedisConsumerClient(
             "orders",
@@ -611,25 +611,84 @@ public sealed class RedisConsumerClientTests : TestBase
     public async Task should_release_the_consumer_name_once_shut_down()
     {
         // given
-        var names = new RedisConsumerNames("host-a");
+        var names = _Names(new InMemoryConsumerNameLeases());
         await using var client = new RedisConsumerClient(
             "orders",
             1,
             _mockStreamManager,
             _options,
             LoggerFactory.CreateLogger<RedisConsumerClient>(),
-            consumerName: names.Acquire("orders")
+            consumerName: await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken)
         );
 
         // when
-        var whileLive = names.Acquire("orders");
+        await using var whileLive = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
         await client.ShutdownAsync(TimeSpan.FromSeconds(1), AbortToken);
-        var afterShutdown = names.Acquire("orders");
+        await using var afterShutdown = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
 
         // then
         whileLive.Name.Should().Be("orders:host-a:1");
         afterShutdown.Name.Should().Be("orders:host-a:0");
     }
+
+    [Fact]
+    public async Task should_stop_reading_and_fail_listening_when_another_client_takes_its_name()
+    {
+        // given: both group reads keep polling until listening stops them
+        var leases = new InMemoryConsumerNameLeases();
+        var time = new FakeTimeProvider();
+        var staleStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _SetupGroupReads();
+        _mockStreamManager
+            .PollStreamsStalePendingMessagesAsync(
+                Arg.Any<string[]>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<Action<Exception?>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ReadsUntilCancelled(staleStopped, AbortToken));
+        _mockStreamManager
+            .PollStreamsLatestMessagesAsync(
+                Arg.Any<string[]>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<Action<Exception?>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ReadsUntilCancelled(newStopped, AbortToken));
+        await using var client = new RedisConsumerClient(
+            "orders",
+            1,
+            _mockStreamManager,
+            _options,
+            LoggerFactory.CreateLogger<RedisConsumerClient>(),
+            consumerName: await _Names(leases, time).AcquireAsync(MessageLane.Queue, "orders", AbortToken)
+        );
+        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask();
+
+        // when: the lease expired during an outage and another process took the name
+        leases.GiveToAnotherClient("headless:messaging:consumers:queue:orders:host-a:0");
+        time.Advance(RedisConsumerNames.RenewEvery);
+
+        // then: listening fails, so the consumer register rebuilds the client under a free name
+        await FluentActions
+            .Awaiting(() => listening.Bounded())
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("*orders:host-a:0*lost the lease*");
+        await staleStopped.Task.Bounded();
+        await newStopped.Task.Bounded();
+    }
+
+    private RedisConsumerNames _Names(InMemoryConsumerNameLeases leases, TimeProvider? time = null) =>
+        new("host-a", "", leases.Attach(_mockStreamManager), Logger, time);
 
     [Fact]
     public async Task should_drain_an_in_flight_handler_before_shutdown_completes()

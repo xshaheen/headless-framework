@@ -56,6 +56,18 @@ internal static class RedisPhysicalAddress
     /// </summary>
     public static string WakeChannel(string stream) => $"{Argument.IsNotNullOrWhiteSpace(stream)}:wake";
 
+    // The lane is part of the key because a Bus and a Queue subscription can share a group name while reading other
+    // streams, and the prefix because hosts with different prefixes read different streams under the same group name.
+    public static string ConsumerNameLease(string hostPrefix, MessageLane lane, string consumerName)
+    {
+        return lane switch
+        {
+            MessageLane.Bus => _Qualify(hostPrefix, "consumers:bus", consumerName),
+            MessageLane.Queue => _Qualify(hostPrefix, "consumers:queue", consumerName),
+            _ => throw new ArgumentOutOfRangeException(nameof(lane), lane, message: null),
+        };
+    }
+
     private static string _Qualify(string hostPrefix, string lane, string logicalName)
     {
         Argument.IsNotNull(hostPrefix);
