@@ -32,7 +32,7 @@ public sealed class IdempotentOperationsTests : TestBase
             .AdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, false, AbortToken);
         await unit.Received(1).CompleteAsync(CancellationToken.None);
         await unit.DidNotReceive().RollbackAsync();
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]

@@ -14,6 +14,9 @@ namespace Headless.Idempotency;
 internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver resolver, IIdempotencyRecordStore store)
     : IUnitOfWorkIdempotency
 {
+    private const string _ReplayPreventedReason =
+        "An idempotency record write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     /// <summary>What an enlisted idempotency call is called in refusal messages; relational stores reuse it.</summary>
     internal const string Operation = "durable idempotency call";
 
@@ -266,7 +269,7 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         // after every check passed, so a refused call never makes the unit non-retryable.
         if (isWrite && unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 }

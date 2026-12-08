@@ -25,6 +25,15 @@ internal interface IUnitOfWorkExecutionStrategy
         Func<CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Whether this strategy would have replayed <paramref name="exception" /> had the runner let it through. The
+    /// runner asks only for a fault it withholds because the unit's replay was prevented, to warn that a replay
+    /// the call would otherwise have made did not happen.
+    /// </summary>
+    /// <param name="exception">The fault the runner is surfacing instead of replaying.</param>
+    /// <param name="cancellationToken">The call's token; a cancelled call replays nothing.</param>
+    ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken);
 }
 
 /// <summary>The strategy of a <c>RunAsync</c> that never replays: the attempt runs once.</summary>
@@ -40,5 +49,10 @@ internal sealed class NoReplayUnitOfWorkExecutionStrategy : IUnitOfWorkExecution
     )
     {
         return attempt(cancellationToken);
+    }
+
+    public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
+    {
+        return ValueTask.FromResult(false);
     }
 }

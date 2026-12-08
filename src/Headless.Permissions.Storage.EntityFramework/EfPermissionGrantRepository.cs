@@ -58,6 +58,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 ) : IPermissionGrantRepository, IPermissionGrantRepositoryForStore
     where TContext : DbContext
 {
+    private const string _ReplayPreventedReason =
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
     private const string _Owner = "the EF Core permissions storage";
@@ -466,7 +469,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         if (unitOfWork.Resource is { IsOwned: false })
         {
-            unitOfWork.PreventRetry();
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 

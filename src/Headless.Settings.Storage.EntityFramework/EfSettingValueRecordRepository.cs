@@ -31,6 +31,9 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 ) : ISettingValueRecordRepository, ISettingValueRepositoryForStore
     where TContext : DbContext
 {
+    private const string _ReplayPreventedReason =
+        "A setting write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     private const string _VersionConflictMessage = "The setting values changed after the version was read.";
 
     private const string _Owner = "the EF Core settings storage";
@@ -368,7 +371,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                     // cannot restore this write on replay; only an owned unit re-runs the caller's block.
                     if (unitOfWork.Resource is { IsOwned: false })
                     {
-                        unitOfWork.PreventRetry();
+                        unitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
                     var set = db.Set<SettingValueRecord>();

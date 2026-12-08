@@ -150,7 +150,7 @@ public sealed class InMemoryLeaseStoreTests : TestBase
 
         // then — lease state in this process cannot commit or roll back with a database transaction
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database transaction*InMemory*");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         (await services.GetRequiredService<IFencedLeases>().GrantAsync("job", "order-1", _Duration, AbortToken))
             .Status.Should()
             .Be(LeaseGrantStatus.Granted, "the refused call wrote nothing");

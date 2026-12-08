@@ -233,7 +233,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
     }
 
     [Fact]
-    public async Task should_hand_the_conflict_to_the_owner_when_the_block_joined_a_live_unit()
+    public async Task should_refuse_a_conflict_policy_on_a_block_that_joined_a_live_unit()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync();
         var id = await _SeedCounterAsync(host, counter: 5);
@@ -255,9 +255,14 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
                 AbortToken
             );
 
-        await act.Should().ThrowAsync<DbUpdateConcurrencyException>();
-        blockRuns.Should().Be(1, "replaying a joined block would run it again inside the owner's open transaction");
-        owner.State.Should().Be(UnitOfWorkState.Active, "the owner decides what the conflict means for its unit");
+        // A joined block cannot replay inside the owner's open transaction, so the policy it passed could never
+        // apply; the call says so instead of running once and leaving the caller to believe it would retry.
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*passed a retry policy*joins a live unit*");
+        blockRuns.Should().Be(0, "the refusal comes before the joined block runs");
+        owner.State.Should().Be(UnitOfWorkState.Active, "the owner still decides its unit's outcome");
+        owner.IsRetryPrevented.Should().BeTrue("a replay of the owner's block would reach the same refusal");
     }
 
     [Fact]

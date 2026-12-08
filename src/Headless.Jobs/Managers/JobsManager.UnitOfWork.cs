@@ -18,6 +18,9 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private const string _ReplayPreventedReason =
+        "A job scheduled through unit.Jobs joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+
     // Captured unit of work + live relational resource for one coordinated enqueue.
     private readonly record struct CoordinatedJobContext(
         IUnitOfWork UnitOfWork,
@@ -82,7 +85,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         // the events a replayed block would need to re-dispatch.
         if (!context.Relational.IsOwned)
         {
-            context.UnitOfWork.PreventRetry();
+            context.UnitOfWork.PreventRetry(_ReplayPreventedReason);
         }
     }
 

@@ -137,7 +137,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> as a unit of work inside <paramref name="db" />'s execution
         /// strategy: begin (owned) → operation → <c>CompleteAsync</c>. A retriable failure before the commit
         /// starts replays the whole block with a fresh transaction and a fresh unit; once the commit has
-        /// started, or after <see cref="IUnitOfWork.PreventRetry" />, the fault is surfaced outside the
+        /// started, or after <see cref="IUnitOfWork.PreventRetry()" />, the fault is surfaced outside the
         /// strategy so EF cannot replay a possibly-committed block. A drain fault after a durable commit is
         /// logged, never surfaced (the same policy as the Npgsql and SqlClient <c>RunAsync</c>). When the
         /// context already carries a live unit, the block joins it instead: it receives that unit, runs outside
@@ -148,14 +148,16 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins. Ignored when the call joins an already-bound
-        /// unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <exception cref="InvalidOperationException">
         /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
-        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
-        /// completed, rolled back, or disposed the owner's unit.
+        /// side), the context uses a transaction other than the unit's on that connection, a joined block
+        /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
+        /// a weaker isolation level than <paramref name="isolation" />.
         /// </exception>
         public Task RunAsync(
             DbContext db,
@@ -178,12 +180,14 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins. Ignored when the call joins an already-bound
-        /// unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="retry">
         /// This call's replay policy, applied on top of the context's execution strategy; <see langword="null" />
-        /// replays under the execution strategy alone. No host default applies.
+        /// replays under the execution strategy alone. No host default applies. A call that joins an already-bound
+        /// unit cannot replay on its own, so it throws before the block runs when this is not <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
         /// <remarks>
@@ -195,10 +199,12 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </para>
         /// <para>
         /// The policy never replays a block whose commit started (it may be durable, or in doubt), one that called
-        /// <see cref="IUnitOfWork.PreventRetry" />, one that ended its own unit, one that joined a live unit (its
-        /// owner decides), one whose context tracked entities before the call, or one in which a second context
-        /// that joined the unit over the same connection still tracks an entity (its tracker keeps the failed
-        /// attempt's edits). Those faults surface to the caller.
+        /// <see cref="IUnitOfWork.PreventRetry()" />, one that ended its own unit, one whose context tracked entities
+        /// before the call, or one in which a second context that joined the unit over the same connection still
+        /// tracks an entity (its tracker keeps the failed attempt's edits). Those faults surface to the caller, and
+        /// when the strategy or policy would have replayed the fault, the factory's logger records a warning naming
+        /// why replay was prevented. A call that joins a live unit with a policy is refused before its block runs,
+        /// because the owner decides any replay.
         /// </para>
         /// <para>
         /// The unit learns of a second context only when that context joins it: on its first
@@ -216,8 +222,9 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </remarks>
         /// <exception cref="InvalidOperationException">
         /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
-        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
-        /// completed, rolled back, or disposed the owner's unit.
+        /// side), the context uses a transaction other than the unit's on that connection, a joined block
+        /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
+        /// a weaker isolation level than <paramref name="isolation" /> or passed a <paramref name="retry" /> policy.
         /// </exception>
         public Task RunAsync(
             DbContext db,
@@ -277,14 +284,16 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins. Ignored when the call joins an already-bound
-        /// unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <exception cref="InvalidOperationException">
         /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
-        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
-        /// completed, rolled back, or disposed the owner's unit.
+        /// side), the context uses a transaction other than the unit's on that connection, a joined block
+        /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
+        /// a weaker isolation level than <paramref name="isolation" />.
         /// </exception>
         public Task<TResult> RunAsync<TResult>(
             DbContext db,
@@ -305,19 +314,22 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins. Ignored when the call joins an already-bound
-        /// unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="retry">
         /// This call's replay policy, applied on top of the context's execution strategy; <see langword="null" />
-        /// replays under the execution strategy alone. No host default applies.
+        /// replays under the execution strategy alone. No host default applies. A call that joins an already-bound
+        /// unit cannot replay on its own, so it throws before the block runs when this is not <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
         /// <returns>The result produced by the attempt that committed.</returns>
         /// <exception cref="InvalidOperationException">
         /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
-        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
-        /// completed, rolled back, or disposed the owner's unit.
+        /// side), the context uses a transaction other than the unit's on that connection, a joined block
+        /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
+        /// a weaker isolation level than <paramref name="isolation" /> or passed a <paramref name="retry" /> policy.
         /// </exception>
         public Task<TResult> RunAsync<TResult>(
             DbContext db,
@@ -415,6 +427,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                 return _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct);
             },
             (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
+            isolation,
+            hasReplayPolicy: retry is not null,
             replayLoop,
             UnitOfWorkRunner.LoggerFor(factory),
             cancellationToken

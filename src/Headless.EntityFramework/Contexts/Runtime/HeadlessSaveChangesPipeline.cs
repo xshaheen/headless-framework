@@ -58,6 +58,15 @@ internal sealed class HeadlessSaveChangesPipeline(
     ILogger<HeadlessSaveChangesPipeline>? logger = null
 ) : IHeadlessSaveChangesPipeline
 {
+    private const string _HandlerReturnedReason =
+        "A domain-event handler returned during a SaveChanges that commits its own transaction, and a replay of that save would not run the handler again, so anything it wrote outside the change tracker would be lost. Run the save inside RunAsync so a replay re-runs the handlers, or keep the handler's writes in the change tracker.";
+
+    private const string _DispatchedOccurrencesReason =
+        "SaveChanges dispatched domain events inside a RunAsync block and then cleared them, so a replay of the block would commit the entities without re-sending their messages. Raise the events from inside the block that replays, or let the fault reach the caller.";
+
+    private const string _SiblingWriteReason =
+        "A second DbContext saved into a unit of work another context's SaveChanges enlisted, most likely from a domain-event handler, and that save replays without re-running the handler. Save the second context inside a RunAsync block that owns the unit.";
+
     private const string _MissingDomainEventDispatcherMessage =
         "Headless EF collected domain events to publish, but no IDomainEventDispatcher is registered. "
         + "Call AddHeadlessDbContextServices(...).AddDomainEvents() (or services.AddHeadlessDomainEventDispatcher()).";
@@ -521,14 +530,14 @@ internal sealed class HeadlessSaveChangesPipeline(
                 // leaves that replay nothing to dispatch: the handlers' and the integration bridge's enlisted rows
                 // roll back with the attempt while the emitters stay empty, so the replayed block would commit the
                 // aggregate without its messages. End replay while the rows are still atomic with the save.
-                unitOfWork?.PreventRetry();
+                unitOfWork?.PreventRetry(_DispatchedOccurrencesReason);
             }
             else if (_WroteIntoObservedUnitThroughSibling(state.Context, unitOfWork, result))
             {
                 // This context joined a unit another context's pipeline save enlisted, most likely from one of that
                 // save's domain-event handlers. The owning pipeline replays its own save without re-running those
                 // handlers, so the rows written here would roll back with the attempt and never be restored.
-                unitOfWork!.PreventRetry();
+                unitOfWork!.PreventRetry(_SiblingWriteReason);
             }
 
             _CompleteSuccessfulSave(state.Context, state.SaveContext, auditSave, state.AcceptAllChangesOnSuccess);
@@ -660,13 +669,13 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 // Same rule as the async twin: the caller's block replays this save, and the clear below leaves
                 // it nothing to dispatch, so end replay while the enlisted rows are still atomic with the save.
-                unitOfWork?.PreventRetry();
+                unitOfWork?.PreventRetry(_DispatchedOccurrencesReason);
             }
             else if (_WroteIntoObservedUnitThroughSibling(state.Context, unitOfWork, result))
             {
                 // Same rule as the async twin: the owning pipeline replays without re-running the handler that
                 // saved through this sibling, so its rows would be lost with the rolled-back attempt.
-                unitOfWork!.PreventRetry();
+                unitOfWork!.PreventRetry(_SiblingWriteReason);
             }
 
             _CompleteSuccessfulSave(state.Context, state.SaveContext, auditSave, state.AcceptAllChangesOnSuccess);
@@ -702,7 +711,7 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         if (commitTransaction)
         {
-            unitOfWork?.PreventRetry();
+            unitOfWork?.PreventRetry(_HandlerReturnedReason);
         }
     }
 

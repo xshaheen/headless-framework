@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 
@@ -8,7 +9,7 @@ namespace Tests;
 /// <summary>
 /// The replay and refusal policy every <c>RunAsync</c> spelling shares, asserted identically per provider: a
 /// fault before the commit replays the whole block with a fresh unit (only on a spelling that replays), a fault
-/// raised by the commit never replays, <see cref="IUnitOfWork.PreventRetry" /> ends replay, a drain fault after a
+/// raised by the commit never replays, <see cref="IUnitOfWork.PreventRetry()" /> ends replay, a drain fault after a
 /// durable commit returns the block's result, and a joined block never replays on its own.
 /// </summary>
 public abstract class UnitOfWorkReplayConformanceTests(IUnitOfWorkReplayFixture fixture) : TestBase
@@ -232,6 +233,7 @@ public abstract class UnitOfWorkReplayConformanceTests(IUnitOfWorkReplayFixture 
                     ownerUnits.Add(context.UnitOfWork);
 
                     await context.RunJoinedAsync(
+                        IsolationLevel.ReadCommitted,
                         async (joined, joinedCt) =>
                         {
                             joinedAttempts++;
@@ -265,5 +267,71 @@ public abstract class UnitOfWorkReplayConformanceTests(IUnitOfWorkReplayFixture 
             .Be(ownerAttempts, "a joined block runs once per owner attempt and never replays on its own");
         joinedUnits.Should().Equal(ownerUnits, "each joined run receives its owner's unit");
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(fixture.ReplaysBeforeCommit ? 1 : 0);
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_a_joined_block_that_asks_for_stronger_isolation_than_its_owner()
+    {
+        await fixture.ResetAsync(AbortToken);
+
+        var ownerAttempts = 0;
+        var joinedRuns = 0;
+
+        var act = () =>
+            fixture.RunAsync(
+                async (context, ct) =>
+                {
+                    ownerAttempts++;
+
+                    await context.RunJoinedAsync(
+                        IsolationLevel.Serializable,
+                        (_, _) =>
+                        {
+                            joinedRuns++;
+
+                            return Task.CompletedTask;
+                        },
+                        ct
+                    );
+
+                    return 0;
+                },
+                AbortToken
+            );
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*asked for Serializable isolation*runs at ReadCommitted*");
+        joinedRuns.Should().Be(0, "the refusal comes before the joined block runs");
+        ownerAttempts
+            .Should()
+            .Be(1, "a replay of the owner would reach the same refusal, so the owner does not replay");
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.ReadCommitted)]
+    [InlineData(IsolationLevel.ReadUncommitted)]
+    [InlineData(IsolationLevel.Unspecified)]
+    public virtual async Task should_join_when_the_joined_block_asks_for_its_owners_isolation_or_weaker(
+        IsolationLevel isolation
+    )
+    {
+        await fixture.ResetAsync(AbortToken);
+
+        await fixture.RunAsync(
+            async (context, ct) =>
+            {
+                await context.RunJoinedAsync(
+                    isolation,
+                    (_, joinedCt) => context.InsertProbeRowAsync("joined", joinedCt),
+                    ct
+                );
+
+                return 0;
+            },
+            AbortToken
+        );
+
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
     }
 }

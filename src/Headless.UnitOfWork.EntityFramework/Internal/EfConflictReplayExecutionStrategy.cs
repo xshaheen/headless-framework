@@ -40,6 +40,17 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
         );
     }
 
+    public async ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)
+    {
+        return EfUnitOfWorkExecutionStrategy.RetriesTransientFault(strategy, exception, cancellationToken)
+            || (
+                _replays < retry.MaxRetryAttempts
+                && await ResiliencePipelineUnitOfWorkExecutionStrategy
+                    .HandlesAsync(retry, exception, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+    }
+
     private async Task<TResult> _ExecutePolicyAsync<TResult>(
         Func<CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken

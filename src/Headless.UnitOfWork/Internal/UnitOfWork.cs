@@ -25,6 +25,7 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     private List<FailedRegistration> _failedCallbacks = [];
     private int _state;
     private int _retryPrevented;
+    private string? _retryPreventedReason;
 
     /// <summary>The lifecycle state published by the claim and, for completion, the outcome.</summary>
     internal UnitOfWorkState State => (UnitOfWorkState)Volatile.Read(ref _state);
@@ -39,11 +40,25 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     /// <summary>The owned or observed resource, or <see langword="null" /> for a resource-less unit.</summary>
     internal IUnitOfWorkResource? Resource { get; } = resource;
 
-    /// <summary>Whether <see cref="PreventRetry" /> was called.</summary>
+    /// <summary>Whether <see cref="PreventRetry(string?)" /> was called.</summary>
     internal bool IsRetryPrevented => Volatile.Read(ref _retryPrevented) != 0;
 
-    /// <summary>Marks the unit as not safely replayable by a retrying execution strategy; never resets.</summary>
-    internal void PreventRetry() => Interlocked.Exchange(ref _retryPrevented, 1);
+    /// <summary>The first reason recorded by <see cref="PreventRetry(string?)" />, or <see langword="null" />.</summary>
+    internal string? RetryPreventedReason => Volatile.Read(ref _retryPreventedReason);
+
+    /// <summary>
+    /// Marks the unit as not safely replayable by a retrying execution strategy; never resets. The first non-null
+    /// reason is kept, because the earliest cause is the one the developer has to remove.
+    /// </summary>
+    internal void PreventRetry(string? reason = null)
+    {
+        if (reason is not null)
+        {
+            Interlocked.CompareExchange(ref _retryPreventedReason, reason, comparand: null);
+        }
+
+        Interlocked.Exchange(ref _retryPrevented, 1);
+    }
 
     /// <summary>Registers a completion callback.</summary>
     internal IDisposable OnCompleted(Func<ValueTask> work)

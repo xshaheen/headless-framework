@@ -145,11 +145,15 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins.
-        /// Ignored when the call joins an already-bound unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
+        /// transaction runs at a weaker isolation level than <paramref name="isolation" />.
+        /// </exception>
         public Task RunAsync(
             SqliteConnection connection,
             Func<IUnitOfWork, CancellationToken, Task> operation,
@@ -192,12 +196,16 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="isolation">
-        /// Transaction isolation level for a unit this call begins.
-        /// Ignored when the call joins an already-bound unit: the block runs at the owner's isolation level.
+        /// Transaction isolation level for a unit this call begins. When the call joins an already-bound unit, that
+        /// unit's transaction must already run at this level or a stronger one, or the call throws before the block
+        /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
         /// <returns>The result produced by <paramref name="operation" />.</returns>
-        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
+        /// transaction runs at a weaker isolation level than <paramref name="isolation" />.
+        /// </exception>
         public Task<TResult> RunAsync<TResult>(
             SqliteConnection connection,
             Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
@@ -217,7 +225,7 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <paramref name="connectionFactory" /> for this call: connect → begin → operation → <c>CompleteAsync</c> →
         /// dispose the connection. A fault before the commit starts that the replay policy classifies as transient
         /// replays the whole block on a fresh connection, transaction, and unit; a fault once the commit has started,
-        /// or after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain
+        /// or after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain
         /// fault after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="connectionFactory">
@@ -255,7 +263,7 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <paramref name="connectionFactory" /> for this call: connect → begin → operation → <c>CompleteAsync</c> →
         /// dispose the connection. A fault before the commit starts that the replay policy classifies as transient
         /// replays the whole block on a fresh connection, transaction, and unit; a fault once the commit has started,
-        /// or after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain
+        /// or after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain
         /// fault after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="connectionFactory">
@@ -289,7 +297,7 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <paramref name="connectionFactory" /> for this call: connect → begin → operation → <c>CompleteAsync</c> →
         /// dispose the connection. A fault before the commit starts that the replay policy classifies as transient
         /// replays the whole block on a fresh connection, transaction, and unit; a fault once the commit has started,
-        /// or after <see cref="IUnitOfWork.PreventRetry" />, is never replayed and surfaces to the caller. A drain
+        /// or after <see cref="IUnitOfWork.PreventRetry()" />, is never replayed and surfaces to the caller. A drain
         /// fault after a durable commit is logged, never surfaced.
         /// </summary>
         /// <param name="connectionFactory">

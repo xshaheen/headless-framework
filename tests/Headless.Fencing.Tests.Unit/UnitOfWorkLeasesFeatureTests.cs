@@ -90,7 +90,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         // then
         await tooLarge.Should().ThrowAsync<ArgumentException>().WithParameterName("progress");
         context.Store.ReceivedCalls().Should().BeEmpty();
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
 
         var renewal = await context.Feature.RenewAsync(unit, _Lease, FencingTestContext.Duration, progress, AbortToken);
         renewal.Status.Should().Be(LeaseRenewalStatus.Renewed);
@@ -140,7 +140,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
 
         // then — no execution strategy replays a resource-less unit, so nothing marks it
         context.Store.Received(2).ValidateEnlistment(unit);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -182,7 +182,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
             .Select(static c => c.GetMethodInfo().Name)
             .Should()
             .OnlyContain(static name => name == nameof(ILeaseStore.ValidateEnlistment));
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Theory]
@@ -209,7 +209,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{state}*fenced lease*");
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -260,7 +260,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         await tooShort.Should().ThrowAsync<ArgumentOutOfRangeException>();
         await tooLong.Should().ThrowAsync<ArgumentOutOfRangeException>();
         _AssertStoreUntouched(context);
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -297,7 +297,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("different database");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         await context
             .Store.DidNotReceiveWithAnyArgs()
             .GrantEnlistedAsync(default!, default, default, default!, AbortToken);
@@ -321,11 +321,11 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         );
 
         // then
-        unit.Received(1).PreventRetry();
+        unit.Received(1).PreventRetry(Arg.Any<string>());
         Received.InOrder(() =>
         {
             context.Store.ValidateEnlistment(unit);
-            unit.PreventRetry();
+            unit.PreventRetry(Arg.Any<string>());
             _ = context.Store.GrantEnlistedAsync(
                 unit,
                 Arg.Any<LeaseKey>(),
@@ -349,7 +349,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         await context.Feature.ReleaseAsync(unit, _Lease, AbortToken);
 
         // then
-        unit.Received(3).PreventRetry();
+        unit.Received(3).PreventRetry(Arg.Any<string>());
     }
 
     [Fact]
@@ -371,7 +371,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         await context.Feature.SettleAsync(unit, _Lease, AbortToken);
 
         // then
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         context.Store.Received(2).ValidateEnlistment(unit);
     }
 
@@ -387,7 +387,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
         await context.Feature.FenceAsync(unit, _Lease, AbortToken);
 
         // then
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         context.Store.Received(1).ValidateEnlistment(unit);
     }
 
@@ -425,7 +425,7 @@ public sealed class UnitOfWorkLeasesFeatureTests : TestBase
 
         // then
         result.Should().BeSameAs(claimed);
-        unit.Received(1).PreventRetry();
+        unit.Received(1).PreventRetry(Arg.Any<string>());
         context.Logs.Entries.Should().BeEmpty("a claim the unit rolls back never abandoned the lease");
 
         onCompleted.Should().NotBeNull();

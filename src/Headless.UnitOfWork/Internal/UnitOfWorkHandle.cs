@@ -22,6 +22,8 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
 
     public bool IsRetryPrevented => unit.IsRetryPrevented;
 
+    public string? RetryPreventedReason => unit.RetryPreventedReason;
+
     public IDisposable OnCompleted(Func<ValueTask> work)
     {
         _ThrowIfDisposed();
@@ -61,6 +63,13 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
     }
 
     public void PreventRetry() => unit.PreventRetry();
+
+    public void PreventRetry(string reason)
+    {
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        unit.PreventRetry(reason);
+    }
 
     public async ValueTask CompleteAsync(CancellationToken cancellationToken = default)
     {

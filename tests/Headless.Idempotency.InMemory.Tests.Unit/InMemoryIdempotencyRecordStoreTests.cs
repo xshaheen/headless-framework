@@ -134,7 +134,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
 
         // then — records in this process cannot commit or roll back with a database transaction
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database transaction*InMemory*");
-        unit.DidNotReceive().PreventRetry();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         (await services.GetRequiredService<IIdempotentOperations>().PeekAsync("key-1", AbortToken))
             .Should()
             .Be(IdempotencyPeekStatus.Absent, "the refused call wrote nothing");
