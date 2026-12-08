@@ -41,7 +41,8 @@ signs its users in with a bearer token and has no sign-in redirect. Open
 `Authorization: Bearer ...` with `X-Requested-With: XMLHttpRequest` to `/headless/api/auth/session`, which sets the
 `__Host-headless-dashboard-headless-dashboards-sandbox` session cookie, then opens `/headless/`. The viewer passes the
 `SandboxViewers` view policy only, so every module shows its actions disabled and the server refuses them with `403`;
-the operator also passes the `SandboxOperators` operate policy. `Sandbox__HostSecret` replaces that secret as the
+the operator also passes the `SandboxOperators` operate policy. The Messaging module's payload policy is the operate
+policy, so the viewer sees each message's Headers and Body as `Needs payload permission` and has no content search. `Sandbox__HostSecret` replaces that secret as the
 token secret. `GET /` reports the dashboard's path and auth mode.
 
 ```sh
