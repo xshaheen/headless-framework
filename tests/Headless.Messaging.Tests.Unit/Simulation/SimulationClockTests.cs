@@ -99,4 +99,39 @@ public sealed class SimulationClockTests : TestBase
         clock.PendingWaitsArmedSince(0).Should().BeEmpty();
         timer.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan).Should().BeFalse();
     }
+
+    [Fact]
+    public async Task should_wait_for_a_matching_timer_due_within_the_window_until_it_is_rearmed_past_it()
+    {
+        // given: a matching timer due inside the window, and one outside the match due sooner
+        var clock = new SimulationClock();
+        var watched = new object();
+        using var deadline = clock.CreateTimer(_ => { }, watched, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+        using var other = clock.CreateTimer(_ => { }, state: null, TimeSpan.FromSeconds(0.5), Timeout.InfiniteTimeSpan);
+        var clear = clock.WhenNoTimerDueWithinAsync(TimeSpan.FromSeconds(1), state => state == watched, AbortToken);
+        clear.IsCompleted.Should().BeFalse("the watched timer is due within the window");
+
+        // when: the code under test moves the timer past the window, as a renewal moves a loss deadline
+        deadline.Change(TimeSpan.FromSeconds(27), Timeout.InfiniteTimeSpan);
+
+        // then
+        await clear.WaitAsync(PipelineHosts.Bound, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_stop_waiting_for_a_matching_timer_once_it_is_disposed()
+    {
+        // given
+        var clock = new SimulationClock();
+        var watched = new object();
+        var deadline = clock.CreateTimer(_ => { }, watched, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+        var clear = clock.WhenNoTimerDueWithinAsync(TimeSpan.FromSeconds(1), state => state == watched, AbortToken);
+        clear.IsCompleted.Should().BeFalse("the watched timer is due within the window");
+
+        // when: its owner releases it, as a released lease disposes its monitor's deadline
+        deadline.Dispose();
+
+        // then
+        await clear.WaitAsync(PipelineHosts.Bound, AbortToken);
+    }
 }

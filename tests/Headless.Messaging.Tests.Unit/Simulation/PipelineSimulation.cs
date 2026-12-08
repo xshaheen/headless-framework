@@ -712,6 +712,12 @@ internal static class PipelineHosts
     /// renews. A lease whose monitor never renews, because its store refuses the renewal, still holds the clock here
     /// until <see cref="WithinBoundAsync"/> fails the test with the locks it held.
     /// </para>
+    /// <para>
+    /// The advance must be shorter than the gap between a held lease's renewal cadence and its loss deadline (17 seconds
+    /// for a 30-second lease): a longer one reaches a deadline whose renewal only that same advance would release, so it
+    /// waits out <see cref="WithinBoundAsync"/>. Step a host that holds a lease in poll intervals, as
+    /// <see cref="RunForAsync"/> does.
+    /// </para>
     /// </remarks>
     public static Task WaitForOwedLeaseRenewalsAsync(
         this SimulationHost host,
