@@ -550,13 +550,15 @@ export function MessageFields({
   kind,
   row,
   headers,
+  correlationId: servedCorrelationId,
 }: {
   kind: MessageKind
   row: MessageRow
   headers?: Readonly<Record<string, string | null>>
+  correlationId?: string
 }) {
   const format = useFormat()
-  const correlationId = headers?.[correlationIdHeader]
+  const correlationId = servedCorrelationId ?? headers?.[correlationIdHeader]
   const correlation = correlationHeaders.flatMap(({ header, label }) => {
     const value = headers?.[header]
 
@@ -645,18 +647,29 @@ function MessageOverview({
   kind,
   row,
   headers,
+  correlationId,
   notice,
 }: {
   kind: MessageKind
   row: MessageRow
   headers?: Readonly<Record<string, string | null>>
+  correlationId?: string
   notice?: ReactNode
 }) {
   return (
     <div>
       {notice}
-      <MessageFields kind={kind} row={row} headers={headers} />
+      <MessageFields kind={kind} row={row} headers={headers} correlationId={correlationId} />
     </div>
+  )
+}
+
+/** What the Headers and Body tabs show a user the server withheld them from. */
+function PayloadWithheld({ part }: { part: string }) {
+  return (
+    <EmptyState title="Needs payload permission">
+      {`Your account may view this message but not read its ${part}. Ask for the dashboard's payload policy to read it.`}
+    </EmptyState>
   )
 }
 
@@ -847,7 +860,8 @@ export function MessagePanel({
   const gone = detail.isError && detail.error instanceof DashboardApiError && detail.error.status === 404
   const info = data?.exceptionInfo
   // Until the detail is read the id is unknown, and `T` waits rather than falling through to another view.
-  useTraceKey(data?.headers[correlationIdHeader])
+  useTraceKey(data?.correlationId ?? data?.headers[correlationIdHeader])
+  const withheld = data?.payloadWithheld === true
 
   return (
     <DetailPanel
@@ -868,6 +882,7 @@ export function MessagePanel({
               kind={kind}
               row={row}
               headers={data?.headers}
+              correlationId={data?.correlationId}
               notice={
                 gone ? (
                   <EmptyState role="alert" title="This message no longer exists." />
@@ -885,9 +900,17 @@ export function MessagePanel({
         {
           id: 'headers',
           label: 'Headers',
-          content: data && Object.keys(data.headers).length > 0 ? <MessageHeaders detail={data} /> : null,
+          content: withheld ? (
+            <PayloadWithheld part="headers" />
+          ) : data && Object.keys(data.headers).length > 0 ? (
+            <MessageHeaders detail={data} />
+          ) : null,
         },
-        { id: 'body', label: 'Body', content: data?.content ? <MessageBody detail={data} /> : null },
+        {
+          id: 'body',
+          label: 'Body',
+          content: withheld ? <PayloadWithheld part="body" /> : data?.content ? <MessageBody detail={data} /> : null,
+        },
       ]}
     />
   )

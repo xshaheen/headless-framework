@@ -12,10 +12,12 @@ export interface DashboardSession {
   name?: string
 }
 
-/** What the signed-in user may do in one module; the server enforces both. */
+/** What the signed-in user may do in one module; the server enforces each. */
 export interface ModulePermission {
   canView: boolean
   canOperate: boolean
+  /** Whether the user may read the module's stored payloads, such as message headers and bodies. */
+  canReadPayload: boolean
 }
 
 /** What the shell hands every module: URLs, the session, permissions, the stream, and the API client. */
@@ -82,7 +84,7 @@ const ModuleContext = createContext<ModuleScopeValue | null>(null)
 /** Marks the subtree as one module's views, so SDK pieces know whose commands and permissions apply. */
 export function ModuleScope({ id, children }: { id: string; children: ReactNode }) {
   const { permissions } = useDashboard()
-  const permission = permissions[id] ?? { canView: false, canOperate: false }
+  const permission = permissions[id] ?? { canView: false, canOperate: false, canReadPayload: false }
 
   return <ModuleContext.Provider value={{ id, ...permission }}>{children}</ModuleContext.Provider>
 }
