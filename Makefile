@@ -68,8 +68,12 @@ ARTIFACTS_DIR ?= artifacts
 PACKAGES_DIR ?= $(ARTIFACTS_DIR)/packages-results
 PACK_LOG_DIR ?= $(ARTIFACTS_DIR)/pack-logs
 PACKAGE_MANIFEST ?= eng/expected-packages.txt
-PACKAGE_VERSION ?= $(shell $(DOTNET) msbuild src/Headless.Checks/Headless.Checks.csproj -nologo -target:MinVer -getProperty:PackageVersion)
-EXPECTED_PACKAGE_VERSION ?= $(shell if [ -f "$(PACKAGES_DIR)/package-version.txt" ]; then sed -n '1p' "$(PACKAGES_DIR)/package-version.txt"; else printf '%s\n' "$(PACKAGE_VERSION)"; fi)
+PACKAGE_VERSION_PROBE = $(DOTNET) msbuild src/Headless.Checks/Headless.Checks.csproj -nologo -target:MinVer -getProperty:PackageVersion
+PACKAGE_VERSION ?= $(shell $(PACKAGE_VERSION_PROBE))
+# The file test stays in the shell because $(wildcard) misses a package-version.txt that pack-built wrote earlier in
+# the same run (ci-build). The fallback runs the probe as shell text rather than expanding $(PACKAGE_VERSION), which
+# make would evaluate before the test and so print a MinVer error in jobs that verify downloaded, unrestored packages.
+EXPECTED_PACKAGE_VERSION ?= $(shell if [ -f "$(PACKAGES_DIR)/package-version.txt" ]; then sed -n '1p' "$(PACKAGES_DIR)/package-version.txt"; else $(if $(filter file,$(origin PACKAGE_VERSION)),$(PACKAGE_VERSION_PROBE),printf '%s\n' "$(PACKAGE_VERSION)"); fi)
 EXPECTED_REPOSITORY_URL ?= https://github.com/xshaheen/headless-framework.git
 EXPECTED_REPOSITORY_COMMIT ?= $(shell git rev-parse HEAD)
 TEST_RESULTS_DIR ?= $(ARTIFACTS_DIR)/test-results
