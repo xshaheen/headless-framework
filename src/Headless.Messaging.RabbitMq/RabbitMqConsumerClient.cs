@@ -759,8 +759,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         }
 
         // Not a BrokerConnectionException: the broker answered, so this is no outage. A broker cancel cannot say whether
-        // the queue was deleted or its node went away; the rebuild's consume tells them apart, failing with
-        // ResourceProvisioningException naming 'resources provision' while the queue is missing.
+        // the queue was deleted or its node went away. The broker answers the rebuild's consume with NOT_FOUND in both
+        // cases, so the rebuild fails with ResourceProvisioningException naming 'resources provision' until the queue
+        // is provisioned again or its node returns.
         throw new InvalidOperationException(
             $"The RabbitMQ consumer of subscription '{_subscriptionName}' stopped receiving: {reason}."
         );
