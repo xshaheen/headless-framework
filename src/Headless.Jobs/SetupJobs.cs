@@ -50,6 +50,26 @@ public static class SetupJobs
     }
 
     /// <summary>
+    /// Registers an in-memory <see cref="JobStateObserver"/> as both itself and an <see cref="IJobStateObserver"/>,
+    /// enabling tests to await committed job status transitions without polling the backing store.
+    /// </summary>
+    /// <param name="services">The service collection to register into.</param>
+    /// <returns>The same <paramref name="services"/> for chaining.</returns>
+    public static IServiceCollection AddJobStateObserver(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        services.TryAddSingleton<JobStateObserver>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IJobStateObserver, JobStateObserver>(static sp =>
+                sp.GetRequiredService<JobStateObserver>()
+            )
+        );
+
+        return services;
+    }
+
+    /// <summary>
     /// Registers the Jobs subsystem with application-specific time and cron job entity types: managers,
     /// the <c>IJobScheduler</c> facade, background services (unless disabled), the in-memory persistence
     /// default (replaced by durable providers such as <c>UseEntityFramework</c>), and the per-host

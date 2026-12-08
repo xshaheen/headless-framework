@@ -82,4 +82,27 @@ builder.Services.AddHeadlessJobs(options =>
 - **Database reset** clears the Jobs tables, including seeded cron definitions. A test that relies on them adds the cron-job table to `TablesToPreserve` ([testing.md](../testing.md#tables-a-reset-preserves)).
 - **Time.** In-memory leases follow the registered `TimeProvider`. EF leases follow the database clock, so a fake application clock does not control lease deadlines in an EF test. Callback timeouts (`OnExhaustedTimeout`) and post-commit signal timeouts wait real time, so a `FakeTimeProvider` that never advances still releases a hung callback.
 - **The in-memory store** loses cron rows on every restart. A host on it needs `AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)` to reseed.
-- **Running jobs in a test.** With background services on, a due job runs on the host's scheduler. Wait on a signal your handler sets rather than a fixed delay.
+- **Running jobs in a test.** With background services on, a due job runs on the host's scheduler. Register `services.AddJobStateObserver()` (or a custom `IJobStateObserver`) to observe committed status transitions (`JobStateTransition`) after persistence commits, and await them without SQL polling or delays:
+
+  ```csharp
+  using Headless.Jobs;
+  using Microsoft.Extensions.DependencyInjection;
+
+  public static class JobStateObserverExample
+  {
+      public static void Register(IServiceCollection services) => services.AddJobStateObserver();
+
+      public static async Task WaitAsync(IServiceProvider services, Guid jobId, Guid cronJobId, CancellationToken ct)
+      {
+          var observer = services.GetRequiredService<JobStateObserver>();
+          var terminal = await observer.WaitForTerminalAsync(jobId, cancellationToken: ct);
+          var done = await observer.WaitForStatusAsync(jobId, JobStatus.Succeeded, cancellationToken: ct);
+          var cronDone = await observer.WaitForAsync(
+              t => t.Type == JobType.CronJobOccurrence && t.ParentId == cronJobId && t.IsTerminal,
+              cancellationToken: ct
+          );
+      }
+  }
+  ```
+
+  `JobStateObserver` retains transitions in memory until `Clear()` is called, so register it only on test hosts. Its `WaitFor*` timeouts run on wall time (`TimeProvider.System`) so a frozen `FakeTimeProvider` cannot hang a failing wait.

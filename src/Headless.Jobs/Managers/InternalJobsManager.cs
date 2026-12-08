@@ -49,6 +49,57 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return _instrumentation ??= serviceProvider.GetService<IJobsInstrumentation>();
     }
 
+    private IJobStateObserver[]? _stateObservers;
+
+    private IJobStateObserver[] _ResolveStateObservers()
+    {
+        return _stateObservers ??= serviceProvider.GetService(typeof(IEnumerable<IJobStateObserver>))
+            is IEnumerable<IJobStateObserver> observers
+            ? [.. observers]
+            : [];
+    }
+
+    private void _NotifyStateChanged(
+        Guid jobId,
+        JobType type,
+        JobStatus status,
+        Guid? parentId = null,
+        string? functionName = null,
+        int retryCount = 0,
+        string? exceptionDetails = null
+    )
+    {
+        var observers = _ResolveStateObservers();
+        if (observers.Length == 0)
+        {
+            return;
+        }
+
+        var transition = new JobStateTransition
+        {
+            JobId = jobId,
+            Type = type,
+            ParentId = parentId,
+            FunctionName = string.IsNullOrEmpty(functionName) ? null : functionName,
+            Status = status,
+            RetryCount = retryCount,
+            ExceptionDetails = exceptionDetails,
+            ObservedAt = timeProvider.GetUtcNow(),
+        };
+
+        foreach (var observer in observers)
+        {
+            try
+            {
+                observer.OnStateChanged(transition);
+            }
+            catch (Exception exception)
+            {
+                logger.LogJobStateObserverFailed(exception, observer.GetType().Name, jobId, status);
+            }
+        }
+    }
+
     // Resolved lazily, like the instrumentation above, so only the recovery and rebase paths that record a metric need
     // it; AddHeadlessJobs always registers the host's bound.
     private JobsFunctionTagBound? _functionTags;
@@ -1019,6 +1070,15 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             resource.Status = JobStatus.InProgress;
 
+            _NotifyStateChanged(
+                resource.JobId,
+                resource.Type,
+                JobStatus.InProgress,
+                resource.ParentId,
+                resource.FunctionName,
+                resource.RetryCount
+            );
+
             if (resource.Type == JobType.TimeJob)
             {
                 await notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(resource).ConfigureAwait(false);
@@ -1124,6 +1184,19 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
         }
 
+        if (affected > 0 && functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status)))
+        {
+            _NotifyStateChanged(
+                functionContext.JobId,
+                functionContext.Type,
+                functionContext.Status,
+                functionContext.ParentId,
+                functionContext.FunctionName,
+                functionContext.RetryCount,
+                functionContext.ExceptionDetails
+            );
+        }
+
         return affected;
     }
 
@@ -1157,11 +1230,26 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             return 0;
         }
 
-        return context.Type == JobType.CronJobOccurrence
-            ? await persistenceProvider
-                .ReleaseInProgressCronJobOccurrenceAsync(row, cancellationToken)
-                .ConfigureAwait(false)
-            : await persistenceProvider.ReleaseInProgressTimeJobAsync(row, cancellationToken).ConfigureAwait(false);
+        var affected =
+            context.Type == JobType.CronJobOccurrence
+                ? await persistenceProvider
+                    .ReleaseInProgressCronJobOccurrenceAsync(row, cancellationToken)
+                    .ConfigureAwait(false)
+                : await persistenceProvider.ReleaseInProgressTimeJobAsync(row, cancellationToken).ConfigureAwait(false);
+
+        if (affected > 0)
+        {
+            _NotifyStateChanged(
+                context.JobId,
+                context.Type,
+                JobStatus.Idle,
+                context.ParentId,
+                context.FunctionName,
+                context.RetryCount
+            );
+        }
+
+        return affected;
     }
 
     public async Task<int> SettleInterruptedAsync(
@@ -1208,6 +1296,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (affected > 0)
         {
+            _NotifyStateChanged(
+                context.JobId,
+                context.Type,
+                JobStatus.Idle,
+                context.ParentId,
+                context.FunctionName,
+                retryCount,
+                context.ExceptionDetails
+            );
+
             // The store stamped the due time on its own clock, so this node has no store-domain instant to hand
             // RestartIfNeeded. One unconditional re-poll peeks the row on the store clock and plans the wake from it.
             serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
@@ -1317,9 +1415,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.TimeJob, function: null);
         scheduleActivity?.SetTag("headless.job.id", jobId.ToString());
 
-        return await persistenceProvider
+        var outcome = await persistenceProvider
             .RequeueTimeJobAsync(jobId, JobTraceParent.Capture(scheduleActivity), cancellationToken)
             .ConfigureAwait(false);
+
+        if (outcome == JobRequeueOutcome.Requeued)
+        {
+            _NotifyStateChanged(jobId, JobType.TimeJob, JobStatus.Idle);
+        }
+
+        return outcome;
     }
 
     public async Task<JobRequeueOutcome> RequeueCronJobOccurrenceAsync(
@@ -1330,9 +1435,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.CronJobOccurrence, function: null);
         scheduleActivity?.SetTag("headless.job.id", occurrenceId.ToString());
 
-        return await persistenceProvider
+        var outcome = await persistenceProvider
             .RequeueCronJobOccurrenceAsync(occurrenceId, JobTraceParent.Capture(scheduleActivity), cancellationToken)
             .ConfigureAwait(false);
+
+        if (outcome == JobRequeueOutcome.Requeued)
+        {
+            _NotifyStateChanged(occurrenceId, JobType.CronJobOccurrence, JobStatus.Idle);
+        }
+
+        return outcome;
     }
 
     public async Task<bool> PauseCronJobAsync(Guid cronJobId, CancellationToken cancellationToken = default)
@@ -1423,6 +1535,15 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             resource.ExecutedAt = now;
             resource.Status = JobStatus.Skipped;
             resource.ExceptionDetails = ChainRunConditionRules.RunConditionMismatchReason;
+            _NotifyStateChanged(
+                resource.JobId,
+                resource.Type,
+                JobStatus.Skipped,
+                resource.ParentId,
+                resource.FunctionName,
+                resource.RetryCount,
+                resource.ExceptionDetails
+            );
             if (resource.Type == JobType.TimeJob)
             {
                 await notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(resource).ConfigureAwait(false);
@@ -2182,5 +2303,18 @@ internal static partial class InternalJobsManagerLog
         Exception exception,
         Guid cronJobId,
         string functionName
+    );
+
+    [LoggerMessage(
+        EventId = 3243,
+        Level = LogLevel.Warning,
+        Message = "Job state observer {ObserverType} failed while handling status {Status} for job {JobId}. Execution continues."
+    )]
+    internal static partial void LogJobStateObserverFailed(
+        this ILogger logger,
+        Exception exception,
+        string observerType,
+        Guid jobId,
+        JobStatus status
     );
 }

@@ -164,7 +164,26 @@ public sealed class CoordinationSetupBuilderTests
 
         // then
         provider.GetServices<IHostedService>().Should().NotContain(x => x is MembershipHeartbeatBackgroundService);
+        provider.GetService<IMembershipHeartbeat>().Should().BeNull();
         provider.GetRequiredService<INodeMembership>().Should().BeOfType<MembershipService>();
+    }
+
+    [Fact]
+    public void should_register_membership_heartbeat_signal_when_heartbeat_is_enabled()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+
+        // when
+        services.AddHeadlessCoordination(setup =>
+            setup.RegisterExtension(new FakeCoordinationProviderOptionsExtension())
+        );
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        var heartbeat = provider.GetRequiredService<IMembershipHeartbeat>();
+        heartbeat.Should().BeSameAs(provider.GetRequiredService<MembershipHeartbeatBackgroundService>());
     }
 
     [Fact]

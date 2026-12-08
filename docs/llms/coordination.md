@@ -141,9 +141,10 @@ None.
 
 ### API and behavior
 
-- Registers `INodeMembership`, `IMembershipEventSource`, `IMembershipEventLog`, `CoordinationClusterSummary`, `INodeIdProvider`, `IHostIdentityAccessor` (from `Headless.Context`), `TimeProvider.System`, and a heartbeat hosted service.
-- Inspection types for operators and dashboards ship here, not in `Headless.Coordination.Abstractions`, because only a host that registers coordination has them:
+- Registers `INodeMembership`, `IMembershipEventSource`, `IMembershipEventLog`, `IMembershipHeartbeat` (when the heartbeat service is enabled), `CoordinationClusterSummary`, `INodeIdProvider`, `IHostIdentityAccessor` (from `Headless.Context`), `TimeProvider.System`, and a heartbeat hosted service.
+- Inspection and testability types for operators, dashboards, and tests ship here, not in `Headless.Coordination.Abstractions`, because only a host that registers coordination has them:
   - `IMembershipEventLog.GetEntries()` and `MembershipEventLogEntry`: the last events this process published. See [Membership event log](#membership-event-log).
+  - `IMembershipHeartbeat`: observes completed heartbeat cycles (`CompletedCycles`, `WaitForNextCycleAsync`, `WaitForCycleAsync`) and triggers a serialized heartbeat + liveness-diff cycle on demand (`TriggerAsync`), so tests do not sleep on wall-clock time waiting for heartbeats or peer-departure diffs. Not registered when `DisableMembershipHeartbeat()` is called.
   - `NodeMetadataAgreement.Compare(snapshots, key)`, returning `NodeMetadataAgreementResult` and `NodeMetadataValueGroup`. See [Metadata agreement](#metadata-agreement).
   - `CoordinationClusterSummary`: the settings a node runs under. See [Cluster summary](#cluster-summary).
 - **Start.** The heartbeat starts before any hosted service's `StartAsync`. The node registers once: Jobs registers it at its startup gate, and on hosts without Jobs the heartbeat service registers it. `RegisterAsync` writes the descriptor and an initial liveness entry together, so the node reads `Alive`, with its role and metadata visible, before the first heartbeat. A transient store failure during registration is retried, up to 5 attempts with a back-off from 200 ms doubling to at most 5 seconds; the last failure then fails startup, or under `StopMembershipOnly` is logged and the node stays unregistered. A registration the store refuses (`MembershipRegistrationRejectedException`) fails startup without a retry.
