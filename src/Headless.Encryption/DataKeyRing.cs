@@ -264,6 +264,7 @@ internal sealed class DataKeyRing(
                 Scope = scope,
                 KeyId = keyId,
                 Kind = kind,
+                Version = version,
             };
             var kek = providers.Active;
             var wrapped = await kek.WrapAsync(key, context, cancellationToken).ConfigureAwait(false);
@@ -354,6 +355,7 @@ internal sealed class DataKeyRing(
             Scope = stored.Scope,
             KeyId = stored.KeyId,
             Kind = stored.Kind,
+            Version = stored.Version,
         };
 }
 #pragma warning restore CA2000

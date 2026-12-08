@@ -8,7 +8,7 @@ namespace Headless.Encryption;
 
 /// <summary>
 /// Wraps data keys with AES-256-GCM under a key the host holds (<see cref="LocalKeyEncryptionKeyOptions" />), binding
-/// each wrapped key to its scope, id, and kind as authenticated data.
+/// each wrapped key to its scope, id, kind, and version as authenticated data.
 /// </summary>
 /// <remarks>A wrapped key is the 12-byte nonce, the 32-byte ciphertext, and the 16-byte tag.</remarks>
 internal sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider

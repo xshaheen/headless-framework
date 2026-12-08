@@ -232,6 +232,7 @@
     <Folder Name="/Encryption/Tests/">
         <Project Path="tests\Headless.Encryption.Tests.Unit\Headless.Encryption.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Encryption.AzureKeyVault.Tests.Integration\Headless.Encryption.AzureKeyVault.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Encryption.AzureKeyVault.Tests.Unit\Headless.Encryption.AzureKeyVault.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Encryption.EntityFramework.Tests.Unit\Headless.Encryption.EntityFramework.Tests.Unit.csproj" />
         <Project Path="benchmarks\Headless.Encryption.Benchmarks\Headless.Encryption.Benchmarks.csproj" />
         <Project Path="tests\Headless.Encryption.PostgreSql.Tests.Integration\Headless.Encryption.PostgreSql.Tests.Integration.csproj" />

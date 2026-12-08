@@ -127,6 +127,28 @@ public sealed class InMemoryDataKeyStore : IDataKeyStore
         }
     }
 
+    /// <summary>
+    /// Changes the stored version of <paramref name="keyId" />, as someone with write access to the key table could.
+    /// </summary>
+    public void RenumberVersion(Guid keyId, int version)
+    {
+        lock (_gate)
+        {
+            var index = _keys.FindIndex(k => k.KeyId == keyId);
+            var key = _keys[index];
+            _keys[index] = new StoredDataKey
+            {
+                KeyId = key.KeyId,
+                Scope = key.Scope,
+                Kind = key.Kind,
+                Version = version,
+                KekProvider = key.KekProvider,
+                WrappedKey = key.WrappedKey,
+                CreatedAt = key.CreatedAt,
+            };
+        }
+    }
+
     public Task<bool> ReplaceWrappedKeyAsync(
         Guid keyId,
         string kekProvider,
