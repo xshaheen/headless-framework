@@ -588,6 +588,72 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         return _TrackLease(leased, message, published: false, renewal: false);
     }
 
+    // The bulk operations forward through the fault plan like every other call; the lease-loss tracking that follows
+    // one-row leases does not follow them.
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.LeaseReceivesAndReserveAttempts,
+            () => Inner.LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.RenewReceiveLeases,
+            () => Inner.RenewReceiveLeasesAsync(messages, leaseDuration, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> ChangeReceiveRetryStatesAsync(
+        IReadOnlyList<ReceiveRetryStateChange> changes,
+        DbTransaction? transaction,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.ChangeReceiveRetryStates,
+            () => Inner.ChangeReceiveRetryStatesAsync(changes, transaction, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> DeferReceivedDispatchesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan delay,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.DeferReceivedDispatches,
+            () => Inner.DeferReceivedDispatchesAsync(messages, delay, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> ReleaseReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.ReleaseReceiveLeases,
+            () => Inner.ReleaseReceiveLeasesAsync(messages, cancellationToken),
+            cancellationToken
+        );
+    }
+
     public ValueTask<MediumMessage> StoreMessageAsync(
         string name,
         MediumMessage message,

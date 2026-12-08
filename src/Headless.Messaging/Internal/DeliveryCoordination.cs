@@ -43,6 +43,46 @@ internal interface ITransactionalInboxStorage
         MediumMessage message,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Writes many received inbox rows <see cref="StatusName.Succeeded" /> inside <paramref name="transaction" />, each
+    /// fenced on its own lease, inbox attempt, and retry counters, rows locked in storage-id order.
+    /// </summary>
+    /// <returns>
+    /// One result per message, in the order given. A batch commits only when every row applied: the caller rolls the
+    /// transaction back when any row was refused, because another host may run that row again.
+    /// </returns>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> CompleteReceivedInboxesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        DbTransaction transaction,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Reads, in one statement outside any transaction, whether the transaction that settled a batch committed.
+    /// </summary>
+    /// <returns>
+    /// <see cref="InboxCommitProbe.Committed" /> once any completed row reads Succeeded at its fenced generation, or any
+    /// witnessed row still carries its settle witness; otherwise, or when the read fails,
+    /// <see cref="InboxCommitProbe.Indeterminate" />.
+    /// </returns>
+    ValueTask<InboxCommitProbe> ProbeReceivedInboxBatchCommitAsync(
+        ReceivedInboxBatchProbe batch,
+        CancellationToken cancellationToken
+    );
+}
+
+/// <summary>The rows a batch's inbox transaction settled, as the commit probe looks for them.</summary>
+internal sealed record ReceivedInboxBatchProbe
+{
+    /// <summary>Gets the inbox attempt fences of the rows the transaction completed.</summary>
+    public required IReadOnlyList<InboxAttemptFence> Completed { get; init; }
+
+    /// <summary>
+    /// Gets the fences of the rows the transaction failed with a settle witness, each carrying the witness as its
+    /// <see cref="InboxAttemptFence.AttemptId" />, as the failure write left it on the message.
+    /// </summary>
+    public required IReadOnlyList<InboxAttemptFence> Witnessed { get; init; }
 }
 
 internal interface IInboxTransactionRunner
