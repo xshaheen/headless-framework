@@ -463,9 +463,45 @@ public sealed class JsonUtf8SerializerTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_read_a_listed_subtype_back_under_its_own_contract_despite_its_discriminator()
+    {
+        // given — a subtype published as its own contract, so its consumer reads the concrete type
+        var message = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["headless-msg-id"] = "concrete" },
+            new StockShort(3)
+        );
+
+        // when
+        var transport = await _serializer.SerializeToTransportMessageAsync(message, AbortToken);
+
+        // then — the body still names the subtype, and a reader of the subtype skips that member
+        Encoding.UTF8.GetString(transport.Body.Span).Should().StartWith("""{"$type":"short",""");
+        var read = await _serializer.DeserializeAsync(transport, typeof(StockShort), AbortToken);
+        read.Value.Should().Be(new StockShort(3));
+    }
+
+    [Fact]
+    public async Task should_refuse_a_payload_whose_polymorphic_base_does_not_list_its_type()
+    {
+        // given — no reader of the base could name this subtype
+        var message = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["headless-msg-id"] = "unlisted" },
+            new StockOnHold("audit")
+        );
+
+        // when
+        var act = async () => await _serializer.SerializeToTransportMessageAsync(message, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>();
+    }
+
     [JsonDerivedType(typeof(StockReserved), "reserved")]
     [JsonDerivedType(typeof(StockShort), "short")]
     private abstract record StockReservation;
+
+    private sealed record StockOnHold(string Reason) : StockReservation;
 
     private sealed record StockReserved(Guid ReservationId) : StockReservation;
 

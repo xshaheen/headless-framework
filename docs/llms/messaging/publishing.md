@@ -197,6 +197,13 @@ Every message carries framework headers: message id, message name, contract vers
 - **`PublishOptions.MessageName`** follows the same validator as registered message names.
 - **Contract version.** `Message<T>(name, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`; a missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
 
+### Polymorphic payloads
+
+The payload follows System.Text.Json's polymorphic rules, whichever contract you publish it under:
+
+- **A listed subtype carries its discriminator.** A type that a `[JsonDerivedType]` base lists is written with a leading `$type` member, even when you publish it under its own contract. A consumer of the base reads the subtype back. A consumer of the subtype skips the member under the default options, but a reader that rejects unknown members, such as one on the internal JSON preset (`JsonConstants.CreateInternalJsonOptions()`), refuses it.
+- **An unlisted subtype cannot be published.** When a type's base class or interface carries `[JsonDerivedType]` but does not list that type, `PublishAsync` and `EnqueueAsync` throw `NotSupportedException`, and a responder that returns it faults the call with `response_not_sent`. List the type on the base, or remove the attribute from the base.
+
 ### Correlation and causation
 
 1. `PublishOptions.CorrelationId` wins.
