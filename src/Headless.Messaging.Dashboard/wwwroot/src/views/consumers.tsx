@@ -430,6 +430,7 @@ function ConsumerPanel({
   const format = useFormat()
   const rate = consumer.rateLimit
   const breaker = consumer.circuitBreaker
+  const batch = consumer.batch
 
   return (
     <DetailPanel
@@ -454,8 +455,18 @@ function ConsumerPanel({
                   <GridField label="Runs here">
                     {consumer.runState === 'runs-here' ? 'Yes' : 'No, registered only'}
                   </GridField>
-                  <GridField label="Concurrency">{format.number(consumer.concurrency)}</GridField>
+                  <GridField label="Concurrency">
+                    {batch
+                      ? // A batch consumer runs whole batches in parallel, not messages, so the count means batches.
+                        `${format.number(consumer.concurrency)} ${consumer.concurrency === 1 ? 'batch' : 'batches'} in flight`
+                      : format.number(consumer.concurrency)}
+                  </GridField>
                   {consumer.sequential ? <GridField label="Ordering">One at a time per key</GridField> : null}
+                  {batch ? (
+                    <GridField label="Batch">
+                      {`${format.number(batch.maxSize)} messages / ${formatSeconds(batch.maxWaitSeconds, format.number)}`}
+                    </GridField>
+                  ) : null}
                   {consumer.sequential && consumer.delivery === 'competing' ? (
                     <SequentialFields consumer={consumer} />
                   ) : null}
@@ -532,6 +543,20 @@ function ConsumerPanel({
                   </Text>
                   <div>
                     {consumer.middleware.map((name) => (
+                      <Tag key={name} variant="square">
+                        {name}
+                      </Tag>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+              {consumer.batchMiddleware && consumer.batchMiddleware.length > 0 ? (
+                <section aria-label="Batch middleware">
+                  <Text as="h3" tone="label">
+                    Batch middleware
+                  </Text>
+                  <div>
+                    {consumer.batchMiddleware.map((name) => (
                       <Tag key={name} variant="square">
                         {name}
                       </Tag>
