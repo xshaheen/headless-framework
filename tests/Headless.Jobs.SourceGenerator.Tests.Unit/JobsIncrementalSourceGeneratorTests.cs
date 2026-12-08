@@ -337,6 +337,10 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [InlineData("0 0 9 * * 5-1")]
     public void should_report_a_reversed_range_whether_it_uses_names_or_numbers(string cron)
     {
+        // The scheduler accepts a reversed range and silently runs it low to high, so the generator refuses it on
+        // purpose rather than let "FRI-MON" mean Monday to Friday.
+        _RuntimeAccepts(cron).Should().BeTrue("the refusal is a deliberate guard, not parity with the scheduler");
+
         var diagnostics = _Diagnostics(_Job("billing.close-day", "CloseDay", $", Cron = \"{cron}\""));
 
         diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF003");
