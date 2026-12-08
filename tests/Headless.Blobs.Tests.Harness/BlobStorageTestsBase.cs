@@ -71,8 +71,6 @@ public abstract class BlobStorageTestsBase : TestBase
     {
         await using var storage = GetStorage();
 
-        // Providers without public-URL support (Azure, FileSystem, Redis, SshNet) and unconfigured S3/R2 stores
-        // must honestly report false on capability checks.
         storage.Should().NotBeAssignableTo<IPublicUrlBlobStorage>();
     }
 

@@ -1594,7 +1594,6 @@ internal class AwsBlobStorage(
 
         _disposed = true;
 
-        // When this engine owns the S3 client (not shared with a DI-managed holder), release its HTTP handler/sockets.
         if (OwnsClient)
         {
             s3?.Dispose();

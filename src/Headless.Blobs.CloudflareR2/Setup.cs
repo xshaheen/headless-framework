@@ -203,14 +203,9 @@ public static class SetupCloudflareR2Blob
                         return;
                     }
 
-                    foreach (
-                        var registration in healthOptions
-                            .Registrations.Where(r => string.Equals(r.Name, checkName, StringComparison.Ordinal))
-                            .ToList()
-                    )
-                    {
-                        healthOptions.Registrations.Remove(registration);
-                    }
+                    healthOptions.Registrations.RemoveAll(r =>
+                        string.Equals(r.Name, checkName, StringComparison.Ordinal)
+                    );
                 }
             );
     }
