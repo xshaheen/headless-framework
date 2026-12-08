@@ -43,7 +43,9 @@ public sealed class SetupHeadlessTusTests : TestBase
         // then
         act.Should()
             .Throw<InvalidOperationException>()
-            .WithMessage("Headless.Tus requires exactly one store. Call one of `UseS3`, `UseAzure`, or `UseStore`.");
+            .WithMessage(
+                "Headless.Tus requires exactly one store. Call one of `UseS3`, `UseAzure`, `UseFileSystem`, or `UseStore`."
+            );
         services.Should().BeEmpty();
     }
 
@@ -61,7 +63,7 @@ public sealed class SetupHeadlessTusTests : TestBase
             .Throw<InvalidOperationException>()
             .WithMessage(
                 "Headless.Tus requires exactly one store. Multiple stores were configured; call only one of "
-                    + "`UseS3`, `UseAzure`, or `UseStore`."
+                    + "`UseS3`, `UseAzure`, `UseFileSystem`, or `UseStore`."
             );
         services.Should().BeEmpty();
     }

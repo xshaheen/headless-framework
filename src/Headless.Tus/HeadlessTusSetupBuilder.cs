@@ -70,8 +70,9 @@ public sealed class HeadlessTusSetupBuilder
     }
 
     /// <summary>
-    /// Uses an already constructed store, for example tusdotnet's <c>TusDiskStore</c>, as the host's
-    /// <see cref="ITusStore"/>. The instance is also resolvable as <typeparamref name="TStore"/>.
+    /// Uses an already constructed store of the application's own as the host's <see cref="ITusStore"/>. The
+    /// instance is also resolvable as <typeparamref name="TStore"/>. For uploads on a local disk, select
+    /// <c>UseFileSystem</c> instead of passing tusdotnet's <c>TusDiskStore</c> here.
     /// </summary>
     /// <typeparam name="TStore">The store type.</typeparam>
     /// <param name="store">The store instance. The container does not dispose it.</param>

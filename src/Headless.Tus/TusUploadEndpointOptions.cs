@@ -49,8 +49,8 @@ public sealed class TusUploadEndpointOptions
     /// removes it on a deployment whose cleanup is turned off.
     /// </para>
     /// <para>
-    /// The store must implement <see cref="ITusUploadLifecycleStore"/>, as <c>TusS3Store</c> and
-    /// <c>TusAzureStore</c> do. tusdotnet's disk store does not, and mapping an endpoint that sets a retention
+    /// The store must implement <see cref="ITusUploadLifecycleStore"/>, as <c>TusS3Store</c>,
+    /// <c>TusAzureStore</c>, and <c>TusFileSystemStore</c> do. tusdotnet's disk store does not, and mapping an endpoint that sets a retention
     /// on such a store fails.
     /// </para>
     /// </remarks>

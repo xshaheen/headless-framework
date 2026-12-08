@@ -18,7 +18,7 @@ namespace Headless.Tus;
 [PublicAPI]
 public static class SetupTus
 {
-    private const string _StoresHint = "`UseS3`, `UseAzure`, or `UseStore`";
+    private const string _StoresHint = "`UseS3`, `UseAzure`, `UseFileSystem`, or `UseStore`";
 
     extension(IServiceCollection services)
     {
@@ -26,7 +26,7 @@ public static class SetupTus
         /// Registers the host's tus upload store, the upload endpoints declared through <c>AddUploadEndpoint</c>,
         /// and the job that removes expired incomplete uploads. The <paramref name="configure"/> callback must
         /// select exactly one store through a <c>Use*</c> member, such as <c>tus.UseS3(…)</c>,
-        /// <c>tus.UseAzure(…)</c>, or <c>tus.UseStore(…)</c>.
+        /// <c>tus.UseAzure(…)</c>, <c>tus.UseFileSystem(…)</c>, or <c>tus.UseStore(…)</c>.
         /// </summary>
         /// <param name="configure">
         /// Delegate that selects the store, declares the upload endpoints, and configures locks and cleanup.

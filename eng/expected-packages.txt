@@ -220,6 +220,7 @@ Headless.Testing.Testcontainers
 Headless.Tus
 Headless.Tus.Azure
 Headless.Tus.DistributedLocks
+Headless.Tus.FileSystem
 Headless.Tus.S3
 Headless.UnitOfWork
 Headless.UnitOfWork.Abstractions

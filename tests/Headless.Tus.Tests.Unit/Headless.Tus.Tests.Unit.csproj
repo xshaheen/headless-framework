@@ -12,7 +12,10 @@
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.DistributedLocks\Headless.Tus.DistributedLocks.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Tus.FileSystem\Headless.Tus.FileSystem.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.S3\Headless.Tus.S3.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+    <!-- The file-system store needs no container, so its conformance suites run here. -->
+    <ProjectReference Include="..\Headless.Tus.Tests.Harness\Headless.Tus.Tests.Harness.csproj" />
   </ItemGroup>
 </Project>

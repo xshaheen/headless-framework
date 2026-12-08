@@ -39,6 +39,9 @@ internal sealed class TusMetrics
     internal const string StageCreate = "create";
     internal const string StageWrite = "write";
 
+    /// <summary>A creating request the store refused because the volume has no room for it.</summary>
+    internal const string StageCapacity = "capacity";
+
     internal const string ResultSuccess = "success";
     internal const string ResultFailure = "failure";
 
@@ -95,8 +98,8 @@ internal sealed class TusMetrics
             UploadsRefusedName,
             unit: "{request}",
             description: "Creating or writing requests refused by the endpoint's upload rules or an application "
-                + "validator: a declared type, extension, metadata, or length it does not allow, or first bytes that "
-                + "do not match."
+                + "validator: a declared type, extension, metadata, or length it does not allow, first bytes that do "
+                + "not match, or a store with no room left for the upload."
         );
 
         _removed = meter.CreateCounter<long>(
