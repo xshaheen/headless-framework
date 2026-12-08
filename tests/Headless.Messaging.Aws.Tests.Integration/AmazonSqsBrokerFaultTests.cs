@@ -70,8 +70,8 @@ public sealed class AmazonSqsBrokerFaultTests(LocalStackTestFixture fixture) : B
         }
     }
 
-    // LocalStack keeps its queues in memory, so the queues are noted before the stop and created again after the start,
-    // as a real SQS outage would leave them.
+    // LocalStack keeps its queues in memory, so the queues are noted before the stop and created again on the start,
+    // before any client reaches LocalStack, as a real SQS outage would leave them.
     private static async Task _RestartAsync(FixedPortLocalStackFixture broker, CancellationToken cancellationToken)
     {
         List<string> queueNames;
@@ -83,15 +83,7 @@ public sealed class AmazonSqsBrokerFaultTests(LocalStackTestFixture fixture) : B
         }
 
         await broker.Container.StopAsync(cancellationToken);
-        await broker.PortCheck.StartAsync(broker.Container, cancellationToken);
-
-        using (var sqs = _CreateSqsClient(broker))
-        {
-            foreach (var queueName in queueNames)
-            {
-                await sqs.CreateQueueAsync(queueName, cancellationToken);
-            }
-        }
+        await broker.StartRestoringQueuesAsync(queueNames, cancellationToken);
     }
 
     private static AmazonSQSClient _CreateSqsClient(FixedPortLocalStackFixture broker)
