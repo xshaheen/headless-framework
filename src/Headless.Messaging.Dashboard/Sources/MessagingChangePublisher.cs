@@ -49,7 +49,12 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
         );
     }
 
-    public void OnStateWritten(MessageType messageType, MediumMessage message)
+    public void OnStateWritten(
+        MessageType messageType,
+        MediumMessage message,
+        StatusName? status = null,
+        bool isTerminal = false
+    )
     {
         // A row without a message id cannot be read back by it; the change reader still delivers it.
         if (

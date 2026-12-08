@@ -145,6 +145,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         var queueRecorded = _DecorateQueueTransport(services, store);
         _DecoratePipeline(services, store, awaitPublishedRecord: busRecorded || queueRecorded);
         _DecorateOnTerminal(services, store);
+        _RegisterStorageObserver(services, store);
 
         // Register the harness itself — does NOT own the ServiceProvider.
         services.AddSingleton(sp => new MessagingTestHarness(sp, store, ownsSp: false));
@@ -171,6 +172,12 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// Observed BEFORE the user-supplied callback runs.
     /// </summary>
     public IReadOnlyCollection<RecordedMessage> Terminal => _store.Terminal;
+
+    /// <summary>Gets a snapshot of all outbox storage state transitions observed after persistence committed.</summary>
+    public IReadOnlyCollection<RecordedStorageTransition> OutboxTransitions => _store.OutboxTransitions;
+
+    /// <summary>Gets a snapshot of all inbox storage state transitions observed after persistence committed.</summary>
+    public IReadOnlyCollection<RecordedStorageTransition> InboxTransitions => _store.InboxTransitions;
 
     // -------------------------------------------------------------------------
     // Awaitable assertions — Published
@@ -422,6 +429,194 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         return _store.WaitForAsync(
             typeof(T),
             MessageObservationType.Terminal,
+            lane,
+            predicate: null,
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Awaitable assertions — Outbox storage settlement
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Waits until an outbox row of type <typeparamref name="T"/> persists <paramref name="status"/>,
+    /// signaled after the storage update commits, or throws <see cref="MessageObservationTimeoutException"/>
+    /// if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForOutboxStatusAsync<T>(
+        StatusName status,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Publish,
+            status,
+            lane: null,
+            predicate: null,
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Waits until an outbox row of type <typeparamref name="T"/> satisfying <paramref name="predicate"/>
+    /// persists <paramref name="status"/>, signaled after the storage update commits, or throws
+    /// <see cref="MessageObservationTimeoutException"/> if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForOutboxStatusAsync<T>(
+        StatusName status,
+        Func<T, bool> predicate,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(predicate);
+
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Publish,
+            status,
+            lane: null,
+            obj => predicate((T)obj),
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Waits until an outbox row of type <typeparamref name="T"/> on <paramref name="lane"/> persists
+    /// <paramref name="status"/>, signaled after the storage update commits, or throws
+    /// <see cref="MessageObservationTimeoutException"/> if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForOutboxStatusAsync<T>(
+        StatusName status,
+        MessageLane lane,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Publish,
+            status,
+            lane,
+            predicate: null,
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Awaitable assertions — Inbox storage settlement
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> commits as <see cref="StatusName.Succeeded"/>.
+    /// In transactional inbox mode this signals only after the database transaction (including consumer-written
+    /// rows and the inbox completion) has durably committed; in non-transactional mode it signals after the
+    /// storage status update returns.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxCommittedAsync<T>(
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return WaitForInboxStatusAsync<T>(StatusName.Succeeded, timeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> satisfying <paramref name="predicate"/>
+    /// commits as <see cref="StatusName.Succeeded"/>.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxCommittedAsync<T>(
+        Func<T, bool> predicate,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return WaitForInboxStatusAsync(StatusName.Succeeded, predicate, timeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> on <paramref name="lane"/> commits as
+    /// <see cref="StatusName.Succeeded"/>.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxCommittedAsync<T>(
+        MessageLane lane,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return WaitForInboxStatusAsync<T>(StatusName.Succeeded, lane, timeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> persists <paramref name="status"/>,
+    /// signaled after the storage update or database transaction commits, or throws
+    /// <see cref="MessageObservationTimeoutException"/> if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxStatusAsync<T>(
+        StatusName status,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Subscribe,
+            status,
+            lane: null,
+            predicate: null,
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> satisfying <paramref name="predicate"/>
+    /// persists <paramref name="status"/>, signaled after the storage update or database transaction commits,
+    /// or throws <see cref="MessageObservationTimeoutException"/> if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxStatusAsync<T>(
+        StatusName status,
+        Func<T, bool> predicate,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(predicate);
+
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Subscribe,
+            status,
+            lane: null,
+            obj => predicate((T)obj),
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Waits until an inbox row of type <typeparamref name="T"/> on <paramref name="lane"/> persists
+    /// <paramref name="status"/>, signaled after the storage update or database transaction commits,
+    /// or throws <see cref="MessageObservationTimeoutException"/> if <paramref name="timeout"/> elapses.
+    /// </summary>
+    public Task<RecordedStorageTransition> WaitForInboxStatusAsync<T>(
+        StatusName status,
+        MessageLane lane,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _store.WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Subscribe,
+            status,
             lane,
             predicate: null,
             timeout ?? DefaultTimeout,
@@ -894,6 +1089,17 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     await original(info, ct).ConfigureAwait(false);
                 }
             };
+        });
+    }
+
+    private static void _RegisterStorageObserver(IServiceCollection services, MessageObservationStore store)
+    {
+        services.AddSingleton<IMessageStateObserver>(sp =>
+        {
+            var serializer = sp.GetRequiredService<IMessageSerializer>();
+            var methodMatcherCache = sp.GetService<MethodMatcherCache>();
+            var logger = sp.GetService<ILogger<RecordingMessageStateObserver>>();
+            return new RecordingMessageStateObserver(store, serializer, methodMatcherCache, logger);
         });
     }
 

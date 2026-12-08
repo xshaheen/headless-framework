@@ -126,4 +126,10 @@ public enum MessageObservationType
     /// cannot lose the observation.
     /// </summary>
     Terminal = 3,
+
+    /// <summary>An outbox storage row persisted a status transition.</summary>
+    OutboxStatus = 4,
+
+    /// <summary>An inbox storage row persisted or committed a status transition.</summary>
+    InboxStatus = 5,
 }

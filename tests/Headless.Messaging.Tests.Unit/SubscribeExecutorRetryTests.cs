@@ -177,7 +177,105 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
 
         // then
-        observer.Received(1).OnStateWritten(MessageType.Subscribe, message);
+        observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
+    }
+
+    [Fact]
+    public async Task should_tell_state_observers_after_transactional_inbox_commit_and_not_before()
+    {
+        // given
+        var storage = Substitute.For<IDataStorage>();
+        var invoker = Substitute.For<ISubscribeInvoker>();
+        invoker
+            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
+        var observer = Substitute.For<IMessageStateObserver>();
+        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
+        var message = _CreateMediumMessage();
+        message.InboxKey = new InboxKey(
+            TenantId: null,
+            message.Origin.Id,
+            MessageLane.Bus,
+            "test.messageName",
+            "v1",
+            CancellationExecutorTestConsumer.Identity,
+            Generation: 0
+        );
+
+        var observedBeforeCommit = false;
+        var runner = Substitute.For<IInboxTransactionRunner>();
+        runner
+            .ExecuteAsync(
+                Arg.Any<MediumMessage>(),
+                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async call =>
+            {
+                await call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(
+                        Substitute.For<IUnitOfWork>(),
+                        call.ArgAt<CancellationToken>(2)
+                    )
+                    .ConfigureAwait(false);
+                observedBeforeCommit = observer.ReceivedCalls().Any();
+            });
+
+        await using var dispatchServices = new ServiceCollection()
+            .AddScoped<IInboxTransactionRunner>(_ => runner)
+            .BuildServiceProvider();
+
+        // when
+        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        observedBeforeCommit.Should().BeFalse();
+        observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
+    }
+
+    [Fact]
+    public async Task should_not_tell_state_observers_when_transactional_inbox_commit_fails()
+    {
+        // given
+        var storage = Substitute.For<IDataStorage>();
+        var invoker = Substitute.For<ISubscribeInvoker>();
+        invoker
+            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
+        var observer = Substitute.For<IMessageStateObserver>();
+        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
+        var message = _CreateMediumMessage();
+        message.InboxKey = new InboxKey(
+            TenantId: null,
+            message.Origin.Id,
+            MessageLane.Bus,
+            "test.messageName",
+            "v1",
+            CancellationExecutorTestConsumer.Identity,
+            Generation: 0
+        );
+
+        var runner = Substitute.For<IInboxTransactionRunner>();
+        runner
+            .ExecuteAsync(
+                Arg.Any<MediumMessage>(),
+                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+                throw new UncommittedInboxCommitException(message.StorageId, new InvalidOperationException("boom"))
+            );
+
+        await using var dispatchServices = new ServiceCollection()
+            .AddScoped<IInboxTransactionRunner>(_ => runner)
+            .BuildServiceProvider();
+
+        // when
+        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
     }
 
     [Fact]
@@ -209,7 +307,7 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
 
         // then
-        observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!);
+        observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
     }
 
     [Fact]

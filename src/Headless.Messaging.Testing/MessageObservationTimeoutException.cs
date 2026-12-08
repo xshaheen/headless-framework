@@ -20,6 +20,12 @@ public sealed class MessageObservationTimeoutException : TimeoutException
     /// <summary>Messages that were recorded in the observed collection during the wait.</summary>
     public IReadOnlyList<RecordedMessage> ObservedMessages { get; }
 
+    /// <summary>The persisted storage status that was expected, for storage-settlement waits.</summary>
+    public StatusName? ExpectedStatus { get; }
+
+    /// <summary>Storage transitions that were recorded during the wait, for storage-settlement waits.</summary>
+    public IReadOnlyList<RecordedStorageTransition> ObservedTransitions { get; }
+
     /// <summary>Whether a predicate filter was active during the wait.</summary>
     public bool HasPredicate { get; }
 
@@ -36,6 +42,35 @@ public sealed class MessageObservationTimeoutException : TimeoutException
         ObservationType = observationType;
         Elapsed = elapsed;
         ObservedMessages = observedMessages;
+        ObservedTransitions = [];
+        HasPredicate = hasPredicate;
+    }
+
+    internal MessageObservationTimeoutException(
+        Type expectedType,
+        MessageObservationType observationType,
+        StatusName expectedStatus,
+        TimeSpan elapsed,
+        IReadOnlyList<RecordedStorageTransition> observedTransitions,
+        bool hasPredicate = false
+    )
+        : base(
+            _BuildStorageMessage(
+                expectedType,
+                observationType,
+                expectedStatus,
+                elapsed,
+                observedTransitions,
+                hasPredicate
+            )
+        )
+    {
+        ExpectedType = expectedType;
+        ObservationType = observationType;
+        ExpectedStatus = expectedStatus;
+        Elapsed = elapsed;
+        ObservedMessages = [];
+        ObservedTransitions = observedTransitions;
         HasPredicate = hasPredicate;
     }
 
@@ -85,6 +120,63 @@ public sealed class MessageObservationTimeoutException : TimeoutException
         {
             sb.AppendLine(
                 "Note: a predicate filter was active — the message type was observed but did not match the predicate."
+            );
+        }
+
+        return sb.ToString();
+    }
+
+    private static string _BuildStorageMessage(
+        Type expectedType,
+        MessageObservationType observationType,
+        StatusName expectedStatus,
+        TimeSpan elapsed,
+        IReadOnlyList<RecordedStorageTransition> observedTransitions,
+        bool hasPredicate
+    )
+    {
+        var sb = new StringBuilder();
+
+        sb.AppendLine(
+            CultureInfo.InvariantCulture,
+            $"Timed out after {elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s waiting for {observationType} ({expectedStatus}) of {expectedType.Name}."
+        );
+
+        if (observedTransitions.Count == 0)
+        {
+            sb.Append("No ").Append(observationType).AppendLine(" transitions were recorded during the wait.");
+        }
+        else
+        {
+            sb.Append("Observed ")
+                .Append(observationType)
+                .Append(" transitions during the wait (")
+                .Append(observedTransitions.Count)
+                .AppendLine("):");
+
+            foreach (var transition in observedTransitions.Take(10))
+            {
+                sb.Append("  - [")
+                    .Append(transition.MessageType.Name)
+                    .Append("] id=")
+                    .Append(transition.MessageId)
+                    .Append(" storageId=")
+                    .Append(transition.StorageId)
+                    .Append(" status=")
+                    .Append(transition.Status)
+                    .Append(" terminal=")
+                    .Append(transition.IsTerminal)
+                    .Append(" lane=")
+                    .Append(transition.Lane)
+                    .Append(" messageName=")
+                    .AppendLine(transition.MessageName);
+            }
+        }
+
+        if (hasPredicate)
+        {
+            sb.AppendLine(
+                "Note: a predicate or lane filter was active — a matching status transition may have been observed but did not match the filter."
             );
         }
 

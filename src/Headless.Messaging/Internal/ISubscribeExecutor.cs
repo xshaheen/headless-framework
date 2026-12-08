@@ -539,6 +539,7 @@ internal sealed class SubscribeExecutor(
                     }
 
                     executionState?.RecordLeaseTransition(affected: true, keepLease: false);
+                    _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Succeeded, isTerminal: true);
                     await _ReportSuccessfulStateAsync(message).ConfigureAwait(false);
                 }
                 else
@@ -758,7 +759,7 @@ internal sealed class SubscribeExecutor(
 
         if (updated)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message);
+            _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Succeeded, isTerminal: true);
         }
         else
         {
@@ -811,7 +812,7 @@ internal sealed class SubscribeExecutor(
         executionState.RecordLeaseTransition(affected: true, keepLease: false);
         if (deferred)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message);
+            _stateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
         }
 
         return MessagingRetryAttempt.Completed(OperateResult.Success);
@@ -1021,7 +1022,7 @@ internal sealed class SubscribeExecutor(
         executionState?.RecordLeaseTransition(affected, keepLease: false);
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message);
+            _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Scheduled, isTerminal: false);
         }
 
         _ReleaseHalfOpenProbe(message);
@@ -1171,7 +1172,12 @@ internal sealed class SubscribeExecutor(
 
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message);
+            _stateObservers.Notify(
+                MessageType.Subscribe,
+                message,
+                state.NextStatus,
+                isTerminal: decision.Outcome != MessagingRetryDecision.Kind.Continue
+            );
         }
 
         // The terminal write took effect, so this attempt owns the request's outcome and answers it, before the

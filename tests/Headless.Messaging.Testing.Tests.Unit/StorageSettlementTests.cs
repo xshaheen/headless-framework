@@ -1,0 +1,563 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Text.Json;
+using Headless.Messaging;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
+using Headless.Messaging.Testing;
+using Headless.Messaging.Testing.Internal;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Tests;
+
+public sealed class StorageSettlementTests : TestBase
+{
+    private static Task<MessagingTestHarness> _CreateHarnessAsync(
+        Action<IServiceCollection, MessagingSetupBuilder> configure
+    )
+    {
+        return MessagingTestHarness.CreateAsync(services =>
+        {
+            services.AddHeadlessMessaging(setup =>
+            {
+                setup.UseInMemory();
+                setup.UseInMemoryStorage();
+                setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                configure(services, setup);
+            });
+        });
+    }
+
+    // ─── Outbox settlement waits ─────────────────────────────────────────────
+
+    [Fact]
+    public async Task wait_for_outbox_status_succeeded_resolves_after_storage_persists_succeeded()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-OUT-1", 42m), cancellationToken: AbortToken);
+        var transition = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Succeeded,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        transition.Direction.Should().Be(MessageType.Publish);
+        transition.Status.Should().Be(StatusName.Succeeded);
+        transition.IsTerminal.Should().BeTrue();
+        transition.Lane.Should().Be(MessageLane.Bus);
+        transition.StorageId.Should().NotBeEmpty();
+        transition.MessageId.Should().NotBeNullOrEmpty();
+        transition.MessageName.Should().Be("order-created");
+        transition.MessageType.Should().Be<OrderCreatedEvent>();
+        transition.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-OUT-1");
+        transition.ExceptionInfo.Should().BeNull();
+        harness.OutboxTransitions.Should().Contain(transition);
+
+        // The persisted row must already reflect Succeeded when WaitForOutboxStatusAsync returns.
+        var monitoring = harness.ServiceProvider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        var row = await monitoring.GetPublishedMessageAsync(transition.StorageId, AbortToken);
+        row.Should().NotBeNull();
+        row.StatusName.Should().Be(StatusName.Succeeded);
+    }
+
+    [Fact]
+    public async Task wait_for_outbox_status_supports_predicate_and_lane_filters()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.AddSingleton<LaneRecorder>();
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<LaneModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-BUS", 10m), cancellationToken: AbortToken);
+        await harness.Queue.EnqueueAsync(new OrderCreatedEvent("ORD-QUEUE", 20m), cancellationToken: AbortToken);
+
+        var byPredicate = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Succeeded,
+            m => string.Equals(m.OrderId, "ORD-QUEUE", StringComparison.Ordinal),
+            cancellationToken: AbortToken
+        );
+        var byLane = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Succeeded,
+            MessageLane.Queue,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        byPredicate.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-QUEUE");
+        byLane.Lane.Should().Be(MessageLane.Queue);
+        byLane.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-QUEUE");
+    }
+
+    [Fact]
+    public async Task wait_for_outbox_status_failed_resolves_when_publish_fails_terminally()
+    {
+        // given — a clock that makes the publish's delivery deadline already expired at dispatch
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.AddSingleton<TimeProvider>(clock);
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        // when — enlist with a 5s deadline, then advance the clock past it before the unit commits and dispatches
+        await harness.RunInUnitOfWorkAsync(
+            async (_, unit) =>
+            {
+                await unit.Outbox.PublishAsync(
+                    new OrderCreatedEvent("ORD-EXPIRED", 1m),
+                    new OutboxOptions { DeliverWithin = TimeSpan.FromSeconds(5) },
+                    AbortToken
+                );
+                clock.Advance(TimeSpan.FromSeconds(10));
+            }
+        );
+
+        var transition = await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Failed,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        transition.Direction.Should().Be(MessageType.Publish);
+        transition.Status.Should().Be(StatusName.Failed);
+        transition.IsTerminal.Should().BeTrue();
+        transition.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-EXPIRED");
+        transition.ExceptionInfo.Should().NotBeNullOrEmpty();
+
+        var monitoring = harness.ServiceProvider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        var row = await monitoring.GetPublishedMessageAsync(transition.StorageId, AbortToken);
+        row.Should().NotBeNull();
+        row.StatusName.Should().Be(StatusName.Failed);
+    }
+
+    // ─── Inbox settlement waits ──────────────────────────────────────────────
+
+    [Fact]
+    public async Task wait_for_inbox_committed_resolves_after_storage_persists_succeeded()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-IN-1", 55m), cancellationToken: AbortToken);
+        var transition = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
+
+        // then
+        transition.Direction.Should().Be(MessageType.Subscribe);
+        transition.Status.Should().Be(StatusName.Succeeded);
+        transition.IsTerminal.Should().BeTrue();
+        transition.Lane.Should().Be(MessageLane.Bus);
+        transition.StorageId.Should().NotBeEmpty();
+        transition.MessageId.Should().NotBeNullOrEmpty();
+        transition.MessageType.Should().Be<OrderCreatedEvent>();
+        transition.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-IN-1");
+        harness.InboxTransitions.Should().Contain(transition);
+
+        var monitoring = harness.ServiceProvider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        var row = await monitoring.GetReceivedMessageAsync(transition.StorageId, AbortToken);
+        row.Should().NotBeNull();
+        row.StatusName.Should().Be(StatusName.Succeeded);
+    }
+
+    [Fact]
+    public async Task wait_for_inbox_committed_supports_predicate_and_lane_filters()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.AddSingleton<LaneRecorder>();
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<LaneModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-IN-BUS", 10m), cancellationToken: AbortToken);
+        await harness.Queue.EnqueueAsync(new OrderCreatedEvent("ORD-IN-QUEUE", 20m), cancellationToken: AbortToken);
+
+        var byPredicate = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            m => string.Equals(m.OrderId, "ORD-IN-QUEUE", StringComparison.Ordinal),
+            cancellationToken: AbortToken
+        );
+        var byLane = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            MessageLane.Queue,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        byPredicate.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-IN-QUEUE");
+        byLane.Lane.Should().Be(MessageLane.Queue);
+        byLane.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-IN-QUEUE");
+    }
+
+    [Fact]
+    public async Task wait_for_inbox_status_failed_resolves_when_consumer_exhausts_retries()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, setup) =>
+            {
+                setup.DefaultFailurePolicy(static _ => { });
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<FailingModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-FAIL", 99m), cancellationToken: AbortToken);
+        var transition = await harness.WaitForInboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Failed,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        transition.Direction.Should().Be(MessageType.Subscribe);
+        transition.Status.Should().Be(StatusName.Failed);
+        transition.IsTerminal.Should().BeTrue();
+        transition.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-FAIL");
+        transition.ExceptionInfo.Should().NotBeNullOrEmpty();
+
+        var monitoring = harness.ServiceProvider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        var row = await monitoring.GetReceivedMessageAsync(transition.StorageId, AbortToken);
+        row.Should().NotBeNull();
+        row.StatusName.Should().Be(StatusName.Failed);
+    }
+
+    // ─── Transactional inbox post-commit ordering ────────────────────────────
+
+    [Fact]
+    public async Task wait_for_inbox_committed_signals_strictly_after_transactional_commit_not_when_handler_returns()
+    {
+        // given — a gated transactional inbox runner where the handler returns before the DB transaction commits
+        var handlerReturned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var committedRowVisible = false;
+
+        var runner = new GatedInboxTransactionRunner(
+            onHandlerReturned: () => handlerReturned.TrySetResult(),
+            waitForCommitGate: () => allowCommit.Task,
+            onCommitCompleted: () => Volatile.Write(ref committedRowVisible, true)
+        );
+
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddHeadlessMessaging(setup =>
+                {
+                    setup.UseInMemory();
+                    setup.UseInMemoryStorage();
+                    setup.Options.MinimumInboxGuarantee = InboxGuarantee.Transactional;
+                    services.AddSingleton<IInboxTransactionRunner>(runner);
+                    services.ConfigureMessaging(messaging =>
+                    {
+                        messaging.Message<OrderCreatedEvent>("order-created");
+                        messaging.AddModule<OrderCreatedModule>();
+                    });
+                });
+
+                // Upgrade the InMemory storage capability declaration to Transactional so SubscribeExecutor routes
+                // through our gated IInboxTransactionRunner while keeping the harness fully in-process.
+                var storageCaps = services
+                    .Where(d =>
+                        d.ImplementationInstance is MessagingProviderCapabilities caps
+                        && caps.Role == MessagingProviderRole.Storage
+                    )
+                    .ToArray();
+                foreach (var descriptor in storageCaps)
+                {
+                    services.Remove(descriptor);
+                }
+
+                services.AddMessagingProviderCapabilities(
+                    MessagingProviderCapabilities.Storage(
+                        "InMemory",
+                        [MessageLane.Bus, MessageLane.Queue],
+                        supportsDelayedScheduling: true,
+                        inboxGuarantee: InboxGuarantee.Transactional
+                    )
+                );
+            },
+            AbortToken
+        );
+
+        // when — start waiting for both Consumed and InboxCommitted before publishing
+        var committedTask = harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-TX-1", 75m), cancellationToken: AbortToken);
+
+        // WaitForConsumedAsync resolves as soon as the handler returns — BEFORE the transaction commits
+        var consumed = await harness.WaitForConsumedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
+        await handlerReturned.Task.WaitAsync(MessagingTestHarness.DefaultTimeout, AbortToken);
+
+        // then — the DB side effect is not committed yet, and WaitForInboxCommittedAsync has NOT signaled yet
+        consumed.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-TX-1");
+        Volatile.Read(ref committedRowVisible).Should().BeFalse();
+        committedTask.IsCompleted.Should().BeFalse();
+
+        // when — release the transaction commit gate
+        allowCommit.SetResult();
+        var committed = await committedTask;
+
+        // then — WaitForInboxCommittedAsync signals strictly after commit, so the DB side effect is visible
+        Volatile.Read(ref committedRowVisible).Should().BeTrue();
+        committed.Direction.Should().Be(MessageType.Subscribe);
+        committed.Status.Should().Be(StatusName.Succeeded);
+        committed.IsTerminal.Should().BeTrue();
+        committed.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-TX-1");
+    }
+
+    // ─── Timeouts & Reset ────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task wait_for_storage_status_throws_timeout_exception_with_observed_transitions()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-OK", 10m), cancellationToken: AbortToken);
+        await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(StatusName.Succeeded, cancellationToken: AbortToken);
+
+        // when — wait for Failed when only Succeeded was observed
+        var act = () =>
+            harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+                StatusName.Failed,
+                timeout: TimeSpan.FromMilliseconds(20),
+                cancellationToken: AbortToken
+            );
+
+        // then
+        var ex = (await act.Should().ThrowAsync<MessageObservationTimeoutException>()).Which;
+        ex.ExpectedType.Should().Be<OrderCreatedEvent>();
+        ex.ObservationType.Should().Be(MessageObservationType.OutboxStatus);
+        ex.ExpectedStatus.Should().Be(StatusName.Failed);
+        ex.ObservedMessages.Should().BeEmpty();
+        ex.ObservedTransitions.Should().ContainSingle(t => t.Status == StatusName.Succeeded);
+        ex.Message.Should().Contain("OutboxStatus (Failed)");
+        ex.Message.Should().Contain("status=Succeeded");
+    }
+
+    [Fact]
+    public async Task wait_for_inbox_status_timeout_reports_no_transitions_and_filter_note()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        // when
+        var act = () =>
+            harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+                m => string.Equals(m.OrderId, "MISSING", StringComparison.Ordinal),
+                timeout: TimeSpan.FromMilliseconds(20),
+                cancellationToken: AbortToken
+            );
+
+        // then
+        var ex = (await act.Should().ThrowAsync<MessageObservationTimeoutException>()).Which;
+        ex.ObservationType.Should().Be(MessageObservationType.InboxStatus);
+        ex.ExpectedStatus.Should().Be(StatusName.Succeeded);
+        ex.HasPredicate.Should().BeTrue();
+        ex.ObservedTransitions.Should().BeEmpty();
+        ex.Message.Should().Contain("No InboxStatus transitions were recorded");
+        ex.Message.Should().Contain("predicate or lane filter was active");
+    }
+
+    [Fact]
+    public async Task reset_clears_storage_transitions_and_faults_pending_storage_waiters()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+            }
+        );
+
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-RST", 10m), cancellationToken: AbortToken);
+        await harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(StatusName.Succeeded, cancellationToken: AbortToken);
+        await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
+
+        harness.OutboxTransitions.Should().NotBeEmpty();
+        harness.InboxTransitions.Should().NotBeEmpty();
+
+        var pendingOutboxWait = harness.WaitForOutboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Failed,
+            cancellationToken: AbortToken
+        );
+
+        // when
+        await harness.ResetAsync(cancellationToken: AbortToken);
+
+        // then
+        harness.OutboxTransitions.Should().BeEmpty();
+        harness.InboxTransitions.Should().BeEmpty();
+        await FluentActions
+            .Awaiting(() => pendingOutboxWait)
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*ResetAsync*");
+    }
+
+    // ─── Observer unit edge cases ────────────────────────────────────────────
+
+    [Fact]
+    public void recording_message_state_observer_handles_null_status_cleared_round_json_and_fallback()
+    {
+        // given
+        var store = new MessageObservationStore();
+        var serializer = new JsonUtf8Serializer(Options.Create(new MessagingOptions()));
+        var logger = NullLogger<RecordingMessageStateObserver>.Instance;
+        var observer = new RecordingMessageStateObserver(store, serializer, methodMatcherCache: null, logger);
+
+        var messageId = Guid.NewGuid().ToString("N");
+        var jsonElement = JsonSerializer.SerializeToElement(new OrderCreatedEvent("ORD-JSON", 12m));
+        var jsonMessage = _CreateMediumMessage(
+            jsonElement,
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = messageId,
+                [Headers.MessageName] = "order-created",
+                [Headers.Type] = typeof(OrderCreatedEvent).AssemblyQualifiedName,
+                [Headers.CorrelationId] = "corr-1",
+            }
+        );
+
+        // 1. Null status (e.g. rate-limit deferral) is ignored
+        observer.OnStateWritten(MessageType.Subscribe, jsonMessage, status: null, isTerminal: false);
+        store.InboxTransitions.Should().BeEmpty();
+
+        // 2. Stale reset generation is ignored
+        var staleMessage = _CreateMediumMessage(
+            jsonElement,
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "stale",
+                [Headers.Type] = typeof(OrderCreatedEvent).AssemblyQualifiedName,
+                [RecordingHeaders.ResetGeneration] = "999",
+            }
+        );
+        observer.OnStateWritten(MessageType.Subscribe, staleMessage, StatusName.Succeeded, isTerminal: true);
+        store.InboxTransitions.Should().BeEmpty();
+
+        // 3. JsonElement payload is deserialized to OrderCreatedEvent
+        observer.OnStateWritten(MessageType.Subscribe, jsonMessage, StatusName.Succeeded, isTerminal: true);
+        var recorded = store.InboxTransitions.Should().ContainSingle().Subject;
+        recorded.MessageType.Should().Be<OrderCreatedEvent>();
+        recorded.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-JSON");
+        recorded.CorrelationId.Should().Be("corr-1");
+
+        // 4. Invalid JSON string falls back to MediumMessage without throwing
+        var badJsonMessage = _CreateMediumMessage(
+            "{not-valid-json",
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "bad-json",
+                [Headers.Type] = typeof(OrderCreatedEvent).AssemblyQualifiedName,
+            }
+        );
+        observer.OnStateWritten(MessageType.Publish, badJsonMessage, StatusName.Failed, isTerminal: true);
+        var fallback = store.OutboxTransitions.Should().ContainSingle().Subject;
+        fallback.MessageType.Should().Be<MediumMessage>();
+        fallback.Message.Should().BeSameAs(badJsonMessage);
+    }
+
+    private static MediumMessage _CreateMediumMessage(object? value, Dictionary<string, string?> headers)
+    {
+        return new MediumMessage
+        {
+            StorageId = Guid.NewGuid(),
+            Origin = new Message(headers, value),
+            Content = string.Empty,
+            Lane = MessageLane.Bus,
+            Added = DateTimeOffset.UnixEpoch,
+        };
+    }
+
+    private sealed class GatedInboxTransactionRunner(
+        Action onHandlerReturned,
+        Func<Task> waitForCommitGate,
+        Action onCommitCompleted
+    ) : IInboxTransactionRunner
+    {
+        public async Task ExecuteAsync(
+            MediumMessage message,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        )
+        {
+            var unitOfWork = Substitute.For<IUnitOfWork>();
+            await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
+            onHandlerReturned();
+            await waitForCommitGate().ConfigureAwait(false);
+            onCommitCompleted();
+        }
+    }
+}

@@ -130,7 +130,7 @@ internal static class RecordingTransportRecorder
 
         if (message.Body.Length > 0 && messageTypeName != null)
         {
-            var resolvedType = _ResolveType(messageTypeName);
+            var resolvedType = ResolveType(messageTypeName);
 
             if (resolvedType != null)
             {
@@ -159,7 +159,7 @@ internal static class RecordingTransportRecorder
         store.Record(recorded, MessageObservationType.Published);
     }
 
-    private static Type? _ResolveType(string typeName)
+    internal static Type? ResolveType(string typeName)
     {
         return _TypeCache.GetOrAdd(
             typeName,
