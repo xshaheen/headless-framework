@@ -20,6 +20,7 @@ dotnet add package Headless.Messaging.Testing
 Choose an entry point:
 
 - **`services.AddMessagingTestHarness()`** decorates an existing host's messaging registrations (a `WebApplicationFactory`, an `IHost`). Call it after `AddHeadlessMessaging(...)`.
+- **`services.AddMessagingStateObserver()`** registers a transport-agnostic `MessageStateObserver` that observes post-commit outbox and inbox transitions (`WaitForOutboxStatusAsync`, `WaitForInboxCommittedAsync`, `WaitForInboxStatusAsync`) over **any** transport (RabbitMQ, Kafka, Redis, Amazon SQS, Azure Service Bus, NATS, or in-memory) and any storage, without replacing the host's broker or disabling parallelism. Use it in real-broker integration tests that need deterministic storage settlement waits without polling outbox or inbox tables.
 - **`MessagingTestHarness.CreateAsync(...)`** builds and owns a standalone test `ServiceProvider`. Dispose the harness after each test.
 - **`services.ReplaceMessagingTransportWithInMemory()`** swaps the broker transport an application registered (RabbitMQ, Kafka, Amazon SQS, Azure Service Bus, NATS, Redis, or a custom `IMessagesOptionsExtension`) for the in-memory transport, so the application's own registration runs without a broker. Each [named transport](transports.md#named-transports) becomes a named in-memory transport of its own, so routing stays as in production, and `AddMessagingTestHarness()` records publishes through every transport. Call it after `AddHeadlessMessaging` and before `AddMessagingTestHarness()`.
 
