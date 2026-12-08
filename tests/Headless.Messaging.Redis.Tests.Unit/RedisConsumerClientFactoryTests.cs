@@ -21,7 +21,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     {
         var factory = new RedisConsumerClientFactory(
             Options.Create(new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }),
-            Substitute.For<IRedisStreamManager>(),
+            new InMemoryConsumerNameLeases().Streams(),
             _HostIdentity("host-a"),
             LoggerFactory.CreateLogger<RedisConsumerClient>()
         );
@@ -38,7 +38,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     public async Task should_create_consumer_client_with_specified_group()
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -67,7 +67,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     )
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -99,7 +99,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     public async Task should_create_client_with_zero_concurrency()
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -121,7 +121,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     public async Task should_create_multiple_independent_clients()
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -141,7 +141,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     public async Task should_create_bus_consumer_lane()
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -161,7 +161,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     public async Task should_give_each_live_client_of_one_group_its_own_stable_consumer_name()
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
@@ -200,7 +200,7 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
     )
     {
         // given
-        var mockStreamManager = Substitute.For<IRedisStreamManager>();
+        var mockStreamManager = new InMemoryConsumerNameLeases().Streams();
         var factory = new RedisConsumerClientFactory(
             Options.Create(new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }),
             mockStreamManager,
@@ -228,25 +228,33 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
             );
     }
 
-    [Fact]
-    public async Task should_give_two_processes_on_one_machine_different_names_when_their_host_names_differ()
+    [Theory]
+    [InlineData("worker-a", "worker-b", "orders:worker-a:0", "orders:worker-b:0")]
+    [InlineData("worker-a", "worker-a", "orders:worker-a:0", "orders:worker-a:1")]
+    public async Task should_give_two_processes_sharing_one_redis_different_names(
+        string firstHostName,
+        string secondHostName,
+        string expectedFirstName,
+        string expectedSecondName
+    )
     {
-        // given - two factories stand in for two processes, each with its own in-memory slot set
-        var firstStreams = Substitute.For<IRedisStreamManager>();
-        var secondStreams = Substitute.For<IRedisStreamManager>();
+        // given - two factories stand in for two processes, and one lease store for the Redis they share
+        var leases = new InMemoryConsumerNameLeases();
+        var firstStreams = leases.Streams();
+        var secondStreams = leases.Streams();
         var options = Options.Create(
             new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }
         );
         var first = new RedisConsumerClientFactory(
             options,
             firstStreams,
-            _HostIdentity("worker-a"),
+            _HostIdentity(firstHostName),
             LoggerFactory.CreateLogger<RedisConsumerClient>()
         );
         var second = new RedisConsumerClientFactory(
             options,
             secondStreams,
-            _HostIdentity("worker-b"),
+            _HostIdentity(secondHostName),
             LoggerFactory.CreateLogger<RedisConsumerClient>()
         );
         var request = new ConsumerClientRequest("orders", 1, MessageLane.Queue);
@@ -258,8 +266,74 @@ public sealed class RedisConsumerClientFactoryTests : TestBase
         await _ListenOnceAsync(secondClient);
 
         // then
-        _PendingReadNames(firstStreams).Should().Equal("orders:worker-a:0");
-        _PendingReadNames(secondStreams).Should().Equal("orders:worker-b:0");
+        _PendingReadNames(firstStreams).Should().Equal(expectedFirstName);
+        _PendingReadNames(secondStreams).Should().Equal(expectedSecondName);
+    }
+
+    [Fact]
+    public async Task should_report_a_redis_failure_while_leasing_a_name_as_a_broker_connection_failure()
+    {
+        // given
+        var streams = Substitute.For<IRedisStreamManager>();
+        streams
+            .TryLeaseConsumerNameAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                Task.FromException<bool>(
+                    new RedisConnectionException(
+                        ConnectionFailureType.UnableToConnect,
+                        CommandFlags.None,
+                        "down",
+                        innerException: null,
+                        CommandStatus.Unknown
+                    )
+                )
+            );
+        var factory = new RedisConsumerClientFactory(
+            Options.Create(new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }),
+            streams,
+            _HostIdentity("host-a"),
+            LoggerFactory.CreateLogger<RedisConsumerClient>()
+        );
+
+        // when
+        var act = async () =>
+            await factory.CreateAsync(new ConsumerClientRequest("orders", 1, MessageLane.Queue), AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<BrokerConnectionException>()).WithInnerException<RedisConnectionException>();
+    }
+
+    [Fact]
+    public async Task should_lease_no_name_for_an_every_instance_client()
+    {
+        // given
+        var leases = new InMemoryConsumerNameLeases();
+        var factory = new RedisConsumerClientFactory(
+            Options.Create(new RedisMessagingOptions { Configuration = ConfigurationOptions.Parse("localhost:6379") }),
+            leases.Streams(),
+            _HostIdentity("host-a"),
+            LoggerFactory.CreateLogger<RedisConsumerClient>()
+        );
+
+        // when
+        await using var client = await factory.CreateAsync(
+            new ConsumerClientRequest(
+                "orders",
+                1,
+                MessageLane.Bus,
+                ConsumerSubscriptionKind.EveryInstance,
+                Guid.NewGuid()
+            ),
+            AbortToken
+        );
+
+        // then
+        leases.HeldKeys.Should().BeEmpty();
     }
 
     private static IHostIdentityAccessor _HostIdentity(string hostName)
