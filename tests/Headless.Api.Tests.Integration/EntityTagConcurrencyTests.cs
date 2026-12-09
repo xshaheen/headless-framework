@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Text.Json;
 using Headless;
 using Headless.Api;
+using Headless.Api.Resources;
 using Headless.Checks;
 using Headless.Context;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -40,6 +43,74 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
     }
 
+    [Fact]
+    public async Task should_send_the_entity_tag_of_the_value_an_envelope_wraps()
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var taggedResponse = await client.GetAsync("/envelopes/tagged/42", AbortToken);
+        using var untaggedResponse = await client.GetAsync("/envelopes/untagged", AbortToken);
+
+        taggedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        taggedResponse.Headers.ETag!.Tag.Should().Be("\"version-42\"");
+        untaggedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        untaggedResponse.Headers.ETag.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_answer_428_when_a_handler_requires_an_if_match_tag_the_request_did_not_send()
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var response = await client.PutAsync("/versioned/42", content: null, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+    }
+
+    [Fact]
+    public async Task should_accept_if_none_match_any_as_create_only_only_where_the_endpoint_allows_it()
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var createOnlyRequest = _IfNoneMatch("/create-only/42", "*");
+        using var createOnlyResponse = await client.SendAsync(createOnlyRequest, AbortToken);
+        using var notAllowedRequest = _IfNoneMatch("/orders/42", "*");
+        using var notAllowedResponse = await client.SendAsync(notAllowedRequest, AbortToken);
+        using var concreteTagRequest = _IfNoneMatch("/create-only/42", "\"version-42\"");
+        using var concreteTagResponse = await client.SendAsync(concreteTagRequest, AbortToken);
+        using var updateRequest = _IfNoneMatch("/create-only/42", "*");
+        updateRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var bothHeadersResponse = await client.SendAsync(updateRequest, AbortToken);
+        using var missingResponse = await client.PutAsync("/create-only/42", content: null, AbortToken);
+
+        createOnlyResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await createOnlyResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("created");
+        notAllowedResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(notAllowedResponse)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+        concreteTagResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ErrorCodeAsync(concreteTagResponse)).Should().Be(GeneralErrorCodes.IfNoneMatchInvalid);
+        bothHeadersResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ErrorCodeAsync(bothHeadersResponse)).Should().Be(GeneralErrorCodes.IfNoneMatchInvalid);
+        missingResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+    }
+
+    private static HttpRequestMessage _IfNoneMatch(string path, string value)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, path);
+        request.Headers.TryAddWithoutValidation("If-None-Match", value);
+        return request;
+    }
+
+    private async Task<string?> _ErrorCodeAsync(HttpResponseMessage response)
+    {
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        return body.RootElement.GetProperty("error").GetProperty("code").GetString();
+    }
+
     private async Task<WebApplication> _CreateAppAsync()
     {
         var builder = WebApplication.CreateBuilder(
@@ -53,6 +124,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
 
         var app = builder.Build();
+        app.UseExceptionHandler();
         app.MapGet(
                 "/orders/{id}",
                 (string id) => TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
@@ -64,6 +136,27 @@ public sealed class EntityTagConcurrencyTests : TestBase
                     TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
             )
             .RequireIfMatch();
+        app.MapGet(
+                "/envelopes/tagged/{id}",
+                (string id) =>
+                    TypedResults.Ok(
+                        new DataEnvelope<EntityTaggedOrder>(
+                            new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}"))
+                        )
+                    )
+            )
+            .WithEntityTag();
+        app.MapGet("/envelopes/untagged", () => TypedResults.Ok(new DataEnvelope<string>("untagged"))).WithEntityTag();
+        app.MapPut(
+            "/versioned/{id}",
+            (string id, IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue
+        );
+        app.MapPut(
+                "/create-only/{id}",
+                (string id, IIfMatchContext ifMatch) =>
+                    ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue
+            )
+            .RequireIfMatch(allowCreateOnly: true);
 
         await app.StartAsync(AbortToken);
         return app;

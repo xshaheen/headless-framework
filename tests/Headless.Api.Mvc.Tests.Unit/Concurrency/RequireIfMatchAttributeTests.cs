@@ -126,6 +126,60 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     }
 
     [Fact]
+    public async Task should_mark_the_request_create_only_when_the_action_allows_if_none_match_any()
+    {
+        var (context, ifMatch) = _CreateContext(ifNoneMatch: "*", allowCreateOnly: true);
+        var called = false;
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(
+            context,
+            () =>
+            {
+                called = true;
+                return Task.FromResult(new ActionExecutedContext(context, [], new object()));
+            }
+        );
+
+        called.Should().BeTrue();
+        ifMatch.IsCreateOnly.Should().BeTrue();
+        ifMatch.EntityTag.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_return_428_for_if_none_match_any_when_the_action_does_not_allow_create_only()
+    {
+        var (context, ifMatch) = _CreateContext(ifNoneMatch: "*");
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
+
+        context.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(428);
+        ifMatch.IsCreateOnly.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(null, "\"revision-42\"")]
+    [InlineData("\"revision-42\"", "*")]
+    public async Task should_return_400_when_a_create_only_action_gets_another_if_none_match(
+        string? ifMatchHeader,
+        string ifNoneMatch
+    )
+    {
+        var (context, ifMatch) = _CreateContext(ifMatchHeader, ifNoneMatch: ifNoneMatch, allowCreateOnly: true);
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
+
+        context.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
+        ifMatch.IsCreateOnly.Should().BeFalse();
+        context
+            .HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>()
+            .Received(1)
+            .BadRequest(
+                Arg.Any<string>(),
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfNoneMatchInvalid)
+            );
+    }
+
+    [Fact]
     public async Task should_ignore_unmarked_actions()
     {
         var (context, _) = _CreateContext(requiresIfMatch: false);
@@ -147,7 +201,9 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     private static (ActionExecutingContext Context, IIfMatchContext IfMatch) _CreateContext(
         string? header = null,
         bool requiresIfMatch = true,
-        Action<EntityTagConcurrencyOptions>? configure = null
+        Action<EntityTagConcurrencyOptions>? configure = null,
+        string? ifNoneMatch = null,
+        bool allowCreateOnly = false
     )
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
@@ -164,9 +220,16 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             http.Request.Headers.IfMatch = header;
         }
 
+        if (ifNoneMatch is not null)
+        {
+            http.Request.Headers.IfNoneMatch = ifNoneMatch;
+        }
+
         var descriptor = new ActionDescriptor
         {
-            EndpointMetadata = requiresIfMatch ? [new RequireIfMatchAttribute()] : [],
+            EndpointMetadata = requiresIfMatch
+                ? [new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly }]
+                : [],
         };
         var action = new ActionContext(http, new RouteData(), descriptor);
         return (

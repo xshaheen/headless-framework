@@ -22,7 +22,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
     }
@@ -33,7 +36,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, ifMatch) = _CreateContext("\"revision-42\"");
         var expected = new object();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
             context,
             _ => ValueTask.FromResult<object?>(expected)
         );
@@ -50,7 +53,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
         context
@@ -71,7 +77,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        _ = await new IfMatchEndpointFilter().InvokeAsync(context, _ => ValueTask.FromResult<object?>(new object()));
+        _ = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _ => ValueTask.FromResult<object?>(new object())
+        );
 
         ifMatch.EntityTag.Should().Be(expected);
     }
@@ -84,7 +93,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext(value);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }
@@ -95,7 +107,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, _) = _CreateContext();
         context.HttpContext.Request.Headers.IfMatch = new StringValues(["\"one\"", "\"two\""]);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }

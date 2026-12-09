@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -25,6 +26,25 @@ public sealed class EntityTagResponseFilterTests : TestBase
         await _StartResponseAsync(context.HttpContext);
 
         context.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
+    }
+
+    [Fact]
+    public async Task should_emit_the_etag_of_the_value_an_envelope_wraps()
+    {
+        var tagged = new OkObjectResult(
+            new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(EntityTag.FromUInt32(0x01020304)))
+        );
+        var untagged = new OkObjectResult(new DataEnvelope<string>("untagged"));
+        var taggedContext = _CreateContext(tagged);
+        var untaggedContext = _CreateContext(untagged);
+
+        await new EntityTagResponseFilter().OnResultExecutionAsync(taggedContext, () => _Next(taggedContext));
+        await new EntityTagResponseFilter().OnResultExecutionAsync(untaggedContext, () => _Next(untaggedContext));
+        await _StartResponseAsync(taggedContext.HttpContext);
+        await _StartResponseAsync(untaggedContext.HttpContext);
+
+        taggedContext.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
+        untaggedContext.HttpContext.Response.Headers.Should().NotContainKey("ETag");
     }
 
     [Fact]

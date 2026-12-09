@@ -680,6 +680,41 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
+    public async Task should_document_the_entity_tag_header_of_the_value_an_envelope_wraps()
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation("/envelopes/tagged", "get")["responses"]!["200"]!["headers"]!
+            .AsObject()
+            .Should()
+            .ContainKey("ETag");
+        document.Operation("/envelopes/untagged", "get")["responses"]!["200"]!["headers"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_document_if_none_match_beside_an_optional_if_match_on_a_create_only_write()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/orders/{id}/create-only", "put");
+
+        var ifMatch = operation.Parameter("If-Match");
+        ((string?)ifMatch["in"]).Should().Be("header");
+        ((bool?)ifMatch["required"] ?? false).Should().BeFalse();
+        var ifNoneMatch = operation.Parameter("If-None-Match");
+        ((string?)ifNoneMatch["in"]).Should().Be("header");
+        ((bool?)ifNoneMatch["required"] ?? false).Should().BeFalse();
+        ((string?)ifNoneMatch["description"]).Should().Contain("*");
+        ((string?)operation["responses"]!["428"]!["description"])
+            .Should()
+            .Be("Neither If-Match nor If-None-Match: * was supplied.");
+        document.Operation("/orders/{id}", "put")["parameters"]!
+            .AsArray()
+            .Select(parameter => (string?)parameter!["name"])
+            .Should()
+            .NotContain("If-None-Match");
+    }
+
+    [Fact]
     public async Task should_type_the_responses_of_the_validator_filter()
     {
         var document = await _GetDocumentAsync();

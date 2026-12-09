@@ -182,6 +182,13 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status429TooManyRequests;
                     break;
 
+                // A required version read (IIfMatchContext.GetRequiredEntityTag) on a request that sent no If-Match
+                // tag answers the same 428 the If-Match filters write before a handler runs.
+                case IfMatchRequiredException:
+                    problemDetails = IfMatchRequestValidator.CreateRequiredProblem(problemDetailsCreator);
+                    statusCode = StatusCodes.Status428PreconditionRequired;
+                    break;
+
                 case ValidationException validation:
                     problemDetails = ApiResultErrorProblemDetails.Validation(
                         problemDetailsCreator,

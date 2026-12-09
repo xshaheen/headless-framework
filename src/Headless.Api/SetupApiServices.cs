@@ -127,7 +127,7 @@ public static class SetupApiServices
                 };
             });
 
-            // Single IExceptionHandler covers framework-known exceptions (tenancy, conflict, validation,
+            // Single IExceptionHandler covers framework-known exceptions (tenancy, conflict, If-Match, validation,
             // not-found, EF concurrency, timeout, not-implemented, unreadable request, cancellation) for MVC actions,
             // Minimal-API endpoints, middleware, hosted services, and hubs. ASP.NET Core's
             // AddExceptionHandler<T>() uses plain AddSingleton which is not idempotent; using
