@@ -3,6 +3,7 @@ import { CommandAction, useAllowedActions } from '@headless/dashboard-sdk/comman
 import {
   DetailPanel,
   FieldGrid,
+  Fields,
   FilterToolbar,
   GridField,
   Mono,
@@ -520,50 +521,54 @@ function ConsumerPanel({
                   ))}
                 </FieldGrid>
               </div>
-              <section aria-label="Messages it consumes">
-                <Text as="h3" tone="label">
-                  Messages it consumes
-                </Text>
-                <div>
-                  {consumer.messages.map((message) => (
-                    <Tag key={message.name} variant="square">
-                      <NodeLink
-                        to={`received?name=${encodeURIComponent(message.name)}&consumer=${encodeURIComponent(consumer.identity)}`}
-                      >
-                        {`${message.name} v${message.contractVersion}`}
-                      </NodeLink>
-                    </Tag>
-                  ))}
-                </div>
-              </section>
-              {consumer.middleware && consumer.middleware.length > 0 ? (
-                <section aria-label="Middleware">
+              {/* The panel lays each top-level child into the next of its two columns, so the side sections share one
+                  wrapper: as siblings, a third section would wrap under the fields and clip them. */}
+              <div>
+                <Fields label="Messages it consumes">
                   <Text as="h3" tone="label">
-                    Middleware
+                    Messages it consumes
                   </Text>
                   <div>
-                    {consumer.middleware.map((name) => (
-                      <Tag key={name} variant="square">
-                        {name}
+                    {consumer.messages.map((message) => (
+                      <Tag key={message.name} variant="square">
+                        <NodeLink
+                          to={`received?name=${encodeURIComponent(message.name)}&consumer=${encodeURIComponent(consumer.identity)}`}
+                        >
+                          {`${message.name} v${message.contractVersion}`}
+                        </NodeLink>
                       </Tag>
                     ))}
                   </div>
-                </section>
-              ) : null}
-              {consumer.batchMiddleware && consumer.batchMiddleware.length > 0 ? (
-                <section aria-label="Batch middleware">
-                  <Text as="h3" tone="label">
-                    Batch middleware
-                  </Text>
-                  <div>
-                    {consumer.batchMiddleware.map((name) => (
-                      <Tag key={name} variant="square">
-                        {name}
-                      </Tag>
-                    ))}
-                  </div>
-                </section>
-              ) : null}
+                </Fields>
+                {consumer.middleware && consumer.middleware.length > 0 ? (
+                  <Fields label="Middleware">
+                    <Text as="h3" tone="label">
+                      Middleware
+                    </Text>
+                    <div>
+                      {consumer.middleware.map((name) => (
+                        <Tag key={name} variant="square">
+                          {name}
+                        </Tag>
+                      ))}
+                    </div>
+                  </Fields>
+                ) : null}
+                {consumer.batchMiddleware && consumer.batchMiddleware.length > 0 ? (
+                  <Fields label="Batch middleware">
+                    <Text as="h3" tone="label">
+                      Batch middleware
+                    </Text>
+                    <div>
+                      {consumer.batchMiddleware.map((name) => (
+                        <Tag key={name} variant="square">
+                          {name}
+                        </Tag>
+                      ))}
+                    </div>
+                  </Fields>
+                ) : null}
+              </div>
             </>
           ),
         },
