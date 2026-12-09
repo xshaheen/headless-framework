@@ -52,6 +52,12 @@ public static class HeadlessFluentValidationExtensions
     /// The params go in <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/>, which
     /// <see cref="ToErrorDescriptors"/> reads back. A descriptor without params produces a failure whose
     /// <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/> is <see langword="null"/>.
+    /// <para>
+    /// The description becomes the failure's message as it is: no FluentValidation message formatting runs on a failure
+    /// added by hand. Format a templated description, such as a <c>FluentValidatorErrorDescriber</c> text with a
+    /// <c>{PropertyValue}</c> placeholder, before you call this method, or attach that descriptor to a rule with
+    /// <see cref="WithErrorDescriptor{T,TProperty}"/> instead.
+    /// </para>
     /// </remarks>
     /// <param name="errorDescriptor">The descriptor to convert.</param>
     /// <param name="propertyName">

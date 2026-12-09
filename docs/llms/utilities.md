@@ -134,6 +134,8 @@ RuleFor(x => x.Items)
 
 - `ToValidationFailure` copies the descriptor's code, description, severity, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
 - A descriptor without params produces a failure without params, and the 422 error has no `params` member.
+- The description becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated description first, such as a `FluentValidatorErrorDescriber` text with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
+- `WithErrorDescriptor` keeps the descriptor's code, description, and severity, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the descriptor's own params, add the failure in `Custom` with `ToValidationFailure`.
 - The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
 
 **Verify:** in a unit test, validate a model that breaks the rule, call `result.Errors.ToErrorDescriptors()`, and assert that the error's `Params` contains `max` with the expected value.

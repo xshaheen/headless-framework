@@ -127,6 +127,16 @@ public sealed class FluentValidationExtensionsTests
         error.Params.Should().BeNull();
     }
 
+    [Fact]
+    public void should_keep_null_param_value_when_descriptor_param_is_null()
+    {
+        var descriptor = new ErrorDescriptor("order:no_coupon", "No coupon applies.", ("couponCode", null));
+
+        var error = new[] { descriptor.ToValidationFailure("coupon") }.ToErrorDescriptors()["coupon"].Single();
+
+        error.Params.Should().NotBeNull().And.ContainKey("couponCode").WhoseValue.Should().BeNull();
+    }
+
     private sealed record TestModel(string Value);
 
     private sealed record CountModel(int Count);
