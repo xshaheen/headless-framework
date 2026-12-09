@@ -88,7 +88,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Implement resumable TUS uploads | [TUS](tus.md) |
 | Resize, encode, or inspect images | [Imaging](imaging.md) |
 | Find the country, city, or network owner of an IP address | [IP Geolocation](ip-geolocation.md) |
-| Trust Cloudflare edge addresses and headers, or purge a Cloudflare zone's cache | [Cloudflare](cloudflare.md) |
+| Trust Cloudflare edge addresses and headers, take the visitor's address behind Cloudflare, lock the origin to Cloudflare, set Cloudflare cache headers and tags, or purge a Cloudflare zone's cache | [Cloudflare](cloudflare.md) |
 | Extract text from documents for indexing | [Media Indexing](media.md) |
 
 ### Foundations and tooling

@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api.ServiceDefaults" />
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore" />
     <InternalsVisibleTo Include="Headless.Api.Mvc" />
     <InternalsVisibleTo Include="Headless.Idempotency.ResponseReplay" />
     <InternalsVisibleTo Include="Headless.Api.MinimalApi" />

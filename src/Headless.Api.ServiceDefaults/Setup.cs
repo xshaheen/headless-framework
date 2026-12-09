@@ -403,6 +403,10 @@ public static class SetupApi
     /// </param>
     /// <returns><paramref name="app"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="app"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <c>UseCloudflareProxy()</c> ran first and <see cref="HeadlessApiDefaultsOptions.UseForwardedHeaders"/> is still
+    /// <see langword="true"/>.
+    /// </exception>
     /// <remarks>
     /// <para>
     /// The steps run in a fixed order as the outer block of the pipeline: forwarded headers, response compression,
@@ -433,6 +437,20 @@ public static class SetupApi
 
         var options = new HeadlessApiDefaultsOptions();
         configure?.Invoke(options);
+
+        // Two passes over the forwarded headers would let a client's own X-Forwarded-For entry pass as the peer
+        // address the Cloudflare proxy step already verified.
+        if (
+            options.UseForwardedHeaders
+            && applicationBuilder.Properties.ContainsKey(HeadlessApiPipelineKeys.CloudflareProxyApplied)
+        )
+        {
+            throw new InvalidOperationException(
+                "UseCloudflareProxy() already resolves the client address and scheme, so UseHeadless() must not run its "
+                    + "forwarded-headers step after it. Call app.UseCloudflareProxy() first, then "
+                    + "app.UseHeadless(options => options.UseForwardedHeaders = false)."
+            );
+        }
 
         applicationBuilder.Properties[HeadlessApiDefaultsOptions.AppliedKey] = true;
 

@@ -1,0 +1,19 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>ASP.NET Core integration for Cloudflare in Headless: the real client address, scheme, Ray ID, and visitor location from a verified Cloudflare edge, optional Origin Lock, trace and log enrichment, and the Cloudflare-CDN-Cache-Control and Cache-Tag response headers.</Description>
+    <PackageTags>headless;cloudflare;aspnetcore;cdn;proxy;cache-tag;dotnet</PackageTags>
+    <RootNamespace>Headless.Cloudflare</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" />
+    <PackageReference Include="OpenTelemetry" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\Headless.Cloudflare\Headless.Cloudflare.csproj" />
+  </ItemGroup>
+</Project>

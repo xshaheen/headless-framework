@@ -21,6 +21,20 @@ internal sealed class NoCacheHeadersMiddleware(RequestDelegate next)
                     httpContext.Response.Headers.CacheControl = "no-cache,no-store,must-revalidate";
                 }
 
+                // Runs last in UseHeadless(), catching a Set-Cookie added by inner middleware (such as session)
+                // during Response.OnStarting after the endpoint's own CDN-Cache-Control check already ran.
+                if (
+                    httpContext.Response.Headers.SetCookie.Count > 0
+                    && httpContext.Response.Headers.TryGetValue(
+                        CdnCacheControlOptions.HeaderName,
+                        out var cdnCacheControl
+                    )
+                    && !EdgeCacheDirectives.IsRestrictiveHeaderValue(cdnCacheControl)
+                )
+                {
+                    httpContext.Response.Headers[CdnCacheControlOptions.HeaderName] = EdgeCacheDirectives.NoStore;
+                }
+
                 return Task.CompletedTask;
             },
             context
