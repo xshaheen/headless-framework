@@ -157,8 +157,10 @@
     </Folder>
     <Folder Name="/Cloudflare/">
         <Project Path="src/Headless.Cloudflare/Headless.Cloudflare.csproj" />
+        <Project Path="src/Headless.Cloudflare.AspNetCore/Headless.Cloudflare.AspNetCore.csproj" />
     </Folder>
     <Folder Name="/Cloudflare/Tests/">
+        <Project Path="tests/Headless.Cloudflare.AspNetCore.Tests.Unit/Headless.Cloudflare.AspNetCore.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Cloudflare.Tests.Unit/Headless.Cloudflare.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Dashboard/Tests/">

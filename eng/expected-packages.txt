@@ -40,6 +40,7 @@ Headless.Captcha.ReCaptcha
 Headless.Captcha.Turnstile
 Headless.Checks
 Headless.Cloudflare
+Headless.Cloudflare.AspNetCore
 Headless.Cluster.Dashboard
 Headless.Context
 Headless.Context.Abstractions

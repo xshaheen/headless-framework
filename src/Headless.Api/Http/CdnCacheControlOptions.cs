@@ -12,8 +12,8 @@ namespace Headless.Api;
 /// <para>
 /// <see cref="NoStore"/> wins over every other directive, then <see cref="Private"/>; either one is written on every
 /// response. The cache lifetimes are written only when the response is safe to share: a <c>GET</c> or <c>HEAD</c>
-/// request answered with a 2xx status, no <c>Set-Cookie</c> header, no <c>no-store</c> or <c>private</c> in the
-/// <c>Cache-Control</c> the endpoint set, and an anonymous user unless <see cref="AllowAuthenticated"/> is set. A
+/// request answered with a 2xx status, no <c>Set-Cookie</c> header, no <c>Cache-Control: no-store</c> or
+/// <c>Cache-Control: private</c> set by the endpoint, and an anonymous user unless <see cref="AllowAuthenticated"/> is set. A
 /// <c>GET</c> or <c>HEAD</c> 2xx response that fails one of the other checks gets <c>no-store</c> instead.
 /// </para>
 /// <para>Lifetimes are written in whole seconds; a fraction of a second is dropped.</para>
@@ -60,7 +60,7 @@ public sealed class CdnCacheControlOptions
     /// <summary>Whether the CDN must not store the response at all: <c>no-store</c>. Wins over every other directive.</summary>
     public bool NoStore { get; init; }
 
-    /// <summary>Whether the CDN must not store the response because it is meant for one user: <c>private</c>.</summary>
+    /// <summary>Whether the CDN must not store the response because it is meant for one user: the private directive.</summary>
     public bool Private { get; init; }
 
     /// <summary>
@@ -71,6 +71,24 @@ public sealed class CdnCacheControlOptions
     public bool AllowAuthenticated { get; init; }
 
     internal static CdnCacheControlOptions NoStoreOptions { get; } = new() { NoStore = true };
+
+    /// <summary>Builds the options a cache attribute's whole-second arguments describe; zero leaves a stale window out.</summary>
+    internal static CdnCacheControlOptions FromSeconds(
+        int maxAgeSeconds,
+        int staleWhileRevalidateSeconds,
+        int staleIfErrorSeconds,
+        bool mustRevalidate,
+        bool allowAuthenticated
+    ) =>
+        new()
+        {
+            MaxAge = TimeSpan.FromSeconds(maxAgeSeconds),
+            StaleWhileRevalidate =
+                staleWhileRevalidateSeconds > 0 ? TimeSpan.FromSeconds(staleWhileRevalidateSeconds) : null,
+            StaleIfError = staleIfErrorSeconds > 0 ? TimeSpan.FromSeconds(staleIfErrorSeconds) : null,
+            MustRevalidate = mustRevalidate,
+            AllowAuthenticated = allowAuthenticated,
+        };
 
     /// <summary>Whether the options carry a directive that holds on every response.</summary>
     internal bool IsRestrictive => NoStore || Private;

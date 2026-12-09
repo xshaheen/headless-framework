@@ -17,6 +17,7 @@
     <InternalsVisibleTo Include="Headless.Logging" />
     <!-- The API request enricher reads the same entry, to skip a request key the entry already has. -->
     <InternalsVisibleTo Include="Headless.Api.ServiceDefaults" />
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

@@ -47,6 +47,45 @@ internal static class EdgeCacheDirectives
     }
 
     /// <summary>
+    /// Writes <paramref name="options"/> to the <paramref name="headerName"/> response header: a restrictive directive
+    /// always, the lifetimes only on a shareable response, and <c>no-store</c> on a personal one.
+    /// </summary>
+    /// <returns>How shareable the response is; <see cref="EdgeCacheability.NotApplicable"/> for restrictive options.</returns>
+    public static EdgeCacheability Write(HttpContext context, string headerName, CdnCacheControlOptions options)
+    {
+        if (options.ToHeaderValue() is not { } value)
+        {
+            return EdgeCacheability.NotApplicable;
+        }
+
+        var headers = context.Response.Headers;
+
+        if (options.IsRestrictive)
+        {
+            headers[headerName] = value;
+
+            return EdgeCacheability.NotApplicable;
+        }
+
+        var cacheability = Evaluate(context, options.AllowAuthenticated);
+
+        switch (cacheability)
+        {
+            case EdgeCacheability.Shareable:
+                headers[headerName] = value;
+
+                break;
+            case EdgeCacheability.Personal:
+                // Writing nothing would let a CDN rule that caches everything fall back to its own lifetime.
+                headers[headerName] = NoStore;
+
+                break;
+        }
+
+        return cacheability;
+    }
+
+    /// <summary>
     /// Returns the innermost setting of <typeparamref name="T"/> for the request's endpoint: an MVC action's attribute
     /// before its controller's, either before a <c>MapControllers()</c> convention, and a Minimal API endpoint's
     /// convention before its route group's.

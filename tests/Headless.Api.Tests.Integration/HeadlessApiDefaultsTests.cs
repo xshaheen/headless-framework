@@ -107,6 +107,36 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_forwarded_headers_after_the_cloudflare_proxy_step()
+    {
+        // given
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+        });
+        await using var app = builder.Build();
+        var properties = ((IApplicationBuilder)app).Properties;
+        properties[HeadlessApiPipelineKeys.CloudflareProxyApplied] = true;
+
+        // when
+        var withForwardedHeaders = () => app.UseHeadless();
+        var withoutForwardedHeaders = () => app.UseHeadless(options => options.UseForwardedHeaders = false);
+
+        // then
+        withForwardedHeaders
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*UseCloudflareProxy()*UseForwardedHeaders = false*");
+        properties.Should().NotContainKey(HeadlessApiPipelineKeys.DefaultsApplied);
+        withoutForwardedHeaders.Should().NotThrow();
+        properties[HeadlessApiPipelineKeys.DefaultsApplied].Should().Be(true);
+    }
+
+    [Fact]
     public async Task should_not_override_explicit_cache_control_header()
     {
         // given

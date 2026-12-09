@@ -15,7 +15,7 @@ namespace Headless.Cloudflare;
 public sealed class HeadlessCloudflareSetupBuilder
 {
     private readonly HashSet<string> _zoneNames = new(StringComparer.Ordinal);
-    private bool _hasIpRanges;
+    private readonly HashSet<string> _features = new(StringComparer.Ordinal);
     private bool _hasDefaultZone;
 
     internal HeadlessCloudflareSetupBuilder() { }
@@ -25,6 +25,17 @@ public sealed class HeadlessCloudflareSetupBuilder
     internal IReadOnlySet<string> ZoneNames => _zoneNames;
 
     internal bool HasCachePurge => _hasDefaultZone || _zoneNames.Count > 0;
+
+    internal bool HasIpRanges { get; private set; }
+
+    /// <summary>
+    /// Set by a feature that reads <see cref="ICloudflareIpRangeProvider"/>, so <c>AddHeadlessCloudflare</c> registers
+    /// the default ranges when the application did not call <c>UseIpRanges</c>, before or after the feature.
+    /// </summary>
+    internal bool RequiresIpRanges { get; set; }
+
+    /// <summary>Records a feature another package adds to the builder; <see langword="false"/> when it is already added.</summary>
+    internal bool TryAddFeature(string feature) => _features.Add(feature);
 
     #region IP ranges
 
@@ -224,14 +235,14 @@ public sealed class HeadlessCloudflareSetupBuilder
 
     private HeadlessCloudflareSetupBuilder _UseIpRanges(Action<IServiceCollection> configureOptions)
     {
-        if (_hasIpRanges)
+        if (HasIpRanges)
         {
             throw new InvalidOperationException(
                 "The Cloudflare IP ranges are already configured. Call UseIpRanges once."
             );
         }
 
-        _hasIpRanges = true;
+        HasIpRanges = true;
         Registrations.Add(services =>
         {
             configureOptions(services);

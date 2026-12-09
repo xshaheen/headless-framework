@@ -66,31 +66,9 @@ internal sealed class CacheControlHeaderWriter<TMetadata>(
                 options = writer._selectOptions(metadata);
             }
 
-            if (options?.ToHeaderValue() is not { } value)
+            if (options is not null)
             {
-                return Task.CompletedTask;
-            }
-
-            var headers = context.Response.Headers;
-
-            if (options.IsRestrictive)
-            {
-                headers[writer._headerName] = value;
-
-                return Task.CompletedTask;
-            }
-
-            switch (EdgeCacheDirectives.Evaluate(context, options.AllowAuthenticated))
-            {
-                case EdgeCacheability.Shareable:
-                    headers[writer._headerName] = value;
-
-                    break;
-                case EdgeCacheability.Personal:
-                    // Writing nothing would let a CDN rule that caches everything fall back to its own lifetime.
-                    headers[writer._headerName] = EdgeCacheDirectives.NoStore;
-
-                    break;
+                EdgeCacheDirectives.Write(context, writer._headerName, options);
             }
 
             return Task.CompletedTask;

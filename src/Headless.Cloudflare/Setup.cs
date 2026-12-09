@@ -38,6 +38,11 @@ public static class SetupCloudflare
             var setup = new HeadlessCloudflareSetupBuilder();
             configure(setup);
 
+            if (setup.RequiresIpRanges && !setup.HasIpRanges)
+            {
+                setup.UseIpRanges();
+            }
+
             if (setup.Registrations.Count == 0)
             {
                 throw new InvalidOperationException(

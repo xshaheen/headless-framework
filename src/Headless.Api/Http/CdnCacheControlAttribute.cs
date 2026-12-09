@@ -51,15 +51,13 @@ public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICd
     public bool AllowAuthenticated { get; set; }
 
     CdnCacheControlOptions ICdnCacheControlMetadata.Options =>
-        new()
-        {
-            MaxAge = TimeSpan.FromSeconds(MaxAgeSeconds),
-            StaleWhileRevalidate =
-                StaleWhileRevalidateSeconds > 0 ? TimeSpan.FromSeconds(StaleWhileRevalidateSeconds) : null,
-            StaleIfError = StaleIfErrorSeconds > 0 ? TimeSpan.FromSeconds(StaleIfErrorSeconds) : null,
-            MustRevalidate = MustRevalidate,
-            AllowAuthenticated = AllowAuthenticated,
-        };
+        CdnCacheControlOptions.FromSeconds(
+            MaxAgeSeconds,
+            StaleWhileRevalidateSeconds,
+            StaleIfErrorSeconds,
+            MustRevalidate,
+            AllowAuthenticated
+        );
 
     void IResourceFilter.OnResourceExecuting(ResourceExecutingContext context) =>
         CdnCacheControl.Writer.Register(context.HttpContext);

@@ -5,6 +5,8 @@
     <RootNamespace>Headless.Cloudflare</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore" />
+    <InternalsVisibleTo Include="Headless.Cloudflare.AspNetCore.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Cloudflare.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>

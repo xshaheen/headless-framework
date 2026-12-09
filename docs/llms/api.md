@@ -713,6 +713,7 @@ Forwarded headers:
 - To process no forwarded headers, set `UseForwardedHeaders = false`.
 - `TrustForwardedHeadersFromAnyProxy` (default `false`) and `ConfigureForwardedHeaders` adjust the same options when `UseHeadless()` runs. Turn the trust switch on only when untrusted clients cannot reach the app directly. Otherwise clients can spoof the forwarded host and scheme.
 - Do not add a second `app.UseForwardedHeaders()`. Each pass consumes one more `X-Forwarded-For` hop, and a pass with default options trusts only loopback.
+- Behind Cloudflare, call `app.UseCloudflareProxy()` from `Headless.Cloudflare.AspNetCore` before `UseHeadless()` and set `UseForwardedHeaders = false`. `UseHeadless()` throws `InvalidOperationException` when the Cloudflare step ran and `UseForwardedHeaders` is still `true`. See [Cloudflare](cloudflare.md#headlesscloudflareaspnetcore).
 
 Antiforgery is opt-in and app-owned. `AddHeadless()` registers antiforgery services only when `options.Antiforgery.Enabled = true`, and `UseHeadless()` never calls `app.UseAntiforgery()`. A cookie-authenticated app calls it after `UseAuthentication()` and `UseAuthorization()`, so the middleware sees the authenticated principal. Bearer-token APIs have no CSRF exposure and leave it off.
 
