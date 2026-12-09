@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Messaging.RabbitMq;
+
 namespace Tests;
 
 [Collection<RabbitMqTopologyCollection>]
@@ -12,6 +14,46 @@ public sealed class RabbitMqBrokerFaultTests(RabbitMqFixture fixture) : BrokerFa
     )
     {
         return fixture.CreateConformanceSessionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes the session's queue as an operator would. The broker cancels the consumer and leaves its channel open, so
+    /// listening ends naming the cancel; the replacement session declares the queue again, as a deploy that restores it
+    /// does.
+    /// </summary>
+    protected override Task FaultReadsAsync(
+        TransportConsumerConformanceSession session,
+        CancellationToken cancellationToken
+    )
+    {
+        var queueName = ((RabbitMqConsumerClient)session.Consumer).QueueNames.Single();
+        return fixture.DeleteQueueAsOperatorAsync(queueName, cancellationToken);
+    }
+
+    /// <summary>
+    /// A pause cancels the consumer on the broker too, but the broker answers the client's own cancel with
+    /// basic.cancel-ok rather than basic.cancel, so it must not end listening the way a deleted queue does.
+    /// </summary>
+    [Fact]
+    public async Task should_keep_listening_when_a_pause_cancels_the_consumer_on_the_broker()
+    {
+        // given
+        await using var session = await CreateSessionAsync(AbortToken);
+        await session.StartAsync(cancellationToken: AbortToken);
+
+        // when - the pause returns once the broker confirmed the cancel
+        await session.Consumer.PauseAsync(AbortToken);
+        await session.Consumer.ResumeAsync(AbortToken);
+
+        // then
+        (await session.WaitForListeningToEndAsync(TimeSpan.FromSeconds(2), AbortToken))
+            .Should()
+            .BeFalse("the client's own cancel is not a read fault");
+        var probe = CreateFaultProbe(session.Destination);
+        (await session.PublishAsync(probe, AbortToken)).Succeeded.Should().BeTrue();
+        var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
+        delivery.Message.Id.Should().Be(probe.Id);
+        await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
     }
 
     protected override async ValueTask<InterruptibleTransportSession> CreateInterruptibleSessionAsync(

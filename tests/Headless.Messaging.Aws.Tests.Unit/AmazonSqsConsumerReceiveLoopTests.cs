@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Reflection;
 using Amazon.SQS;
 using Amazon.SQS.Model;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Headless.Testing;
@@ -95,6 +96,33 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
 
         await cts.CancelAsync();
         await _IgnoreCancellationAsync(listening);
+    }
+
+    [Fact]
+    public async Task should_end_listening_naming_resources_provision_when_a_queue_is_deleted_while_listening()
+    {
+        // given: one queue was deleted, and the other is waiting on a long poll
+        _ReceiveHangingUntilCancelled(_BusyUrl);
+        _sqs.ReceiveMessageAsync(
+                Arg.Is<ReceiveMessageRequest>(request => request.QueueUrl == _EmptyUrl),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<Task<ReceiveMessageResponse>>(_ =>
+                throw new QueueDoesNotExistException("The specified queue does not exist.")
+            );
+        await using var client = _CreateClient(concurrency: 1, _EmptyUrl, _BusyUrl);
+
+        // when
+        var act = async () =>
+            await client
+                .ListeningAsync(TimeSpan.FromSeconds(1), CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then: no retry brings the queue back, so listening ends for the core to rebuild the subscription
+        (await act.Should().ThrowAsync<ResourceProvisioningException>())
+            .WithMessage("Amazon SQS queue 'empty' does not exist. Run 'resources provision'*")
+            .WithInnerException<QueueDoesNotExistException>();
     }
 
     [Fact]
