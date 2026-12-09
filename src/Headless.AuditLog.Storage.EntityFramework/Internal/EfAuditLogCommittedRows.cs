@@ -1,0 +1,165 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Runtime.CompilerServices;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace Headless.AuditLog.Internal;
+
+/// <summary>
+/// Counts the audit rows the EF storage adds to a context once the save that writes them commits. A row added to the
+/// tracker is written by whichever later save of that context runs, so the count follows the save: one that commits on
+/// its own counts at once, one inside a unit of work counts when the unit commits, and one inside a transaction begun
+/// outside a unit of work is not counted, because nothing reports that commit.
+/// </summary>
+internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
+{
+    private readonly ConditionalWeakTable<DbContext, ContextRows> _rowsByContext = [];
+
+    /// <summary>Counts <paramref name="row"/> once a save of <paramref name="context"/> writes it and commits.</summary>
+    public void Track(DbContext context, AuditLogEntry row)
+    {
+        if (!metrics.Enabled)
+        {
+            return;
+        }
+
+        _rowsByContext.GetValue(context, static _ => new ContextRows()).Add(row);
+
+        // A pooled context drops its event handlers when it returns to the pool, so subscribe on every row; removing
+        // first keeps a context that is still subscribed from counting a save twice.
+        context.SavingChanges -= _OnSavingChanges;
+        context.SavingChanges += _OnSavingChanges;
+        context.SavedChanges -= _OnSavedChanges;
+        context.SavedChanges += _OnSavedChanges;
+        context.SaveChangesFailed -= _OnSaveChangesFailed;
+        context.SaveChangesFailed += _OnSaveChangesFailed;
+    }
+
+    private void _OnSavingChanges(object? sender, SavingChangesEventArgs e)
+    {
+        if (sender is DbContext context && _rowsByContext.TryGetValue(context, out var rows))
+        {
+            rows.BeginSave(context);
+        }
+    }
+
+    private void _OnSaveChangesFailed(object? sender, SaveChangesFailedEventArgs e)
+    {
+        if (sender is DbContext context && _rowsByContext.TryGetValue(context, out var rows))
+        {
+            rows.Restore(rows.EndSave());
+        }
+    }
+
+    private void _OnSavedChanges(object? sender, SavedChangesEventArgs e)
+    {
+        if (sender is not DbContext context || !_rowsByContext.TryGetValue(context, out var rows))
+        {
+            return;
+        }
+
+        var written = rows.EndSave();
+
+        if (written.Count == 0)
+        {
+            return;
+        }
+
+        var transaction = context.Database.CurrentTransaction;
+
+        if (transaction is null || !context.Database.IsRelational())
+        {
+            // No transaction outlives the save: EF committed the rows before raising this event.
+            metrics.RowsCommitted(AuditLogMetrics.StorageEntityFramework, written.Count);
+
+            return;
+        }
+
+        try
+        {
+            var unit = context.UnitOfWork();
+
+            if (!AuditLogMetrics.Carries(unit, transaction.GetDbTransaction()))
+            {
+                return;
+            }
+
+            unit.OnCompleted(() =>
+            {
+                metrics.RowsCommitted(AuditLogMetrics.StorageEntityFramework, written.Count);
+
+                return ValueTask.CompletedTask;
+            });
+
+            // A failed unit rolled the rows back; a replayed save writes those still tracked again and counts them
+            // then.
+            unit.OnFailed(_ =>
+            {
+                rows.Restore(written);
+
+                return ValueTask.CompletedTask;
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            // The context's unit is completing or no longer accepts registrations. The save itself succeeded, and a
+            // throw from this event would report it as failed, so the rows stay uncounted instead.
+        }
+    }
+
+    /// <summary>The rows added to one context that no committed save has written yet.</summary>
+    private sealed class ContextRows
+    {
+        private readonly Lock _gate = new();
+        private List<AuditLogEntry> _pending = [];
+        private List<AuditLogEntry> _saving = [];
+
+        public void Add(AuditLogEntry row)
+        {
+            lock (_gate)
+            {
+                _pending.Add(row);
+            }
+        }
+
+        public void Restore(List<AuditLogEntry> rows)
+        {
+            lock (_gate)
+            {
+                _pending.AddRange(rows);
+            }
+        }
+
+        /// <summary>
+        /// Moves the rows the save is about to insert into the save. A row no longer in the added state was detached
+        /// (a discarded capture, a cleared tracker) or already saved, so no save will write it and it is dropped.
+        /// </summary>
+        public void BeginSave(DbContext context)
+        {
+            lock (_gate)
+            {
+                foreach (var row in _pending)
+                {
+                    if (context.Entry(row).State == EntityState.Added)
+                    {
+                        _saving.Add(row);
+                    }
+                }
+
+                _pending = [];
+            }
+        }
+
+        public List<AuditLogEntry> EndSave()
+        {
+            lock (_gate)
+            {
+                var saved = _saving;
+                _saving = [];
+
+                return saved;
+            }
+        }
+    }
+}
