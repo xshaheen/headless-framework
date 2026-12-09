@@ -27,6 +27,10 @@ namespace Headless.Api;
 /// 204 No Content. Every route publishes its success type and the 400/401/403/404/409/422 problem responses to
 /// OpenAPI.
 /// </para>
+/// <para>
+/// A request whose handler returns a plain value instead of an <see cref="ApiResult"/> maps through the same method
+/// names on <see cref="HeadlessPlainRequestEndpointRouteBuilderExtensions"/>.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public static class HeadlessRequestEndpointRouteBuilderExtensions
