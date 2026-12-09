@@ -2,7 +2,6 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
-using System.Reflection;
 using System.Threading.Channels;
 using Headless.DistributedLocks;
 using Headless.Fencing;
@@ -18,31 +17,93 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
-using Tests.Helpers;
+using NSubstitute.Core;
 
 namespace Tests.Processor;
 
 public sealed class MessageNeedToRetryProcessorTests : TestBase
 {
     private const string _ConsumerIdentity = "test-consumer";
+    private const string _StableInboxConsumer = "tests.retry.stable-consumer";
+    private static readonly DateTimeOffset _ReferenceNow = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
-    // -------------------------------------------------------------------------
-    // Helpers
-    // -------------------------------------------------------------------------
+    // ProcessAsync waits real time (context uses TimeProvider.System), so tests asserting interval arithmetic
+    // use a millisecond base to keep each call cheap.
+    private static readonly TimeSpan _FastInterval = TimeSpan.FromMilliseconds(1);
+    private readonly List<RetryProcessorHarness> _harnesses = [];
 
-    private static string _CircuitKey(string consumerIdentity)
+    protected override async ValueTask DisposeAsyncCore()
     {
-        return $"{MessageLane.Bus:D}:{consumerIdentity}";
+        foreach (var harness in _harnesses)
+        {
+            await harness.DisposeAsync();
+        }
+
+        await base.DisposeAsyncCore();
     }
 
-    private static MediumMessage _CreateMessage(string? consumerIdentity = _ConsumerIdentity)
+    private RetryProcessorHarness _Harness(
+        TimeSpan? baseInterval = null,
+        bool? adaptivePolling = null,
+        TimeSpan? maxPollingInterval = null,
+        double circuitOpenRateThreshold = 0.8,
+        bool? useStorageLock = null,
+        TimeSpan? dispatchTimeout = null,
+        TimeSpan? leaseRenewalInterval = null,
+        bool supportsDeferral = false,
+        bool supportsRelease = false,
+        bool supportsRetryDispatch = false,
+        bool withMonitor = false,
+        bool withStateManager = false,
+        bool contendedLock = false,
+        bool captureLogs = false,
+        TimeProvider? timeProvider = null,
+        MessagingCapabilityModel? capabilityModel = null,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        var harness = new RetryProcessorHarness(
+            baseInterval,
+            adaptivePolling,
+            maxPollingInterval,
+            circuitOpenRateThreshold,
+            useStorageLock,
+            dispatchTimeout,
+            leaseRenewalInterval,
+            supportsDeferral,
+            supportsRelease,
+            supportsRetryDispatch,
+            withMonitor,
+            withStateManager,
+            contendedLock,
+            captureLogs,
+            timeProvider,
+            capabilityModel,
+            cancellationToken ?? AbortToken
+        );
+        _harnesses.Add(harness);
+        return harness;
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers & harness
+    // -------------------------------------------------------------------------
+
+    private static string _CircuitKey(string consumerIdentity) => $"{MessageLane.Bus:D}:{consumerIdentity}";
+
+    private static RowLeaseSnapshot _RowLeaseSnapshot(DateTimeOffset? expiresAt = null, string? owner = "node-a") =>
+        new(1, RowLeaseState.Active, expiresAt ?? _ReferenceNow.AddMinutes(5), owner, 0);
+
+    private static MediumMessage _CreateMessage(
+        string? consumerIdentity = _ConsumerIdentity,
+        MessageLane lane = MessageLane.Bus
+    )
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             [Headers.MessageId] = Guid.NewGuid().ToString(),
             [Headers.MessageName] = "test.messageName",
         };
-
         if (consumerIdentity is not null)
         {
             headers[Headers.ConsumerIdentity] = consumerIdentity;
@@ -53,16 +114,48 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             StorageId = Guid.NewGuid(),
             Origin = new Message(headers, null),
             Content = "{}",
-            Lane = MessageLane.Bus,
+            Lane = lane,
         };
+    }
+
+    private static MediumMessage _LeasedMessage(
+        string? consumerIdentity = _ConsumerIdentity,
+        MessageLane lane = MessageLane.Bus,
+        DateTimeOffset? expiresAt = null,
+        string? owner = "node-a"
+    )
+    {
+        var message = _CreateMessage(consumerIdentity, lane);
+        message.Lease = _RowLeaseSnapshot(expiresAt, owner);
+        return message;
+    }
+
+    private static MediumMessage _InboxMessage(
+        string consumerIdentity = _StableInboxConsumer,
+        string originalConsumer = "obsolete-consumer",
+        string version = "v1",
+        bool orphaned = false
+    )
+    {
+        var message = _LeasedMessage(originalConsumer, expiresAt: _ReferenceNow.AddMinutes(1));
+        message.IsInboxOrphaned = orphaned;
+        message.InboxKey = new InboxKey(
+            TenantId: null,
+            message.Origin.Id,
+            MessageLane.Bus,
+            message.Origin.Name,
+            version,
+            consumerIdentity,
+            Generation: 0
+        );
+        return message;
     }
 
     private static ConsumerExecutorDescriptor _CreateInboxDescriptor(
         string group = "renamed-group",
-        string consumerIdentity = "tests.retry.stable-consumer"
-    )
-    {
-        return new ConsumerExecutorDescriptor
+        string consumerIdentity = _StableInboxConsumer
+    ) =>
+        new()
         {
             ConsumerType = typeof(object),
             MessageName = "test.messageName",
@@ -71,771 +164,18 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             MessageContractVersion = "v1",
             Lane = MessageLane.Bus,
         };
-    }
 
-    // ProcessAsync waits real time (context uses TimeProvider.System), so tests that assert the interval
-    // arithmetic rather than its magnitude use a millisecond base to keep each call cheap.
-    private static readonly TimeSpan _FastInterval = TimeSpan.FromMilliseconds(1);
-
-    private static (MessageNeedToRetryProcessor Sut, IDispatcher Dispatcher, ICircuitBreakerMonitor Cb) _Create(
-        int baseIntervalSeconds = 1,
-        bool adaptivePolling = true,
-        int maxPollingIntervalSeconds = 900,
-        double circuitOpenRateThreshold = 0.8,
-        TimeSpan? baseInterval = null,
-        TimeSpan? maxPollingInterval = null
-    )
-    {
-        var dispatcher = Substitute.For<IDispatcher>();
-        var lockProvider = Substitute.For<IDistributedLock>();
-        var cb = Substitute.For<ICircuitBreakerMonitor>();
-        var logger = NullLoggerFactory.Instance.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var options = new MessagingOptions();
-
-        var retryProcessorOptions = new RetryProcessorOptions
+    private static ConsumerExecutorDescriptor _CreateRateLimitedDescriptor(string consumerIdentity) =>
+        new()
         {
-            AdaptivePolling = adaptivePolling,
-            BaseInterval = baseInterval ?? TimeSpan.FromSeconds(baseIntervalSeconds),
-            MaxPollingInterval = maxPollingInterval ?? TimeSpan.FromSeconds(maxPollingIntervalSeconds),
-            CircuitOpenRateThreshold = circuitOpenRateThreshold,
+            ConsumerType = typeof(object),
+            MessageName = "test.messageName",
+            SubscriptionName = consumerIdentity,
+            ConsumerIdentity = consumerIdentity,
+            Lane = MessageLane.Bus,
+            // One delivery an hour: the second can only wait, so a pickup that waited would never finish.
+            RateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
         };
-
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(options),
-            Options.Create(retryProcessorOptions),
-            logger,
-            dispatcher,
-            lockProvider,
-            cb
-        );
-
-        return (sut, dispatcher, cb);
-    }
-
-    // ProcessAsync returns once its wait elapses, which with a millisecond interval can be before the
-    // background received-retry cycle it started has finished, so wait for it before asserting.
-    private static async Task _ProcessAndSettleAsync(MessageNeedToRetryProcessor sut, ProcessingContext context)
-    {
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-    }
-
-    private static ProcessingContext _CreateContext(
-        IServiceProvider? provider = null,
-        CancellationToken cancellationToken = default
-    )
-    {
-        provider ??= new ServiceCollection().AddSingleton(Substitute.For<IDataStorage>()).BuildServiceProvider();
-
-        return new ProcessingContext(provider, TimeProvider.System, cancellationToken);
-    }
-
-    private static MessageNeedToRetryProcessor _CreateCircuitAwareProcessor(
-        ICircuitBreakerStateManager stateManager,
-        IDispatcher? dispatcher = null
-    )
-    {
-        return new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher ?? Substitute.For<IDispatcher>(),
-            Substitute.For<IDistributedLock>(),
-            stateManager,
-            stateManager
-        );
-    }
-
-    private static IDistributedLock _CreateContendedLockProvider()
-    {
-        var lockProvider = Substitute.For<IDistributedLock>();
-        lockProvider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(null));
-        return lockProvider;
-    }
-
-    private static async Task _RunQuadrantCycleAsync(
-        MessageNeedToRetryProcessor sut,
-        ProcessingContext context,
-        MessageType direction,
-        MessageLane lane
-    )
-    {
-        sut.MarkQuadrantDueForTest(direction, lane);
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(direction, lane);
-    }
-
-    private static async Task _RunLaneCycleAsync(
-        MessageNeedToRetryProcessor sut,
-        ProcessingContext context,
-        MessageLane lane
-    )
-    {
-        sut.MarkQuadrantDueForTest(MessageType.Publish, lane);
-        sut.MarkQuadrantDueForTest(MessageType.Subscribe, lane);
-        await sut.ProcessAsync(context);
-        await Task.WhenAll(
-            sut.WaitForQuadrantIdleForTestAsync(MessageType.Publish, lane),
-            sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, lane)
-        );
-    }
-
-    private static void _SetupReceivedMessages(IDataStorage dataStorage, params MediumMessage[] messages)
-    {
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));
-
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-    }
-
-    [Fact]
-    public async Task quiesce_prevents_new_retry_pickup_until_next_run()
-    {
-        var (sut, _, _) = _Create(baseIntervalSeconds: 0, adaptivePolling: false);
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        sut.Quiesce();
-
-        await sut.ProcessAsync(context).WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-        await storage
-            .DidNotReceive()
-            .GetPublishedMessagesOfNeedRetryAsync(Arg.Any<MessageLane>(), Arg.Any<CancellationToken>());
-        await storage
-            .DidNotReceive()
-            .GetReceivedMessagesOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Theory]
-    [InlineData(MessageType.Publish, MessageLane.Bus)]
-    [InlineData(MessageType.Publish, MessageLane.Queue)]
-    [InlineData(MessageType.Subscribe, MessageLane.Bus)]
-    [InlineData(MessageType.Subscribe, MessageLane.Queue)]
-    public async Task failed_retry_handoff_releases_current_and_remaining_claims(
-        MessageType direction,
-        MessageLane lane
-    )
-    {
-        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
-        var retryDispatcher = (IRetryDispatcher)dispatcher;
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        storage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var releaseStorage = (IGracefulLeaseReleaseStorage)storage;
-        var lockedUntil = DateTimeOffset.UtcNow.AddMinutes(5);
-        var first = _CreateMessage();
-        first.Lane = lane;
-        first.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, lockedUntil, "node-a", 0);
-        var second = _CreateMessage();
-        second.Lane = lane;
-        second.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, lockedUntil, "node-a", 0);
-        MediumMessage[] messages = [first, second];
-
-        storage
-            .GetPublishedMessagesOfNeedRetryAsync(lane, Arg.Any<CancellationToken>())
-            .Returns(
-                ValueTask.FromResult<IEnumerable<MediumMessage>>(direction == MessageType.Publish ? messages : [])
-            );
-        storage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                lane,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(
-                ValueTask.FromResult<IEnumerable<MediumMessage>>(direction == MessageType.Subscribe ? messages : [])
-            );
-        retryDispatcher
-            .DispatchPublishedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromException(new InvalidOperationException("handoff failed")));
-        retryDispatcher
-            .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromException<bool>(new InvalidOperationException("handoff failed")));
-
-        var released = new TaskCompletionSource<IReadOnlyCollection<MessageLeaseIdentity>>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        if (direction == MessageType.Publish)
-        {
-            releaseStorage
-                .ReleasePublishedLeasesAsync(
-                    Arg.Any<IReadOnlyCollection<MessageLeaseIdentity>>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(call =>
-                {
-                    var identities = call.Arg<IReadOnlyCollection<MessageLeaseIdentity>>();
-                    released.TrySetResult(identities);
-                    return ValueTask.FromResult(identities.Count);
-                });
-        }
-        else
-        {
-            releaseStorage
-                .ReleaseReceivedLeasesAsync(
-                    Arg.Any<IReadOnlyCollection<MessageLeaseIdentity>>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(call =>
-                {
-                    var identities = call.Arg<IReadOnlyCollection<MessageLeaseIdentity>>();
-                    released.TrySetResult(identities);
-                    return ValueTask.FromResult(identities.Count);
-                });
-        }
-
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            Substitute.For<ICircuitBreakerMonitor>()
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        var act = async () => await _RunQuadrantCycleAsync(sut, context, direction, lane);
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handoff failed");
-
-        var identities = await released.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-        identities.Select(identity => identity.StorageId).Should().BeEquivalentTo(messages.Select(m => m.StorageId));
-        identities.Should().OnlyContain(identity => identity.Lane == lane && identity.Generation == 1);
-    }
-
-    [Theory]
-    [InlineData(MessageType.Publish)]
-    [InlineData(MessageType.Subscribe)]
-    public async Task should_keep_the_claim_of_rows_waiting_behind_a_slow_dispatch_live_until_their_turn(
-        MessageType direction
-    )
-    {
-        // given: one pickup claims three rows for 30 s, and the first row's dispatch outlasts that claim
-        var dispatchTimeout = TimeSpan.FromSeconds(30);
-        var renewalInterval = TimeSpan.FromSeconds(10);
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
-        var claimedUntil = clock.GetUtcNow() + dispatchTimeout;
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        storage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        var rows = Enumerable
-            .Range(0, 3)
-            .Select(_ =>
-            {
-                var message = _CreateMessage();
-                message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, claimedUntil, "node-a", 0);
-                return message;
-            })
-            .ToArray();
-        storage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(direction == MessageType.Publish ? rows : []));
-        storage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(direction == MessageType.Subscribe ? rows : []));
-
-        // The store slides a renewed lease forward from its own clock, which the fake clock stands in for.
-        var renewed = new ConcurrentQueue<Guid>();
-        var renewalCalls = Channel.CreateUnbounded<bool>();
-        ValueTask<bool> renew(NSubstitute.Core.CallInfo call)
-        {
-            var message = call.Arg<MediumMessage>();
-            message.Lease = new RowLeaseSnapshot(
-                1,
-                RowLeaseState.Active,
-                clock.GetUtcNow() + call.Arg<TimeSpan>(),
-                null,
-                0
-            );
-            renewed.Enqueue(message.StorageId);
-            renewalCalls.Writer.TryWrite(true);
-            return ValueTask.FromResult(true);
-        }
-
-        storage
-            .RenewPublishLeaseAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(renew);
-        storage
-            .RenewReceiveLeaseAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(renew);
-
-        var slowDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var leaseAtTurn = new ConcurrentDictionary<Guid, DateTimeOffset?>();
-        var slowDispatchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        async Task dispatch(MediumMessage message)
-        {
-            leaseAtTurn[message.StorageId] = message.Lease.ExpiresAt;
-            if (ReferenceEquals(message, rows[0]))
-            {
-                slowDispatchStarted.TrySetResult();
-                await slowDispatch.Task.Bounded();
-            }
-        }
-
-        async ValueTask<bool> dispatchReceived(MediumMessage message)
-        {
-            await dispatch(message);
-            return true;
-        }
-
-        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
-        var retryDispatcher = (IRetryDispatcher)dispatcher;
-        retryDispatcher
-            .DispatchPublishedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ValueTask(dispatch(call.Arg<MediumMessage>())));
-        retryDispatcher
-            .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
-            .Returns(call => dispatchReceived(call.Arg<MediumMessage>()));
-
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(
-                new MessagingOptions
-                {
-                    RetryPolicy = { DispatchTimeout = dispatchTimeout, LeaseRenewalInterval = renewalInterval },
-                }
-            ),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            Substitute.For<ICircuitBreakerMonitor>()
-        );
-        await using var context = new ProcessingContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            clock,
-            AbortToken
-        );
-
-        // when: the first dispatch runs past the claim's 30 s while the clock moves one renewal interval at a time
-        var cycle = _RunQuadrantCycleAsync(sut, context, direction, MessageLane.Bus);
-        await slowDispatchStarted.Task.Bounded();
-        for (var tick = 0; tick < 4; tick++)
-        {
-            await clock.AdvanceOnTimerAsync(renewalInterval, TestContext.Current.CancellationToken);
-
-            // One pass renews the two rows waiting behind the slow one.
-            await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
-            await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
-        }
-
-        clock.GetUtcNow().Should().BeAfter(claimedUntil);
-
-        slowDispatch.SetResult();
-        await cycle.Bounded();
-
-        // then: only the waiting rows were renewed, and each still held a live lease when its turn came
-        renewed.Should().NotContain(rows[0].StorageId);
-        leaseAtTurn.Should().HaveCount(3);
-        leaseAtTurn[rows[1].StorageId].Should().BeAfter(clock.GetUtcNow());
-        leaseAtTurn[rows[2].StorageId].Should().BeAfter(clock.GetUtcNow());
-    }
-
-    // Helpers use internal members exposed via InternalsVisibleTo — no reflection needed.
-
-    private static TimeSpan _GetCurrentInterval(MessageNeedToRetryProcessor sut)
-    {
-        return sut.CurrentPollingInterval;
-    }
-
-    private static void _SetCurrentInterval(MessageNeedToRetryProcessor sut, TimeSpan value)
-    {
-        sut.SetCurrentIntervalForTest(value);
-    }
-
-    private static void _InvokeAdjustPollingInterval(
-        MessageNeedToRetryProcessor sut,
-        int enqueued,
-        int skippedCircuitOpen
-    )
-    {
-        sut.AdjustPollingInterval(enqueued, skippedCircuitOpen);
-    }
-
-    // -------------------------------------------------------------------------
-    // US-012: Circuit-state awareness
-    // -------------------------------------------------------------------------
-
-    [Fact]
-    public async Task process_async_skips_messages_when_circuit_is_open_for_consumer()
-    {
-        // given
-        var (sut, dispatcher, cb) = _Create(baseInterval: _FastInterval);
-        var msg1 = _CreateMessage("consumer-a");
-        var msg2 = _CreateMessage("consumer-b");
-        var msg3 = _CreateMessage("consumer-a");
-
-        cb.IsOpen(_CircuitKey("consumer-a")).Returns(true);
-        cb.IsOpen(_CircuitKey("consumer-b")).Returns(false);
-
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage, msg1, msg2, msg3);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — only consumer-b message enqueued
-        await dispatcher.Received(1).EnqueueToExecute(msg2, null, Arg.Any<CancellationToken>());
-        await dispatcher.DidNotReceive().EnqueueToExecute(msg1, null, Arg.Any<CancellationToken>());
-        await dispatcher.DidNotReceive().EnqueueToExecute(msg3, null, Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_release_unhanded_claims_when_orphan_classification_fails(bool canceled)
-    {
-        var circuit = _CreateMessage("open-consumer");
-        var first = _CreateMessage();
-        var second = _CreateMessage();
-        foreach (var message in new[] { circuit, first, second })
-        {
-            message.Lease = new RowLeaseSnapshot(
-                1,
-                RowLeaseState.Active,
-                DateTimeOffset.UtcNow.AddMinutes(5),
-                "node-a",
-                0
-            );
-        }
-
-        first.InboxKey = new InboxKey(null, first.Origin.Id, MessageLane.Bus, first.Origin.Name, "v1", "missing", 0);
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, circuit, first, second);
-        storage
-            .DeferReceivedInboxOrphanAsync(first, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                canceled
-                    ? ValueTask.FromException<bool>(new OperationCanceledException())
-                    : ValueTask.FromException<bool>(new InvalidOperationException("classification failed"))
-            );
-        var (sut, dispatcher, monitor) = _Create(baseIntervalSeconds: 0, adaptivePolling: false);
-        monitor.IsOpen(_CircuitKey("open-consumer")).Returns(true);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-        var act = async () => await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        if (canceled)
-        {
-            await act.Should().ThrowAsync<OperationCanceledException>();
-        }
-        else
-        {
-            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("classification failed");
-        }
-
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .Received(1)
-            .ReleaseReceivedLeasesAsync(
-                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(identities =>
-                    identities.Count == 2
-                    && identities.Any(identity => identity.StorageId == first.StorageId)
-                    && identities.Any(identity => identity.StorageId == second.StorageId)
-                ),
-                CancellationToken.None
-            );
-        await dispatcher.DidNotReceive().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task inbox_retry_should_mark_missing_stable_registration_orphaned_without_misrouting(
-        bool mismatchedVersion
-    )
-    {
-        var message = _CreateMessage("obsolete-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(1), "node-a", 0);
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            message.Origin.Name,
-            mismatchedVersion ? "v2" : "v1",
-            "tests.retry.stable-consumer",
-            Generation: 0
-        );
-
-        var storage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(storage, message);
-        storage
-            .DeferReceivedInboxOrphanAsync(message, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        var selector = Substitute.For<IConsumerServiceSelector>();
-        selector.SelectCandidates().Returns(mismatchedVersion ? [_CreateInboxDescriptor()] : []);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            consumerResolver: new MethodMatcherCache(selector)
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        await storage.Received(1).DeferReceivedInboxOrphanAsync(message, CancellationToken.None);
-        await dispatcher.DidNotReceive().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task inbox_retry_should_route_orphan_by_stable_identity_only_when_fence_is_accepted(
-        bool accepted,
-        bool orphanProbe
-    )
-    {
-        var message = _CreateMessage("obsolete-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(1), "node-a", 0);
-        message.IsInboxOrphaned = true;
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            message.Origin.Name,
-            "v1",
-            "tests.retry.stable-consumer",
-            Generation: 0
-        );
-
-        var storage = Substitute.For<IDataStorage>();
-        if (orphanProbe)
-        {
-            _SetupReceivedMessages(storage);
-            storage
-                .GetReceivedInboxOrphansOfNeedRetryAsync(
-                    MessageLane.Bus,
-                    Arg.Any<IReadOnlyCollection<string>?>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([message]));
-        }
-        else
-        {
-            _SetupReceivedMessages(storage, message);
-        }
-
-        storage
-            .ConfirmReceivedInboxRoutableAsync(message, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(accepted));
-        var selector = Substitute.For<IConsumerServiceSelector>();
-        var descriptor = _CreateInboxDescriptor();
-        selector.SelectCandidates().Returns([descriptor]);
-        selector
-            .SelectBestCandidate("test.messageName", Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
-            .Returns(descriptor);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            consumerResolver: new MethodMatcherCache(selector)
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        message
-            .Origin.GetConsumerIdentity()
-            .Should()
-            .Be(accepted ? "tests.retry.stable-consumer" : "obsolete-consumer");
-        await storage.Received(1).ConfirmReceivedInboxRoutableAsync(message, CancellationToken.None);
-        await dispatcher.Received(accepted ? 1 : 0).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 1)]
-    public async Task inbox_retry_should_record_routable_recovery_only_when_message_was_orphaned(
-        bool wasOrphaned,
-        int expectedRoutableRecoveries
-    )
-    {
-        // The meter is process-global; a per-test consumer identity isolates measurements from parallel tests.
-        var consumerIdentity = $"tests.retry.routable-metric.{Guid.NewGuid():N}";
-        var message = _CreateMessage("obsolete-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(1), "node-a", 0);
-        message.IsInboxOrphaned = wasOrphaned;
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            message.Origin.Name,
-            "v1",
-            consumerIdentity,
-            Generation: 0
-        );
-
-        var storage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(storage, message);
-        storage
-            .ConfirmReceivedInboxRoutableAsync(message, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                // Mirrors the providers: an accepted confirm clears the flag on the in-flight message.
-                message.IsInboxOrphaned = false;
-                return ValueTask.FromResult(true);
-            });
-        var selector = Substitute.For<IConsumerServiceSelector>();
-        var descriptor = _CreateInboxDescriptor(consumerIdentity: consumerIdentity);
-        selector.SelectCandidates().Returns([descriptor]);
-        selector
-            .SelectBestCandidate("test.messageName", Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
-            .Returns(descriptor);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var capabilityModel = MessagingCapabilityModel.Compose([
-            MessagingProviderCapabilities.Storage(
-                "TestStorage",
-                [MessageLane.Bus, MessageLane.Queue],
-                supportsDelayedScheduling: true,
-                inboxGuarantee: InboxGuarantee.Transactional
-            ),
-        ]);
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            consumerResolver: new MethodMatcherCache(selector),
-            capabilityModel: capabilityModel
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-        var measurements = new ConcurrentBag<(string Name, KeyValuePair<string, object?>[] Tags)>();
-        using var listener = _StartInboxRecoveryListener(measurements, consumerIdentity);
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        measurements
-            .Count(measurement =>
-                string.Equals(measurement.Name, MessagingMetrics.InboxRecoveriesName, StringComparison.Ordinal)
-                && measurement.Tags.Any(tag =>
-                    string.Equals(tag.Key, MessagingTags.InboxOutcome, StringComparison.Ordinal)
-                    && string.Equals(tag.Value as string, "Routable", StringComparison.Ordinal)
-                )
-            )
-            .Should()
-            .Be(expectedRoutableRecoveries);
-        await storage.Received(wasOrphaned ? 1 : 0).ConfirmReceivedInboxRoutableAsync(message, CancellationToken.None);
-        await dispatcher.Received(1).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task inbox_retry_should_dispatch_routable_row_without_confirming_it_when_it_is_not_orphaned()
-    {
-        var message = _CreateMessage("obsolete-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(1), "node-a", 0);
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            message.Origin.Name,
-            "v1",
-            "tests.retry.stable-consumer",
-            Generation: 0
-        );
-
-        var storage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(storage, message);
-        var selector = Substitute.For<IConsumerServiceSelector>();
-        var descriptor = _CreateInboxDescriptor();
-        selector.SelectCandidates().Returns([descriptor]);
-        selector
-            .SelectBestCandidate("test.messageName", Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
-            .Returns(descriptor);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            consumerResolver: new MethodMatcherCache(selector)
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        // The dispatch's attempt reservation checks the lease and inbox attempt fence, so no confirm write runs first.
-        await storage
-            .DidNotReceive()
-            .ConfirmReceivedInboxRoutableAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>());
-        message.Origin.GetConsumerIdentity().Should().Be("tests.retry.stable-consumer");
-        await dispatcher.Received(1).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
-    }
 
     private static MeterListener _StartInboxRecoveryListener(
         ConcurrentBag<(string Name, KeyValuePair<string, object?>[] Tags)> captured,
@@ -875,6 +215,683 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         return listener;
     }
 
+    private sealed class RetryProcessorHarness : IAsyncDisposable
+    {
+        private readonly CancellationToken _cancellationToken;
+        private readonly TimeProvider _timeProvider;
+        private readonly MessagingOptions _messagingOptions;
+        private readonly RetryProcessorOptions _retryOptions;
+        private readonly RecordingLoggerProvider? _logs;
+        private readonly MessagingCapabilityModel? _capabilityModel;
+        private MethodMatcherCache? _consumerResolver;
+        private ConsumerRateLimiters? _rateLimiters;
+        private ServiceProvider? _provider;
+        private ProcessingContext? _context;
+
+        public RetryProcessorHarness(
+            TimeSpan? baseInterval = null,
+            bool? adaptivePolling = null,
+            TimeSpan? maxPollingInterval = null,
+            double circuitOpenRateThreshold = 0.8,
+            bool? useStorageLock = null,
+            TimeSpan? dispatchTimeout = null,
+            TimeSpan? leaseRenewalInterval = null,
+            bool supportsDeferral = false,
+            bool supportsRelease = false,
+            bool supportsRetryDispatch = false,
+            bool withMonitor = false,
+            bool withStateManager = false,
+            bool contendedLock = false,
+            bool captureLogs = false,
+            TimeProvider? timeProvider = null,
+            MessagingCapabilityModel? capabilityModel = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _cancellationToken = cancellationToken;
+            _timeProvider = timeProvider ?? TimeProvider.System;
+            _capabilityModel = capabilityModel;
+            _logs = captureLogs ? new RecordingLoggerProvider() : null;
+
+            _messagingOptions = new MessagingOptions();
+            if (useStorageLock.HasValue)
+            {
+                _messagingOptions.UseStorageLock = useStorageLock.Value;
+            }
+
+            if (dispatchTimeout.HasValue)
+            {
+                _messagingOptions.RetryPolicy.DispatchTimeout = dispatchTimeout.Value;
+            }
+
+            if (leaseRenewalInterval.HasValue)
+            {
+                _messagingOptions.RetryPolicy.LeaseRenewalInterval = leaseRenewalInterval.Value;
+            }
+
+            var resolvedInterval = baseInterval ?? TimeSpan.Zero;
+            _retryOptions = new RetryProcessorOptions
+            {
+                BaseInterval = resolvedInterval,
+                AdaptivePolling = adaptivePolling ?? (resolvedInterval > TimeSpan.Zero),
+                MaxPollingInterval = maxPollingInterval ?? TimeSpan.FromSeconds(900),
+                CircuitOpenRateThreshold = circuitOpenRateThreshold,
+            };
+
+            Storage = (supportsDeferral, supportsRelease) switch
+            {
+                (true, true) => Substitute.For<
+                    IDataStorage,
+                    ICircuitRetryDeferralStorage,
+                    IGracefulLeaseReleaseStorage
+                >(),
+                (true, false) => Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>(),
+                (false, true) => Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>(),
+                (false, false) => Substitute.For<IDataStorage>(),
+            };
+            Storage
+                .GetReceivedInboxOrphansOfNeedRetryAsync(default, default, cancellationToken)
+                .ReturnsForAnyArgs(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
+            Storage
+                .GetReceivedMessagesOfNeedRetryAsync(default, default, cancellationToken)
+                .ReturnsForAnyArgs(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
+            Storage
+                .GetPublishedMessagesOfNeedRetryAsync(default, cancellationToken)
+                .ReturnsForAnyArgs(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
+
+            Dispatcher = supportsRetryDispatch
+                ? Substitute.For<IDispatcher, IRetryDispatcher>()
+                : Substitute.For<IDispatcher>();
+            LockProvider = Substitute.For<IDistributedLock>();
+            if (contendedLock)
+            {
+                LockProvider
+                    .TryAcquireAsync(default!, default, cancellationToken)
+                    .ReturnsForAnyArgs(Task.FromResult<IDistributedLease?>(null));
+            }
+
+            if (withStateManager)
+            {
+                StateManager = Substitute.For<ICircuitBreakerStateManager>();
+                Monitor = StateManager;
+            }
+            else if (withMonitor)
+            {
+                Monitor = Substitute.For<ICircuitBreakerMonitor>();
+            }
+        }
+
+        public IDataStorage Storage { get; }
+        public ICircuitRetryDeferralStorage DeferralStorage => (ICircuitRetryDeferralStorage)Storage;
+        public IGracefulLeaseReleaseStorage ReleaseStorage => (IGracefulLeaseReleaseStorage)Storage;
+        public IDispatcher Dispatcher { get; }
+        public IRetryDispatcher RetryDispatcher => (IRetryDispatcher)Dispatcher;
+        public IDistributedLock LockProvider { get; }
+        public ICircuitBreakerMonitor? Monitor { get; }
+        public ICircuitBreakerStateManager? StateManager { get; }
+
+        public ConsumerRateLimiters RateLimiters =>
+            _rateLimiters ?? throw new InvalidOperationException("Call WithRateLimited first.");
+
+        public RecordingLoggerProvider Logs =>
+            _logs ?? throw new InvalidOperationException("Enable captureLogs on the harness first.");
+
+        public MessageNeedToRetryProcessor Sut => field ??= _BuildProcessor();
+        public ProcessingContext Context => _context ??= _BuildContext();
+
+        public static MessageNeedToRetryProcessor CreateStandalone(
+            TimeSpan? baseInterval = null,
+            bool adaptivePolling = true,
+            TimeSpan? maxPollingInterval = null,
+            double circuitOpenRateThreshold = 0.8
+        ) =>
+            new(
+                Options.Create(new MessagingOptions()),
+                Options.Create(
+                    new RetryProcessorOptions
+                    {
+                        BaseInterval = baseInterval ?? TimeSpan.FromSeconds(1),
+                        AdaptivePolling = adaptivePolling,
+                        MaxPollingInterval = maxPollingInterval ?? TimeSpan.FromSeconds(900),
+                        CircuitOpenRateThreshold = circuitOpenRateThreshold,
+                    }
+                ),
+                NullLogger<MessageNeedToRetryProcessor>.Instance,
+                Substitute.For<IDispatcher>(),
+                Substitute.For<IDistributedLock>(),
+                Substitute.For<ICircuitBreakerMonitor>()
+            );
+
+        public void WithReceived(params MediumMessage[] messages) => WithReceived(MessageLane.Bus, messages);
+
+        public void WithReceived(MessageLane lane, params MediumMessage[] messages) =>
+            Storage
+                .GetReceivedMessagesOfNeedRetryAsync(
+                    lane,
+                    Arg.Any<IReadOnlyCollection<string>?>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));
+
+        public void WithPublished(params MediumMessage[] messages) => WithPublished(MessageLane.Bus, messages);
+
+        public void WithPublished(MessageLane lane, params MediumMessage[] messages) =>
+            Storage
+                .GetPublishedMessagesOfNeedRetryAsync(lane, Arg.Any<CancellationToken>())
+                .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));
+
+        public void WithOrphans(params MediumMessage[] messages) => WithOrphans(MessageLane.Bus, messages);
+
+        public void WithOrphans(MessageLane lane, params MediumMessage[] messages) =>
+            Storage
+                .GetReceivedInboxOrphansOfNeedRetryAsync(
+                    lane,
+                    Arg.Any<IReadOnlyCollection<string>?>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>(messages));
+
+        public void WithDeferralAccepted() =>
+            DeferralStorage
+                .DeferReceivedRetryAsync(default, _cancellationToken)
+                .ReturnsForAnyArgs(ValueTask.FromResult(true));
+
+        public void WithCircuitOpen(string consumerIdentity, bool isOpen = true) =>
+            Monitor!.IsOpen(_CircuitKey(consumerIdentity)).Returns(isOpen);
+
+        public void WithCircuitDecision(
+            string consumerIdentity,
+            CircuitRetryDecision decision,
+            MessageLane lane = MessageLane.Bus
+        ) => StateManager!.GetRetryDecision(lane, consumerIdentity).Returns(decision);
+
+        public void WithInboxSelector(bool selectBest = true, params ConsumerExecutorDescriptor[] descriptors)
+        {
+            var selector = Substitute.For<IConsumerServiceSelector>();
+            selector.SelectCandidates().Returns(descriptors);
+            if (selectBest && descriptors.Length > 0)
+            {
+                selector
+                    .SelectBestCandidate("test.messageName", Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
+                    .Returns(descriptors[0]);
+            }
+
+            _consumerResolver = new MethodMatcherCache(selector);
+        }
+
+        public ConsumerExecutorDescriptor WithRateLimited(
+            string consumerIdentity = "limited-consumer",
+            bool exhaustPermit = false
+        )
+        {
+            var descriptor = _CreateRateLimitedDescriptor(consumerIdentity);
+            _rateLimiters = new ConsumerRateLimiters();
+            if (exhaustPermit)
+            {
+                _rateLimiters.TryAcquire(descriptor).Should().BeTrue();
+            }
+
+            var selector = Substitute.For<IConsumerServiceSelector>();
+            selector.SelectCandidates().Returns([descriptor]);
+            selector
+                .SelectBestCandidate(Arg.Any<string>(), Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
+                .Returns(call =>
+                    call.Arg<IReadOnlyList<ConsumerExecutorDescriptor>>() is [var first, ..] ? first : null
+                );
+            _consumerResolver = new MethodMatcherCache(selector);
+            return descriptor;
+        }
+
+        public void WithLockOutcome(
+            MessageType direction,
+            Func<CallInfo, Task<IDistributedLease?>> handler,
+            MessageLane lane = MessageLane.Bus
+        )
+        {
+            var resource =
+                direction == MessageType.Publish
+                    ? MessagingKeys.PublishRetryResource("v1", lane)
+                    : MessagingKeys.ReceiveRetryResource("v1", lane);
+            LockProvider
+                .TryAcquireAsync(resource, Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+                .Returns(handler);
+        }
+
+        public void WithLockResult(
+            MessageType direction,
+            IDistributedLease? lease,
+            MessageLane lane = MessageLane.Bus
+        ) => WithLockOutcome(direction, _ => Task.FromResult(lease), lane);
+
+        public Task VerifyEnqueuedAsync(MediumMessage message, int count = 1) =>
+            Dispatcher.Received(count).EnqueueToExecute(message, null, Arg.Any<CancellationToken>()).AsTask();
+
+        public Task VerifyNotEnqueuedAsync(MediumMessage message) =>
+            Dispatcher.DidNotReceive().EnqueueToExecute(message, null, Arg.Any<CancellationToken>()).AsTask();
+
+        public Task VerifyNothingEnqueuedAsync() =>
+            Dispatcher.DidNotReceiveWithAnyArgs().EnqueueToExecute(default!, default, _cancellationToken).AsTask();
+
+        public Task VerifyDeferredAsync(Guid storageId) =>
+            DeferralStorage
+                .Received(1)
+                .DeferReceivedRetryAsync(
+                    Arg.Is<CircuitRetryDeferral>(r => r.Identity.StorageId == storageId),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+        public Task VerifyNotDeferredAsync() =>
+            DeferralStorage.DidNotReceiveWithAnyArgs().DeferReceivedRetryAsync(default, _cancellationToken).AsTask();
+
+        public Task VerifyNoLeaseReleasedAsync() =>
+            ReleaseStorage.DidNotReceiveWithAnyArgs().ReleaseReceivedLeaseAsync(default, _cancellationToken).AsTask();
+
+        // ProcessAsync returns once its wait elapses, which with a millisecond interval can be before the
+        // background received-retry cycle it started has finished, so wait for it before asserting.
+        public async Task ProcessAndSettleAsync()
+        {
+            await Sut.ProcessAsync(Context);
+            await Sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
+        }
+
+        public async Task RunQuadrantAsync(MessageType direction, MessageLane lane = MessageLane.Bus)
+        {
+            Sut.MarkQuadrantDueForTest(direction, lane);
+            await Sut.ProcessAsync(Context);
+            await Sut.WaitForQuadrantIdleForTestAsync(direction, lane);
+        }
+
+        public async Task RunLaneAsync(MessageLane lane = MessageLane.Bus)
+        {
+            Sut.MarkQuadrantDueForTest(MessageType.Publish, lane);
+            Sut.MarkQuadrantDueForTest(MessageType.Subscribe, lane);
+            await Sut.ProcessAsync(Context);
+            await Task.WhenAll(
+                Sut.WaitForQuadrantIdleForTestAsync(MessageType.Publish, lane),
+                Sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, lane)
+            );
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_context is not null)
+            {
+                await _context.DisposeAsync();
+            }
+
+            if (_provider is not null)
+            {
+                await _provider.DisposeAsync();
+            }
+
+            _rateLimiters?.Dispose();
+            _logs?.Dispose();
+        }
+
+        private MessageNeedToRetryProcessor _BuildProcessor() =>
+            new(
+                Options.Create(_messagingOptions),
+                Options.Create(_retryOptions),
+                _logs?.CreateLogger<MessageNeedToRetryProcessor>() ?? NullLogger<MessageNeedToRetryProcessor>.Instance,
+                Dispatcher,
+                LockProvider,
+                Monitor,
+                StateManager,
+                _consumerResolver,
+                capabilityModel: _capabilityModel,
+                rateLimiters: _rateLimiters
+            );
+
+        private ProcessingContext _BuildContext()
+        {
+            _provider = new ServiceCollection().AddSingleton(Storage).BuildServiceProvider();
+            return new ProcessingContext(_provider, _timeProvider, _cancellationToken);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Quiesce, handoff failure release, and waiting-row lease renewal
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task quiesce_prevents_new_retry_pickup_until_next_run()
+    {
+        var h = _Harness(withMonitor: true);
+
+        h.Sut.Quiesce();
+        await h.Sut.ProcessAsync(h.Context).WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        await h.Storage.DidNotReceiveWithAnyArgs().GetPublishedMessagesOfNeedRetryAsync(default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().GetReceivedMessagesOfNeedRetryAsync(default, default, AbortToken);
+    }
+
+    [Theory]
+    [InlineData(MessageType.Publish, MessageLane.Bus)]
+    [InlineData(MessageType.Publish, MessageLane.Queue)]
+    [InlineData(MessageType.Subscribe, MessageLane.Bus)]
+    [InlineData(MessageType.Subscribe, MessageLane.Queue)]
+    public async Task failed_retry_handoff_releases_current_and_remaining_claims(
+        MessageType direction,
+        MessageLane lane
+    )
+    {
+        var h = _Harness(supportsRelease: true, supportsRetryDispatch: true, withMonitor: true);
+        MediumMessage[] messages = [_LeasedMessage(lane: lane), _LeasedMessage(lane: lane)];
+        if (direction == MessageType.Publish)
+        {
+            h.WithPublished(lane, messages);
+        }
+        else
+        {
+            h.WithReceived(lane, messages);
+        }
+
+        h.RetryDispatcher.DispatchPublishedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromException(new InvalidOperationException("handoff failed")));
+        h.RetryDispatcher.DispatchReceivedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromException<bool>(new InvalidOperationException("handoff failed")));
+
+        var released = new TaskCompletionSource<IReadOnlyCollection<MessageLeaseIdentity>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ValueTask<int> captureRelease(CallInfo call)
+        {
+            var ids = call.Arg<IReadOnlyCollection<MessageLeaseIdentity>>();
+            released.TrySetResult(ids);
+            return ValueTask.FromResult(ids.Count);
+        }
+
+        if (direction == MessageType.Publish)
+        {
+            h.ReleaseStorage.ReleasePublishedLeasesAsync(default!, AbortToken).ReturnsForAnyArgs(captureRelease);
+        }
+        else
+        {
+            h.ReleaseStorage.ReleaseReceivedLeasesAsync(default!, AbortToken).ReturnsForAnyArgs(captureRelease);
+        }
+
+        var act = () => h.RunQuadrantAsync(direction, lane);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handoff failed");
+
+        var identities = await released.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        identities.Select(i => i.StorageId).Should().BeEquivalentTo(messages.Select(m => m.StorageId));
+        identities.Should().OnlyContain(i => i.Lane == lane && i.Generation == 1);
+    }
+
+    [Theory]
+    [InlineData(MessageType.Publish)]
+    [InlineData(MessageType.Subscribe)]
+    public async Task should_keep_the_claim_of_rows_waiting_behind_a_slow_dispatch_live_until_their_turn(
+        MessageType direction
+    )
+    {
+        var dispatchTimeout = TimeSpan.FromSeconds(30);
+        var renewalInterval = TimeSpan.FromSeconds(10);
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
+        var claimedUntil = clock.GetUtcNow() + dispatchTimeout;
+        var rows = Enumerable.Range(0, 3).Select(_ => _LeasedMessage(expiresAt: claimedUntil)).ToArray();
+
+        var h = _Harness(
+            dispatchTimeout: dispatchTimeout,
+            leaseRenewalInterval: renewalInterval,
+            supportsRelease: true,
+            supportsRetryDispatch: true,
+            withMonitor: true,
+            timeProvider: clock
+        );
+        if (direction == MessageType.Publish)
+        {
+            h.WithPublished(rows);
+        }
+        else
+        {
+            h.WithReceived(rows);
+        }
+
+        var renewed = new ConcurrentQueue<Guid>();
+        var renewalCalls = Channel.CreateUnbounded<bool>();
+        ValueTask<bool> renew(CallInfo call)
+        {
+            var message = call.Arg<MediumMessage>();
+            message.Lease = _RowLeaseSnapshot(clock.GetUtcNow() + call.Arg<TimeSpan>(), owner: null);
+            renewed.Enqueue(message.StorageId);
+            renewalCalls.Writer.TryWrite(true);
+            return ValueTask.FromResult(true);
+        }
+
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(renew);
+        h.Storage.RenewReceiveLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(renew);
+
+        var slowDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leaseAtTurn = new ConcurrentDictionary<Guid, DateTimeOffset?>();
+        var slowDispatchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task dispatch(MediumMessage message)
+        {
+            leaseAtTurn[message.StorageId] = message.Lease.ExpiresAt;
+            if (ReferenceEquals(message, rows[0]))
+            {
+                slowDispatchStarted.TrySetResult();
+                await slowDispatch.Task.Bounded();
+            }
+        }
+
+        async ValueTask<bool> dispatchReceived(MediumMessage message)
+        {
+            await dispatch(message);
+            return true;
+        }
+
+        h.RetryDispatcher.DispatchPublishedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call => new ValueTask(dispatch(call.Arg<MediumMessage>())));
+        h.RetryDispatcher.DispatchReceivedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call => dispatchReceived(call.Arg<MediumMessage>()));
+
+        var cycle = h.RunQuadrantAsync(direction);
+        await slowDispatchStarted.Task.Bounded();
+        for (var tick = 0; tick < 4; tick++)
+        {
+            await clock.AdvanceOnTimerAsync(renewalInterval, AbortToken);
+            await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
+            await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
+        }
+
+        clock.GetUtcNow().Should().BeAfter(claimedUntil);
+        slowDispatch.SetResult();
+        await cycle.Bounded();
+
+        renewed.Should().NotContain(rows[0].StorageId);
+        leaseAtTurn.Should().HaveCount(3);
+        leaseAtTurn[rows[1].StorageId].Should().BeAfter(clock.GetUtcNow());
+        leaseAtTurn[rows[2].StorageId].Should().BeAfter(clock.GetUtcNow());
+    }
+
+    // -------------------------------------------------------------------------
+    // US-012: Circuit-state awareness & inbox orphan routing
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task process_async_skips_messages_when_circuit_is_open_for_consumer()
+    {
+        var h = _Harness(baseInterval: _FastInterval, withMonitor: true);
+        var msg1 = _CreateMessage("consumer-a");
+        var msg2 = _CreateMessage("consumer-b");
+        var msg3 = _CreateMessage("consumer-a");
+        h.WithCircuitOpen("consumer-a", true);
+        h.WithCircuitOpen("consumer-b", false);
+        h.WithReceived(msg1, msg2, msg3);
+
+        await h.ProcessAndSettleAsync();
+
+        await h.VerifyEnqueuedAsync(msg2);
+        await h.VerifyNotEnqueuedAsync(msg1);
+        await h.VerifyNotEnqueuedAsync(msg3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_release_unhanded_claims_when_orphan_classification_fails(bool canceled)
+    {
+        var h = _Harness(supportsRelease: true, withMonitor: true);
+        var circuit = _LeasedMessage("open-consumer");
+        var first = _LeasedMessage();
+        var second = _LeasedMessage();
+        first.InboxKey = new InboxKey(null, first.Origin.Id, MessageLane.Bus, first.Origin.Name, "v1", "missing", 0);
+        h.WithReceived(circuit, first, second);
+        h.WithCircuitOpen("open-consumer");
+        h.Storage.DeferReceivedInboxOrphanAsync(first, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                canceled
+                    ? ValueTask.FromException<bool>(new OperationCanceledException())
+                    : ValueTask.FromException<bool>(new InvalidOperationException("classification failed"))
+            );
+
+        var act = () => h.RunQuadrantAsync(MessageType.Subscribe);
+        if (canceled)
+        {
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("classification failed");
+        }
+
+        await h
+            .ReleaseStorage.Received(1)
+            .ReleaseReceivedLeasesAsync(
+                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(ids =>
+                    ids.Count == 2
+                    && ids.Any(i => i.StorageId == first.StorageId)
+                    && ids.Any(i => i.StorageId == second.StorageId)
+                ),
+                CancellationToken.None
+            );
+        await h.VerifyNothingEnqueuedAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task inbox_retry_should_mark_missing_stable_registration_orphaned_without_misrouting(
+        bool mismatchedVersion
+    )
+    {
+        var message = _InboxMessage(version: mismatchedVersion ? "v2" : "v1");
+        var h = _Harness();
+        h.WithReceived(message);
+        h.Storage.DeferReceivedInboxOrphanAsync(message, Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        ConsumerExecutorDescriptor[] descriptors = mismatchedVersion ? [_CreateInboxDescriptor()] : [];
+        h.WithInboxSelector(selectBest: false, descriptors);
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        await h.Storage.Received(1).DeferReceivedInboxOrphanAsync(message, CancellationToken.None);
+        await h.VerifyNothingEnqueuedAsync();
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task inbox_retry_should_route_orphan_by_stable_identity_only_when_fence_is_accepted(
+        bool accepted,
+        bool orphanProbe
+    )
+    {
+        var message = _InboxMessage(orphaned: true);
+        var h = _Harness();
+        if (orphanProbe)
+        {
+            h.WithOrphans(message);
+        }
+        else
+        {
+            h.WithReceived(message);
+        }
+
+        h.Storage.ConfirmReceivedInboxRoutableAsync(message, Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(accepted));
+        h.WithInboxSelector(selectBest: true, _CreateInboxDescriptor());
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        message.Origin.GetConsumerIdentity().Should().Be(accepted ? _StableInboxConsumer : "obsolete-consumer");
+        await h.Storage.Received(1).ConfirmReceivedInboxRoutableAsync(message, CancellationToken.None);
+        await h.VerifyEnqueuedAsync(message, accepted ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task inbox_retry_should_record_routable_recovery_only_when_message_was_orphaned(
+        bool wasOrphaned,
+        int expectedRoutableRecoveries
+    )
+    {
+        // The meter is process-global; a per-test consumer identity isolates measurements from parallel tests.
+        var consumerIdentity = $"tests.retry.routable-metric.{Guid.NewGuid():N}";
+        var message = _InboxMessage(consumerIdentity: consumerIdentity, orphaned: wasOrphaned);
+        var capabilityModel = MessagingCapabilityModel.Compose([
+            MessagingProviderCapabilities.Storage(
+                "TestStorage",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsDelayedScheduling: true,
+                inboxGuarantee: InboxGuarantee.Transactional
+            ),
+        ]);
+        var h = _Harness(capabilityModel: capabilityModel);
+        h.WithReceived(message);
+        h.Storage.ConfirmReceivedInboxRoutableAsync(message, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                message.IsInboxOrphaned = false;
+                return ValueTask.FromResult(true);
+            });
+        h.WithInboxSelector(selectBest: true, _CreateInboxDescriptor(consumerIdentity: consumerIdentity));
+
+        var measurements = new ConcurrentBag<(string Name, KeyValuePair<string, object?>[] Tags)>();
+        using var listener = _StartInboxRecoveryListener(measurements, consumerIdentity);
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        measurements
+            .Count(m =>
+                string.Equals(m.Name, MessagingMetrics.InboxRecoveriesName, StringComparison.Ordinal)
+                && m.Tags.Any(t =>
+                    string.Equals(t.Key, MessagingTags.InboxOutcome, StringComparison.Ordinal)
+                    && string.Equals(t.Value as string, "Routable", StringComparison.Ordinal)
+                )
+            )
+            .Should()
+            .Be(expectedRoutableRecoveries);
+        await h
+            .Storage.Received(wasOrphaned ? 1 : 0)
+            .ConfirmReceivedInboxRoutableAsync(message, CancellationToken.None);
+        await h.VerifyEnqueuedAsync(message);
+    }
+
+    [Fact]
+    public async Task inbox_retry_should_dispatch_routable_row_without_confirming_it_when_it_is_not_orphaned()
+    {
+        var message = _InboxMessage();
+        var h = _Harness();
+        h.WithReceived(message);
+        h.WithInboxSelector(selectBest: true, _CreateInboxDescriptor());
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        await h.Storage.DidNotReceiveWithAnyArgs().ConfirmReceivedInboxRoutableAsync(default!, AbortToken);
+        message.Origin.GetConsumerIdentity().Should().Be(_StableInboxConsumer);
+        await h.VerifyEnqueuedAsync(message);
+    }
+
+    // -------------------------------------------------------------------------
+    // Circuit deferral & half-open probes
+    // -------------------------------------------------------------------------
+
     [Theory]
     [InlineData(10, 27)]
     [InlineData(60, 0)]
@@ -885,11 +902,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     {
         var now = new DateTimeOffset(2026, 8, 25, 9, 30, 0, TimeSpan.Zero);
         var timeProvider = new FakeTimeProvider(now);
-        var remaining = TimeSpan.FromSeconds(37);
-        var nextProbeAt = now.Add(remaining);
-        var lockedUntil = now.AddMinutes(5);
-        var message = _CreateMessage("open-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, lockedUntil, "node-a", 0);
+        var message = _LeasedMessage("open-consumer", expiresAt: now.AddMinutes(5));
         message.InboxAttemptFence = new InboxAttemptFence(
             message.StorageId,
             MessageLane.Bus,
@@ -900,122 +913,75 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         );
         var healthy = _CreateMessage("healthy-consumer");
 
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        _SetupReceivedMessages(storage, message, healthy);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "open-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.Defer, nextProbeAt, null));
-        stateManager.GetRetryDecision(MessageLane.Bus, "healthy-consumer").Returns(CircuitRetryDecision.Closed);
-        var dispatcher = Substitute.For<IDispatcher>();
-        dispatcher
-            .EnqueueToExecute(healthy, null, Arg.Any<CancellationToken>())
+        var h = _Harness(supportsDeferral: true, withStateManager: true, timeProvider: timeProvider);
+        h.WithReceived(message, healthy);
+        h.WithDeferralAccepted();
+        h.WithCircuitDecision("open-consumer", new(CircuitRetryDecisionKind.Defer, now.AddSeconds(37), null));
+        h.WithCircuitDecision("healthy-consumer", CircuitRetryDecision.Closed);
+        h.Dispatcher.EnqueueToExecute(healthy, null, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 timeProvider.Advance(TimeSpan.FromSeconds(healthyDispatchSeconds));
                 return ValueTask.CompletedTask;
             });
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            stateManager,
-            stateManager
-        );
-        await using var context = new ProcessingContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            timeProvider,
-            CancellationToken.None
-        );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        await deferralStorage
-            .Received(1)
+        await h
+            .DeferralStorage.Received(1)
             .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request =>
-                    request.Identity
+                Arg.Is<CircuitRetryDeferral>(r =>
+                    r.Identity
                         == new MessageLeaseIdentity(
                             message.StorageId,
                             message.Lease.Generation,
                             MessageLane.Bus,
                             message.InboxAttemptFence
                         )
-                    // Healthy dispatch spent part of the 37s boundary, so only what is left of it, never a negative
-                    // delay, reaches the store.
-                    && request.Delay == TimeSpan.FromSeconds(expectedDelaySeconds)
+                    && r.Delay == TimeSpan.FromSeconds(expectedDelaySeconds)
                 ),
                 CancellationToken.None
             );
-        await dispatcher.DidNotReceive().EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
+        await h.VerifyNotEnqueuedAsync(message);
     }
 
     [Fact]
     public async Task failed_circuit_deferral_retains_claim_and_does_not_delay_healthy_dispatch()
     {
-        var lockedUntil = DateTimeOffset.UtcNow.AddMinutes(5);
-        var open = _CreateMessage("open-consumer");
-        open.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, lockedUntil, "node-a", 0);
+        var open = _LeasedMessage("open-consumer");
         var healthy = _CreateMessage("healthy-consumer");
-
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        var releaseStorage = (IGracefulLeaseReleaseStorage)storage;
-        _SetupReceivedMessages(storage, open, healthy);
         var transitionStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+
+        var h = _Harness(
+            supportsDeferral: true,
+            supportsRelease: true,
+            withStateManager: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
+        );
+        h.WithReceived(open, healthy);
+        h.DeferralStorage.DeferReceivedRetryAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 transitionStarted.TrySetResult();
                 return ValueTask.FromException<bool>(new InvalidOperationException("transition uncertain"));
             });
+        h.WithCircuitDecision("open-consumer", new(CircuitRetryDecisionKind.Defer, _ReferenceNow.AddMinutes(1), null));
+        h.WithCircuitDecision("healthy-consumer", CircuitRetryDecision.Closed);
 
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "open-consumer")
-            .Returns(
-                new CircuitRetryDecision(CircuitRetryDecisionKind.Defer, DateTimeOffset.UtcNow.AddMinutes(1), null)
-            );
-        stateManager.GetRetryDecision(MessageLane.Bus, "healthy-consumer").Returns(CircuitRetryDecision.Closed);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            stateManager,
-            stateManager
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
         transitionStarted.Task.IsCompleted.Should().BeTrue();
-        await dispatcher.Received(1).EnqueueToExecute(healthy, null, Arg.Any<CancellationToken>());
-        await releaseStorage
-            .DidNotReceive()
+        await h.VerifyEnqueuedAsync(healthy);
+        await h
+            .ReleaseStorage.DidNotReceive()
             .ReleaseReceivedLeaseAsync(
-                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == open.StorageId),
+                Arg.Is<MessageLeaseIdentity>(i => i.StorageId == open.StorageId),
                 Arg.Any<CancellationToken>()
             );
-        await releaseStorage
-            .DidNotReceive()
+        await h
+            .ReleaseStorage.DidNotReceive()
             .ReleaseReceivedLeasesAsync(
-                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(identities =>
-                    identities.Any(identity => identity.StorageId == open.StorageId)
-                ),
+                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(ids => ids.Any(i => i.StorageId == open.StorageId)),
                 Arg.Any<CancellationToken>()
             );
     }
@@ -1027,239 +993,158 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     public async Task completed_probe_outcome_does_not_change_pending_claim(int outcomeValue)
     {
         var outcomeKind = (CircuitRetryProbeOutcomeKind)outcomeValue;
-        var nextProbeAt = DateTimeOffset.UtcNow.AddMinutes(2);
-        var message = _CreateMessage("probe-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
-            .Returns(
-                new CircuitRetryDecision(
-                    CircuitRetryDecisionKind.ProbePending,
-                    null,
-                    Task.FromResult(
-                        new CircuitRetryProbeOutcome(
-                            outcomeKind,
-                            outcomeKind is CircuitRetryProbeOutcomeKind.Reopened ? nextProbeAt : null
-                        )
-                    )
-                )
-            );
-        var sut = _CreateCircuitAwareProcessor(stateManager);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
+        var nextProbeAt =
+            outcomeKind is CircuitRetryProbeOutcomeKind.Reopened ? _ReferenceNow.AddMinutes(2) : (DateTimeOffset?)null;
+
+        var h = _Harness(supportsDeferral: true, supportsRelease: true, withStateManager: true);
+        h.WithReceived(_LeasedMessage("probe-consumer", owner: null));
+        h.WithCircuitDecision(
+            "probe-consumer",
+            new(
+                CircuitRetryDecisionKind.ProbePending,
+                null,
+                Task.FromResult(new CircuitRetryProbeOutcome(outcomeKind, nextProbeAt))
+            )
         );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        await ((ICircuitRetryDeferralStorage)storage)
-            .DidNotReceive()
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
+        await h.VerifyNotDeferredAsync();
+        await h.VerifyNoLeaseReleasedAsync();
     }
 
     [Fact]
     public async Task cancellation_while_probe_is_pending_retains_claim()
     {
-        var message = _CreateMessage("probe-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
         var outcome = new TaskCompletionSource<CircuitRetryProbeOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var classified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
+        using var cts = new CancellationTokenSource();
+
+        var h = _Harness(
+            supportsDeferral: true,
+            supportsRelease: true,
+            withStateManager: true,
+            cancellationToken: cts.Token
+        );
+        h.WithReceived(_LeasedMessage("probe-consumer", owner: null));
+        h.StateManager!.GetRetryDecision(MessageLane.Bus, "probe-consumer")
             .Returns(_ =>
             {
                 classified.TrySetResult();
                 return new CircuitRetryDecision(CircuitRetryDecisionKind.ProbePending, null, outcome.Task);
             });
-        var sut = _CreateCircuitAwareProcessor(stateManager);
-        using var cts = new CancellationTokenSource();
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cts.Token
-        );
 
-        var run = _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        var run = h.RunQuadrantAsync(MessageType.Subscribe);
         await classified.Task.Bounded();
         await cts.CancelAsync();
         await run;
 
-        await ((ICircuitRetryDeferralStorage)storage)
-            .DidNotReceive()
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
+        await h.VerifyNotDeferredAsync();
+        await h.VerifyNoLeaseReleasedAsync();
     }
 
     [Fact]
     public async Task abandoned_acquired_probe_releases_shared_probe_slot()
     {
-        var message = _CreateMessage("probe-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 91L));
-        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
-        ((IRetryDispatcher)dispatcher)
-            .DispatchReceivedAsync(message, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
+        var message = _LeasedMessage("probe-consumer", owner: null);
+        var h = _Harness(supportsRelease: true, supportsRetryDispatch: true, withStateManager: true);
+        h.WithReceived(message);
+        h.WithCircuitDecision("probe-consumer", new(CircuitRetryDecisionKind.ProbeAcquired, null, null, 91L));
+        h.RetryDispatcher.DispatchReceivedAsync(message, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(false));
-        var sut = _CreateCircuitAwareProcessor(stateManager, dispatcher);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        stateManager.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 91L);
+        h.StateManager!.Received(1)
+            .ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 91L);
     }
 
     [Fact]
     public async Task cancellation_during_healthy_dispatch_releases_preclassified_probe_slot()
     {
-        var healthy = _CreateMessage("healthy-consumer");
-        var probe = _CreateMessage("probe-consumer");
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, healthy, probe);
         using var cts = new CancellationTokenSource();
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager.GetRetryDecision(MessageLane.Bus, "healthy-consumer").Returns(CircuitRetryDecision.Closed);
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
+        var h = _Harness(supportsRelease: true, withStateManager: true, cancellationToken: cts.Token);
+        h.WithReceived(_CreateMessage("healthy-consumer"), _CreateMessage("probe-consumer"));
+        h.WithCircuitDecision("healthy-consumer", CircuitRetryDecision.Closed);
+        h.StateManager!.GetRetryDecision(MessageLane.Bus, "probe-consumer")
             .Returns(_ =>
             {
                 cts.Cancel();
                 return new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 73L);
             });
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateCircuitAwareProcessor(stateManager, dispatcher);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cts.Token
-        );
 
-        Func<Task> act = () => _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        Func<Task> act = () => h.RunQuadrantAsync(MessageType.Subscribe);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        stateManager.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 73L);
-        await dispatcher
-            .DidNotReceive()
-            .EnqueueToExecute(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<ConsumerExecutorDescriptor?>(),
-                Arg.Any<CancellationToken>()
-            );
+        h.StateManager!.Received(1)
+            .ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 73L);
+        await h.VerifyNothingEnqueuedAsync();
     }
 
     [Fact]
     public async Task pending_probe_with_no_outcome_retains_exact_claim_without_blocking_next_healthy_pickup()
     {
-        var message = _CreateMessage("probe-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
+        var message = _LeasedMessage("probe-consumer");
         var outcome = new TaskCompletionSource<CircuitRetryProbeOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbePending, null, outcome.Task));
-        stateManager.GetRetryDecision(MessageLane.Bus, "healthy-consumer").Returns(CircuitRetryDecision.Closed);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateCircuitAwareProcessor(stateManager, dispatcher);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus)
-            .WaitAsync(AbortToken)
-            .Bounded();
+        var h = _Harness(supportsDeferral: true, supportsRelease: true, withStateManager: true);
+        h.WithReceived(message);
+        h.WithCircuitDecision("probe-consumer", new(CircuitRetryDecisionKind.ProbePending, null, outcome.Task));
+        h.WithCircuitDecision("healthy-consumer", CircuitRetryDecision.Closed);
+
+        await h.RunQuadrantAsync(MessageType.Subscribe).WaitAsync(AbortToken).Bounded();
 
         outcome.Task.IsCompleted.Should().BeFalse("the probe holder never reported");
-        await ((ICircuitRetryDeferralStorage)storage)
-            .DidNotReceive()
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
+        await h.VerifyNotDeferredAsync();
+        await h.VerifyNoLeaseReleasedAsync();
+        await h
+            .ReleaseStorage.DidNotReceive()
             .ReleaseReceivedLeasesAsync(
-                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(identities =>
-                    identities.Any(identity => identity.StorageId == message.StorageId)
+                Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(ids =>
+                    ids.Any(i => i.StorageId == message.StorageId)
                 ),
                 Arg.Any<CancellationToken>()
             );
 
         var healthy = _CreateMessage("healthy-consumer");
-        _SetupReceivedMessages(storage, healthy);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus)
-            .WaitAsync(AbortToken)
-            .Bounded();
+        h.WithReceived(healthy);
+        await h.RunQuadrantAsync(MessageType.Subscribe).WaitAsync(AbortToken).Bounded();
 
-        await dispatcher.Received(1).EnqueueToExecute(healthy, null, Arg.Any<CancellationToken>());
+        await h.VerifyEnqueuedAsync(healthy);
     }
 
     [Fact]
     public async Task should_defer_open_claim_while_retaining_pending_probe_claim()
     {
-        var now = DateTimeOffset.UtcNow;
-        var pending = _CreateMessage("probe-consumer");
-        pending.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, now.AddMinutes(5), "node-a", 0);
-        var deferred = _CreateMessage("open-consumer");
-        deferred.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, now.AddMinutes(5), "node-a", 0);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, pending, deferred);
-        ((ICircuitRetryDeferralStorage)storage)
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
+        var pending = _LeasedMessage("probe-consumer");
+        var deferred = _LeasedMessage("open-consumer");
         var outcome = new TaskCompletionSource<CircuitRetryProbeOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbePending, null, outcome.Task));
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "open-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.Defer, now.AddMinutes(1), null));
-        var sut = _CreateCircuitAwareProcessor(stateManager);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus)
-            .WaitAsync(AbortToken)
-            .Bounded();
+        var h = _Harness(
+            supportsDeferral: true,
+            supportsRelease: true,
+            withStateManager: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
+        );
+        h.WithReceived(pending, deferred);
+        h.WithDeferralAccepted();
+        h.WithCircuitDecision("probe-consumer", new(CircuitRetryDecisionKind.ProbePending, null, outcome.Task));
+        h.WithCircuitDecision("open-consumer", new(CircuitRetryDecisionKind.Defer, _ReferenceNow.AddMinutes(1), null));
+
+        await h.RunQuadrantAsync(MessageType.Subscribe).WaitAsync(AbortToken).Bounded();
 
         outcome.Task.IsCompleted.Should().BeFalse();
-        await ((ICircuitRetryDeferralStorage)storage)
-            .Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request => request.Identity.StorageId == deferred.StorageId),
-                CancellationToken.None
-            );
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
+        await h.VerifyDeferredAsync(deferred.StorageId);
+        await h
+            .ReleaseStorage.DidNotReceive()
             .ReleaseReceivedLeaseAsync(
-                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == pending.StorageId),
+                Arg.Is<MessageLeaseIdentity>(i => i.StorageId == pending.StorageId),
                 Arg.Any<CancellationToken>()
             );
     }
@@ -1267,120 +1152,46 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_retain_lease_when_only_monitor_available_and_circuit_open()
     {
-        var (sut, dispatcher, cb) = _Create(baseIntervalSeconds: 0, adaptivePolling: false);
-        var open = _CreateMessage("consumer-a");
-        open.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0);
-        cb.IsOpen(_CircuitKey("consumer-a")).Returns(true);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, open);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        var open = _LeasedMessage("consumer-a");
+        var h = _Harness(supportsDeferral: true, supportsRelease: true, withMonitor: true);
+        h.WithCircuitOpen("consumer-a");
+        h.WithReceived(open);
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        await dispatcher.DidNotReceive().EnqueueToExecute(open, null, Arg.Any<CancellationToken>());
-        await ((ICircuitRetryDeferralStorage)storage)
-            .DidNotReceive()
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeasesAsync(
-                Arg.Any<IReadOnlyCollection<MessageLeaseIdentity>>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyNotEnqueuedAsync(open);
+        await h.VerifyNotDeferredAsync();
+        await h.VerifyNoLeaseReleasedAsync();
+        await h.ReleaseStorage.DidNotReceiveWithAnyArgs().ReleaseReceivedLeasesAsync(default!, AbortToken);
     }
 
-    private static ConsumerExecutorDescriptor _CreateRateLimitedDescriptor(string consumerIdentity)
-    {
-        return new ConsumerExecutorDescriptor
-        {
-            ConsumerType = typeof(object),
-            MessageName = "test.messageName",
-            SubscriptionName = consumerIdentity,
-            ConsumerIdentity = consumerIdentity,
-            Lane = MessageLane.Bus,
-            // One delivery an hour: the second can only wait, so a pickup that waited would never finish.
-            RateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
-        };
-    }
-
-    private static MessageNeedToRetryProcessor _CreateRateLimitAwareProcessor(
-        IDispatcher dispatcher,
-        ConsumerRateLimiters rateLimiters,
-        ConsumerExecutorDescriptor descriptor,
-        ICircuitBreakerStateManager? stateManager = null
-    )
-    {
-        var selector = Substitute.For<IConsumerServiceSelector>();
-        selector.SelectCandidates().Returns([descriptor]);
-        selector
-            .SelectBestCandidate(Arg.Any<string>(), Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
-            .Returns(call => call.Arg<IReadOnlyList<ConsumerExecutorDescriptor>>() is [var first, ..] ? first : null);
-
-        return new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            NullLogger<MessageNeedToRetryProcessor>.Instance,
-            dispatcher,
-            Substitute.For<IDistributedLock>(),
-            stateManager,
-            stateManager,
-            new MethodMatcherCache(selector),
-            rateLimiters: rateLimiters
-        );
-    }
-
-    private static MediumMessage _CreateClaimedMessage(string consumerIdentity)
-    {
-        var message = _CreateMessage(consumerIdentity);
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0);
-        return message;
-    }
+    // -------------------------------------------------------------------------
+    // Consumer rate limiting on retry pickup
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_defer_a_row_whose_consumer_has_no_permit_and_dispatch_the_row_behind_it()
     {
-        // given: the limited consumer's permit is spent, and its row sits ahead of another consumer's
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        var other = _CreateClaimedMessage("other-consumer");
+        var limited = _LeasedMessage("limited-consumer");
+        var other = _LeasedMessage("other-consumer");
+        var h = _Harness(supportsDeferral: true);
+        h.WithRateLimited(exhaustPermit: true);
+        h.WithReceived(limited, other);
+        h.WithDeferralAccepted();
 
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        _SetupReceivedMessages(storage, limited, other);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // when: the cycle completes, which a wait on the hour-long window would prevent
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        // then
-        await dispatcher.Received(1).EnqueueToExecute(other, null, Arg.Any<CancellationToken>());
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
+        await h.VerifyEnqueuedAsync(other);
+        await h.VerifyNotEnqueuedAsync(limited);
         limited.HoldsRateLimitPermit.Should().BeFalse();
-        await deferralStorage
-            .Received(1)
+        await h
+            .DeferralStorage.Received(1)
             .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request =>
-                    request.Identity.StorageId == limited.StorageId
-                    && request.Identity.Generation == limited.Lease.Generation
-                    // The rate adds no permit sooner than its hour, so the row waits the dispatch grace, not the hour:
-                    // a restart or another host must still find it soon.
-                    && request.Delay == new MessagingOptions().RetryPolicy.InitialDispatchGrace
+                Arg.Is<CircuitRetryDeferral>(r =>
+                    r.Identity.StorageId == limited.StorageId
+                    && r.Identity.Generation == limited.Lease.Generation
+                    // Waits the dispatch grace rather than the hour window so another host or restart finds it soon.
+                    && r.Delay == new MessagingOptions().RetryPolicy.InitialDispatchGrace
                 ),
                 CancellationToken.None
             );
@@ -1389,69 +1200,37 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_dispatch_a_rate_limited_row_on_the_permit_the_pickup_took()
     {
-        // given
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        _SetupReceivedMessages(storage, limited);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        var limited = _LeasedMessage("limited-consumer");
+        var h = _Harness(supportsDeferral: true);
+        var descriptor = h.WithRateLimited();
+        h.WithReceived(limited);
 
-        // when
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // then: the row carries the one permit, so its attempt does not ask the limiter for a second
-        await dispatcher.Received(1).EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
+        await h.VerifyEnqueuedAsync(limited);
         limited.HoldsRateLimitPermit.Should().BeTrue();
-        rateLimiters.TryAcquire(descriptor).Should().BeFalse();
-        await ((ICircuitRetryDeferralStorage)storage)
-            .DidNotReceive()
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>());
+        h.RateLimiters.TryAcquire(descriptor).Should().BeFalse();
+        await h.VerifyNotDeferredAsync();
     }
 
     [Fact]
     public async Task should_leave_a_row_to_its_waiting_delivery_without_taking_a_permit()
     {
-        // given: the row's own delivery waits for a permit on this host, as it does when a pickup claims it past its
-        // dispatch grace
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        await rateLimiters.WaitAsync(descriptor, Guid.NewGuid(), AbortToken);
+        var limited = _LeasedMessage("limited-consumer");
+        var h = _Harness(supportsDeferral: true);
+        var descriptor = h.WithRateLimited();
+        await h.RateLimiters.WaitAsync(descriptor, Guid.NewGuid(), AbortToken);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 #pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
-        var delivery = rateLimiters.WaitAsync(descriptor, limited.StorageId, shutdown.Token).AsTask();
+        var delivery = h.RateLimiters.WaitAsync(descriptor, limited.StorageId, shutdown.Token).AsTask();
 #pragma warning restore AsyncFixer04
+        h.WithReceived(limited);
+        h.WithDeferralAccepted();
 
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        _SetupReceivedMessages(storage, limited);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // when
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        // then: the claim is given back, so the delivery finds its row unleased when its permit comes
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        await deferralStorage
-            .Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request => request.Identity.StorageId == limited.StorageId),
-                CancellationToken.None
-            );
+        await h.VerifyNotEnqueuedAsync(limited);
+        await h.VerifyDeferredAsync(limited.StorageId);
         delivery.IsCompleted.Should().BeFalse();
         await shutdown.CancelAsync();
         var act = () => delivery.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
@@ -1461,69 +1240,35 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_give_back_an_acquired_probe_when_its_consumer_has_no_permit()
     {
-        // given: a half-open circuit hands this row the probe, and the consumer's permit is spent
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
-        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
-        _SetupReceivedMessages(storage, limited);
-        deferralStorage
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "limited-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 57L));
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor, stateManager);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        var limited = _LeasedMessage("limited-consumer");
+        var h = _Harness(supportsDeferral: true, withStateManager: true);
+        h.WithRateLimited(exhaustPermit: true);
+        h.WithReceived(limited);
+        h.WithDeferralAccepted();
+        h.WithCircuitDecision("limited-consumer", new(CircuitRetryDecisionKind.ProbeAcquired, null, null, 57L));
 
-        // when
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // then: the probe slot is free for the next pickup instead of being held by a row that did not run
-        stateManager.Received(1).ReleaseHalfOpenProbe(_CircuitKey("limited-consumer"), 57L);
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        await deferralStorage
-            .Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(request => request.Identity.StorageId == limited.StorageId),
-                CancellationToken.None
-            );
+        h.StateManager!.Received(1).ReleaseHalfOpenProbe(_CircuitKey("limited-consumer"), 57L);
+        await h.VerifyNotEnqueuedAsync(limited);
+        await h.VerifyDeferredAsync(limited.StorageId);
     }
 
     [Fact]
     public async Task should_release_a_throttled_claim_when_the_store_cannot_defer_it()
     {
-        // given: a store with no deferral, so the claim can only be released as it is
-        var descriptor = _CreateRateLimitedDescriptor("limited-consumer");
-        using var rateLimiters = new ConsumerRateLimiters();
-        rateLimiters.TryAcquire(descriptor).Should().BeTrue();
-        var limited = _CreateClaimedMessage("limited-consumer");
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        var releaseStorage = (IGracefulLeaseReleaseStorage)storage;
-        _SetupReceivedMessages(storage, limited);
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = _CreateRateLimitAwareProcessor(dispatcher, rateLimiters, descriptor);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        var limited = _LeasedMessage("limited-consumer");
+        var h = _Harness(supportsRelease: true);
+        h.WithRateLimited(exhaustPermit: true);
+        h.WithReceived(limited);
 
-        // when
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // then
-        await dispatcher.DidNotReceive().EnqueueToExecute(limited, null, Arg.Any<CancellationToken>());
-        await releaseStorage
-            .Received(1)
+        await h.VerifyNotEnqueuedAsync(limited);
+        await h
+            .ReleaseStorage.Received(1)
             .ReleaseReceivedLeaseAsync(
-                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == limited.StorageId),
+                Arg.Is<MessageLeaseIdentity>(i => i.StorageId == limited.StorageId),
                 Arg.Any<CancellationToken>()
             );
     }
@@ -1531,162 +1276,87 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_warn_once_per_processor_when_monitor_only_fallback_retains_open_claims()
     {
-        using var captured = new RecordingLoggerProvider();
-        var cb = Substitute.For<ICircuitBreakerMonitor>();
-        cb.IsOpen(_CircuitKey("consumer-a")).Returns(true);
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            captured.CreateLogger<MessageNeedToRetryProcessor>(),
-            Substitute.For<IDispatcher>(),
-            Substitute.For<IDistributedLock>(),
-            cb
-        );
-        var storage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(storage, _CreateMessage("consumer-a"), _CreateMessage("consumer-a"));
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        var h = _Harness(withMonitor: true, captureLogs: true);
+        h.WithCircuitOpen("consumer-a");
+        h.WithReceived(_CreateMessage("consumer-a"), _CreateMessage("consumer-a"));
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        captured.Entries.Count(entry => entry is { Level: LogLevel.Warning, EventId.Id: 3122 }).Should().Be(1);
+        h.Logs.Entries.Count(e => e is { Level: LogLevel.Warning, EventId.Id: 3122 }).Should().Be(1);
     }
 
     [Fact]
     public async Task should_hand_probe_release_to_dispatcher_when_probe_row_is_transferred()
     {
-        var message = _CreateMessage("probe-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "probe-consumer")
-            .Returns(new CircuitRetryDecision(CircuitRetryDecisionKind.ProbeAcquired, null, null, 97L));
+        var message = _LeasedMessage("probe-consumer", owner: null);
         Action? onAbandoned = null;
-        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
-        ((IRetryDispatcher)dispatcher)
-            .DispatchReceivedAsync(message, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
+        var h = _Harness(supportsRelease: true, supportsRetryDispatch: true, withStateManager: true);
+        h.WithReceived(message);
+        h.WithCircuitDecision("probe-consumer", new(CircuitRetryDecisionKind.ProbeAcquired, null, null, 97L));
+        h.RetryDispatcher.DispatchReceivedAsync(message, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 onAbandoned = call.Arg<Action?>();
                 return ValueTask.FromResult(true);
             });
-        var sut = _CreateCircuitAwareProcessor(stateManager, dispatcher);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        stateManager.DidNotReceive().ReleaseHalfOpenProbe(Arg.Any<string>(), Arg.Any<long>());
+        h.StateManager!.DidNotReceiveWithAnyArgs().ReleaseHalfOpenProbe(default!, default);
         onAbandoned.Should().NotBeNull("a transferred probe row must carry its release for pre-execution abandonment");
 
-        // The dispatcher abandons the queued attempt before execution; the release fires exactly once.
         onAbandoned!();
         onAbandoned();
 
-        stateManager.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 97L);
+        h.StateManager!.Received(1)
+            .ReleaseHalfOpenProbe(CircuitBreakerKeys.For(MessageLane.Bus, "probe-consumer"), 97L);
     }
 
     [Fact]
     public async Task unsupported_deferral_provider_warns_once_and_retains_claim()
     {
-        var message = _CreateMessage("open-consumer");
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
-        var stateManager = Substitute.For<ICircuitBreakerStateManager>();
-        stateManager
-            .GetRetryDecision(MessageLane.Bus, "open-consumer")
-            .Returns(
-                new CircuitRetryDecision(CircuitRetryDecisionKind.Defer, DateTimeOffset.UtcNow.AddMinutes(1), null)
-            );
-        using var captured = new RecordingLoggerProvider();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.Zero, AdaptivePolling = false }),
-            captured.CreateLogger<MessageNeedToRetryProcessor>(),
-            Substitute.For<IDispatcher>(),
-            Substitute.For<IDistributedLock>(),
-            stateManager,
-            stateManager
+        var h = _Harness(
+            supportsRelease: true,
+            withStateManager: true,
+            captureLogs: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
         );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        h.WithReceived(_LeasedMessage("open-consumer", owner: null));
+        h.WithCircuitDecision("open-consumer", new(CircuitRetryDecisionKind.Defer, _ReferenceNow.AddMinutes(1), null));
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        captured.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.EventId.Id == 3120).Should().Be(1);
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .DidNotReceive()
-            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>());
+        h.Logs.Entries.Count(e => e.Level == LogLevel.Warning && e.EventId.Id == 3120).Should().Be(1);
+        await h.VerifyNoLeaseReleasedAsync();
     }
 
     [Fact]
     public async Task process_async_enqueues_all_messages_when_no_circuit_breaker_registered()
     {
-        // given — no circuit breaker in DI
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        var lockProvider = Substitute.For<IDistributedLock>();
-        var logger = NullLoggerFactory.Instance.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var options = new MessagingOptions();
-        var retryProcessorOptions = new RetryProcessorOptions { BaseInterval = _FastInterval };
-
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(options),
-            Options.Create(retryProcessorOptions),
-            logger,
-            dispatcher,
-            lockProvider
-        );
-
+        var h = _Harness(baseInterval: _FastInterval);
         var msg1 = _CreateMessage("consumer-a");
         var msg2 = _CreateMessage("consumer-b");
-        _SetupReceivedMessages(dataStorage, msg1, msg2);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        h.WithReceived(msg1, msg2);
 
-        // when
-        await _ProcessAndSettleAsync(sut, context);
+        await h.ProcessAndSettleAsync();
 
-        // then — all enqueued
-        await dispatcher.Received(1).EnqueueToExecute(msg1, null, Arg.Any<CancellationToken>());
-        await dispatcher.Received(1).EnqueueToExecute(msg2, null, Arg.Any<CancellationToken>());
+        await h.VerifyEnqueuedAsync(msg1);
+        await h.VerifyEnqueuedAsync(msg2);
     }
 
     [Fact]
     public async Task process_async_enqueues_message_when_consumer_identity_is_null()
     {
-        // given
-        var (sut, dispatcher, cb) = _Create(baseInterval: _FastInterval);
+        var h = _Harness(baseInterval: _FastInterval, withMonitor: true);
         var msg = _CreateMessage(consumerIdentity: null);
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(true);
+        h.WithReceived(msg);
 
-        cb.IsOpen(Arg.Any<string>()).Returns(true); // every circuit "open"
+        await h.ProcessAndSettleAsync();
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage, msg);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — null group messages always enqueued (can't check circuit without group name)
-        await dispatcher.Received(1).EnqueueToExecute(msg, null, Arg.Any<CancellationToken>());
+        await h.VerifyEnqueuedAsync(msg);
     }
 
     // -------------------------------------------------------------------------
@@ -1696,39 +1366,19 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task process_async_doubles_interval_when_transient_rate_exceeds_threshold()
     {
-        // given — 5 messages, 4 skipped (circuit open) = 80% > threshold
-        var (sut, dispatcher, cb) = _Create(circuitOpenRateThreshold: 0.7, baseInterval: _FastInterval);
-
-        var baseInterval = _FastInterval;
-
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(true);
-        cb.IsOpen(_CircuitKey("healthy-consumer")).Returns(false);
-
-        var messages = new[]
-        {
-            _CreateMessage("open-consumer"),
-            _CreateMessage("open-consumer"),
-            _CreateMessage("open-consumer"),
-            _CreateMessage("open-consumer"),
+        var h = _Harness(baseInterval: _FastInterval, circuitOpenRateThreshold: 0.7, withMonitor: true);
+        h.WithCircuitOpen("open-consumer", true);
+        h.WithCircuitOpen("healthy-consumer", false);
+        h.WithReceived([
+            .. Enumerable.Range(0, 4).Select(_ => _CreateMessage("open-consumer")),
             _CreateMessage("healthy-consumer"),
-        };
+        ]);
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage, messages);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.ProcessAndSettleAsync();
 
-        // when — first cycle
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — interval should have doubled from 10s to 20s
-        var currentInterval = _GetCurrentInterval(sut);
-        currentInterval.Should().Be(baseInterval * 2);
-
-        await dispatcher
-            .Received(1)
+        h.Sut.CurrentPollingInterval.Should().Be(_FastInterval * 2);
+        await h
+            .Dispatcher.Received(1)
             .EnqueueToExecute(
                 Arg.Is<MediumMessage>(m => m.Origin.GetConsumerIdentity() == "healthy-consumer"),
                 null,
@@ -1739,196 +1389,120 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task process_async_resets_interval_after3_clean_cycles()
     {
-        // given
-        var (sut, dispatcher, cb) = _Create(baseInterval: _FastInterval);
+        var h = _Harness(baseInterval: _FastInterval, withMonitor: true);
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(false);
 
-        var baseInterval = _FastInterval;
+        await h.ProcessAndSettleAsync();
+        await h.ProcessAndSettleAsync();
+        await h.ProcessAndSettleAsync();
 
-        cb.IsOpen(Arg.Any<string>()).Returns(false);
-
-        var dataStorage = Substitute.For<IDataStorage>();
-
-        // All cycles return empty — clean cycles
-        _SetupReceivedMessages(dataStorage);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when — 3 clean cycles
-        await _ProcessAndSettleAsync(sut, context);
-        await _ProcessAndSettleAsync(sut, context);
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — no crashes, processor handles empty batches
-        // The interval should have been reset to base after 3 clean cycles
-        var currentInterval = _GetCurrentInterval(sut);
-        currentInterval.Should().Be(baseInterval);
-
-        await dispatcher
-            .DidNotReceive()
-            .EnqueueToExecute(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<ConsumerExecutorDescriptor>(),
-                Arg.Any<CancellationToken>()
-            );
+        h.Sut.CurrentPollingInterval.Should().Be(_FastInterval);
+        await h.VerifyNothingEnqueuedAsync();
     }
 
     [Fact]
     public async Task process_async_does_not_adjust_interval_when_adaptive_polling_disabled()
     {
-        // given
-        var (sut, dispatcher, cb) = _Create(adaptivePolling: false, baseInterval: _FastInterval);
+        var h = _Harness(baseInterval: _FastInterval, adaptivePolling: false, withMonitor: true);
+        h.WithCircuitOpen("open-consumer");
+        h.WithReceived([.. Enumerable.Range(0, 10).Select(_ => _CreateMessage("open-consumer"))]);
 
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(true);
+        await h.ProcessAndSettleAsync();
+        await h.ProcessAndSettleAsync();
 
-        var messages = Enumerable.Range(0, 10).Select(_ => _CreateMessage("open-consumer")).ToArray();
-
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage, messages);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when — all skipped, but adaptive polling is off
-        await _ProcessAndSettleAsync(sut, context);
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — no crashes, messages still skipped due to circuit breaker
-        await dispatcher
-            .DidNotReceive()
-            .EnqueueToExecute(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<ConsumerExecutorDescriptor>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyNothingEnqueuedAsync();
     }
 
     [Fact]
     public async Task process_async_interval_capped_at_max_after_many_doublings()
     {
-        // given — maxPollingInterval=2ms, base=1ms, all messages skipped → high transient rate
         var maxPollingInterval = TimeSpan.FromMilliseconds(2);
-        var (sut, dispatcher, cb) = _Create(
-            circuitOpenRateThreshold: 0.5,
+        var h = _Harness(
             baseInterval: _FastInterval,
-            maxPollingInterval: maxPollingInterval
+            maxPollingInterval: maxPollingInterval,
+            circuitOpenRateThreshold: 0.5,
+            withMonitor: true
         );
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(true);
+        h.WithCircuitOpen("open-consumer");
+        h.WithReceived(_CreateMessage("open-consumer"));
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage, _CreateMessage("open-consumer"));
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when — 10 cycles, each doubles interval, should cap at maxPollingInterval (2ms)
         for (var i = 0; i < 10; i++)
         {
-            await _ProcessAndSettleAsync(sut, context);
+            await h.ProcessAndSettleAsync();
         }
 
-        // then — no crash, no overflow. Messages consistently skipped.
-        // Interval should be capped at maxPollingInterval (2ms)
-        var currentInterval = _GetCurrentInterval(sut);
-        currentInterval.Should().Be(maxPollingInterval);
-
-        await dispatcher.DidNotReceive().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
+        h.Sut.CurrentPollingInterval.Should().Be(maxPollingInterval);
+        await h.VerifyNothingEnqueuedAsync();
     }
 
     [Fact]
     public async Task process_async_halves_interval_after2_healthy_cycles_with_elevated_interval()
     {
-        // given — first elevate interval via high transient rate, then 2 healthy cycles
-        var (sut, dispatcher, cb) = _Create(
-            circuitOpenRateThreshold: 0.5,
+        var h = _Harness(
             baseInterval: _FastInterval,
-            maxPollingInterval: TimeSpan.FromMilliseconds(60)
+            maxPollingInterval: TimeSpan.FromMilliseconds(60),
+            circuitOpenRateThreshold: 0.5,
+            withMonitor: true
         );
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        h.WithCircuitOpen("open-consumer", true);
+        h.WithCircuitOpen("healthy-consumer", false);
+        h.WithReceived([
+            .. Enumerable.Range(0, 3).Select(_ => _CreateMessage("open-consumer")),
+            _CreateMessage("healthy-consumer"),
+        ]);
+        await h.ProcessAndSettleAsync();
 
-        // Cycle 1: High transient rate → doubles interval
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(true);
-        cb.IsOpen(_CircuitKey("healthy-consumer")).Returns(false);
-        _SetupReceivedMessages(
-            dataStorage,
-            _CreateMessage("open-consumer"),
-            _CreateMessage("open-consumer"),
-            _CreateMessage("open-consumer"),
-            _CreateMessage("healthy-consumer")
-        );
-        await _ProcessAndSettleAsync(sut, context);
+        h.WithCircuitOpen("open-consumer", false);
+        h.WithReceived(_CreateMessage("healthy-consumer"), _CreateMessage("healthy-consumer"));
+        await h.ProcessAndSettleAsync();
+        await h.ProcessAndSettleAsync();
 
-        // Cycle 2-3: All healthy (no open circuits) → 2 consecutive healthy cycles
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(false);
-        _SetupReceivedMessages(dataStorage, _CreateMessage("healthy-consumer"), _CreateMessage("healthy-consumer"));
-        await _ProcessAndSettleAsync(sut, context);
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — processor functions without crashes through full escalate/recover cycle
-        await dispatcher.Received().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
+        await h.Dispatcher.Received().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public void adjust_polling_interval_does_not_overflow_when_current_interval_is_near_max_value()
     {
-        // given — set current interval to a value where * 2 would overflow a long
-        var (sut, _, _) = _Create(
-            baseIntervalSeconds: 1,
-            maxPollingIntervalSeconds: 900,
+        var sut = RetryProcessorHarness.CreateStandalone(
+            baseInterval: TimeSpan.FromSeconds(1),
+            maxPollingInterval: TimeSpan.FromSeconds(900),
             circuitOpenRateThreshold: 0.5
         );
-
-        // Set current interval to just above long.MaxValue / 2 in ticks — doubling would overflow
         const long nearMaxTicks = (long.MaxValue / 2) + 1;
-        _SetCurrentInterval(sut, TimeSpan.FromTicks(nearMaxTicks));
+        sut.SetCurrentIntervalForTest(TimeSpan.FromTicks(nearMaxTicks));
 
-        // when — invoke AdjustPollingInterval directly (enqueued=1, skippedCircuitOpen=9 → 90% > 50% threshold → backoff path)
-        _InvokeAdjustPollingInterval(sut, enqueued: 1, skippedCircuitOpen: 9);
+        sut.AdjustPollingInterval(enqueued: 1, skippedCircuitOpen: 9);
 
-        // then — interval should be capped at max, not negative/overflowed
-        var currentInterval = _GetCurrentInterval(sut);
-        currentInterval.Ticks.Should().BePositive("interval must never overflow to negative");
-        currentInterval.Should().Be(TimeSpan.FromSeconds(900));
+        sut.CurrentPollingInterval.Ticks.Should().BePositive("interval must never overflow to negative");
+        sut.CurrentPollingInterval.Should().Be(TimeSpan.FromSeconds(900));
     }
 
     [Fact]
     public async Task concurrent_reset_and_adjust_does_not_permanently_override_reset()
     {
-        // given — elevate interval to 4x base, then race Reset vs Adjust(double)
         var baseInterval = TimeSpan.FromSeconds(1);
-        var (sut, _, _) = _Create(
-            baseIntervalSeconds: 1,
-            maxPollingIntervalSeconds: 900,
+        var sut = RetryProcessorHarness.CreateStandalone(
+            baseInterval: baseInterval,
+            maxPollingInterval: TimeSpan.FromSeconds(900),
             circuitOpenRateThreshold: 0.5
         );
-
-        _SetCurrentInterval(sut, TimeSpan.FromSeconds(4));
+        sut.SetCurrentIntervalForTest(TimeSpan.FromSeconds(4));
 
         using var barrier = new Barrier(2);
         const int iterations = 10_000;
 
-        // when — race AdjustPollingInterval (doubling path) against ResetBackpressureAsync
         var adjustTask = Task.Run(
             () =>
             {
                 barrier.SignalAndWait();
                 for (var i = 0; i < iterations; i++)
                 {
-                    // enqueued=1, skippedCircuitOpen=9 → 90% > 50% threshold → doubling path
-                    _InvokeAdjustPollingInterval(sut, enqueued: 1, skippedCircuitOpen: 9);
+                    sut.AdjustPollingInterval(enqueued: 1, skippedCircuitOpen: 9);
                 }
             },
             AbortToken
         );
-
         var resetTask = Task.Run(
             async () =>
             {
@@ -1943,40 +1517,25 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
 
         await Task.WhenAll(adjustTask, resetTask);
 
-        // then — after the race, a final reset must reliably bring the interval back to base.
-        // Without CAS, the stale-read doubling could permanently override the reset.
         await sut.ResetBackpressureAsync(AbortToken);
-        var finalInterval = _GetCurrentInterval(sut);
-        finalInterval.Should().Be(baseInterval, "a reset after the race must restore the base interval");
+        sut.CurrentPollingInterval.Should().Be(baseInterval, "a reset after the race must restore the base interval");
     }
 
     [Fact]
     public async Task process_async_mid_range_rate_resets_counters_without_changing_interval()
     {
-        // given — rate between 0.5 and threshold (0.8): e.g., 6 skipped out of 10 = 60%
-        var (sut, dispatcher, cb) = _Create(circuitOpenRateThreshold: 0.8, baseInterval: _FastInterval);
-        cb.IsOpen(_CircuitKey("open-consumer")).Returns(true);
-        cb.IsOpen(_CircuitKey("healthy-consumer")).Returns(false);
+        var h = _Harness(baseInterval: _FastInterval, circuitOpenRateThreshold: 0.8, withMonitor: true);
+        h.WithCircuitOpen("open-consumer", true);
+        h.WithCircuitOpen("healthy-consumer", false);
+        h.WithReceived([
+            .. Enumerable.Range(0, 6).Select(_ => _CreateMessage("open-consumer")),
+            .. Enumerable.Range(0, 4).Select(_ => _CreateMessage("healthy-consumer")),
+        ]);
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        // 6 open + 4 healthy = 60% transient rate → mid-range
-        var messages = Enumerable
-            .Range(0, 6)
-            .Select(_ => _CreateMessage("open-consumer"))
-            .Concat(Enumerable.Range(0, 4).Select(_ => _CreateMessage("healthy-consumer")))
-            .ToArray();
-        _SetupReceivedMessages(dataStorage, messages);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.ProcessAndSettleAsync();
 
-        // when — mid-range cycle
-        await _ProcessAndSettleAsync(sut, context);
-
-        // then — healthy messages still enqueued, processor doesn't crash
-        await dispatcher
-            .Received(4)
+        await h
+            .Dispatcher.Received(4)
             .EnqueueToExecute(
                 Arg.Is<MediumMessage>(m => m.Origin.GetConsumerIdentity() == "healthy-consumer"),
                 null,
@@ -1991,104 +1550,57 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task process_async_applies_jitter_on_first_poll_only()
     {
-        // given
         var baseInterval = TimeSpan.FromMilliseconds(5);
-        var (sut, _, cb) = _Create(baseInterval: baseInterval);
-        _SetCurrentInterval(sut, baseInterval);
+        var h = _Harness(baseInterval: baseInterval, withMonitor: true);
+        h.Sut.SetCurrentIntervalForTest(baseInterval);
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(false);
+        h.Sut.StartupJitterApplied.Should().BeFalse();
 
-        cb.IsOpen(Arg.Any<string>()).Returns(false);
+        await h.Sut.ProcessAsync(h.Context);
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(dataStorage); // empty
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // Pre-condition: jitter flag has not been observed yet.
-        sut.StartupJitterApplied.Should().BeFalse();
-
-        // when — first ProcessAsync applies the one-shot jitter
-        await sut.ProcessAsync(context);
-
-        // then — jitter is now consumed.
-        sut.StartupJitterApplied.Should().BeTrue();
+        h.Sut.StartupJitterApplied.Should().BeTrue();
     }
 
     [Fact]
     public async Task process_async_first_poll_wait_does_not_exceed_base_interval()
     {
-        // given — small base interval so the upper bound is easy to verify.
-        var (sut, _, cb) = _Create(baseIntervalSeconds: 1);
-        cb.IsOpen(Arg.Any<string>()).Returns(false);
+        var timeProvider = new FakeTimeProvider();
+        var h = _Harness(baseInterval: TimeSpan.FromSeconds(1), withMonitor: true, timeProvider: timeProvider);
+        h.Monitor!.IsOpen(default!).ReturnsForAnyArgs(false);
 
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        // First storage call signals when jitter completes.
-        var storageCalled = new TaskCompletionSource<DateTimeOffset>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
+        var storageCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
-                storageCalled.TrySetResult(DateTimeOffset.UtcNow);
+                storageCalled.TrySetResult();
                 return ValueTask.FromResult<IEnumerable<MediumMessage>>([]);
             });
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
 
-        var timeProvider = new FakeTimeProvider();
-        await using var context = new ProcessingContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            timeProvider,
-            AbortToken
-        );
-
-        // when — kick off ProcessAsync and advance exactly one base interval.
-        var processTask = sut.ProcessAsync(context);
-
+        var processTask = h.Sut.ProcessAsync(h.Context);
         timeProvider.Advance(TimeSpan.FromSeconds(1));
-
-        // The first storage call must fire once fake time reaches the base interval; the remaining
-        // process wait uses the same base interval and is advanced separately.
         await storageCalled.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
         timeProvider.Advance(TimeSpan.FromSeconds(1));
         await processTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        // then — jitter is bounded by the configured base interval, independent of thread-pool scheduling.
-        sut.StartupJitterApplied.Should().BeTrue();
+        h.Sut.StartupJitterApplied.Should().BeTrue();
     }
 
     [Fact]
     public async Task reset_backpressure_concurrent_with_adjust_does_not_produce_invalid_counts()
     {
-        var (sut, _, _) = _Create(adaptivePolling: true);
+        var sut = RetryProcessorHarness.CreateStandalone(adaptivePolling: true);
 
-        // Run resets and adjustments concurrently
         var tasks = Enumerable
             .Range(0, 50)
             .Select(i =>
                 i % 2 == 0
-                    ? Task.Run(() => _InvokeAdjustPollingInterval(sut, 0, 10), AbortToken) // backoff path
+                    ? Task.Run(() => sut.AdjustPollingInterval(0, 10), AbortToken)
                     : sut.ResetBackpressureAsync().AsTask()
             )
             .ToArray();
 
         await Task.WhenAll(tasks);
 
-        // After all operations, interval should be within valid bounds
         sut.CurrentPollingInterval.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(1));
         sut.CurrentPollingInterval.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(900));
     }
@@ -2101,11 +1613,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     public async Task should_dispatch_ordinary_retries_and_escalate_repeated_orphan_pickup_failures()
     {
         var message = _CreateMessage();
-        var storage = Substitute.For<IDataStorage>();
-        _SetupReceivedMessages(storage, message);
         var calls = 0;
-        storage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
+        var h = _Harness(baseInterval: _FastInterval, captureLogs: true);
+        h.WithReceived(message);
+        h.Storage.GetReceivedInboxOrphansOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
                 Arg.Any<CancellationToken>()
@@ -2117,99 +1628,55 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                     )
                     : ValueTask.FromResult<IEnumerable<MediumMessage>>([])
             );
-        using var captured = new RecordingLoggerProvider();
-        var dispatcher = Substitute.For<IDispatcher>();
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = _FastInterval }),
-            captured.CreateLogger<MessageNeedToRetryProcessor>(),
-            dispatcher,
-            Substitute.For<IDistributedLock>()
-        );
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
         for (var cycle = 1; cycle <= 3; cycle++)
         {
-            await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-            await dispatcher.Received(cycle).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
-            sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(cycle);
-            sut.CurrentPollingInterval.Should().BeGreaterThan(_FastInterval);
+            await h.RunQuadrantAsync(MessageType.Subscribe);
+            await h.VerifyEnqueuedAsync(message, cycle);
+            h.Sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(cycle);
+            h.Sut.CurrentPollingInterval.Should().BeGreaterThan(_FastInterval);
         }
 
-        captured.Entries.Count(e => e.EventId.Id == 3110).Should().Be(2);
-        captured.Entries.Count(e => e.EventId.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
+        h.Logs.Entries.Count(e => e.EventId.Id == 3110).Should().Be(2);
+        h.Logs.Entries.Count(e => e.EventId.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
 
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        await dispatcher.Received(4).EnqueueToExecute(message, null, Arg.Any<CancellationToken>());
-        sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(0);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        await h.VerifyEnqueuedAsync(message, 4);
+        h.Sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(0);
     }
 
     [Fact]
     public async Task should_release_ordinary_claims_when_orphan_pickup_is_canceled()
     {
-        var message = _CreateMessage();
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), "node-a", 0);
-        var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
-        _SetupReceivedMessages(storage, message);
-        storage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
+        var message = _LeasedMessage();
+        var h = _Harness(supportsRelease: true, withMonitor: true);
+        h.WithReceived(message);
+        h.Storage.GetReceivedInboxOrphansOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromException<IEnumerable<MediumMessage>>(new OperationCanceledException()));
-        var (sut, dispatcher, _) = _Create(baseIntervalSeconds: 0, adaptivePolling: false);
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
 
-        var act = async () => await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
+        var act = () => h.RunQuadrantAsync(MessageType.Subscribe);
         await act.Should().ThrowAsync<OperationCanceledException>();
-        await ((IGracefulLeaseReleaseStorage)storage)
-            .Received(1)
+        await h
+            .ReleaseStorage.Received(1)
             .ReleaseReceivedLeasesAsync(
                 Arg.Is<IReadOnlyCollection<MessageLeaseIdentity>>(ids =>
                     ids.Count == 1 && ids.Single().StorageId == message.StorageId
                 ),
                 CancellationToken.None
             );
-        await dispatcher.DidNotReceive().EnqueueToExecute(Arg.Any<MediumMessage>(), null, Arg.Any<CancellationToken>());
+        await h.VerifyNothingEnqueuedAsync();
     }
 
     [Fact]
     public async Task process_async_escalates_to_error_after_three_consecutive_storage_failures_and_resets_after_success()
     {
-        // given — capture EventId.Name from ILogger.Log invocations.
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var lockProvider = Substitute.For<IDistributedLock>();
-
-        var sut = new MessageNeedToRetryProcessor(
-            Options.Create(new MessagingOptions()),
-            Options.Create(new RetryProcessorOptions { BaseInterval = _FastInterval }),
-            logger,
-            dispatcher,
-            lockProvider
-        );
-
-        // Received-pickup throws on the first three cycles, succeeds on the fourth.
         var receivedCalls = 0;
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
+        var h = _Harness(baseInterval: _FastInterval, captureLogs: true);
+        h.Storage.GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
                 Arg.Any<CancellationToken>()
@@ -2219,60 +1686,30 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                     ? ValueTask.FromException<IEnumerable<MediumMessage>>(new InvalidOperationException("storage down"))
                     : ValueTask.FromResult<IEnumerable<MediumMessage>>([])
             );
-        // Published path stays clean to isolate the received-pickup counter.
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
 
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        var afterTwo = h.Logs.Entries;
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+        var afterThree = h.Logs.Entries;
+        await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        // when — cycle 1, 2 → Warning; cycle 3 → Error; cycle 4 → success resets the counter.
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-        sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-        var afterTwo = captured.Entries;
-        sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-        var afterThree = captured.Entries;
-        sut.MarkQuadrantDueForTest(MessageType.Subscribe, MessageLane.Bus);
-        await sut.ProcessAsync(context);
-        await sut.WaitForQuadrantIdleForTestAsync(MessageType.Subscribe, MessageLane.Bus);
-
-        // then — EventId 3110 = GetMessagesFromStorageFailed (warning), 74 = RetryStoragePickupFailureEscalated (error)
+        // EventId 3110 = GetMessagesFromStorageFailed (warning), 74 = RetryStoragePickupFailureEscalated (error)
         afterTwo.Count(e => e.EventId.Id == 3110).Should().Be(2);
         afterTwo.Should().OnlyContain(e => e.Level != LogLevel.Error || e.EventId.Id != 74);
-
         receivedCalls.Should().Be(4);
-        sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(0);
+        h.Sut.GetPickupFailureCountForTest(MessageType.Subscribe, MessageLane.Bus).Should().Be(0);
         afterThree.Count(e => e.EventId.Id == 3110).Should().Be(2);
         afterThree.Count(e => e.EventId.Id == 74 && e.Level == LogLevel.Error).Should().Be(1);
-
-        // Cycle 4 succeeded → no extra escalation/failure events were emitted after the third call.
-        captured.Entries.Count(e => e.EventId.Id is 74 or 3110).Should().Be(3);
+        h.Logs.Entries.Count(e => e.EventId.Id is 74 or 3110).Should().Be(3);
     }
 
     [Fact]
     public async Task process_async_does_not_treat_storage_pickup_failure_as_clean_cycle()
     {
-        var (sut, _, _) = _Create(baseInterval: _FastInterval);
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
         var receivedCalls = 0;
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
+        var h = _Harness(baseInterval: _FastInterval, withMonitor: true);
+        h.Storage.GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
                 Arg.Any<CancellationToken>()
@@ -2282,20 +1719,12 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
                     ? ValueTask.FromException<IEnumerable<MediumMessage>>(new InvalidOperationException("storage down"))
                     : ValueTask.FromResult<IEnumerable<MediumMessage>>([])
             );
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
 
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
+        await h.ProcessAndSettleAsync();
+        h.Sut.CurrentPollingInterval.Should().Be(_FastInterval * 2);
 
-        await _ProcessAndSettleAsync(sut, context);
-        sut.CurrentPollingInterval.Should().Be(_FastInterval * 2);
-
-        await _ProcessAndSettleAsync(sut, context);
-        sut.CurrentPollingInterval.Should()
+        await h.ProcessAndSettleAsync();
+        h.Sut.CurrentPollingInterval.Should()
             .Be(
                 _FastInterval * 2,
                 "the successful empty poll after a storage failure should not count as a clean cycle"
@@ -2303,301 +1732,65 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     }
 
     // -------------------------------------------------------------------------
-    // #3 — Lock-acquire exception escalation (EventIds 81 / 82)
+    // #3 — Lock-acquire exception escalation (EventIds 81–84)
     // -------------------------------------------------------------------------
 
-    [Fact]
-    public async Task should_log_warning_eventid_81_when_published_retry_lock_acquire_throws()
+    [Theory]
+    [InlineData(MessageType.Publish, 81, 82)]
+    [InlineData(MessageType.Subscribe, 83, 84)]
+    public async Task should_log_warning_when_retry_lock_acquire_throws(
+        MessageType direction,
+        int warningEventId,
+        int errorEventId
+    )
     {
-        // given — capture EventId.Id from ILogger.Log invocations.
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
+        var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
+        h.WithLockOutcome(direction, _ => throw new InvalidOperationException("lock store down"));
 
-        var lockProvider = _CreateContendedLockProvider();
-        // Published-path acquire throws once; received-path returns null (no contention).
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ => throw new InvalidOperationException("lock store down"));
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(null));
+        await h.RunQuadrantAsync(direction);
 
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when — drive a single cycle; published-path acquire throws.
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-
-        // then — EventId 81 (PublishedRetryLockAcquireFailed) fired at Warning.
-        captured.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 81);
-        sut.CurrentPollingInterval.Should().Be(TimeSpan.FromMilliseconds(2));
-        // And the Error escalation EventId 82 did NOT fire (only one failure so far).
-        captured.Entries.Should().NotContain(e => e.EventId.Id == 82);
+        h.Logs.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == warningEventId);
+        h.Logs.Entries.Should().NotContain(e => e.EventId.Id == errorEventId);
+        if (direction == MessageType.Publish)
+        {
+            h.Sut.CurrentPollingInterval.Should().Be(TimeSpan.FromMilliseconds(2));
+        }
     }
 
-    [Fact]
-    public async Task should_escalate_to_error_eventid_82_after_three_consecutive_published_retry_lock_acquire_throws()
+    [Theory]
+    [InlineData(MessageType.Publish, 81, 82)]
+    [InlineData(MessageType.Subscribe, 83, 84)]
+    public async Task should_escalate_to_error_after_three_consecutive_retry_lock_acquire_throws(
+        MessageType direction,
+        int warningEventId,
+        int errorEventId
+    )
     {
-        // given — capture EventId.Id from ILogger.Log invocations.
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var lockProvider = _CreateContendedLockProvider();
-        var publishCallCount = 0;
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ =>
-            {
-                var n = Interlocked.Increment(ref publishCallCount);
-                // First three throw → escalate to Error on the third. Fourth returns null (success path
-                // means no contention; counter resets via _RecordLockAcquireFailure NOT being called).
-                // To simulate a real "success" that resets the counter we'd need to return a handle;
-                // null is treated as "contested" (no exception path), so the counter does NOT reset.
-                // For this test we want to verify counter reset, so the fourth call returns a handle.
-                if (n <= 3)
-                {
-                    throw new InvalidOperationException("lock store down");
-                }
-
-                return Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>());
-            });
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(null));
-
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
+        var callCount = 0;
+        var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
+        h.WithLockOutcome(
+            direction,
+            _ =>
+                Interlocked.Increment(ref callCount) <= 3
+                    ? throw new InvalidOperationException("lock store down")
+                    : Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
         );
 
-        // when — drive three cycles; the third must emit EventId 82.
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-        var beforeThird = captured.Entries;
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
+        await h.RunQuadrantAsync(direction);
+        await h.RunQuadrantAsync(direction);
+        var beforeThird = h.Logs.Entries;
+        await h.RunQuadrantAsync(direction);
 
-        // then — first two cycles: only EventId 81 (Warning); no EventId 82 (Error) yet.
-        beforeThird.Count(e => e.EventId.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
-        beforeThird.Should().NotContain(e => e.EventId.Id == 82);
+        beforeThird.Count(e => e.EventId.Id == warningEventId && e.Level == LogLevel.Warning).Should().Be(2);
+        beforeThird.Should().NotContain(e => e.EventId.Id == errorEventId);
+        h.Logs.Entries.Count(e => e.EventId.Id == errorEventId && e.Level == LogLevel.Error).Should().Be(1);
 
-        // Third cycle: EventId 82 (Error) fires exactly once.
-        captured.Entries.Count(e => e.EventId.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
+        h.Logs.Clear();
+        await h.RunQuadrantAsync(direction);
 
-        // Fourth cycle: lock acquire succeeds → _TryAcquireLockAsync resets the lock-specific counter
-        // (_LockCounterRef) only; storage-pickup failures use a separate counter (_CounterRef). Drive
-        // one more cycle to verify no further escalation.
-        captured.Clear();
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-
-        captured
-            .Entries.Should()
+        h.Logs.Entries.Should()
             .NotContain(
-                e => e.EventId.Id == 82,
-                "successful acquire (returning a handle) does not emit further escalation"
-            );
-    }
-
-    [Fact]
-    public async Task should_log_warning_eventid_83_when_received_retry_lock_acquire_throws()
-    {
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var lockProvider = _CreateContendedLockProvider();
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(null));
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ => throw new InvalidOperationException("lock store down"));
-
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        captured.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.EventId.Id == 83);
-        captured.Entries.Should().NotContain(e => e.EventId.Id == 84);
-    }
-
-    [Fact]
-    public async Task should_escalate_to_error_eventid_84_after_three_consecutive_received_retry_lock_acquire_throws()
-    {
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
-
-        var lockProvider = _CreateContendedLockProvider();
-        var receivedCallCount = 0;
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(null));
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ =>
-            {
-                var n = Interlocked.Increment(ref receivedCallCount);
-
-                if (n <= 3)
-                {
-                    throw new InvalidOperationException("lock store down");
-                }
-
-                return Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>());
-            });
-
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-        var beforeThird = captured.Entries;
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        beforeThird.Count(e => e.EventId.Id == 83 && e.Level == LogLevel.Warning).Should().Be(2);
-        beforeThird.Should().NotContain(e => e.EventId.Id == 84);
-        captured.Entries.Count(e => e.EventId.Id == 84 && e.Level == LogLevel.Error).Should().Be(1);
-
-        captured.Clear();
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Bus);
-
-        captured
-            .Entries.Should()
-            .NotContain(
-                e => e.EventId.Id == 84,
+                e => e.EventId.Id == errorEventId,
                 "successful acquire (returning a handle) does not emit further escalation"
             );
     }
@@ -2605,61 +1798,17 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_escalate_published_lock_acquire_failures_when_received_storage_pickup_succeeds_between_cycles()
     {
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
+        var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
+        h.WithLockOutcome(MessageType.Publish, _ => throw new InvalidOperationException("lock store down"));
+        h.WithLockResult(MessageType.Subscribe, Substitute.For<IDistributedLease>());
 
-        var lockProvider = _CreateContendedLockProvider();
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ => throw new InvalidOperationException("lock store down"));
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>()));
+        await h.RunLaneAsync();
+        await h.RunLaneAsync();
+        await h.RunLaneAsync();
 
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
-
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        await _RunLaneCycleAsync(sut, context, MessageLane.Bus);
-        await _RunLaneCycleAsync(sut, context, MessageLane.Bus);
-        await _RunLaneCycleAsync(sut, context, MessageLane.Bus);
-
-        captured.Entries.Count(e => e.EventId.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
-        await dataStorage
-            .Received(3)
+        h.Logs.Entries.Count(e => e.EventId.Id == 82 && e.Level == LogLevel.Error).Should().Be(1);
+        await h
+            .Storage.Received(3)
             .GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
                 Arg.Any<IReadOnlyCollection<string>?>(),
@@ -2667,89 +1816,35 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             );
     }
 
-    // The cross-cause counterpart: lock-acquire and storage-pickup streaks must stay independent
-    // *within* one kind. Under the pre-split shared per-kind counter, 1 storage failure + 2 lock
-    // failures reached the threshold of 3 and fired the lock-escalation EventId 82; with split
-    // counters the lock streak only reaches 2, so EventId 82 must NOT fire. The published/received
-    // test above cannot prove this — those counters were always separate.
+    // Lock-acquire and storage-pickup failure streaks stay independent within a kind:
+    // 1 storage failure + 2 lock failures must not reach the threshold of 3 for either escalation.
     [Fact]
     public async Task should_not_count_published_storage_failure_toward_published_lock_acquire_escalation()
     {
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        dataStorage
-            .GetReceivedInboxOrphansOfNeedRetryAsync(
-                Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        using var captured = new RecordingLoggerProvider();
-        var logger = captured.CreateLogger<MessageNeedToRetryProcessor>();
-
         var publishLockCall = 0;
-        var lockProvider = _CreateContendedLockProvider();
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<IDistributedLease?>>(_ =>
-            {
-                // Cycle 1: lock succeeds so published storage runs (and throws). Cycles 2-3: lock throws.
-                var n = Interlocked.Increment(ref publishLockCall);
-                return n == 1
+        var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
+        h.WithLockOutcome(
+            MessageType.Publish,
+            _ =>
+                Interlocked.Increment(ref publishLockCall) == 1
                     ? Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
-                    : throw new InvalidOperationException("lock store down");
-            });
-        // Received path is contested every cycle so it adds no lock/storage events of its own.
-        lockProvider
-            .TryAcquireAsync(
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult<IDistributedLease?>(null));
-
-        // Published storage throws on the one cycle it runs (cycle 1) → storage failure streak = 1.
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
+                    : throw new InvalidOperationException("lock store down")
+        );
+        h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
             .Returns(_ =>
                 ValueTask.FromException<IEnumerable<MediumMessage>>(new InvalidOperationException("storage down"))
             );
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Bus,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
 
-        var options = Options.Create(new MessagingOptions { UseStorageLock = true });
-        var retryOpts = Options.Create(new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) });
-        var sut = new MessageNeedToRetryProcessor(options, retryOpts, logger, dispatcher, lockProvider);
+        await h.RunQuadrantAsync(MessageType.Publish);
+        await h.RunQuadrantAsync(MessageType.Publish);
+        await h.RunQuadrantAsync(MessageType.Publish);
 
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // Cycle 1: lock ok + storage throws (storage streak 1). Cycles 2-3: lock throws (lock streak 2).
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-        await _RunQuadrantCycleAsync(sut, context, MessageType.Publish, MessageLane.Bus);
-
-        // Lock streak only reached 2 and storage streak only reached 1 → neither escalation fires.
-        captured
-            .Entries.Should()
+        h.Logs.Entries.Should()
             .NotContain(e => e.EventId.Id == 82, "the lock-acquire streak only reached 2 (cycles 2-3)");
-        captured
-            .Entries.Should()
+        h.Logs.Entries.Should()
             .NotContain(e => e.EventId.Id == 74, "the storage-pickup streak only reached 1 (cycle 1)");
-        // Both causes were still observed on their own warning EventIds, proving separate accounting.
-        captured.Entries.Count(e => e.EventId.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
-        captured.Entries.Should().Contain(e => e.EventId.Id == 3110 && e.Level == LogLevel.Warning);
+        h.Logs.Entries.Count(e => e.EventId.Id == 81 && e.Level == LogLevel.Warning).Should().Be(2);
+        h.Logs.Entries.Should().Contain(e => e.EventId.Id == 3110 && e.Level == LogLevel.Warning);
     }
 
     // -------------------------------------------------------------------------
@@ -2759,48 +1854,11 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     [Fact]
     public async Task should_skip_try_acquire_async_when_use_storage_lock_is_false()
     {
-        // given — explicit construction so we can configure UseStorageLock=false and inspect the lock provider
-        var dispatcher = Substitute.For<IDispatcher>();
-        var dataStorage = Substitute.For<IDataStorage>();
-        var lockProvider = Substitute.For<IDistributedLock>();
-        var logger = NullLoggerFactory.Instance.CreateLogger<MessageNeedToRetryProcessor>();
+        var h = _Harness(baseInterval: _FastInterval, useStorageLock: false);
 
-        var options = Options.Create(new MessagingOptions { UseStorageLock = false });
-        var retryProcessorOptions = Options.Create(
-            new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1) }
-        );
+        await h.Sut.ProcessAsync(h.Context);
+        await Task.WhenAll(h.Sut.Quiesce()).Bounded();
 
-        var sut = new MessageNeedToRetryProcessor(options, retryProcessorOptions, logger, dispatcher, lockProvider);
-
-        _SetupReceivedMessages(dataStorage);
-
-        // The queue lane's pickups run too, and an unconfigured substitute would fault them while the test joins them.
-        dataStorage
-            .GetReceivedMessagesOfNeedRetryAsync(
-                MessageLane.Queue,
-                Arg.Any<IReadOnlyCollection<string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        dataStorage
-            .GetPublishedMessagesOfNeedRetryAsync(MessageLane.Queue, Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
-        await using var context = _CreateContext(
-            new ServiceCollection().AddSingleton(dataStorage).BuildServiceProvider(),
-            cancellationToken: AbortToken
-        );
-
-        // when — drive ProcessAsync once
-        await sut.ProcessAsync(context);
-        await Task.WhenAll(sut.Quiesce()).Bounded();
-
-        // then — TryAcquireAsync must never be called when UseStorageLock=false
-        await lockProvider
-            .DidNotReceive()
-            .TryAcquireAsync(
-                Arg.Any<string>(),
-                Arg.Any<DistributedLockAcquireOptions?>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.LockProvider.DidNotReceiveWithAnyArgs().TryAcquireAsync(default!, default, AbortToken);
     }
 }

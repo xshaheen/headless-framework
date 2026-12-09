@@ -7,7 +7,7 @@ using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.InMemory;
-using Microsoft.Extensions.DependencyInjection;
+using Headless.Primitives;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Capabilities;
@@ -20,13 +20,6 @@ namespace Tests;
 /// retry pickup, lease/Retries CAS, terminal-row guards, concurrent state updates) runs
 /// against InMemory the same way it does for PostgreSQL and SQL Server.
 /// </summary>
-/// <remarks>
-/// InternalsVisibleTo for this project is declared in
-/// <c>Headless.Messaging.Storage.InMemory.csproj</c>, so the test class can reference the
-/// <c>internal sealed</c> storage and initializer types directly without going through the
-/// DI Setup. Each test gets a fresh storage instance — InMemory state is per-instance, so
-/// no cross-test cleanup is needed beyond letting the storage go out of scope.
-/// </remarks>
 public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
 {
     private InMemoryStorageTableNames? _tableNames;
@@ -35,15 +28,10 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     private FakeTimeProvider? _fakeTimeProvider;
     private IOptions<MessagingOptions>? _messagingOptions;
 
+    public InMemoryDataStorageTests() => _EnsureInitialized();
+
     /// <inheritdoc />
-    protected override TimeProvider TimeProvider
-    {
-        get
-        {
-            _EnsureInitialized();
-            return _fakeTimeProvider!;
-        }
-    }
+    protected override TimeProvider TimeProvider => _fakeTimeProvider!;
 
     /// <inheritdoc />
     protected override bool SupportsControllableClock => true;
@@ -51,7 +39,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     /// <inheritdoc />
     protected override bool TrySetDispatchTimeout(TimeSpan dispatchTimeout)
     {
-        _EnsureInitialized();
         _messagingOptions!.Value.RetryPolicy.DispatchTimeout = dispatchTimeout;
         return true;
     }
@@ -67,48 +54,30 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         };
 
     /// <inheritdoc />
-    protected override IDataStorage GetStorage()
-    {
-        _EnsureInitialized();
-        return _storage!;
-    }
+    protected override IDataStorage GetStorage() => _storage!;
 
     /// <inheritdoc />
-    protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize)
-    {
-        return _CreateStorage(retryBatchSize);
-    }
+    protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize) =>
+        _CreateStorage(retryBatchSize);
 
     /// <inheritdoc />
-    protected override IStorageTableNames GetTableNames()
-    {
-        _EnsureInitialized();
-        return _tableNames!;
-    }
+    protected override IStorageTableNames GetTableNames() => _tableNames!;
 
     /// <inheritdoc />
-    protected override IMessageSerializer GetSerializer()
-    {
-        _EnsureInitialized();
-        return _serializer!;
-    }
+    protected override IMessageSerializer GetSerializer() => _serializer!;
 
     /// <inheritdoc />
     protected override Task<int> CountReceivedMessagesByIdentityAsync(
         string messageId,
         string consumerIdentity,
         CancellationToken cancellationToken
-    )
-    {
-        _EnsureInitialized();
-
-        var count = _storage!.ReceivedMessages.Values.Count(m =>
-            string.Equals(m.Origin.Id, messageId, StringComparison.Ordinal)
-            && string.Equals(m.ConsumerIdentity, consumerIdentity, StringComparison.Ordinal)
+    ) =>
+        Task.FromResult(
+            _storage!.ReceivedMessages.Values.Count(m =>
+                string.Equals(m.Origin.Id, messageId, StringComparison.Ordinal)
+                && string.Equals(m.ConsumerIdentity, consumerIdentity, StringComparison.Ordinal)
+            )
         );
-
-        return Task.FromResult(count);
-    }
 
     /// <inheritdoc />
     protected override Task<Guid?> SeedUnsupportedLaneRetryRowAsync(
@@ -136,12 +105,8 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             Content = GetSerializer().Serialize(origin),
             Lane = (MessageLane)rawLane,
             Added = TimeProvider.GetUtcNow(),
-            ExpiresAt = null,
             NextRetryAt = nextRetryAt,
             Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, nextRetryAt, "stale-unsupported-lane-owner", 0),
-            Retries = 0,
-            InlineAttempts = 0,
-            ExceptionInfo = null,
             Name = "unsupported-lane",
             ConsumerIdentity = published ? null! : "unsupported-lane-consumer",
             StatusName = StatusName.Failed,
@@ -152,7 +117,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             ? inMemoryStorage.PublishedMessages.TryAdd(id, raw)
             : inMemoryStorage.ReceivedMessages.TryAdd(id, raw);
         added.Should().BeTrue();
-
         return Task.FromResult<Guid?>(id);
     }
 
@@ -189,54 +153,27 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         );
     }
 
-    /// <inheritdoc />
-    public override async ValueTask InitializeAsync()
-    {
-        await base.InitializeAsync();
-
-        _EnsureInitialized();
-    }
-
     [Fact]
     public async Task should_project_delivery_metadata_for_published_and_received_messages()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
         var explicitlyDirect = CreateMessage();
         explicitlyDirect.Headers[Headers.RequestedDeliveryMode] = nameof(DeliveryMode.Direct);
         explicitlyDirect.Headers[Headers.ResolvedDeliveryMode] = nameof(DeliveryMode.Direct);
 
-        var published = await storage.StoreMessageAsync(
+        var published = await _storage!.StoreMessageAsync(
             "delivery-metadata-published",
             explicitlyDirect,
             cancellationToken: AbortToken
         );
-        var received = await storage.StoreReceivedMessageAsync(
+        var received = await _storage.StoreReceivedMessageAsync(
             "delivery-metadata-received",
             "delivery-metadata-group",
             CreateMessage(),
             AbortToken
         );
-        var monitoring = storage.GetMonitoringApi();
 
-        var publishedPage = await monitoring.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
-        var receivedPage = await monitoring.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Subscribe,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
+        var publishedPage = await _GetMessagesPageAsync(MessageType.Publish);
+        var receivedPage = await _GetMessagesPageAsync(MessageType.Subscribe);
 
         var publishedView = publishedPage.Items.Single(x => x.StorageId == published.StorageId);
         publishedView.RequestedDeliveryMode.Should().Be(DeliveryMode.Direct);
@@ -253,29 +190,15 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [InlineData(null, null)]
     public async Task should_project_enlisted_header_as_three_state_is_enlisted(string? headerValue, bool? expected)
     {
-        _EnsureInitialized();
-        var storage = _storage!;
         var message = CreateMessage();
         message.Headers[Headers.ResolvedDeliveryMode] = nameof(DeliveryMode.Durable);
-
         if (headerValue is not null)
         {
             message.Headers[Headers.DeliveryEnlisted] = headerValue;
         }
 
-        var stored = await storage.StoreMessageAsync("delivery-enlisted", message, cancellationToken: AbortToken);
-
-        var page = await storage
-            .GetMonitoringApi()
-            .GetMessagesAsync(
-                new MessageQuery
-                {
-                    MessageType = MessageType.Publish,
-                    CurrentPage = 0,
-                    PageSize = 10,
-                },
-                AbortToken
-            );
+        var stored = await _storage!.StoreMessageAsync("delivery-enlisted", message, cancellationToken: AbortToken);
+        var page = await _GetMessagesPageAsync(MessageType.Publish);
 
         page.Items.Single(x => x.StorageId == stored.StorageId).IsEnlisted.Should().Be(expected);
     }
@@ -283,39 +206,12 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task should_page_messages_from_a_zero_based_index()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
-        var first = await storage.StoreMessageAsync("paging", CreateMessage(), cancellationToken: AbortToken);
-        var second = await storage.StoreMessageAsync("paging", CreateMessage(), cancellationToken: AbortToken);
-        var monitoring = storage.GetMonitoringApi();
+        var first = await _storage!.StoreMessageAsync("paging", CreateMessage(), cancellationToken: AbortToken);
+        var second = await _storage.StoreMessageAsync("paging", CreateMessage(), cancellationToken: AbortToken);
 
-        var firstPage = await monitoring.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 0,
-                PageSize = 1,
-            },
-            AbortToken
-        );
-        var secondPage = await monitoring.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 1,
-                PageSize = 1,
-            },
-            AbortToken
-        );
-        var negativePage = await monitoring.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = -1,
-                PageSize = 1,
-            },
-            AbortToken
-        );
+        var firstPage = await _GetMessagesPageAsync(MessageType.Publish, page: 0, size: 1);
+        var secondPage = await _GetMessagesPageAsync(MessageType.Publish, page: 1, size: 1);
+        var negativePage = await _GetMessagesPageAsync(MessageType.Publish, page: -1, size: 1);
 
         // Page zero is the first page: both rows are reachable through indexes 0 and 1.
         firstPage.Index.Should().Be(0);
@@ -339,47 +235,28 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task should_return_bounded_deterministic_unknown_lane_pages_without_content()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
         var added = TimeProvider.GetUtcNow();
         var last = _AddUnknownRow(
-            storage.PublishedMessages,
+            _storage!.PublishedMessages,
             92,
             added.AddSeconds(1),
             Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")
         );
         var first = _AddUnknownRow(
-            storage.PublishedMessages,
+            _storage.PublishedMessages,
             90,
             added,
             Guid.Parse("00000000-0000-0000-0000-000000000001")
         );
         var second = _AddUnknownRow(
-            storage.PublishedMessages,
+            _storage.PublishedMessages,
             91,
             added,
             Guid.Parse("00000000-0000-0000-0000-000000000002")
         );
 
-        var monitoring = storage.GetMonitoringApi();
-        var firstPage = await monitoring.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 0,
-                PageSize = 2,
-            },
-            AbortToken
-        );
-        var secondPage = await monitoring.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 2,
-                PageSize = 2,
-            },
-            AbortToken
-        );
+        var firstPage = await _GetUnknownLanePageAsync(MessageType.Publish, page: 0, size: 2);
+        var secondPage = await _GetUnknownLanePageAsync(MessageType.Publish, page: 2, size: 2);
 
         firstPage.Index.Should().Be(0);
         firstPage.Size.Should().Be(2);
@@ -391,79 +268,51 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task should_hide_malformed_unknown_lane_from_ordinary_monitoring_reads()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
-        var unknown = _AddUnknownRow(storage.PublishedMessages, 99, TimeProvider.GetUtcNow(), Guid.NewGuid());
+        var unknown = _AddUnknownRow(_storage!.PublishedMessages, 99, TimeProvider.GetUtcNow(), Guid.NewGuid());
         unknown.Content = "not-a-message-envelope";
-        var monitoring = storage.GetMonitoringApi();
+        var monitoring = _storage.GetMonitoringApi();
 
         (await monitoring.GetPublishedMessageAsync(unknown.StorageId, AbortToken)).Should().BeNull();
         (await monitoring.GetPublishedMessagesAsync([unknown.StorageId], AbortToken)).Should().BeEmpty();
-        (
-            await monitoring.GetMessagesAsync(
-                new MessageQuery
-                {
-                    MessageType = MessageType.Publish,
-                    CurrentPage = 0,
-                    PageSize = 10,
-                },
-                AbortToken
-            )
-        ).Items.Should().BeEmpty();
+        (await _GetMessagesPageAsync(MessageType.Publish)).Items.Should().BeEmpty();
         (await monitoring.GetPublishedFailedCountAsync(AbortToken)).Should().Be(0);
         (await monitoring.GetStatisticsAsync(AbortToken)).PublishedFailed.Should().Be(0);
 
-        var diagnostics = await monitoring.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
+        var diagnostics = await _GetUnknownLanePageAsync(MessageType.Publish);
         diagnostics.Items.Should().ContainSingle().Which.StorageId.Should().Be(unknown.StorageId);
     }
 
     [Fact]
     public async Task should_reject_undefined_message_type_when_querying_unknown_lanes()
     {
-        _EnsureInitialized();
-
-        var act = async () =>
-            await _storage!
-                .GetMonitoringApi()
-                .GetUnknownLaneMessagesAsync(new UnknownLaneMessageQuery { MessageType = (MessageType)99 }, AbortToken);
-
+        var act = async () => await _GetUnknownLanePageAsync((MessageType)99);
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Fact]
     public async Task should_not_delete_or_claim_unknown_lane_rows_during_automatic_maintenance()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
         var now = TimeProvider.GetUtcNow();
-        var published = _AddUnknownRow(storage.PublishedMessages, 97, now.AddHours(-2), Guid.NewGuid());
+        var published = _AddUnknownRow(_storage!.PublishedMessages, 97, now.AddHours(-2), Guid.NewGuid());
         published.StatusName = StatusName.Failed;
         published.ExpiresAt = now.AddHours(-1);
         published.NextRetryAt = null;
         published.Lease = new RowLeaseSnapshot(1, RowLeaseState.Released, null, "unknown-published-owner", 0);
 
-        var received = _AddUnknownRow(storage.ReceivedMessages, 98, now.AddHours(-2), Guid.NewGuid());
+        var received = _AddUnknownRow(_storage.ReceivedMessages, 98, now.AddHours(-2), Guid.NewGuid());
         received.StatusName = StatusName.Failed;
         received.ExpiresAt = now.AddHours(-1);
         received.NextRetryAt = null;
         received.Lease = new RowLeaseSnapshot(1, RowLeaseState.Released, null, "unknown-received-owner", 0);
 
-        (await storage.DeleteExpiresAsync(nameof(storage.PublishedMessages), now, cancellationToken: AbortToken))
+        (await _storage.DeleteExpiresAsync(nameof(_storage.PublishedMessages), now, cancellationToken: AbortToken))
             .Should()
             .Be(0);
-        (await storage.DeleteExpiresAsync(nameof(storage.ReceivedMessages), now, cancellationToken: AbortToken))
+        (await _storage.DeleteExpiresAsync(nameof(_storage.ReceivedMessages), now, cancellationToken: AbortToken))
             .Should()
             .Be(0);
-        storage.PublishedMessages.Should().ContainKey(published.StorageId);
-        storage.ReceivedMessages.Should().ContainKey(received.StorageId);
+        _storage.PublishedMessages.Should().ContainKey(published.StorageId);
+        _storage.ReceivedMessages.Should().ContainKey(received.StorageId);
 
         published.NextRetryAt = now.AddMinutes(-1);
         published.Lease = new RowLeaseSnapshot(
@@ -475,8 +324,8 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         );
         received.NextRetryAt = now.AddMinutes(-1);
         received.Lease = new RowLeaseSnapshot(2, RowLeaseState.Active, now.AddMinutes(5), "unknown-received-owner", 0);
-        (await storage.ReclaimDeadPublishedOwnersAsync(["unknown-published-owner"], AbortToken)).Should().Be(0);
-        (await storage.ReclaimDeadReceivedOwnersAsync(["unknown-received-owner"], AbortToken)).Should().Be(0);
+        (await _storage.ReclaimDeadPublishedOwnersAsync(["unknown-published-owner"], AbortToken)).Should().Be(0);
+        (await _storage.ReclaimDeadReceivedOwnersAsync(["unknown-received-owner"], AbortToken)).Should().Be(0);
         published.Lease.State.Should().Be(RowLeaseState.Active);
         received.Lease.State.Should().Be(RowLeaseState.Active);
 
@@ -484,14 +333,14 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         published.ExpiresAt = now.AddMinutes(-1);
         var stateBeforeClaim = (published.StatusName, published.ExpiresAt, published.NextRetryAt, published.Lease);
 
-        await storage.ChangePublishStateToDelayedAsync([published], AbortToken);
-        (await storage.ClaimDelayedMessagesAsync(AbortToken)).Should().BeEmpty();
+        await _storage.ChangePublishStateToDelayedAsync([published], AbortToken);
+        (await _storage.ClaimDelayedMessagesAsync(AbortToken)).Should().BeEmpty();
         (published.StatusName, published.ExpiresAt, published.NextRetryAt, published.Lease)
             .Should()
             .Be(stateBeforeClaim);
 
         var scheduled = new List<MediumMessage>();
-        await storage.ScheduleMessagesOfDelayedAsync(
+        await _storage.ScheduleMessagesOfDelayedAsync(
             (_, messages) =>
             {
                 scheduled.AddRange(messages);
@@ -502,85 +351,15 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         scheduled.Should().BeEmpty();
     }
 
-    private MemoryMessage _AddUnknownRow(
-        IDictionary<Guid, MemoryMessage> target,
-        short rawLane,
-        DateTimeOffset added,
-        Guid storageId
-    )
-    {
-        var origin = CreateMessage($"unknown-lane-{storageId:N}");
-        var message = new MemoryMessage
-        {
-            StorageId = storageId,
-            Origin = origin,
-            Content = _serializer!.Serialize(origin),
-            Lane = (MessageLane)rawLane,
-            Added = added,
-            ExpiresAt = null,
-            NextRetryAt = added.AddMinutes(-1),
-            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, added.AddMinutes(-1), "unknown-lane-owner", 0),
-            Retries = 0,
-            InlineAttempts = 0,
-            Name = $"unknown-lane-{rawLane}",
-            ConsumerIdentity = "unknown-lane-consumer",
-            StatusName = StatusName.Failed,
-            Version = "v1",
-        };
-        target.Add(storageId, message);
-        return message;
-    }
-
-    private void _EnsureInitialized()
-    {
-        if (_tableNames is not null)
-        {
-            return;
-        }
-
-        // Seed the FakeTimeProvider at the real current UTC instant so legacy tests that mix
-        // `DateTimeOffset.UtcNow.AddHours(...)` literals with the storage's injected clock stay
-        // consistent. The clock-controlled grace test advances the clock explicitly via Advance().
-        _fakeTimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
-
-        var services = new ServiceCollection();
-        services.AddOptions();
-        services.AddLogging();
-        services.Configure<MessagingOptions>(x =>
-        {
-            x.Version = "v1";
-            x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
-        });
-        services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
-        services.AddSingleton<TimeProvider>(_fakeTimeProvider);
-
-        var provider = services.BuildServiceProvider();
-
-        _messagingOptions = provider.GetRequiredService<IOptions<MessagingOptions>>();
-        _serializer = provider.GetRequiredService<IMessageSerializer>();
-
-        _tableNames = new InMemoryStorageTableNames();
-        _storage = new InMemoryDataStorage(
-            _messagingOptions,
-            _serializer,
-            new SequentialGuidGenerator(SequentialGuidType.SqlServer),
-            _fakeTimeProvider,
-            NodeMembership
-        );
-    }
-
     #region Data Storage Tests (DataStorageTestsBase parity matrix)
 
     [Fact]
     public async Task should_return_committed_claim_when_cancellation_arrives_during_candidate_lock_wait()
     {
-        _EnsureInitialized();
-        var storage = _storage!;
         var now = TimeProvider.GetUtcNow();
         var first = await _StoreDelayedAsync("cancelled-claim-first", now.AddSeconds(10));
         _ = await _StoreDelayedAsync("cancelled-claim-second", now.AddSeconds(20));
-        var firstRow = storage.PublishedMessages[first.StorageId];
+        var firstRow = _storage!.PublishedMessages[first.StorageId];
         var lockAcquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -599,7 +378,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         await lockAcquired.Task.Bounded();
         using var cancellation = new CancellationTokenSource();
 
-        var claim = Task.Run(async () => await storage.ClaimDelayedMessagesAsync(cancellation.Token), AbortToken);
+        var claim = Task.Run(async () => await _storage.ClaimDelayedMessagesAsync(cancellation.Token), AbortToken);
         await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
         await cancellation.CancelAsync();
         releaseLock.TrySetResult();
@@ -611,7 +390,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
 
         async Task<MediumMessage> _StoreDelayedAsync(string name, DateTimeOffset expiresAt)
         {
-            var stored = await storage.StoreMessageAsync(
+            var stored = await _storage!.StoreMessageAsync(
                 name,
                 new MediumMessage
                 {
@@ -624,7 +403,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
                 cancellationToken: AbortToken
             );
             stored.ExpiresAt = expiresAt;
-            (await storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
+            (await _storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
                 .Should()
                 .BeTrue();
             return stored;
@@ -632,201 +411,72 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     }
 
     [Fact]
-    public override async Task should_not_return_leased_published_message_until_lease_expires()
-    {
-        // InMemory storage reads pickup time from the injected FakeTimeProvider. The base test
-        // uses `Task.Delay` + wall-clock arithmetic, so we drive the fake clock forward
-        // explicitly here to keep storage time and test timestamps in lockstep.
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "leased-published",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-
-        var now = _fakeTimeProvider!.GetUtcNow();
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-
-        var leaseWindow = TimeSpan.FromMilliseconds(500);
-        var leased = await storage.LeasePublishAsync(storedMessage, leaseWindow, AbortToken);
-
-        leased.Should().BeTrue();
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == storedMessage.StorageId);
-
-        _fakeTimeProvider!.Advance(leaseWindow + TimeSpan.FromMilliseconds(250));
-
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == storedMessage.StorageId);
-    }
+    public override Task should_not_return_leased_published_message_until_lease_expires() =>
+        _AssertLeasedMessageNotReturnedUntilLeaseExpiresAsync(published: true);
 
     [Fact]
-    public async Task should_stamp_publish_lease_from_injected_clock()
+    public override Task should_not_return_leased_received_message_until_lease_expires() =>
+        _AssertLeasedMessageNotReturnedUntilLeaseExpiresAsync(published: false);
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task should_stamp_lease_from_injected_clock(bool published, bool combined)
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
         var now = _fakeTimeProvider!.GetUtcNow();
         var leaseDuration = TimeSpan.FromMinutes(7);
-        var message = await storage.StoreMessageAsync(
-            "clocked-publish",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
+        var message = await _StoreAsync(published, $"clocked-{published}-{combined}");
 
-        (await storage.LeasePublishAsync(message, leaseDuration, AbortToken)).Should().BeTrue();
+        if (combined)
+        {
+            message.InlineAttempts = 1;
+            (await _LeaseAndReserveAsync(published, message, leaseDuration, 0)).Should().BeTrue();
+        }
+        else
+        {
+            (await _LeaseAsync(published, message, leaseDuration)).Should().BeTrue();
+        }
 
         message.Lease.ExpiresAt.Should().Be(now.Add(leaseDuration));
     }
 
-    [Fact]
-    public async Task should_stamp_receive_lease_from_injected_clock()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_reserve_attempt_with_inline_attempt_compare_and_swap(bool published)
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var now = _fakeTimeProvider!.GetUtcNow();
-        var leaseDuration = TimeSpan.FromMinutes(7);
-        var message = await storage.StoreReceivedMessageAsync("clocked-receive", "group", CreateMessage(), AbortToken);
-
-        (await storage.LeaseReceiveAsync(message, leaseDuration, AbortToken)).Should().BeTrue();
-
-        message.Lease.ExpiresAt.Should().Be(now.Add(leaseDuration));
-    }
-
-    [Fact]
-    public async Task should_stamp_combined_publish_lease_from_injected_clock()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var now = _fakeTimeProvider!.GetUtcNow();
-        var leaseDuration = TimeSpan.FromMinutes(7);
-        var message = await storage.StoreMessageAsync(
-            "clocked-combined-publish",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
+        var message = await _StoreAsync(published, "inline-cas");
+        (await _LeaseAsync(published, message, TimeSpan.FromMinutes(1))).Should().BeTrue();
         message.InlineAttempts = 1;
 
-        (await storage.LeasePublishAndReserveAttemptAsync(message, leaseDuration, 0, AbortToken)).Should().BeTrue();
-
-        message.Lease.ExpiresAt.Should().Be(now.Add(leaseDuration));
-    }
-
-    [Fact]
-    public async Task should_stamp_combined_receive_lease_from_injected_clock()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var now = _fakeTimeProvider!.GetUtcNow();
-        var leaseDuration = TimeSpan.FromMinutes(7);
-        var message = await storage.StoreReceivedMessageAsync(
-            "clocked-combined-receive",
-            "group",
-            CreateMessage(),
-            AbortToken
-        );
-        message.InlineAttempts = 1;
-
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, leaseDuration, 0, AbortToken)).Should().BeTrue();
-
-        message.Lease.ExpiresAt.Should().Be(now.Add(leaseDuration));
-    }
-
-    [Fact]
-    public async Task should_reserve_publish_attempt_with_inline_attempt_compare_and_swap()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreMessageAsync("inline-cas", CreateMessage(), cancellationToken: AbortToken);
-        (await storage.LeasePublishAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
-        message.InlineAttempts = 1;
-
-        var reserved = await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
+        var reserved = await _ReserveAsync(published, message, originalInlineAttempts: 0);
         message.InlineAttempts = 2;
-        var staleReservation = await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
+        var staleReservation = await _ReserveAsync(published, message, originalInlineAttempts: 0);
 
         reserved.Should().BeTrue();
         staleReservation.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_reserve_receive_attempt_with_inline_attempt_compare_and_swap()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_reject_stale_retry_transition_after_inline_attempt_advances(bool published)
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreReceivedMessageAsync("inline-cas", "group", CreateMessage(), AbortToken);
-        (await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
+        var message = await _StoreAsync(published, "inline-transition-cas");
+        (await _LeaseAsync(published, message, TimeSpan.FromMinutes(1))).Should().BeTrue();
         message.InlineAttempts = 1;
-
-        var reserved = await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
-        message.InlineAttempts = 2;
-        var staleReservation = await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
-
-        reserved.Should().BeTrue();
-        staleReservation.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_reject_stale_publish_retry_transition_after_inline_attempt_advances()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreMessageAsync(
-            "inline-transition-cas",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        (await storage.LeasePublishAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
-        message.InlineAttempts = 1;
-        (await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
+        (await _ReserveAsync(published, message, originalInlineAttempts: 0)).Should().BeTrue();
 
         message.InlineAttempts = 2;
-        var updated = await storage.ChangePublishRetryStateAsync(
+        var updated = await _ChangeRetryStateAsync(
             message,
             StatusName.Failed,
-            MessageContentWrite.Refresh,
+            published: published,
+            contentWrite: MessageContentWrite.Refresh,
             retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            keepLease: false,
-            originalRetries: 0,
-            originalInlineAttempts: 0,
-            cancellationToken: AbortToken
-        );
-
-        updated.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_reject_stale_receive_retry_transition_after_inline_attempt_advances()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreReceivedMessageAsync(
-            "inline-transition-cas",
-            "group",
-            CreateMessage(),
-            AbortToken
-        );
-        (await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
-        message.InlineAttempts = 1;
-        (await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
-
-        message.InlineAttempts = 2;
-        var updated = await storage.ChangeReceiveRetryStateAsync(
-            message,
-            StatusName.Failed,
-            MessageContentWrite.Refresh,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            keepLease: false,
-            originalRetries: 0,
-            originalInlineAttempts: 0,
-            cancellationToken: AbortToken
+            originalInlineAttempts: 0
         );
 
         updated.Should().BeFalse();
@@ -835,48 +485,23 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task should_keep_persisted_origin_and_content_consistent_after_refresh_on_a_retry_picked_row()
     {
-        // Retry pickup hands out a snapshot whose Origin is CLONED from the row, so a Refresh driven by that
-        // snapshot is where writing Content without writing Origin leaves the row self-contradictory: the
-        // next pickup would deal out an envelope whose headers disagree with the bytes stored beside them.
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var stored = await storage.StoreReceivedMessageAsync(
-            "refresh-origin-consistency",
-            "group",
-            CreateMessage(),
-            AbortToken
-        );
-
-        // given — a row that is due for retry, claimed the way the retry processor claims it
+        // Retry pickup hands out a snapshot whose Origin is cloned from the row, so Refresh must keep Origin and Content aligned.
+        var stored = await _StoreAsync(published: false, "refresh-origin-consistency");
         var dueNow = RetryDelay.Exactly(TimeSpan.Zero);
-        await storage.ChangeReceiveStateAsync(
+        await _storage!.ChangeReceiveStateAsync(
             stored,
             StatusName.Failed,
             retryDelay: dueNow,
             cancellationToken: AbortToken
         );
 
-        var picked = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).Single(m =>
-            m.StorageId == stored.StorageId
-        );
-
-        // when — that attempt fails, stamping the exception onto the picked snapshot before persisting it
+        var picked = (await _GetNeedRetryAsync(published: false)).Single(m => m.StorageId == stored.StorageId);
         picked.Origin.AddOrUpdateException(new InvalidOperationException("retry-probe"));
-        var changed = await storage.ChangeReceiveStateAsync(
-            picked,
-            StatusName.Failed,
-            MessageContentWrite.Refresh,
-            retryDelay: dueNow,
-            cancellationToken: AbortToken
-        );
+        (await _ChangeStateAsync(published: false, picked, StatusName.Failed, dueNow, MessageContentWrite.Refresh))
+            .Should()
+            .BeTrue();
 
-        changed.Should().BeTrue();
-
-        // then — the next pickup gets an Origin and a Content that still describe the same envelope
-        var repicked = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).Single(
-            m => m.StorageId == stored.StorageId
-        );
-
+        var repicked = (await _GetNeedRetryAsync(published: false)).Single(m => m.StorageId == stored.StorageId);
         repicked
             .Origin.Headers.Should()
             .ContainKey(Headers.Exception, "Refresh persisted an envelope that carries the failure")
@@ -888,182 +513,76 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             .Be(repicked.Content, "the row must satisfy `persisted Content == Serialize(Origin)` after a Refresh");
     }
 
-    [Fact]
-    public async Task should_reject_attempt_reservation_after_publish_lease_expires()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_reject_attempt_reservation_after_lease_expires(bool published)
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreMessageAsync(
-            "expired-reservation",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
+        var message = await _StoreAsync(published, "expired-reservation");
         var lease = TimeSpan.FromSeconds(10);
-        (await storage.LeasePublishAsync(message, lease, AbortToken)).Should().BeTrue();
+        (await _LeaseAsync(published, message, lease)).Should().BeTrue();
         message.InlineAttempts = 1;
         _fakeTimeProvider!.Advance(lease);
 
-        (await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeFalse();
+        (await _ReserveAsync(published, message, originalInlineAttempts: 0)).Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_reject_attempt_reservation_after_receive_lease_expires()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_reject_stale_success_after_replacement_lease_is_acquired(bool published)
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var message = await storage.StoreReceivedMessageAsync(
-            "expired-reservation",
-            "group",
-            CreateMessage(),
-            AbortToken
-        );
-        var lease = TimeSpan.FromSeconds(10);
-        (await storage.LeaseReceiveAsync(message, lease, AbortToken)).Should().BeTrue();
-        message.InlineAttempts = 1;
-        _fakeTimeProvider!.Advance(lease);
-
-        (await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_reject_stale_publish_success_after_replacement_lease_is_acquired()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
         NodeMembership.SetIdentity("owner-a");
-        var message = await storage.StoreMessageAsync("stale-success", CreateMessage(), cancellationToken: AbortToken);
+        var message = await _StoreAsync(published, "stale-success");
         var lease = TimeSpan.FromSeconds(10);
-        (await storage.LeasePublishAsync(message, lease, AbortToken)).Should().BeTrue();
+        (await _LeaseAsync(published, message, lease)).Should().BeTrue();
         message.InlineAttempts = 1;
-        (await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
+        (await _ReserveAsync(published, message, originalInlineAttempts: 0)).Should().BeTrue();
         var staleLease = message.Lease;
 
         // The reservation renewed the lease, so the replacement waits out the renewed lease, not the first one.
         _fakeTimeProvider!.Advance(staleLease.ExpiresAt!.Value - _fakeTimeProvider.GetUtcNow());
         NodeMembership.SetIdentity("owner-b");
-        (await storage.LeasePublishAsync(message, lease, AbortToken)).Should().BeTrue();
+        (await _LeaseAsync(published, message, lease)).Should().BeTrue();
         message.Lease = staleLease;
 
-        (
-            await storage.ChangePublishRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                null,
-                keepLease: false,
-                message.Retries,
-                message.InlineAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-    }
+        var updated = await _ChangeRetryStateAsync(
+            message,
+            StatusName.Succeeded,
+            published: published,
+            contentWrite: published ? MessageContentWrite.Preserve : MessageContentWrite.Refresh,
+            originalRetries: message.Retries,
+            originalInlineAttempts: message.InlineAttempts
+        );
 
-    [Fact]
-    public async Task should_reject_stale_receive_success_after_replacement_lease_is_acquired()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        NodeMembership.SetIdentity("owner-a");
-        var message = await storage.StoreReceivedMessageAsync("stale-success", "group", CreateMessage(), AbortToken);
-        var lease = TimeSpan.FromSeconds(10);
-        (await storage.LeaseReceiveAsync(message, lease, AbortToken)).Should().BeTrue();
-        message.InlineAttempts = 1;
-        (await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
-        var staleLease = message.Lease;
-
-        // The reservation renewed the lease, so the replacement waits out the renewed lease, not the first one.
-        _fakeTimeProvider!.Advance(staleLease.ExpiresAt!.Value - _fakeTimeProvider.GetUtcNow());
-        NodeMembership.SetIdentity("owner-b");
-        (await storage.LeaseReceiveAsync(message, lease, AbortToken)).Should().BeTrue();
-        message.Lease = staleLease;
-
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                MessageContentWrite.Refresh,
-                null,
-                keepLease: false,
-                message.Retries,
-                message.InlineAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
+        updated.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_preserve_durable_retry_counters_on_expired_lease_redelivery()
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
         var origin = CreateMessage();
-        var message = await storage.StoreReceivedMessageAsync("redelivery-budget", "group", origin, AbortToken);
-        (await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
+        var message = await _storage!.StoreReceivedMessageAsync("redelivery-budget", "group", origin, AbortToken);
+        (await _LeaseAsync(published: false, message, TimeSpan.FromMinutes(1))).Should().BeTrue();
         message.InlineAttempts = 1;
-        (await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
+        (await _ReserveAsync(published: false, message, originalInlineAttempts: 0)).Should().BeTrue();
         message.Retries = 1;
         message.InlineAttempts = 0;
         (
-            await storage.ChangeReceiveRetryStateAsync(
+            await _ChangeRetryStateAsync(
                 message,
                 StatusName.Failed,
-                MessageContentWrite.Refresh,
-                RetryDelay.Exactly(TimeSpan.Zero),
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                cancellationToken: AbortToken
+                contentWrite: MessageContentWrite.Refresh,
+                retryDelay: RetryDelay.Exactly(TimeSpan.Zero)
             )
         )
             .Should()
             .BeTrue();
 
-        var redelivered = await storage.StoreReceivedMessageAsync("redelivery-budget", "group", origin, AbortToken);
+        var redelivered = await _storage.StoreReceivedMessageAsync("redelivery-budget", "group", origin, AbortToken);
 
         redelivered.Retries.Should().Be(1);
         redelivered.InlineAttempts.Should().Be(0);
-    }
-
-    [Fact]
-    public override async Task should_not_return_leased_received_message_until_lease_expires()
-    {
-        // InMemory storage reads pickup time from the injected FakeTimeProvider. The base test
-        // uses `Task.Delay` + wall-clock arithmetic, so we drive the fake clock forward
-        // explicitly here to keep storage time and test timestamps in lockstep.
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
-            "leased-received",
-            "test-group",
-            CreateMessage(),
-            AbortToken
-        );
-
-        var now = _fakeTimeProvider!.GetUtcNow();
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-
-        var leaseWindow = TimeSpan.FromMilliseconds(500);
-        var leased = await storage.LeaseReceiveAsync(storedMessage, leaseWindow, AbortToken);
-
-        leased.Should().BeTrue();
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == storedMessage.StorageId);
-
-        _fakeTimeProvider!.Advance(leaseWindow + TimeSpan.FromMilliseconds(250));
-
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == storedMessage.StorageId);
     }
 
     #endregion
@@ -1071,9 +590,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task should_respect_configured_retry_batch_size()
     {
-        // given
         var storage = _CreateStorage(retryBatchSize: 3);
-        var now = _fakeTimeProvider!.GetUtcNow();
         var messages = new List<MediumMessage>();
 
         for (var i = 0; i < 5; i++)
@@ -1084,7 +601,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
                 cancellationToken: AbortToken
             );
             stored.Retries = i;
-
             await storage.ChangePublishStateAsync(
                 stored,
                 StatusName.Failed,
@@ -1094,10 +610,8 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             messages.Add(stored);
         }
 
-        // when
         var retriable = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)).ToList();
 
-        // then
         retriable.Should().HaveCount(3);
         retriable
             .Select(message => message.StorageId)
@@ -1105,58 +619,29 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             .BeSubsetOf(messages.Select(message => message.StorageId));
     }
 
-    [Fact]
-    public async Task inbox_admission_should_execute_one_winner_and_suppress_retained_success_duplicate()
+    [Theory]
+    [InlineData(StatusName.Succeeded, InboxAdmissionDisposition.SucceededDuplicate)]
+    [InlineData(StatusName.Failed, InboxAdmissionDisposition.TerminalFailedDuplicate)]
+    public async Task inbox_admission_should_suppress_redelivery_after_terminal_settlement(
+        StatusName terminalStatus,
+        InboxAdmissionDisposition expectedDisposition
+    )
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var origin = CreateMessage("inbox-first", "orders.created");
+        var origin = CreateMessage($"inbox-{terminalStatus}", "orders.created");
+        var settled = await _AdmitAndSettleInboxAsync(origin, terminalStatus);
 
-        var first = await _AdmitAsync(storage, origin);
-        first.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
-
-        first.Message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                first.Message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts: 0,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-        first.Message.InboxAttemptFence.Should().NotBeNull();
-
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                first.Message,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        var duplicate = await _AdmitAsync(storage, origin);
-        duplicate.Disposition.Should().Be(InboxAdmissionDisposition.SucceededDuplicate);
+        var duplicate = await _AdmitAsync(origin);
+        duplicate.Disposition.Should().Be(expectedDisposition);
         duplicate.ShouldDispatch.Should().BeFalse();
-        duplicate.Message.StorageId.Should().Be(first.Message.StorageId);
+        duplicate.Message.StorageId.Should().Be(settled.StorageId);
     }
 
     [Fact]
     public async Task inbox_admission_should_converge_n_way_race_on_one_generation()
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
         var origin = CreateMessage("inbox-race", "orders.created");
 
-        var admissions = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => _AdmitAsync(storage, origin).AsTask()));
+        var admissions = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => _AdmitAsync(origin).AsTask()));
 
         admissions.Should().ContainSingle(result => result.Disposition == InboxAdmissionDisposition.Winner);
         admissions
@@ -1170,80 +655,43 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     [Fact]
     public async Task inbox_should_recover_after_settled_duplicate_without_redelivery_and_reject_stale_fence()
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
         var origin = CreateMessage("inbox-no-redelivery", "orders.created");
-        var winner = (await _AdmitAsync(storage, origin)).Message;
-
+        var winner = (await _AdmitAsync(origin)).Message;
         winner.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                winner,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts: 0,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        (await _LeaseAndReserveAsync(published: false, winner, TimeSpan.FromMinutes(1), 0)).Should().BeTrue();
         var staleFence = winner.InboxAttemptFence;
 
-        var duplicate = await _AdmitAsync(storage, origin);
-        duplicate.Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
+        (await _AdmitAsync(origin)).Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
 
         _fakeTimeProvider!.Advance(TimeSpan.FromMinutes(5));
-        var recovered = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).Single();
+        var recovered = (await _GetNeedRetryAsync(published: false)).Single();
 
         recovered.StorageId.Should().Be(winner.StorageId);
         recovered.InlineAttempts.Should().Be(1, "the crashed reservation remains spent");
         recovered.InboxAttemptFence.Should().NotBe(staleFence);
 
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                winner,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
+        (await _ChangeRetryStateAsync(winner, StatusName.Succeeded))
             .Should()
             .BeFalse("a successor claim replaced the complete generation fence");
-
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                recovered,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
+        (await _ChangeRetryStateAsync(recovered, StatusName.Failed, retryDelay: RetryDelay.Exactly(TimeSpan.Zero)))
             .Should()
             .BeTrue();
 
-        var successor = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).Single();
+        var successor = (await _GetNeedRetryAsync(published: false)).Single();
         var originalAttempts = successor.InlineAttempts;
         successor.InlineAttempts++;
-        (await storage.ReserveReceiveAttemptAsync(successor, originalAttempts, AbortToken)).Should().BeTrue();
+        (await _ReserveAsync(published: false, successor, originalAttempts)).Should().BeTrue();
         successor.InlineAttempts.Should().Be(2, "lease recovery must not grant a fresh attempt budget");
     }
 
     [Fact]
     public async Task inbox_key_should_isolate_tenant_lane_contract_version_consumer_and_generation()
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
         const string messageId = "inbox-isolation";
 
-        static Message WithTenant(Message message, string? tenantId)
+        static Message WithTenant(string? tenantId)
         {
+            var message = CreateMessage(messageId, "orders.created");
             if (tenantId is null)
             {
                 message.Headers.Remove(Headers.TenantId);
@@ -1256,186 +704,66 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             return message;
         }
 
-        var first = await _AdmitAsync(storage, WithTenant(CreateMessage(messageId, "orders.created"), null));
-        var tenantA = await _AdmitAsync(storage, WithTenant(CreateMessage(messageId, "orders.created"), "tenant-a"));
-        var tenantB = await _AdmitAsync(storage, WithTenant(CreateMessage(messageId, "orders.created"), "tenant-b"));
-        var queue = await _AdmitAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            lane: MessageLane.Queue
-        );
-        var contractV2 = await _AdmitAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            contractVersion: "v2"
-        );
-        var consumerB = await _AdmitAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            consumerIdentity: "orders.consumer-b"
-        );
-        var generationOne = await _AdmitAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            generation: 1
-        );
-        var normalizedTenantlessDuplicate = await _AdmitAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), "   ")
-        );
+        var winners = new[]
+        {
+            await _AdmitAsync(WithTenant(null)),
+            await _AdmitAsync(WithTenant("tenant-a")),
+            await _AdmitAsync(WithTenant("tenant-b")),
+            await _AdmitAsync(WithTenant(null), lane: MessageLane.Queue),
+            await _AdmitAsync(WithTenant(null), contractVersion: "v2"),
+            await _AdmitAsync(WithTenant(null), consumerIdentity: "orders.consumer-b"),
+            await _AdmitAsync(WithTenant(null), generation: 1),
+        };
+        var normalizedTenantlessDuplicate = await _AdmitAsync(WithTenant("   "));
 
-        new[] { first, tenantA, tenantB, queue, contractV2, consumerB, generationOne }
-            .Should()
-            .OnlyContain(result => result.Disposition == InboxAdmissionDisposition.Winner);
+        winners.Should().OnlyContain(result => result.Disposition == InboxAdmissionDisposition.Winner);
         normalizedTenantlessDuplicate.Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
-    }
-
-    [Fact]
-    public async Task inbox_terminal_failure_should_suppress_redelivery()
-    {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var origin = CreateMessage("inbox-terminal", "orders.created");
-        var admitted = await _AdmitAsync(storage, origin);
-
-        admitted.Message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                admitted.Message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts: 0,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                admitted.Message,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        var redelivery = await _AdmitAsync(storage, origin);
-        redelivery.Disposition.Should().Be(InboxAdmissionDisposition.TerminalFailedDuplicate);
-        redelivery.Message.StorageId.Should().Be(admitted.Message.StorageId);
     }
 
     [Fact]
     public async Task force_reprocess_should_give_the_child_its_own_copy_of_a_request_envelope()
     {
-        // given — a terminal request row, with the reply address and deadline its caller stamped
-        _EnsureInitialized();
-        var storage = GetStorage();
         var origin = CreateMessage("inbox-replayed-request", "orders.quote");
         origin.Headers[Headers.RequestId] = "req-1";
         origin.Headers[Headers.ReplyTo] = "headless.reply.caller";
         origin.Headers[Headers.RequestDeadline] = _fakeTimeProvider!
             .GetUtcNow()
             .ToString("O", CultureInfo.InvariantCulture);
-        var admitted = await _AdmitAsync(storage, origin, lane: MessageLane.Queue);
-        admitted.Message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(admitted.Message, TimeSpan.FromMinutes(1), 0, AbortToken))
-            .Should()
-            .BeTrue();
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                admitted.Message,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-        var authorization = new OperatorAuthorizationContext(
-            new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "operator-a")], "test"))
-        );
+        var admitted = await _AdmitAndSettleInboxAsync(origin, StatusName.Failed, lane: MessageLane.Queue);
 
-        // when
-        var forced = await storage
+        var forced = await _storage!
             .GetInboxOperationsApi()
             .ForceReprocessAsync(
-                new InboxOperationRequest(
-                    Guid.NewGuid(),
-                    admitted.Message.InboxGeneration!.IncarnationId,
-                    StatusName.Failed,
-                    "replay after repair",
-                    authorization
-                ),
+                _InboxOp(admitted.InboxGeneration!.IncarnationId, "replay after repair", _OperatorAuthorization()),
                 AbortToken
             );
         _fakeTimeProvider.Advance(_messagingOptions!.Value.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(1));
-        var child = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)).Single();
+        var child = (await _storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)).Single();
 
-        // then — the child is the next generation with the parent's envelope copied verbatim
         forced.Outcome.Should().Be(InboxOperationOutcome.Applied);
         child.StorageId.Should().Be(forced.ChildStorageId!.Value);
         child.InboxKey!.Generation.Should().Be(1);
         child.Origin.Headers.Should().Contain(Headers.ReplyTo, "headless.reply.caller");
         child.Origin.Headers.Should().ContainKey(Headers.RequestDeadline);
 
-        // the executor strips the reply address from the generation it runs; the parent's envelope does not follow
+        // Stripping the reply address from the child does not mutate the parent's envelope.
         child.Origin.Headers.Remove(Headers.ReplyTo);
-        var parent = await storage.GetMonitoringApi().GetReceivedMessageAsync(admitted.Message.StorageId, AbortToken);
+        var parent = await _storage.GetMonitoringApi().GetReceivedMessageAsync(admitted.StorageId, AbortToken);
         parent!.Origin.Headers.Should().Contain(Headers.ReplyTo, "headless.reply.caller");
     }
 
     [Fact]
     public async Task inbox_operations_should_force_once_reject_reused_identity_and_preserve_hold_through_cleanup()
     {
-        _EnsureInitialized();
-        var storage = GetStorage();
-        var admitted = await _AdmitAsync(
-            storage,
+        var admitted = await _AdmitAndSettleInboxAsync(
             CreateMessage("inbox-operations", "orders.created"),
+            StatusName.Failed,
             inboxRetention: TimeSpan.FromDays(2)
         );
-        admitted.Message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(admitted.Message, TimeSpan.FromMinutes(1), 0, AbortToken))
-            .Should()
-            .BeTrue();
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                admitted.Message,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                null,
-                keepLease: false,
-                0,
-                1,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        var principal = new ClaimsPrincipal(
-            new ClaimsIdentity([new Claim(ClaimTypes.Name, "operator-a")], authenticationType: "test")
-        );
-        var authorization = new OperatorAuthorizationContext(principal);
-        var incarnation = admitted.Message.InboxGeneration!.IncarnationId;
-        var operationId = Guid.NewGuid();
-        var request = new InboxOperationRequest(
-            operationId,
-            incarnation,
-            StatusName.Failed,
-            "retry after repair",
-            authorization
-        );
-        var operations = storage.GetInboxOperationsApi();
+        var authorization = _OperatorAuthorization();
+        var incarnation = admitted.InboxGeneration!.IncarnationId;
+        var request = _InboxOp(incarnation, "retry after repair", authorization);
+        var operations = _storage!.GetInboxOperationsApi();
 
         var deniedRequest = request with
         {
@@ -1468,49 +796,230 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             .ReplayParentIncarnationId.Should()
             .Be(incarnation);
 
-        var hold = await operations.HoldAsync(
-            new InboxOperationRequest(Guid.NewGuid(), incarnation, StatusName.Failed, "legal hold", authorization),
-            AbortToken
-        );
-        hold.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        (await operations.HoldAsync(_InboxOp(incarnation, "legal hold", authorization), AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.Applied);
         _fakeTimeProvider!.Advance(TimeSpan.FromDays(3));
-        (
-            await storage.DeleteExpiresAsync(
-                _tableNames!.GetReceivedTableName(),
-                _fakeTimeProvider.GetUtcNow(),
-                cancellationToken: AbortToken
-            )
-        )
+        var receivedTable = _tableNames!.GetReceivedTableName();
+        (await _storage.DeleteExpiresAsync(receivedTable, _fakeTimeProvider.GetUtcNow(), cancellationToken: AbortToken))
             .Should()
             .Be(0);
 
-        var release = await operations.ReleaseHoldAsync(
-            new InboxOperationRequest(Guid.NewGuid(), incarnation, StatusName.Failed, "hold complete", authorization),
-            AbortToken
-        );
-        release.Outcome.Should().Be(InboxOperationOutcome.Applied);
-        (
-            await storage.DeleteExpiresAsync(
-                _tableNames.GetReceivedTableName(),
-                _fakeTimeProvider.GetUtcNow(),
-                cancellationToken: AbortToken
-            )
-        )
+        (await operations.ReleaseHoldAsync(_InboxOp(incarnation, "hold complete", authorization), AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.Applied);
+        (await _storage.DeleteExpiresAsync(receivedTable, _fakeTimeProvider.GetUtcNow(), cancellationToken: AbortToken))
             .Should()
             .Be(1);
     }
 
-    private static ValueTask<InboxAdmissionResult> _AdmitAsync(
-        IDataStorage storage,
+    private async Task _AssertLeasedMessageNotReturnedUntilLeaseExpiresAsync(bool published)
+    {
+        // InMemory storage reads pickup time from the injected FakeTimeProvider, so drive the fake clock directly.
+        var storedMessage = await _StoreAsync(published, published ? "leased-published" : "leased-received");
+        await _ChangeStateAsync(published, storedMessage, StatusName.Failed, RetryDelay.Exactly(TimeSpan.Zero));
+
+        var leaseWindow = TimeSpan.FromMilliseconds(500);
+        (await _LeaseAsync(published, storedMessage, leaseWindow)).Should().BeTrue();
+        (await _GetNeedRetryAsync(published)).Should().NotContain(m => m.StorageId == storedMessage.StorageId);
+
+        _fakeTimeProvider!.Advance(leaseWindow + TimeSpan.FromMilliseconds(250));
+
+        (await _GetNeedRetryAsync(published)).Should().Contain(m => m.StorageId == storedMessage.StorageId);
+    }
+
+    private ValueTask<IndexPage<MessageView>> _GetMessagesPageAsync(MessageType type, int page = 0, int size = 10) =>
+        _storage!
+            .GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = type,
+                    CurrentPage = page,
+                    PageSize = size,
+                },
+                AbortToken
+            );
+
+    private ValueTask<IndexPage<UnknownLaneMessageView>> _GetUnknownLanePageAsync(
+        MessageType type,
+        int page = 0,
+        int size = 10
+    ) =>
+        _storage!
+            .GetMonitoringApi()
+            .GetUnknownLaneMessagesAsync(
+                new UnknownLaneMessageQuery
+                {
+                    MessageType = type,
+                    CurrentPage = page,
+                    PageSize = size,
+                },
+                AbortToken
+            );
+
+    private ValueTask<MediumMessage> _StoreAsync(bool published, string name) =>
+        published
+            ? _storage!.StoreMessageAsync(name, CreateMessage(), cancellationToken: AbortToken)
+            : _storage!.StoreReceivedMessageAsync(name, "group", CreateMessage(), AbortToken);
+
+    private ValueTask<bool> _LeaseAsync(bool published, MediumMessage message, TimeSpan duration) =>
+        published
+            ? _storage!.LeasePublishAsync(message, duration, AbortToken)
+            : _storage!.LeaseReceiveAsync(message, duration, AbortToken);
+
+    private ValueTask<bool> _LeaseAndReserveAsync(
+        bool published,
+        MediumMessage message,
+        TimeSpan duration,
+        int originalInlineAttempts
+    ) =>
+        published
+            ? _storage!.LeasePublishAndReserveAttemptAsync(message, duration, originalInlineAttempts, AbortToken)
+            : _storage!.LeaseReceiveAndReserveAttemptAsync(message, duration, originalInlineAttempts, AbortToken);
+
+    private ValueTask<bool> _ReserveAsync(bool published, MediumMessage message, int originalInlineAttempts) =>
+        published
+            ? _storage!.ReservePublishAttemptAsync(message, originalInlineAttempts, AbortToken)
+            : _storage!.ReserveReceiveAttemptAsync(message, originalInlineAttempts, AbortToken);
+
+    private ValueTask<bool> _ChangeStateAsync(
+        bool published,
+        MediumMessage message,
+        StatusName status,
+        RetryDelay? retryDelay = null,
+        MessageContentWrite contentWrite = MessageContentWrite.Preserve
+    ) =>
+        published
+            ? _storage!.ChangePublishStateAsync(
+                message,
+                status,
+                contentWrite,
+                retryDelay: retryDelay,
+                cancellationToken: AbortToken
+            )
+            : _storage!.ChangeReceiveStateAsync(
+                message,
+                status,
+                contentWrite,
+                retryDelay: retryDelay,
+                cancellationToken: AbortToken
+            );
+
+    private ValueTask<bool> _ChangeRetryStateAsync(
+        MediumMessage message,
+        StatusName status,
+        bool published = false,
+        MessageContentWrite contentWrite = MessageContentWrite.Preserve,
+        RetryDelay? retryDelay = null,
+        bool keepLease = false,
+        int originalRetries = 0,
+        int originalInlineAttempts = 1
+    ) =>
+        published
+            ? _storage!.ChangePublishRetryStateAsync(
+                message,
+                status,
+                contentWrite,
+                retryDelay,
+                keepLease,
+                originalRetries,
+                originalInlineAttempts,
+                AbortToken
+            )
+            : _storage!.ChangeReceiveRetryStateAsync(
+                message,
+                status,
+                contentWrite,
+                retryDelay,
+                keepLease,
+                originalRetries,
+                originalInlineAttempts,
+                AbortToken
+            );
+
+    private ValueTask<IEnumerable<MediumMessage>> _GetNeedRetryAsync(bool published) =>
+        published
+            ? _storage!.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
+            : _storage!.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
+
+    private async Task<MediumMessage> _AdmitAndSettleInboxAsync(
+        Message origin,
+        StatusName terminalStatus,
+        MessageLane lane = MessageLane.Bus,
+        TimeSpan? inboxRetention = null
+    )
+    {
+        var admitted = await _AdmitAsync(origin, lane: lane, inboxRetention: inboxRetention);
+        admitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+        admitted.Message.InlineAttempts++;
+        (await _LeaseAndReserveAsync(published: false, admitted.Message, TimeSpan.FromMinutes(1), 0)).Should().BeTrue();
+        admitted.Message.InboxAttemptFence.Should().NotBeNull();
+        (await _ChangeRetryStateAsync(admitted.Message, terminalStatus)).Should().BeTrue();
+        return admitted.Message;
+    }
+
+    private static InboxOperationRequest _InboxOp(
+        Guid incarnation,
+        string reason,
+        OperatorAuthorizationContext authorization
+    ) => new(Guid.NewGuid(), incarnation, StatusName.Failed, reason, authorization);
+
+    private static OperatorAuthorizationContext _OperatorAuthorization() =>
+        new(
+            new ClaimsPrincipal(
+                new ClaimsIdentity([new Claim(ClaimTypes.Name, "operator-a")], authenticationType: "test")
+            )
+        );
+
+    private MemoryMessage _AddUnknownRow(
+        IDictionary<Guid, MemoryMessage> target,
+        short rawLane,
+        DateTimeOffset added,
+        Guid storageId
+    )
+    {
+        var origin = CreateMessage($"unknown-lane-{storageId:N}");
+        var message = new MemoryMessage
+        {
+            StorageId = storageId,
+            Origin = origin,
+            Content = _serializer!.Serialize(origin),
+            Lane = (MessageLane)rawLane,
+            Added = added,
+            NextRetryAt = added.AddMinutes(-1),
+            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, added.AddMinutes(-1), "unknown-lane-owner", 0),
+            Name = $"unknown-lane-{rawLane}",
+            ConsumerIdentity = "unknown-lane-consumer",
+            StatusName = StatusName.Failed,
+            Version = "v1",
+        };
+        target.Add(storageId, message);
+        return message;
+    }
+
+    private void _EnsureInitialized()
+    {
+        if (_tableNames is not null)
+        {
+            return;
+        }
+
+        // Seed the FakeTimeProvider at the real current UTC instant so legacy tests that mix
+        // `DateTimeOffset.UtcNow.AddHours(...)` literals with the storage's injected clock stay consistent.
+        (_storage, _messagingOptions) = _BuildStorage(DateTimeOffset.UtcNow, retryBatchSize: null);
+        _tableNames = new InMemoryStorageTableNames();
+    }
+
+    private ValueTask<InboxAdmissionResult> _AdmitAsync(
         Message origin,
         string consumerIdentity = "orders.consumer-a",
         string contractVersion = "v1",
         MessageLane lane = MessageLane.Bus,
         long generation = 0,
         TimeSpan? inboxRetention = null
-    )
-    {
-        return storage.AdmitReceivedMessageAsync(
+    ) =>
+        _storage!.AdmitReceivedMessageAsync(
             origin.Name,
             consumerIdentity,
             contractVersion,
@@ -1525,34 +1034,36 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             inboxRetention,
             cancellationToken: AbortToken
         );
-    }
 
-    private InMemoryDataStorage _CreateStorage(int retryBatchSize)
+    private InMemoryDataStorage _CreateStorage(int retryBatchSize) =>
+        _BuildStorage(DateTimeOffset.UtcNow, retryBatchSize).Storage;
+
+    private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(
+        DateTimeOffset now,
+        int? retryBatchSize
+    )
     {
-        _fakeTimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
-
-        var services = new ServiceCollection();
-        services.AddOptions();
-        services.AddLogging();
-        services.Configure<MessagingOptions>(x =>
+        _fakeTimeProvider = new FakeTimeProvider(now);
+        var messagingOptions = new MessagingOptions
         {
-            x.Version = "v1";
-            x.RetryBatchSize = retryBatchSize;
-            x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
-        });
-        services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
-        services.AddSingleton<TimeProvider>(_fakeTimeProvider);
+            Version = "v1",
+            RetryPolicy = { MaxPersistedRetries = 4 },
+            FailedMessageExpiredAfter = 3600,
+        };
+        if (retryBatchSize is { } batchSize)
+        {
+            messagingOptions.RetryBatchSize = batchSize;
+        }
 
-        var provider = services.BuildServiceProvider();
-        _serializer = provider.GetRequiredService<IMessageSerializer>();
-
-        return new InMemoryDataStorage(
-            provider.GetRequiredService<IOptions<MessagingOptions>>(),
+        var options = Options.Create(messagingOptions);
+        _serializer = new JsonUtf8Serializer(options);
+        var storage = new InMemoryDataStorage(
+            options,
             _serializer,
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             _fakeTimeProvider,
             NodeMembership
         );
+        return (storage, options);
     }
 }
