@@ -817,25 +817,22 @@ public sealed class PermissionGrantStore(
         );
     }
 
+    /// <summary>
+    /// Runs <see cref="_SyncCacheAsync" /> after a write landed, removing the entries when it fails. The repository
+    /// already holds the requested status, so a cache fault cannot reverse it and is logged, not thrown.
+    /// </summary>
     private async Task _SyncCacheAfterWriteAsync(
         IReadOnlyCollection<string> names,
         string providerName,
         string providerKey
     )
     {
-        try
-        {
-            await _SyncCacheAsync(names, providerName, providerKey, CancellationToken.None).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The repository already holds the requested status. A cache fault cannot reverse it.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateGrantCache(exception, names.Count);
-        }
+        await PermissionGrantCacheInvalidation
+            .SyncOrRemoveAsync(cache, _repository, names, providerName, providerKey, _cacheExpiration, logger)
+            .ConfigureAwait(false);
     }
 
-    /// <summary>Runs <see cref="_SyncCacheAsync" /> once the unit commits.</summary>
+    /// <summary>Runs the same sync, removing the entries when it fails, once the unit commits.</summary>
     private void _SyncCacheAfterCommit(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> names,

@@ -100,9 +100,58 @@ internal static class SettingValueCacheInvalidation
     }
 
     /// <summary>
-    /// Runs <see cref="SyncAsync"/> after <paramref name="unitOfWork" /> commits. A rolled-back unit touches nothing, so
-    /// readers never cache a value the rollback discarded. A fault is logged, not thrown: the commit is already
-    /// durable, and the entry expires on its own.
+    /// Runs <see cref="SyncAsync"/> and, when it fails, removes the entries of <paramref name="names"/> so the next read
+    /// loads them from the repository instead of serving the value the write replaced until it expires. Call it only
+    /// after the write committed: both faults are logged, not thrown, because the write is already durable.
+    /// </summary>
+    /// <remarks>
+    /// A removed entry can again take a fill from a read that loaded the rows before the commit, which an entry holding a
+    /// value would have kept out. That window lasts one read, not the entry's whole lifetime.
+    /// </remarks>
+    public static async ValueTask SyncOrRemoveAsync(
+        ICache<SettingValueCacheItem> cache,
+        ISettingValueRecordRepository repository,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string? providerKey,
+        TimeSpan expiration,
+        ILogger logger
+    )
+    {
+        try
+        {
+            await SyncAsync(cache, repository, names, providerName, providerKey, expiration, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            return;
+        }
+#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToInvalidateSettingCache(exception, names.Count);
+        }
+
+        try
+        {
+            await cache
+                .RemoveAllAsync(
+                    names.Select(name => SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey)),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToRemoveSettingCache(exception, names.Count);
+        }
+    }
+
+    /// <summary>
+    /// Runs <see cref="SyncOrRemoveAsync"/> after <paramref name="unitOfWork" /> commits. A rolled-back unit touches
+    /// nothing, so readers never cache a value the rollback discarded.
     /// </summary>
     public static void SyncAfterCommit(
         IUnitOfWork unitOfWork,
@@ -120,20 +169,9 @@ internal static class SettingValueCacheInvalidation
             return;
         }
 
-        unitOfWork.OnCompleted(async () =>
-        {
-            try
-            {
-                await SyncAsync(cache, repository, names, providerName, providerKey, expiration, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateSettingCache(ex, names.Count);
-            }
-        });
+        unitOfWork.OnCompleted(() =>
+            SyncOrRemoveAsync(cache, repository, names, providerName, providerKey, expiration, logger)
+        );
     }
 }
 
@@ -143,11 +181,19 @@ internal static partial class SettingValueCacheInvalidationLog
         EventId = 1,
         EventName = "FailedToInvalidateSettingCacheAfterCommit",
         Level = LogLevel.Warning,
-        Message = "Failed to update {KeyCount} setting value cache entries after the unit of work committed; the write is durable and the entries expire on their own"
+        Message = "Failed to update {KeyCount} setting value cache entries after the write committed; removing them so the next read loads them from the store"
     )]
     internal static partial void LogFailedToInvalidateSettingCache(
         this ILogger logger,
         Exception exception,
         int keyCount
     );
+
+    [LoggerMessage(
+        EventId = 2,
+        EventName = "FailedToRemoveSettingCacheAfterFailedSync",
+        Level = LogLevel.Error,
+        Message = "Failed to remove {KeyCount} setting value cache entries after their update failed; they serve the value the committed write replaced until they expire"
+    )]
+    internal static partial void LogFailedToRemoveSettingCache(this ILogger logger, Exception exception, int keyCount);
 }
