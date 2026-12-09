@@ -282,6 +282,56 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         current.Should().ContainSingle().Which.IsGranted.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_drop_the_entry_when_the_cache_refresh_after_a_direct_write_fails()
+    {
+        // given a cache that rejects every write
+        await using var owner = await CreateOwnerAsync();
+        var key = PermissionGrantCacheItem.CalculateCacheKey("Users.Create", "Role", "admin");
+        FailCacheWrites(new InvalidOperationException("cache down"));
+
+        // when
+        var act = () => Repository.InsertAsync(_Grant("Users.Create"), AbortToken);
+
+        // then the write succeeds and its stale entry goes, so the next check loads the stored row
+        await act.Should().NotThrowAsync();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_drop_the_entry_when_the_cache_refresh_after_a_versioned_save_fails()
+    {
+        // given a cache that rejects every write
+        await using var owner = await CreateOwnerAsync();
+        string[] names = ["Users.Create"];
+        var key = PermissionGrantCacheItem.CalculateCacheKey("Users.Create", "Role", "admin");
+        FailCacheWrites(new InvalidOperationException("cache down"));
+
+        // when
+        await Repository.SaveIfVersionAsync(
+            names,
+            "Role",
+            "admin",
+            PermissionGrantVersion.Compute("Role", "admin", tenantId: null, names, []),
+            [_Grant("Users.Create")],
+            [],
+            AbortToken
+        );
+
+        // then
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private static PermissionGrantRecord _Grant(string name)
     {
         return new PermissionGrantRecord(Guid.NewGuid(), name, "Role", "admin", isGranted: true);
