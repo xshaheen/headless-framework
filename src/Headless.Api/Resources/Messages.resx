@@ -37,6 +37,9 @@
   <data name="g:if_none_match_invalid" xml:space="preserve">
     <value>To create the resource only when none exists, send If-None-Match: * alone, without If-Match.</value>
   </data>
+  <data name="g:cross_origin_request_refused" xml:space="preserve">
+    <value>This endpoint accepts requests only from its own origin.</value>
+  </data>
   <data name="g:feature_currently_unavailable" xml:space="preserve">
     <value>This feature is currently unavailable.</value>
   </data>

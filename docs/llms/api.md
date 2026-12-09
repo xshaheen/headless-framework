@@ -44,6 +44,7 @@ Other packages:
 - Write a CORS policy in code with ASP.NET Core's `AddCors`, or bind it from configuration with `services.AddHeadlessCors(configuration.GetSection("Cors"))`. Never combine `SetIsOriginAllowed(_ => true)` with `AllowCredentials()`: that reflects every origin and hands it the user's session. Approve origins known only at request time (tenant custom domains) through an `ICorsOriginSource`. See [CORS](#cors).
 - Use `AddHeadlessAllowAnyCors()` in Development only. It never allows credentials and fails startup outside Development unless `AllowAnyOriginOutsideDevelopment` is set for a deliberately public API.
 - Do not treat CORS as protection from non-browser callers. Native mobile clients send no `Origin` header, so no policy applies to them.
+- Refuse cross-site requests to a cookie-authenticated endpoint with `.RequireSameOrigin()` (Minimal API, route group, or `MapControllers()`) or `[RequireSameOrigin]` (one MVC action or controller). Do not compare the `Origin` header by hand or reuse a CORS policy for it: CORS decides which other origins may read a response, and admits sibling subdomains through `AllowedOriginTemplates`. See [Same-origin guard](#same-origin-guard).
 - For tenant-aware HTTP apps, configure `builder.AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims()))` and place `app.UseHeadlessTenancy()` after `UseRouting()` and `UseAuthentication()`, and before `UseAuthorization()`. Put `TenantRequirement` in `DefaultPolicy` or `FallbackPolicy`: the startup check ignores named policies. See [multi-tenancy.md](multi-tenancy/http.md#http-setup).
 - For identifier-based (pre-authentication) tenant resolution, place `app.UseHeadlessTenantCatalogResolution()` after `UseRouting()` and before `UseAuthentication()`, with `UseForwardedHeaders()` (behind a proxy), host filtering, and `UseCors()` ahead of it. Register the host source before a header source where hostnames carry perimeter controls. See [multi-tenancy.md](multi-tenancy/catalog.md#tenant-catalog).
 - For response replay, register `services.AddHeadlessIdempotency(...)` with a provider and `services.AddHeadlessHttpIdempotency(...)`, then place `app.UseHeadlessHttpIdempotency()` after `UseAuthorization()` and `UseHeadlessTenancy()`, so a request that fails authentication or authorization never admits a key. Keep response compression outside it (`UseHeadless()` already does). Change the key header only globally through `AddHeadlessHttpIdempotency(o => o.HeaderName = ...)`: a per-endpoint `HeaderName` set through `.WithIdempotency()` is ignored.
@@ -201,6 +202,7 @@ Interfaces and contracts for request context, client information, problem detail
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
 - `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](#etag-concurrency).
 - `IIfMatchContext`: the scoped precondition of the current request. `EntityTag` is the strong `If-Match` tag, and `IsCreateOnly` is `true` for an accepted `If-None-Match: *`. Read a tag the write needs with `GetRequiredEntityTag()`, never `EntityTag!`: it throws `IfMatchRequiredException`, which the exception handler answers with 428 `g:if_match_required`. The filters fill the context only on an endpoint that carries `RequireIfMatchAttribute`; on any other endpoint `GetRequiredEntityTag()` always answers 428.
+- `SameOriginRequest.IsAllowed(request, missingOriginPolicy)`: the same-origin check behind `.RequireSameOrigin()` and `[RequireSameOrigin]`. `SameOriginRequest.TryParseOrigin(value, out origin, out problem)` reads a serialized origin by the rules the CORS options validate with. `ISameOriginMetadata` is the endpoint metadata both add, and `MissingOriginPolicy` says how a request with neither `Origin` nor `Sec-Fetch-Site` is answered. See [Same-origin guard](#same-origin-guard).
 - `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `Responses` (`HttpResponseDescription(statusCode, description)`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
 - Documentation contracts that `Headless.OpenApi` reads:
   - `IEnvironmentRestrictionMetadata.IsAvailableIn(IHostEnvironment)`: endpoint metadata for an endpoint that answers 404 outside some environments. The endpoint is left out of documents generated there.
@@ -281,6 +283,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs.
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
 - `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](#vary-on-the-request-language).
+- `.RequireSameOrigin(missingOriginPolicy)`: an endpoint convention that answers 403 `g:cross_origin_request_refused` (`GeneralMessageDescriber.CrossOriginRequestRefused()`) to a request from another origin. See [Same-origin guard](#same-origin-guard).
 - HTTP tenant resolution: `ResolveFromClaims()`, `UseHeadlessTenancy()`, `[SkipTenantResolution]`, and `.SkipTenantResolution()`.
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
@@ -515,6 +518,45 @@ Startup fails with `OptionsValidationException` when:
 - An origin or template is not a bare `scheme://host[:port]` origin: it carries a path or trailing slash, user info, a query, a fragment, surrounding whitespace, or an explicit default port (`https://app.example.com:443`), has no host, is a `file:` URL, or is not absolute (including the literal `null`). The browser's `Origin` header never carries these parts, so such an entry would match nothing.
 - A template does not start with `<scheme>://*.`, has a second `*`, or has a literal suffix of fewer than two labels (`https://*`, `https://*.`, `https://*.com`). A two-label public suffix such as `https://*.co.uk` passes and admits every site under it. Never configure one.
 - A header, method, or exposed-header entry is blank, or `MaxAge` is negative.
+
+#### Same-origin guard
+
+Mark an endpoint that a browser reaches with the user's cookies, so a page on another site cannot send it a request as the user. A sibling subdomain counts as another origin, because it still receives the site's `SameSite` cookies.
+
+```csharp
+// Minimal API: one endpoint, or every endpoint of a group.
+app.MapPost("/account/email", ChangeEmail).RequireSameOrigin();
+app.MapGroup("/account").RequireSameOrigin();
+
+// An endpoint native apps or servers also call: they send neither Origin nor Sec-Fetch-Site.
+app.MapPost("/orders", PlaceOrder).RequireSameOrigin(MissingOriginPolicy.Allow);
+
+// Every controller action at once.
+app.MapControllers().RequireSameOrigin();
+
+// MVC: one action or one controller (Headless.Api.Mvc).
+[HttpPost("email")]
+[RequireSameOrigin]
+public IActionResult ChangeEmail(ChangeEmailRequest request) => Ok();
+```
+
+The guard answers 403 `g:cross_origin_request_refused` before model binding and the handler run:
+
+| Request | Answer |
+|---|---|
+| `Origin` equals the request's own scheme, host, and port | Passes |
+| `Origin` names any other origin, a sibling subdomain included, or is `null`, malformed, or repeated | 403, on every method |
+| `Sec-Fetch-Site: same-site` or `cross-site` | 403, on every method |
+| `Sec-Fetch-Site: same-origin` or `none`, with no `Origin` | Passes |
+| Neither header | `MissingOriginPolicy.AllowSafeMethods` (default): `GET`, `HEAD`, `OPTIONS`, and `TRACE` pass, other methods get 403. `MissingOriginPolicy.Allow`: every method passes. |
+
+- The match is exact and ignores CORS. An origin a CORS policy admits, through `AllowedOrigins` or `AllowedOriginTemplates`, is still refused.
+- Behind a reverse proxy, the request's own origin is the one the host sees after forwarded headers apply. Configure the proxies as [Agent Rules](#agent-rules) says. Without them, every browser request is refused, because the browser's origin never matches the proxy's internal one.
+- When a group and an endpoint inside it both opt in, the endpoint's policy decides. When `MapControllers().RequireSameOrigin()` and `[RequireSameOrigin]` both apply, the attribute decides, and an action's attribute wins over its controller's.
+- The guard is not a CSRF token. It relies on `Origin` and `Sec-Fetch-Site`, which current browsers send. Keep antiforgery on a cookie-authenticated form that must also resist older browsers.
+- To check a request yourself, as in a middleware, call `SameOriginRequest.IsAllowed(context.Request, policy)`.
+
+**Verify:** send a `POST` with `Origin: https://evil.example` to a marked endpoint, and assert 403 with `error.code` `g:cross_origin_request_refused`. Send it again with `Origin` set to the API's own origin, and assert it passes.
 
 #### API surfaces
 
@@ -1207,6 +1249,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
 - API versioning integration with API Explorer.
 - Opt-in strong `ETag` responses and `If-Match` validation.
 - `[VaryByAcceptLanguage]`: adds `Accept-Language` to the `Vary` header of the action's or controller's responses. See [Vary on the request language](#vary-on-the-request-language).
+- `[RequireSameOrigin]`: answers 403 `g:cross_origin_request_refused` to a request to the action or controller from another origin. Set `MissingOriginPolicy` to change how a request with neither `Origin` nor `Sec-Fetch-Site` is answered. See [Same-origin guard](#same-origin-guard).
 
 ### Install
 

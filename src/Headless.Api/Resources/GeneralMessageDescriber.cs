@@ -46,6 +46,12 @@ public static class GeneralMessageDescriber
     public static ErrorDescriptor IfNoneMatchInvalid() =>
         new(GeneralErrorCodes.IfNoneMatchInvalid, Messages.g_if_none_match_invalid);
 
+    /// <summary>
+    /// Returns a descriptor for a request a same-origin endpoint refused (<c>g:cross_origin_request_refused</c>).
+    /// </summary>
+    public static ErrorDescriptor CrossOriginRequestRefused() =>
+        new(GeneralErrorCodes.CrossOriginRequestRefused, Messages.g_cross_origin_request_refused);
+
     /// <summary>Returns a descriptor for a duplicate or already-processed request (<c>g:duplicated_request</c>).</summary>
     public static ErrorDescriptor DuplicatedRequest()
     {

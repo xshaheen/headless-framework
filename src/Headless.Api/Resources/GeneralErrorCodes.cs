@@ -50,6 +50,12 @@ public static class GeneralErrorCodes
     /// </summary>
     public const string IfNoneMatchInvalid = "g:if_none_match_invalid";
 
+    /// <summary>
+    /// An endpoint that accepts only same-origin requests received one from another origin, a sibling subdomain
+    /// included, or a write that does not say where it came from. Maps to 403.
+    /// </summary>
+    public const string CrossOriginRequestRefused = "g:cross_origin_request_refused";
+
     /// <summary>The request was already processed or is a duplicate of an in-flight request. Maps to 409.</summary>
     public const string DuplicatedRequest = "g:duplicated_request";
 

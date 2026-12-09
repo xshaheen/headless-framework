@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Api;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -24,8 +25,11 @@ namespace Headless.Dashboard;
 /// the per-module permissions again, and a user still allowed loses nothing.
 /// </para>
 /// <para>
-/// A request whose <c>Origin</c> is foreign is refused with <c>403</c>, and a stream never delays the host's
-/// shutdown.
+/// A request whose <c>Origin</c> names another origin, a sibling subdomain included, or that the browser marks
+/// <c>Sec-Fetch-Site: same-site</c> or <c>cross-site</c>, is refused with <c>403</c>. Every session cookie is
+/// host-only, so the dashboard is served from one origin in every authentication mode, and a sibling subdomain still
+/// receives the <c>SameSite=Strict</c> session cookie, so the check stops such a page from reading the live events. A
+/// stream never delays the host's shutdown.
 /// </para>
 /// </remarks>
 internal static class StreamEndpoint
@@ -58,10 +62,11 @@ internal static class StreamEndpoint
         var services = context.RequestServices;
         var options = services.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value;
 
-        if (!SameOriginCheck.IsAllowed(context.Request))
+        // A non-browser client sends neither Origin nor Sec-Fetch-Site, and the stream only reads, so it passes.
+        if (!SameOriginRequest.IsAllowed(context.Request, MissingOriginPolicy.Allow))
         {
             return Results.Text(
-                SameOriginCheck.RefusalMessage(context.Request),
+                _RefusalMessage(context.Request),
                 "text/plain",
                 statusCode: StatusCodes.Status403Forbidden
             );
@@ -127,6 +132,21 @@ internal static class StreamEndpoint
         context.Response.Headers["X-Accel-Buffering"] = "no";
 
         return TypedResults.ServerSentEvents(connection.RunAsync());
+    }
+
+    // The usual cause of a refused browser request is a reverse proxy whose forwarded scheme and host the host does
+    // not apply, so the message names the origin the server saw for itself.
+    private static string _RefusalMessage(HttpRequest request)
+    {
+        var source =
+            request.Headers.Origin.Count > 0
+                ? $"the cross-origin request from '{request.Headers.Origin}'"
+                : $"the request the browser marked 'Sec-Fetch-Site: {request.Headers["Sec-Fetch-Site"]}'";
+
+        return $"The dashboard stream refuses {source}, because this server sees its own origin as "
+            + $"'{request.Scheme}://{request.Host}'. Behind a reverse proxy or load balancer, apply its forwarded "
+            + "headers (UseForwardedHeaders with X-Forwarded-Proto and X-Forwarded-Host) before the dashboard, so the "
+            + "server sees the origin the browser used.";
     }
 
     private static string? _LastEventId(HttpRequest request)

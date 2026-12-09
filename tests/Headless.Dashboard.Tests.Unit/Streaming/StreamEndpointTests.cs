@@ -255,6 +255,42 @@ public sealed class StreamEndpointTests : TestBase
         sameOrigin.Response.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Theory]
+    [InlineData("Origin", "https://evil.example")]
+    [InlineData("Origin", "http://other.example.test")] // a sibling subdomain receives the SameSite session cookie
+    [InlineData("Sec-Fetch-Site", "same-site")]
+    [InlineData("Sec-Fetch-Site", "cross-site")]
+    public async Task should_refuse_a_stream_request_from_another_origin_or_site(string header, string value)
+    {
+        await using var app = await StreamTestHost.StartDiagAsync(_time, _store, AbortToken);
+        using var client = app.GetTestClient();
+        client.BaseAddress = new Uri("http://app.example.test");
+
+        await using var refused = await SseStream.SendAsync(
+            client,
+            StreamTestHost.StreamPath("diag.run"),
+            AbortToken,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [header] = value }
+        );
+
+        refused.Response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var message = await refused.Response.Content.ReadAsStringAsync(AbortToken);
+        message.Should().Contain("forwarded headers").And.Contain(value).And.Contain("http://app.example.test");
+    }
+
+    [Fact]
+    public async Task should_open_a_stream_request_that_carries_neither_origin_nor_fetch_site()
+    {
+        await using var app = await StreamTestHost.StartDiagAsync(_time, _store, AbortToken);
+        using var client = app.GetTestClient();
+        client.BaseAddress = new Uri("http://app.example.test");
+
+        // A non-browser client sends neither header; OpenAsync asserts the 200.
+        await using var stream = await SseStream.OpenAsync(client, StreamTestHost.StreamPath("diag.run"), AbortToken);
+
+        (await stream.NextAsync(AbortToken))!.Type.Should().Be("subscribed");
+    }
+
     [Fact]
     public async Task should_close_the_stream_when_the_ticket_expires_and_refuse_the_cookie_afterwards()
     {

@@ -391,6 +391,13 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "headless.api.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.MultiTenancy.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.checks": {
         "type": "Project"
       },
@@ -405,6 +412,7 @@
         "type": "Project",
         "dependencies": {
           "FluentValidation": "[12.2.0, )",
+          "Headless.Api.Abstractions": "[1.0.0, )",
           "Headless.Checks": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )"

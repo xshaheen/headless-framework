@@ -34,6 +34,9 @@
   <data name="g:if_none_match_invalid" xml:space="preserve">
     <value>لإنشاء المورد فقط عندما لا يكون موجودًا، أرسل If-None-Match بالقيمة * وحدها، من دون If-Match.</value>
   </data>
+  <data name="g:cross_origin_request_refused" xml:space="preserve">
+    <value>لا تقبل نقطة النهاية هذه إلا الطلبات الصادرة من أصلها نفسه.</value>
+  </data>
   <data name="g:feature_currently_unavailable" xml:space="preserve">
     <value>هذه الميزة غير متاحة حالياً.</value>
   </data>

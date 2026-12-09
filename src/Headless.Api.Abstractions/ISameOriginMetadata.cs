@@ -1,0 +1,18 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Api;
+
+/// <summary>
+/// Endpoint metadata that marks an endpoint as accepting only same-origin requests. The <c>RequireSameOrigin()</c>
+/// endpoint convention in <c>Headless.Api</c> and the <c>[RequireSameOrigin]</c> attribute in <c>Headless.Api.Mvc</c>
+/// add it.
+/// </summary>
+/// <remarks>
+/// When an endpoint carries several, an attribute on the MVC action or its controller wins over a convention, and among
+/// the rest the last one added, the most specific, wins.
+/// </remarks>
+public interface ISameOriginMetadata
+{
+    /// <summary>Gets how the endpoint answers a request that carries neither <c>Origin</c> nor <c>Sec-Fetch-Site</c>.</summary>
+    MissingOriginPolicy MissingOriginPolicy { get; }
+}
