@@ -322,5 +322,52 @@ public sealed class AwsBlobStorageOptionsTests : TestBase
         provider.GetStorage("s3-private").Should().NotBeAssignableTo<IPublicUrlBlobStorage>();
     }
 
+    [Fact]
+    public void public_url_storage_constructor_rejects_invalid_url_and_colliding_containers()
+    {
+        var invalidUrlOptions = Options.Create(
+            new AwsBlobStorageOptions
+            {
+                PublicContainerBaseUrls = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["assets"] = "http://cdn.example.com",
+                },
+            }
+        );
+
+        var invalidUrlAct = () =>
+            new AwsPublicUrlBlobStorage(
+                _s3,
+                new MimeTypeProvider(),
+                TimeProvider.System,
+                invalidUrlOptions,
+                new AwsBlobNamingNormalizer()
+            );
+
+        invalidUrlAct.Should().Throw<ArgumentException>().WithParameterName("configuredUrls");
+
+        var collidingOptions = Options.Create(
+            new AwsBlobStorageOptions
+            {
+                PublicContainerBaseUrls = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["my_assets"] = "https://cdn-a.example.com",
+                    ["myassets"] = "https://cdn-b.example.com",
+                },
+            }
+        );
+
+        var collidingAct = () =>
+            new AwsPublicUrlBlobStorage(
+                _s3,
+                new MimeTypeProvider(),
+                TimeProvider.System,
+                collidingOptions,
+                new AwsBlobNamingNormalizer()
+            );
+
+        collidingAct.Should().Throw<ArgumentException>().WithParameterName("configuredUrls");
+    }
+
     #endregion
 }

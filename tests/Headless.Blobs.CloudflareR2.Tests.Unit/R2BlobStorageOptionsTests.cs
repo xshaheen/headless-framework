@@ -57,7 +57,9 @@ public sealed class R2BlobStorageOptionsTests : TestBase
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void validator_rejects_empty_or_whitespace_health_check_container_name(string containerName)
+    [InlineData("../assets")]
+    [InlineData("bad\nname")]
+    public void validator_rejects_invalid_health_check_container_name(string containerName)
     {
         var options = new R2BlobStorageOptions
         {

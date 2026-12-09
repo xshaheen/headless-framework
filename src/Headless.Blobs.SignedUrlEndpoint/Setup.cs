@@ -91,8 +91,15 @@ public static class SetupBlobSignedUrl
 
     private static IBlobStorage _Wrap(IBlobStorage inner, string? store, IServiceProvider provider)
     {
-        return inner is IPresignedUrlBlobStorage
-            ? inner
-            : new SignedUrlBlobStorage(inner, store, provider.GetRequiredService<BlobSignedUrlSigner>());
+        if (inner is IPresignedUrlBlobStorage)
+        {
+            return inner;
+        }
+
+        var signer = provider.GetRequiredService<BlobSignedUrlSigner>();
+
+        return inner is IPublicUrlBlobStorage publicUrlInner
+            ? new SignedUrlPublicUrlBlobStorage(inner, publicUrlInner, store, signer)
+            : new SignedUrlBlobStorage(inner, store, signer);
     }
 }

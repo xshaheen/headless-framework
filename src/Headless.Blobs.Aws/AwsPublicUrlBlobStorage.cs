@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Collections.Frozen;
 using Amazon.S3;
+using Headless.Checks;
 using Headless.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -57,21 +58,17 @@ internal sealed class AwsPublicUrlBlobStorage(
         {
             var normalizedContainer = BlobLocationResolver.ResolveContainer(container, normalizer);
 
-            if (!PublicContainerBaseUrlValidation.TryNormalizeBaseUrl(rawBaseUrl, out var baseUrl))
-            {
-                throw new ArgumentException(
-                    $"Public base URL '{rawBaseUrl}' for container '{container}' must be an absolute https URL with no query, fragment, or userinfo.",
-                    nameof(configuredUrls)
-                );
-            }
+            Argument.IsTrue(
+                PublicContainerBaseUrlValidation.TryNormalizeBaseUrl(rawBaseUrl, out var baseUrl),
+                $"Public base URL '{rawBaseUrl}' for container '{container}' must be an absolute https URL with no query, fragment, or userinfo.",
+                nameof(configuredUrls)
+            );
 
-            if (!normalized.TryAdd(normalizedContainer, baseUrl))
-            {
-                throw new ArgumentException(
-                    $"Multiple PublicContainerBaseUrls entries normalize to the same container '{normalizedContainer}'.",
-                    nameof(configuredUrls)
-                );
-            }
+            Argument.IsTrue(
+                normalized.TryAdd(normalizedContainer, baseUrl),
+                $"Multiple PublicContainerBaseUrls entries normalize to the same container '{normalizedContainer}'.",
+                nameof(configuredUrls)
+            );
         }
 
         return normalized.ToFrozenDictionary(StringComparer.Ordinal);

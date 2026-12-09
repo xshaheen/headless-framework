@@ -1,20 +1,29 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Amazon.Runtime;
-using Amazon.S3;
 using Headless.Blobs;
-using Headless.Blobs.Aws;
-using Headless.Blobs.CloudflareR2;
 using Headless.IO;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
 public sealed class CloudflareR2PublicUrlConformanceTests : PublicUrlBlobStorageConformanceTests
 {
+    private readonly List<ServiceProvider> _providers = [];
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        foreach (var provider in _providers)
+        {
+            await provider.DisposeAsync();
+        }
+
+        _providers.Clear();
+        await base.DisposeAsyncCore();
+    }
+
     protected override IBlobStorage CreateStorageWithoutPublicUrls()
     {
-        return _Create(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        return _Create(containerBaseUrls: null);
     }
 
     protected override IBlobStorage CreateStorageWithPublicUrls(IReadOnlyDictionary<string, string> containerBaseUrls)
@@ -22,41 +31,51 @@ public sealed class CloudflareR2PublicUrlConformanceTests : PublicUrlBlobStorage
         return _Create(containerBaseUrls);
     }
 
-    private static IBlobStorage _Create(IReadOnlyDictionary<string, string> containerBaseUrls)
+    [Fact]
+    public async Task get_public_url_normalizes_r2_dot_containing_containers_through_setup()
     {
-        var config = new AmazonS3Config
+        var mappings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ServiceURL = "https://testacc.r2.cloudflarestorage.com",
-            ForcePathStyle = true,
-            AuthenticationRegion = R2ClientFactory.Region,
+            ["my.assets"] = "https://cdn.example.com/r2",
         };
 
-#pragma warning disable CA2000 // Ownership transfers to AwsBlobStorage.
-        var client = new AmazonS3Client(new BasicAWSCredentials("ak", "sk"), config);
-#pragma warning restore CA2000
+        await using var storage = CreateStorageWithPublicUrls(mappings);
+        var publicStorage = (IPublicUrlBlobStorage)storage;
 
-        var awsOptions = new AwsBlobStorageOptions
-        {
-            CannedAcl = null,
-            UseChunkEncoding = false,
-            DisablePayloadSigning = true,
-            PublicContainerBaseUrls = new Dictionary<string, string>(
-                containerBaseUrls,
-                StringComparer.OrdinalIgnoreCase
-            ),
-        };
-        var wrapped = Options.Create(awsOptions);
-        var normalizer = new R2BlobNamingNormalizer();
-        var mimeTypeProvider = new MimeTypeProvider();
+        // R2BlobNamingNormalizer strips dots, so "my.assets" and "myassets" resolve to the same R2 bucket.
+        publicStorage
+            .GetPublicUrl(new BlobLocation("myassets", "logo.png"))!
+            .AbsoluteUri.Should()
+            .Be("https://cdn.example.com/r2/logo.png");
+    }
 
-        return awsOptions.PublicContainerBaseUrls.Count > 0
-            ? new AwsPublicUrlBlobStorage(client, mimeTypeProvider, TimeProvider.System, wrapped, normalizer)
+    private IBlobStorage _Create(IReadOnlyDictionary<string, string>? containerBaseUrls)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IMimeTypeProvider, MimeTypeProvider>();
+        services.AddHeadlessBlobs(blobs =>
+            blobs.UseCloudflareR2(options =>
             {
-                SupportsSourcePreconditions = false,
-            }
-            : new AwsBlobStorage(client, mimeTypeProvider, TimeProvider.System, wrapped, normalizer)
-            {
-                SupportsSourcePreconditions = false,
-            };
+                options.AccountId = "testacc";
+                options.AccessKeyId = "ak";
+                options.SecretAccessKey = "sk";
+
+                if (containerBaseUrls is null)
+                {
+                    return;
+                }
+
+                foreach (var (container, baseUrl) in containerBaseUrls)
+                {
+                    options.PublicContainerBaseUrls[container] = baseUrl;
+                }
+            })
+        );
+
+        var provider = services.BuildServiceProvider();
+        _providers.Add(provider);
+
+        return provider.GetRequiredService<IBlobStorage>();
     }
 }

@@ -370,4 +370,111 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         report.Entries["blobs-cloudflare-r2-broken"].Status.Should().Be(HealthStatus.Unhealthy);
         report.Entries["blobs-cloudflare-r2-broken"].Tags.Should().Contain(HeadlessHealthCheckTags.Blobs);
     }
+
+    [Fact]
+    public async Task null_health_check_container_preserves_application_owned_check_registered_before_or_after()
+    {
+        // given — app registers its own check BEFORE default store and AFTER named store, both with null HealthCheckContainerName.
+        var services = _CreateServices();
+        services.AddHealthChecks().AddCheck("blobs-cloudflare-r2", () => HealthCheckResult.Degraded("app-before"));
+
+        services.AddHeadlessBlobs(blobs =>
+        {
+            blobs.UseCloudflareR2(_ConfigureR2);
+            blobs.AddNamed("custom", instance => instance.UseCloudflareR2(_ConfigureR2));
+        });
+
+        services
+            .AddHealthChecks()
+            .AddCheck("blobs-cloudflare-r2-custom", () => HealthCheckResult.Degraded("app-after"));
+
+        await using var sp = services.BuildServiceProvider();
+
+        // when
+        var report = await sp.GetRequiredService<HealthCheckService>().CheckHealthAsync(AbortToken);
+
+        // then — both application-owned checks survive pruning untouched.
+        report.Entries.Should().ContainKey("blobs-cloudflare-r2");
+        report.Entries["blobs-cloudflare-r2"].Description.Should().Be("app-before");
+        report.Entries.Should().ContainKey("blobs-cloudflare-r2-custom");
+        report.Entries["blobs-cloudflare-r2-custom"].Description.Should().Be("app-after");
+    }
+
+    [Fact]
+    public async Task named_r2_store_resolving_all_keyed_services_disposes_shared_client_once()
+    {
+        // given
+        var mockS3 = Substitute.For<IAmazonS3>();
+        var services = _CreateServices();
+        services.AddKeyedSingleton("media", (_, _) => new R2ClientHolder(mockS3));
+        services.AddHeadlessBlobs(blobs =>
+            blobs.AddNamed(
+                "media",
+                instance =>
+                    instance.UseCloudflareR2(options =>
+                    {
+                        _ConfigureR2(options);
+                        options.PublicContainerBaseUrls["my.assets"] = "https://cdn.example.com/media";
+                    })
+            )
+        );
+
+        await using (var sp = services.BuildServiceProvider())
+        {
+            // when — resolve every keyed view of the named store
+            var storage = sp.GetRequiredKeyedService<IBlobStorage>("media");
+            var presigned = sp.GetRequiredKeyedService<IPresignedUrlBlobStorage>("media");
+            var holder = sp.GetRequiredKeyedService<R2ClientHolder>("media");
+
+            // then — same underlying store, R2 normalizer strips dots in PublicContainerBaseUrls
+            presigned.Should().BeSameAs(storage);
+            holder.Client.Should().BeSameAs(mockS3);
+            storage.Should().BeAssignableTo<IPublicUrlBlobStorage>();
+            ((IPublicUrlBlobStorage)storage)
+                .GetPublicUrl(new BlobLocation("myassets", "logo.png"))!
+                .AbsoluteUri.Should()
+                .Be("https://cdn.example.com/media/logo.png");
+        }
+
+        // Single container-managed disposal through keyed R2ClientHolder.
+        mockS3.Received(1).Dispose();
+    }
+
+    [Fact]
+    public async Task health_check_probe_returns_healthy_without_s3_call_when_container_cleared_at_runtime()
+    {
+        // given — start with HealthCheckContainerName set so the check stays registered, then clear it dynamically
+        var mockS3 = Substitute.For<IAmazonS3>();
+        var currentOptions = new R2BlobStorageOptions
+        {
+            AccountId = "acc123",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            HealthCheckContainerName = "probe-bucket",
+        };
+        var monitor = Substitute.For<IOptionsMonitor<R2BlobStorageOptions>>();
+        monitor.Get(Options.DefaultName).Returns(_ => currentOptions);
+
+        var services = _CreateServices();
+        services.AddSingleton(_ => new R2ClientHolder(mockS3));
+        services.AddHeadlessBlobs(blobs => blobs.UseCloudflareR2(_ConfigureR2));
+        services.Replace(ServiceDescriptor.Singleton(monitor));
+
+        await using var sp = services.BuildServiceProvider();
+        var healthCheckService = sp.GetRequiredService<HealthCheckService>();
+
+        // Force HealthCheckServiceOptions build while HealthCheckContainerName is non-null, then clear it.
+        var registrations = sp.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations;
+        registrations.Should().Contain(r => r.Name == "blobs-cloudflare-r2");
+        currentOptions.HealthCheckContainerName = "   ";
+
+        // when
+        var report = await healthCheckService.CheckHealthAsync(AbortToken);
+
+        // then
+        report.Entries["blobs-cloudflare-r2"].Status.Should().Be(HealthStatus.Healthy);
+        await mockS3
+            .DidNotReceiveWithAnyArgs()
+            .ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>());
+    }
 }

@@ -101,12 +101,37 @@ public enum R2Jurisdiction
 
 internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobStorageOptions>
 {
+    private static readonly R2BlobNamingNormalizer _Normalizer = new();
+
     public R2BlobStorageOptionsValidator()
     {
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
-        RuleFor(x => x.HealthCheckContainerName).NotEmpty().When(x => x.HealthCheckContainerName is not null);
-        RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(new R2BlobNamingNormalizer());
+        RuleFor(x => x.HealthCheckContainerName)
+            .NotEmpty()
+            .Must(_IsValidContainerName)
+            .WithMessage("HealthCheckContainerName must be a valid container name.")
+            .When(x => x.HealthCheckContainerName is not null);
+        RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(_Normalizer);
+    }
+
+    private static bool _IsValidContainerName(string? containerName)
+    {
+        if (string.IsNullOrWhiteSpace(containerName))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
+
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

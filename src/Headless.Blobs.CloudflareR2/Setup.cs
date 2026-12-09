@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Blobs.Aws;
@@ -68,6 +69,7 @@ public static class SetupCloudflareR2Blob
     }
 
     private static readonly R2BlobNamingNormalizer _Normalizer = new();
+    private static readonly object _Sentinel = new();
 
     private static IServiceCollection _AddBlobsDefaultCore(IServiceCollection services)
     {
@@ -185,13 +187,43 @@ public static class SetupCloudflareR2Blob
         string? storeKey
     )
     {
+        // Track only the registration contributed by AddHeadlessHealthCheck below so pruning when
+        // HealthCheckContainerName is null never deletes an application-owned check with the same name.
+        var hadExistingCheck = new ConditionalWeakTable<HealthCheckServiceOptions, object>();
+        var ownedRegistrations = new ConditionalWeakTable<HealthCheckServiceOptions, HealthCheckRegistration>();
+
+        services.Configure<HealthCheckServiceOptions>(healthOptions =>
+        {
+            if (healthOptions.Registrations.Any(r => string.Equals(r.Name, checkName, StringComparison.Ordinal)))
+            {
+                hadExistingCheck.AddOrUpdate(healthOptions, _Sentinel);
+            }
+        });
+
         services.AddHeadlessHealthCheck(
             checkName,
             (provider, cancellationToken) => _ProbeAsync(provider, optionsName, storeKey, cancellationToken),
             HeadlessHealthCheckTags.Blobs
         );
 
-        // Prune the health check when HealthCheckContainerName is not set, evaluated after every
+        services.Configure<HealthCheckServiceOptions>(healthOptions =>
+        {
+            if (hadExistingCheck.TryGetValue(healthOptions, out _))
+            {
+                return;
+            }
+
+            var added = healthOptions.Registrations.LastOrDefault(r =>
+                string.Equals(r.Name, checkName, StringComparison.Ordinal)
+            );
+
+            if (added is not null)
+            {
+                ownedRegistrations.AddOrUpdate(healthOptions, added);
+            }
+        });
+
+        // Prune only our registration when HealthCheckContainerName is not set, evaluated after every
         // IConfiguration / Action<TOptions> / Action<TOptions, IServiceProvider> delegate has run.
         services
             .AddOptions<HealthCheckServiceOptions>()
@@ -203,9 +235,10 @@ public static class SetupCloudflareR2Blob
                         return;
                     }
 
-                    healthOptions.Registrations.RemoveAll(r =>
-                        string.Equals(r.Name, checkName, StringComparison.Ordinal)
-                    );
+                    if (ownedRegistrations.TryGetValue(healthOptions, out var owned))
+                    {
+                        healthOptions.Registrations.Remove(owned);
+                    }
                 }
             );
     }
