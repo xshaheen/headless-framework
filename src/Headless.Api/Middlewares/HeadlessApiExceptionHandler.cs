@@ -278,9 +278,9 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 // A request the server could not read: a body that does not bind (malformed JSON, a missing required
                 // member), an unsupported content type, or a body over the size limit. Minimal APIs throw it when
-                // ThrowOnBadRequest is set, which AddHeadlessProblemDetails turns on; without this case it surfaced as
-                // a 500. The exception carries the status (413, 415, and so on), and Normalize fills that status's
-                // shape. A form over its limits arrives as a 400 wrapping the form reader's error; the body was too
+                // ThrowOnBadRequest is set, which UseHeadless turns on with its exception handler; without this case it
+                // surfaced as a 500. The exception carries the status (413, 415, and so on), and Normalize fills that
+                // status's shape. A form over its limits arrives as a 400 wrapping the form reader's error; the body was too
                 // large, not malformed, so it gets the 413 the limit means.
                 case BadHttpRequestException badRequest:
                     statusCode = FormLimitExceeded.Is(badRequest.InnerException)
@@ -339,12 +339,11 @@ internal sealed partial class HeadlessApiExceptionHandler(
         // default page render. Empty/missing Accept counts as "accept everything".
         if (!_AcceptsJsonProblemDetails(httpContext.Request))
         {
-            // An unreadable request is the client's fault whatever it accepts: it keeps its status, and claiming it
-            // keeps ASP.NET Core from logging a client error as the server's unhandled exception.
+            // The application's error page, if any, renders with the request's status instead of a 500.
+            // UnreadableRequestDiagnostics keeps the middleware from logging it at Error.
             if (unreadableRequest && !httpContext.Response.HasStarted)
             {
                 httpContext.Response.StatusCode = statusCode;
-                return true;
             }
 
             return false;

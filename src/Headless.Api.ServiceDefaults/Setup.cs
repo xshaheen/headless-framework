@@ -561,7 +561,17 @@ public static class SetupApi
         }
         else
         {
-            app.UseExceptionHandler(options.ExceptionHandlerPath, options.CreateScopeForErrors);
+            // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
+            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
+            app.UseExceptionHandler(
+                new ExceptionHandlerOptions
+                {
+                    ExceptionHandlingPath = new PathString(options.ExceptionHandlerPath),
+                    CreateScopeForErrors = options.CreateScopeForErrors,
+                    SuppressDiagnosticsCallback = configured.SuppressDiagnosticsCallback,
+                }
+            );
         }
     }
 

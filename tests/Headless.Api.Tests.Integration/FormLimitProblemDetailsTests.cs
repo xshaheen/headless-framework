@@ -31,6 +31,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     private const string _OversizedFile = "oversized-file";
     private const int _ValueCountLimit = 2;
     private const int _MultipartBodyLengthLimit = 16;
+    private const string _ErrorPagePath = "/error";
+    private const string _ErrorPageBody = "<p>Something went wrong.</p>";
 
     public static TheoryData<string, string> OversizedForms =>
         new()
@@ -155,6 +157,29 @@ public sealed class FormLimitProblemDetailsTests : TestBase
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        logs.Entries.Should().ContainSingle(e => e.EventId.Id == 5015).Which.Level.Should().Be(LogLevel.Debug);
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
+    }
+
+    [Theory]
+    [InlineData("/mvc/form-limits/fields")]
+    [InlineData("/minimal/form-limits/fields")]
+    [InlineData("/middleware/form-limits")]
+    public async Task should_render_the_app_error_page_for_a_browser_without_logging_an_error(string path)
+    {
+        // given - an app with its own error page, and a browser form post that accepts only HTML
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await _CreateAppAsync(logs: logs, exceptionHandlerPath: _ErrorPagePath);
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = _CreateForm(_TooManyFields) };
+        request.Headers.Accept.ParseAdd("text/html");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then - the app's page, with the request's status, and nothing an operator would be paged for
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be(_ErrorPageBody);
         logs.Entries.Should().ContainSingle(e => e.EventId.Id == 5015).Which.Level.Should().Be(LogLevel.Debug);
         logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
     }
@@ -285,7 +310,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         bool? throwOnBadRequest = null,
         long? maxRequestBodySize = null,
         bool useExceptionHandler = true,
-        RecordingLoggerProvider? logs = null
+        RecordingLoggerProvider? logs = null,
+        string? exceptionHandlerPath = null
     )
     {
         var builder = WebApplication.CreateBuilder(
@@ -323,6 +349,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             options.UseHttpsRedirection = false;
             options.UseHsts = false;
             options.UseExceptionHandler = useExceptionHandler;
+            options.ExceptionHandlerPath = exceptionHandlerPath;
         });
 
         // Middleware that reads the form before any endpoint binds it, as a request fingerprint or an audit step does.
@@ -349,6 +376,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             IResult () => throw new InvalidDataException("Form value count limit 1 exceeded.")
         );
         app.MapPost("/middleware/form-limits", () => Results.Ok()).DisableAntiforgery();
+        app.Map(_ErrorPagePath, () => Results.Content(_ErrorPageBody, "text/html")).DisableAntiforgery();
 
         await app.StartAsync(AbortToken);
         return app;

@@ -652,8 +652,8 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, _CreateFormLimitException(), AbortToken);
 
-        // then - claimed with the request's status and no body, so ASP.NET Core logs no unhandled error for it
-        result.Should().BeTrue();
+        // then - left to the host's error page with the request's status, not a 500, and logged as a client error
+        result.Should().BeFalse();
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
         await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
         harness

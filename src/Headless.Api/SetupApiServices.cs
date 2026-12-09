@@ -157,6 +157,15 @@ public static class SetupApiServices
                 >(static provider => provider.GetRequiredService<ThrowOnBadRequestRouteHandlerOptions>())
             );
 
+            // An unreadable request is the client's fault: it must not reach the error log, even when the handler
+            // leaves a client that takes no JSON to the application's error page.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IPostConfigureOptions<ExceptionHandlerOptions>,
+                    UnreadableRequestDiagnostics
+                >()
+            );
+
             return services;
         }
 
