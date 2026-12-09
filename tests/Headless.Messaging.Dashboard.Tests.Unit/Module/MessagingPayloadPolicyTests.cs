@@ -178,6 +178,27 @@ public sealed class MessagingPayloadPolicyTests : TestBase
         (await MessagingCommandHost.ReadAsync(status, AbortToken)).GetProperty("count").GetInt64().Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("PrivacyOfficers", true)]
+    [InlineData("  ", false)]
+    public void should_accept_an_empty_or_named_payload_policy_and_refuse_white_space(string? policy, bool valid)
+    {
+        // when
+        var result = new MessagingDashboardOptionsValidator().Validate(
+            new MessagingDashboardOptions { PayloadPolicy = policy }
+        );
+
+        // then: white space names no host policy, so it fails at startup rather than on every request
+        result
+            .Errors.Exists(static e =>
+                string.Equals(e.PropertyName, nameof(MessagingDashboardOptions.PayloadPolicy), StringComparison.Ordinal)
+            )
+            .Should()
+            .Be(!valid);
+    }
+
     private Task<WebApplication> _StartAsync(string? payloadPolicy) =>
         MessagingCommandHost.StartAsync(
             _time,
