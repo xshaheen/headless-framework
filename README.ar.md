@@ -186,7 +186,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 |------------|------------|---------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`، `UseRedis`، `UseHybrid` (L1+L2، مع `UseRedisBackplane` أو `UseMessagingBackplane` أو `UseSingleInstanceBackplane`) |
 | Blob storage | `AddHeadlessBlobs` | `UseAws`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
-| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
+| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseCloudflareR2`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`، `UseApns`، `UseDevelopment`، `UseNoop` |

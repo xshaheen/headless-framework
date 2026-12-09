@@ -12,7 +12,7 @@ Root package of the Headless TUS (resumable upload) stack: the `AddHeadlessTus` 
 - **Housekeeping.** Expired incomplete uploads are removed, finished uploads nobody took can be given a retention, an observer is told before an upload is removed, and browsers get the CORS headers that tus clients need to read `Location` and `Upload-Offset`.
 - **Metrics.** The `Headless.Tus` meter counts uploads created, finished, refused, and removed, and the bytes received, and times each request and cleanup pass, with no file id, owner, or tenant in any tag.
 
-Pair it with one store package (`Headless.Tus.Azure`, `Headless.Tus.S3`, or `Headless.Tus.FileSystem`) or any other `ITusStore`, and add `Headless.Tus.DistributedLocks` when more than one node serves uploads.
+Pair it with one store package (`Headless.Tus.Azure`, `Headless.Tus.CloudflareR2`, `Headless.Tus.S3`, or `Headless.Tus.FileSystem`) or any other `ITusStore`, and add `Headless.Tus.DistributedLocks` when more than one node serves uploads.
 
 ## Install
 
