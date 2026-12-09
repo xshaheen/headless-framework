@@ -98,9 +98,10 @@ public static class SetupApiServices
         /// <para>
         /// Once <c>UseHeadless</c> adds the exception handler middleware, it also turns on
         /// <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API binding failure
-        /// reaches the handler instead of ending as a bare 400. Set it back to <see langword="false"/> after this call to
-        /// keep ASP.NET Core's bare status codes. Without that step (no <c>UseHeadless</c>, or its exception handler
-        /// step off) ASP.NET Core's default stays, because a thrown binding failure needs that middleware.
+        /// reaches the handler instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to
+        /// <see langword="false"/> on the resolved options after <c>UseHeadless</c>; a <c>Configure</c> call is
+        /// overwritten. Without that step (no <c>UseHeadless</c>, or its exception handler step off) ASP.NET Core's
+        /// default stays, because a thrown binding failure needs that middleware.
         /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
@@ -145,17 +146,6 @@ public static class SetupApiServices
             // handler placed first re-applies the request culture for the app's own handlers, wherever they were
             // registered.
             RequestCultureSeedExceptionHandler.Register(services);
-
-            // A Minimal API binding failure must reach the handler above: a bare 400 hides a form over its limits.
-            // TryAddEnumerable keeps a repeated call from re-enabling an option the application turned off in between.
-            // One instance serves both registrations, so UseHeadless can switch it on with its exception handler.
-            services.TryAddSingleton<ThrowOnBadRequestRouteHandlerOptions>();
-            services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<
-                    IConfigureOptions<RouteHandlerOptions>,
-                    ThrowOnBadRequestRouteHandlerOptions
-                >(static provider => provider.GetRequiredService<ThrowOnBadRequestRouteHandlerOptions>())
-            );
 
             // An unreadable request is the client's fault: it must not reach the error log, even when the handler
             // leaves a client that takes no JSON to the application's error page.

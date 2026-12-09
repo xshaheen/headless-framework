@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -462,9 +463,10 @@ public static class SetupApi
         {
             _UseExceptionHandler(app, options);
 
-            // Only now can a Minimal API binding failure be thrown safely: without this middleware it reaches the
-            // server, which closes the connection.
-            app.Services.GetService<ThrowOnBadRequestRouteHandlerOptions>()?.ExceptionHandlerWired = true;
+            // A Minimal API binding failure must reach the handler: a bare 400 hides a form over its limits. Only now can
+            // it be thrown safely, since without this middleware it reaches the server, which closes the connection.
+            // ASP.NET Core reads the option at the first Map* call, after this one.
+            app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = true;
         }
 
         if (options.UseHttpsRedirection && enforceHttps)

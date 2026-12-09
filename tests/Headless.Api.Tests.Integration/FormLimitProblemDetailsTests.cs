@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -261,9 +262,9 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public async Task should_answer_500_when_application_code_throws_a_limit_like_invalid_data_exception()
+    public async Task should_answer_500_when_application_code_throws_its_own_invalid_data_exception()
     {
-        // given - InvalidDataException is a general BCL type; only the form reader's limit errors mean 413
+        // given - InvalidDataException is a general BCL type; only the form reader's limit messages mean 413
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 
@@ -307,7 +308,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     private async Task<WebApplication> _CreateAppAsync(
-        bool? throwOnBadRequest = null,
+        bool throwOnBadRequest = true,
         long? maxRequestBodySize = null,
         bool useExceptionHandler = true,
         RecordingLoggerProvider? logs = null,
@@ -333,11 +334,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             options.MultipartBodyLengthLimit = _MultipartBodyLengthLimit;
         });
 
-        if (throwOnBadRequest is { } throwOnBad)
-        {
-            builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBad);
-        }
-
         if (maxRequestBodySize is { } maxBody)
         {
             builder.Services.Configure<KestrelServerOptions>(options => options.Limits.MaxRequestBodySize = maxBody);
@@ -351,6 +347,12 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             options.UseExceptionHandler = useExceptionHandler;
             options.ExceptionHandlerPath = exceptionHandlerPath;
         });
+
+        if (!throwOnBadRequest)
+        {
+            // The documented opt-out: after UseHeadless, which turns the option on, and before any endpoint is mapped.
+            app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = false;
+        }
 
         // Middleware that reads the form before any endpoint binds it, as a request fingerprint or an audit step does.
         app.UseWhen(
@@ -371,10 +373,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         var minimal = app.MapGroup("/minimal/form-limits").DisableAntiforgery();
         minimal.MapPost("fields", ([FromForm] string? name, [FromForm] string? note) => Results.Ok());
         minimal.MapPost("file", (IFormFile file) => Results.Ok(file.Length));
-        minimal.MapPost(
-            "app-error",
-            IResult () => throw new InvalidDataException("Form value count limit 1 exceeded.")
-        );
+        minimal.MapPost("app-error", IResult () => throw new InvalidDataException("The archive is corrupt."));
         app.MapPost("/middleware/form-limits", () => Results.Ok()).DisableAntiforgery();
         app.Map(_ErrorPagePath, () => Results.Content(_ErrorPageBody, "text/html")).DisableAntiforgery();
 

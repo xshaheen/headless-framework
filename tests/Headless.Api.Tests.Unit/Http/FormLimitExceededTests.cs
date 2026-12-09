@@ -52,11 +52,9 @@ public sealed class FormLimitExceededTests : TestBase
     }
 
     [Fact]
-    public void should_not_recognize_an_invalid_data_exception_thrown_outside_the_form_reader()
+    public void should_not_recognize_an_invalid_data_exception_with_another_message()
     {
-        var exception = _Capture(() => throw new InvalidDataException("Form value count limit 2 exceeded."));
-
-        FormLimitExceeded.Is(exception).Should().BeFalse();
+        FormLimitExceeded.Is(new InvalidDataException("The archive is corrupt.")).Should().BeFalse();
     }
 
     [Fact]

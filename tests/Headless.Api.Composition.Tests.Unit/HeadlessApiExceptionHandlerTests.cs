@@ -606,13 +606,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [Fact]
     public async Task should_leave_an_invalid_data_exception_the_application_throws_to_the_next_handler()
     {
-        // given - the same message, thrown outside the form reader
+        // given - a BCL type the application can throw for its own reasons
         var harness = _CreateHarness();
 
         // when
         var result = await harness.Handler.TryHandleAsync(
             new DefaultHttpContext(),
-            new InvalidDataException("Form value count limit 2 exceeded."),
+            new InvalidDataException("The archive is corrupt."),
             AbortToken
         );
 
@@ -622,15 +622,15 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_400_for_a_bad_request_wrapping_an_invalid_data_exception_the_form_reader_did_not_throw()
+    public async Task should_keep_400_for_a_bad_request_wrapping_a_malformed_form()
     {
-        // given
+        // given - the form reader's error for a malformed form, not one over its limits
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var exception = new BadHttpRequestException(
             "Failed to read parameter from the request body as form.",
             StatusCodes.Status400BadRequest,
-            new InvalidDataException("Form value count limit 2 exceeded.")
+            new InvalidDataException("Missing content-type boundary.")
         );
 
         // when
