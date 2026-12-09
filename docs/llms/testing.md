@@ -167,8 +167,9 @@ public sealed class TestFixture : IAsyncLifetime
 
     public async Task ResetStateAsync()
     {
-        await App.ResetDatabaseAsync();
+        // Drain messaging first: the database reset deletes the outbox and inbox rows the harness waits on.
         await App.Services.ResetMessagingHarnessAsync(); // Headless.Messaging.Testing, when the host uses it
+        await App.ResetDatabaseAsync();
     }
 
     public async ValueTask DisposeAsync() => await App.DisposeAsync();
