@@ -118,14 +118,16 @@ public sealed class BatchConsumerPipelineTests : TestBase
             await _WhenBufferedAsync(host, 3);
 
             // when: the host stops, and the clock moves to the batches' shutdown deadline, three quarters of the
-            // shutdown budget. Stepping every wait instead would spin on the keeper of the row still waiting for the slot.
+            // shutdown budget, and no further: the rest of the stop needs no simulated time. Stepping every wait instead
+            // keeps advancing the keeper of the row still waiting for the slot, whose tick each advance re-arms, and
+            // spends the step budget before the thread pool runs the stop's own continuations.
             var shutdownTimeout = host.GetRequiredService<IOptions<MessagingOptions>>().Value.ShutdownTimeout;
             var deadline = shutdownTimeout - (shutdownTimeout / 4);
             var mark = host.Clock.WaitMark;
             var stopping = host.StopAsync(AbortToken);
             await host.WhenWaitArmedAsync(mark, due => due == deadline, AbortToken);
             host.Advance(deadline);
-            await host.FinishShutdownAsync(stopping, mark, AbortToken);
+            await host.WithinBoundAsync(stopping, AbortToken);
         }
         finally
         {
