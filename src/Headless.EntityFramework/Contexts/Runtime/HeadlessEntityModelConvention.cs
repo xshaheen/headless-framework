@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.Logging;
 
@@ -219,11 +220,26 @@ internal sealed class HeadlessEntityModelConvention(ILogger logger)
             parameter,
             Expression.Constant(nameof(IDeleteAudit.IsDeleted))
         );
+        var filter = Expression.Lambda(Expression.Not(isDeleted), parameter);
 
-        type.Builder.HasQueryFilter(
-            HeadlessQueryFilters.NotDeletedFilter,
-            Expression.Lambda(Expression.Not(isDeleted), parameter)
-        );
+        // EF Core records a named filter set through the typed EntityTypeBuilder<T>.HasQueryFilter as
+        // convention-configured, so setting this filter replaces the app's own filter of the same name, and the
+        // configuration source cannot tell the two apart. A same-named filter that differs from this one is
+        // therefore the app's: replacing it would silently change the app's queries. One equal to it is this
+        // convention's own from an earlier pass over the same model, so setting it again changes nothing.
+        if (
+            type.FindDeclaredQueryFilter(HeadlessQueryFilters.NotDeletedFilter) is { } existing
+            && !ExpressionEqualityComparer.Instance.Equals(existing.Expression, filter)
+        )
+        {
+            throw new InvalidOperationException(
+                $"Entity type '{type.DisplayName()}' declares its own query filter named "
+                    + $"'{HeadlessQueryFilters.NotDeletedFilter}', the name the Headless soft-delete filter uses. "
+                    + "Give your filter another name: EF Core applies every named filter, so both then apply."
+            );
+        }
+
+        type.Builder.HasQueryFilter(HeadlessQueryFilters.NotDeletedFilter, filter);
     }
 
     // Declared properties only: a DateTime declared on a TPH-derived type is not among the root's properties, and
