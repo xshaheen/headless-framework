@@ -151,6 +151,41 @@ app.MapControllers();
 
 Idempotency is HTTP middleware, not a Mediator pipeline behavior, because only the middleware sees the full HTTP response (status, allowlisted headers, body bytes) it must replay byte for byte. See [idempotency.md § Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay) for setup and the admission contract, and [mediator.md](mediator.md) for the request pipeline.
 
+### Moving from MVC to Minimal API
+
+A controller action moved to a Minimal API endpoint keeps its route but not all of its behavior. Clients see the difference as renamed generated-client methods, new 400 answers, or a failing form endpoint. For each action you move, check every row and apply the fix in the last column.
+
+| Area | MVC | Minimal API | Fix |
+| --- | --- | --- | --- |
+| Operation id | `{Controller}_{Action}`, or the `[HttpGet(Name = ...)]` route name | Method plus path (`GetOrdersById`), so every generated client method is renamed | `.WithOperationId("Orders_Get")` with the old id. Never `WithName`: see below |
+| Missing query value | `[FromQuery]` binds the default, a property initializer included | `[AsParameters]` answers 400 when a non-nullable member is missing, even one a property initializer sets | Make the member nullable (`int? Size`), or give a positional record's constructor parameter a default (`int Take = 20`) |
+| Query collections | `List<T>` and `IReadOnlyCollection<T>` bind repeated values | `List<T>`, `IReadOnlyList<T>`, and `IReadOnlyCollection<T>` fail at startup with `InvalidOperationException`. `IEnumerable<T>` starts but binds an empty sequence whatever the query holds | Declare an array (`string[] Tags`). A missing array binds empty, not 400 |
+| Missing form value | `[FromForm]` binds the default | Answers 400 when a non-nullable member is missing | Make optional members nullable. Nested types, `required` members, lists of records, and `IFormFile` members all bind, so keep the form type's shape |
+| Form limits | `[RequestFormLimits(...)]` on the action | Per-endpoint limits come from endpoint metadata | `.WithFormOptions(...)` on the endpoint with the same limits |
+| Antiforgery | An `[ApiController]` form action runs without a token | An endpoint that binds `[FromForm]` or `IFormFile` validates antiforgery. Without `app.UseAntiforgery()`, every request to it fails with `InvalidOperationException`. With it, a request without a token answers 400 | Bearer-token APIs chain `.DisableAntiforgery()` on the endpoint or its group, because `UseHeadless()` never adds the middleware. A cookie-authenticated app keeps the check and sends the token |
+| Enum values outside the body | Bind by name in any casing | Bind only the name exactly as declared, and answer a generic 400 otherwise | Send names as declared. See the `RejectEnumNumbers()` constraint under [Headless.Api.MinimalApi](#headlessapiminimalapi) |
+| Argument validation | `AddHeadlessMvcArgumentValidation()` | No validation until the endpoint or group opts in | `.ValidateArguments()` on the route group |
+| MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](#etag-concurrency) |
+| API surfaces | `[ApiSurface("portal")]` with `AddHeadlessMvcApiSurfaces()` | Endpoints join no surface on their own | `app.MapApiSurface("portal")` |
+| `ApiResult` | `ToActionResult(this, problems)` | Not an action result | `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper |
+
+- **Keep operation ids with `WithOperationId`, never `WithName`.** `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name`). The same id therefore cannot appear in two surface documents through `WithName`. `WithOperationId(...)` registers nothing, wins over an endpoint name, and may repeat across documents. See [openapi.md § Operation ids](openapi.md#operation-ids).
+- **Output caching ignores `Vary` on both stacks.** `.CacheOutput()` and `[OutputCache]` key only on what the policy names. A response's `Vary: Accept-Language` header does not split the cache, so the first culture's response is served for every `Accept-Language`. Name the header in the policy: `.CacheOutput(policy => policy.SetVaryByHeader("Accept-Language"))`, or `[OutputCache(VaryByHeaderNames = ["Accept-Language"])]`.
+
+```csharp
+public sealed record ListOrders(int? Size, string[] Statuses, int Page = 1);
+
+var orders = app.MapGroup("/orders").ValidateArguments();
+
+orders.MapGet("/", ([AsParameters] ListOrders query) => TypedResults.Ok(query)).WithOperationId("Orders_List");
+orders.MapPost("/{id:guid}/attachments", (Guid id, IFormFile file) => TypedResults.NoContent())
+    .WithFormOptions(multipartBodyLengthLimit: 10 * 1024 * 1024)
+    .DisableAntiforgery()
+    .WithOperationId("Orders_Attach");
+```
+
+**Verify:** diff the OpenAPI document from before the move against the one after it: every `operationId` and every parameter's `required` flag matches. Then call each moved endpoint without its optional query values, and expect the status the action answered.
+
 ---
 
 ## Headless.Api.Abstractions

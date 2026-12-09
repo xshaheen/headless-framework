@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.OpenApi;
@@ -12,6 +13,9 @@ namespace Headless.OpenApi;
 
 /// <summary>Gives every operation an operation id, so generated clients get stable method names.</summary>
 /// <remarks>
+/// An explicit <see cref="OperationIdAttribute"/> (<c>[OperationId]</c> or <c>WithOperationId(...)</c>) wins over
+/// everything below, including the id the native generator set from a route or endpoint name: an endpoint name must be
+/// unique across the app, while an explicit id may repeat across documents.
 /// The native generator sets an id only from a route or endpoint name. This fills the rest: an MVC action gets the
 /// name of its HTTP method attribute when one is set, else <c>{Controller}_{Action}</c> without an <c>Async</c>
 /// suffix; an unnamed Minimal API endpoint gets its HTTP method followed by its path segments. A literal segment
@@ -33,12 +37,22 @@ internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
         CancellationToken cancellationToken
     )
     {
+        var description = context.Description;
+
+        // The endpoint's own convention follows its route group's in the metadata, so the last one is the innermost.
+        var explicitId = description.GetEndpointMetadata().OfType<OperationIdAttribute>().LastOrDefault();
+
+        if (explicitId is not null)
+        {
+            operation.OperationId = explicitId.OperationId;
+
+            return Task.CompletedTask;
+        }
+
         if (!string.IsNullOrEmpty(operation.OperationId))
         {
             return Task.CompletedTask;
         }
-
-        var description = context.Description;
 
         operation.OperationId = description.ActionDescriptor is ControllerActionDescriptor action
             ? _GetHttpAttributeName(action, description.HttpMethod)

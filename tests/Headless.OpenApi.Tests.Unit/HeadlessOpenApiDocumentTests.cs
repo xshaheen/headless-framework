@@ -160,6 +160,16 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
             .Be("GetVThings");
     }
 
+    [Fact]
+    public async Task should_take_an_explicit_operation_id_over_the_endpoint_and_route_name()
+    {
+        var document = await _GetDocumentAsync();
+
+        ((string?)document.Operation("/explicit/named", "get")["operationId"]).Should().Be("Explicit_Named");
+        ((string?)document.Operation("/explicit/attributed", "get")["operationId"]).Should().Be("Explicit_Attributed");
+        ((string?)document.Operation("/api/products/search", "get")["operationId"]).Should().Be("Products_Search");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
