@@ -1,27 +1,28 @@
 ---
 domain: TUS (Resumable Uploads)
-packages: Tus, Tus.Azure, Tus.S3, Tus.FileSystem, Tus.DistributedLocks
+packages: Tus, Tus.Azure, Tus.CloudflareR2, Tus.S3, Tus.FileSystem, Tus.DistributedLocks
 ---
 
 # TUS (Resumable Uploads)
 
-> tus 1.0.0 upload endpoints over tusdotnet that bind each upload to its owner and tenant, validate it, and hand the application the finished file, with stores on Azure Blob Storage, S3-compatible storage (Cloudflare R2, Amazon S3, MinIO), and a local or mounted folder, and cross-node file locking.
+> tus 1.0.0 upload endpoints over tusdotnet that bind each upload to its owner and tenant, validate it, and hand the application the finished file, with stores on Azure Blob Storage, Cloudflare R2, S3-compatible storage (Amazon S3, MinIO), and a local or mounted folder, and cross-node file locking.
 
 ## Orientation
 
-tusdotnet serves the tus protocol. A store decides where the bytes land. An upload endpoint decides who may reach an upload and what may be uploaded. All five packages use the `Headless.Tus` namespace.
+tusdotnet serves the tus protocol. A store decides where the bytes land. An upload endpoint decides who may reach an upload and what may be uploaded. All six packages use the `Headless.Tus` namespace.
 
 | Package | Role |
 | --- | --- |
 | `Headless.Tus` | `AddHeadlessTus` (store selection, upload endpoints, expired-upload cleanup), `MapHeadlessTus`, `ITusUploadValidator`, `ITusUploads`, `tenancy.Tus(...)`, `WithTusHeaders()`, and the `Headless.Tus` meter ([Metrics](#metrics)). Every store package brings it in. |
 | `Headless.Tus.Azure` | `UseAzure`: `TusAzureStore`, uploads as Azure block blobs. |
-| `Headless.Tus.S3` | `UseS3`: `TusS3Store`, uploads as S3 multipart uploads through the app's `IAmazonS3` client. |
+| `Headless.Tus.CloudflareR2` | `UseCloudflareR2`: self-contained Cloudflare R2 setup over `TusS3Store` with an internal R2-tuned client and out-of-band bucket provisioning. |
+| `Headless.Tus.S3` | `UseS3`: `TusS3Store`, uploads as S3 multipart uploads using the app's `IAmazonS3` client (Amazon S3, Cloudflare R2, MinIO, RustFS). |
 | `Headless.Tus.FileSystem` | `UseFileSystem`: `TusFileSystemStore`, uploads as files in a folder on a local or mounted volume. |
 | `Headless.Tus.DistributedLocks` | `UseDistributedLocks`: one request per upload across all nodes, through `IDistributedLock`. |
 
 The default path:
 
-1. Call `services.AddHeadlessTus(tus => ...)` once and select exactly one store in it: `UseAzure`, `UseS3`, `UseFileSystem`, or `UseStore` for any other `ITusStore` ([Choosing a store](#choosing-a-store)).
+1. Call `services.AddHeadlessTus(tus => ...)` once and select exactly one store in it: `UseAzure`, `UseS3`, `UseCloudflareR2`, `UseFileSystem`, or `UseStore` for any other `ITusStore` ([Choosing a store](#choosing-a-store)).
 2. Declare each upload endpoint in the same call with `tus.AddUploadEndpoint(...)`, and map it with `app.MapHeadlessTus(pattern)`.
 3. Add `tus.UseDistributedLocks()` when more than one node serves uploads.
 
@@ -75,7 +76,7 @@ app.MapHeadlessTus("/files").RequireAuthorization();
 app.Run();
 ```
 
-For S3, replace step 1 with an `IAmazonS3` registration and `UseAzure` with `UseS3` ([Headless.Tus.S3](#headlesstuss3)).
+For Cloudflare R2, replace step 1 and `UseAzure` with `UseCloudflareR2` ([Headless.Tus.CloudflareR2](#headlesstuscloudflarer2)); for Amazon S3 or an S3-compatible server, register `IAmazonS3` and call `UseS3` ([Headless.Tus.S3](#headlesstuss3)).
 
 **Verify:** `dotnet MyApp.dll resources provision -k AzureBlob` reports `Ok`, and `resources verify -k AzureBlob` exits `0` (the `resources` verb needs [`RunHeadlessAsync(args)`](utilities.md#resource-provisioning)). Until the container exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. In a test, `await host.Services.WaitForWarmupAsync(ct)` returns once it exists. An authenticated `POST /files` with `Tus-Resumable: 1.0.0`, `Upload-Length`, and `Upload-Metadata` carrying `filename` and `filetype` (`video/mp4`) returns `201` with a `Location` header. With no signed-in user it returns `401`.
 
@@ -83,7 +84,7 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 
 ## Agent Rules
 
-- Register TUS once with `services.AddHeadlessTus(tus => ...)` and select exactly one store in it: `UseAzure`, `UseS3`, `UseFileSystem`, or `UseStore`. `Headless.Tus` ships no store. No store, two stores, or a second `AddHeadlessTus` call throws `InvalidOperationException`.
+- Register TUS once with `services.AddHeadlessTus(tus => ...)` and select exactly one store in it: `UseAzure`, `UseS3`, `UseCloudflareR2`, `UseFileSystem`, or `UseStore`. `Headless.Tus` ships no store. No store, two stores, or a second `AddHeadlessTus` call throws `InvalidOperationException`.
 - Map uploads with `app.MapHeadlessTus(pattern)`, or `MapHeadlessTus(pattern, name)`, not with tusdotnet's `MapTus`. Only `MapHeadlessTus` applies isolation, validation, the delete rule, the lock provider, and the request body limit ([Raw MapTus](#raw-maptus)).
 - Give every upload endpoint an owner: `OwnedBy(...)`, or `ICurrentUser.UserId` when it has none (`builder.AddHeadless()` registers `ICurrentUser`). The layer trusts the key. When it comes from a route value, such as a workspace id, put an authorization policy on the mapped endpoint that proves the caller may act for it ([Isolation](#isolation)).
 - Set `MaxSize` on every upload endpoint. Startup fails when it is not positive. A reverse proxy or IIS in front of the host keeps its own body limit ([Request body limits](#request-body-limits)).
@@ -95,7 +96,7 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
 - To link a finished upload to its record in the request that finished it, or to hand the client a header such as the new record's id, use an `ITusUploadFinishHandler` named with `OnFinishWith<THandler>()`, not a wrapper around the endpoint. Keep the client's call to your own API with `ITusUploads.FindAsync` as the fallback: a handler that throws answers `500` and is not called again ([Finish handlers](#finish-handlers)).
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
-- In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseS3`, `UseAzure`, and `UseFileSystem` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
+- In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseCloudflareR2`, `UseS3`, `UseAzure`, and `UseFileSystem` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
 - Behind a reverse proxy that strips a path prefix before forwarding, have the proxy send `X-Forwarded-Prefix` and enable `ForwardedHeaders.XForwardedPrefix`. Do not rewrite `Location` in middleware of your own. Without the prefix the creation `Location` lacks it, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 - Call `policy.WithTusHeaders()` on the CORS policy for a browser client on another origin. Without the exposed headers, `tus-js-client` and Uppy cannot read `Location` or `Upload-Offset`, and every upload fails on the first request. Add `.AllowCredentials()` when the client signs in with a cookie.
 - In a multi-node deployment, add `Headless.Tus.DistributedLocks`, call `tus.UseDistributedLocks()`, and register an `IDistributedLock` backend, for example `services.AddHeadlessDistributedLocks(setup => setup.UseRedis())`. Without it, two nodes can write one upload at once: on Azure that can corrupt the block list, and on S3 all but one write fail with a `5xx` the client must retry.
@@ -112,7 +113,8 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 | Store | Use when | Trade-off |
 | --- | --- | --- |
 | `Headless.Tus.Azure` | Uploads land in Azure Blob Storage, or clients send `Upload-Checksum`. | Supports every tus extension tusdotnet defines, Checksum included. |
-| `Headless.Tus.S3` | Uploads land in Cloudflare R2, Amazon S3, or an S3-compatible server. | No Checksum. An incomplete upload's content is not readable. On R2 an upload must finish within 7 days of its first part. |
+| `Headless.Tus.CloudflareR2` | Uploads land in Cloudflare R2 and you want self-contained R2 setup without registering an ambient `IAmazonS3`. | Same S3 multipart engine as `Headless.Tus.S3` (no Checksum; incomplete uploads unreadable; 7-day multipart upload window; buckets managed out of band). |
+| `Headless.Tus.S3` | Uploads land in Amazon S3, an S3-compatible server (MinIO, RustFS, Ceph), or Cloudflare R2 with your own `IAmazonS3` client. | No Checksum. An incomplete upload's content is not readable. On R2 an upload must finish within 7 days of its first part. |
 | `Headless.Tus.FileSystem` | Uploads land on a local disk or a volume the hosts mount. | One host, or several on one shared volume with `UseDistributedLocks`. Checksum supports `sha1` only. A free-space floor answers `507` instead of a quota. |
 | `UseStore(...)` | Any other `ITusStore` of your own. | No per-tenant layout and no provisioner. No `FinishedUploadRetention` and no observed expiry unless the store implements `ITusUploadLifecycleStore`. Must honor the [store contract](#stores-passed-to-usestore). Do not pass tusdotnet's `TusDiskStore` here: use `UseFileSystem`, because the cleanup removes a `TusDiskStore` upload without the upload lock and without telling an observer. |
 
@@ -924,44 +926,24 @@ Block size by declared length: under 10 MB, `min(BlobDefaultChunkSize, length)`;
 
 ---
 
-## Headless.Tus.S3
+## Headless.Tus.CloudflareR2
 
-`TusS3Store` stores each upload as one S3 multipart upload, in Cloudflare R2, Amazon S3, or an S3-compatible server such as MinIO. It supports Creation (with upload), Creation Defer Length up to a cap, Concatenation, Expiration, Termination, and reading a file back. It does not support Checksum, so tusdotnet does not advertise it. Use `Headless.Tus.Azure` when clients send `Upload-Checksum`.
+Dedicated Cloudflare R2 registration over `TusS3Store` (`Headless.Tus.S3`). Constructs an internal R2-tuned `IAmazonS3` client (`ForcePathStyle = true`, `AuthenticationRegion = "auto"`, `WHEN_REQUIRED` checksums) without registering an ambient `IAmazonS3` in DI, forces `Provider = TusS3Provider.R2`, and uses out-of-band R2 bucket provisioning safe for object-scoped API tokens.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Tus.S3
+dotnet add package Headless.Tus.CloudflareR2
 ```
 
-Register `IAmazonS3` for your server, then select the store. Cloudflare R2:
-
 ```csharp
-using Amazon.Runtime;
-using Amazon.S3;
 using Headless.Tus;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(
-    new BasicAWSCredentials(builder.Configuration["R2:AccessKeyId"], builder.Configuration["R2:SecretAccessKey"]),
-    new AmazonS3Config
-    {
-        ServiceURL = $"https://{builder.Configuration["R2:AccountId"]}.r2.cloudflarestorage.com",
-        ForcePathStyle = true,
-        AuthenticationRegion = "auto",
-        // R2 rejects the CRC checksums the SDK adds by default.
-        RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
-        ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
-    }));
-
 builder.Services.AddHeadlessTus(tus =>
 {
-    tus.UseS3(options =>
-    {
-        options.Bucket = "tus-uploads";
-        options.Provider = TusS3Provider.R2;
-    });
+    tus.UseCloudflareR2(builder.Configuration.GetSection("Tus:R2"));
 
     tus.AddUploadEndpoint(options =>
     {
@@ -978,7 +960,51 @@ app.MapHeadlessTus("/files").RequireAuthorization();
 app.Run();
 ```
 
-Amazon S3 takes `new AmazonS3Client()`, with credentials and region from the SDK's default chain, and the default `Provider = TusS3Provider.Aws`. MinIO or another S3-compatible server takes a client configured as the [client settings](#s3-client-settings) table says, and options from configuration:
+```json
+{
+  "Tus": {
+    "R2": {
+      "AccountId": "<cloudflare-account-id>",
+      "AccessKeyId": "<r2-access-key-id>",
+      "SecretAccessKey": "<r2-secret-access-key>",
+      "Bucket": "tus-uploads",
+      "Prefix": "uploads/"
+    }
+  }
+}
+```
+
+`UseCloudflareR2` takes an `IConfiguration` section, an `Action<TusCloudflareR2StoreOptions>`, or an `Action<TusCloudflareR2StoreOptions, IServiceProvider>`. It leaves `IAmazonS3` unregistered in DI so hosts using AWS S3 elsewhere do not collide, honors an application-registered `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider`, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`.
+
+**Verify:** Create the R2 bucket out of band first (Cloudflare dashboard, Wrangler, or Terraform). `dotnet MyApp.dll resources provision -k S3Bucket` and `resources verify -k S3Bucket` both verify bucket reachability via `ListObjectsV2(MaxKeys = 1)` without calling `PutBucket`, and `resources delete -k S3Bucket` purges store objects without calling `DeleteBucket`. Until the bucket exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. Invalid `TusCloudflareR2StoreOptions` fail host start with `OptionsValidationException`.
+
+### Configuration
+
+`TusCloudflareR2StoreOptions` exposes all `TusS3StoreOptions` settings ([Headless.Tus.S3 Configuration](#configuration-3), except `Provider`, which is forced to `TusS3Provider.R2`) plus Cloudflare R2 connection settings:
+
+| `TusCloudflareR2StoreOptions` | Default | Notes |
+| --- | --- | --- |
+| `AccountId` | `""` | Required. Cloudflare account id (valid single DNS label: letters, digits, and hyphens, up to 63 chars) used to build the R2 S3 endpoint. |
+| `AccessKeyId` | `""` | Required. R2 S3 API access key id. |
+| `SecretAccessKey` | `""` | Required. R2 S3 API secret access key. |
+| `Jurisdiction` | `TusCloudflareR2Jurisdiction.Default` | `Default` (global), `EuropeanUnion` (`.eu`), or `FedRamp` (`.fedramp`). Ignored when `EndpointUrl` is set. |
+| `EndpointUrl` | `null` | Optional explicit endpoint override (must resolve to an absolute `https` URL without userinfo, query, or fragment). `{0}` is replaced with `AccountId`. Plain `http` endpoints are rejected because `TusS3Provider.R2` sends unsigned payloads; use `Headless.Tus.S3` (`UseS3` with `Provider = TusS3Provider.S3Compatible`) for local plain-HTTP emulators. |
+
+Runtime behavior (object layout, length limits, write fencing, 7-day R2 multipart upload lifetime, retention, and storage request counts) is shared with `TusS3Store` — see [Headless.Tus.S3](#headlesstuss3).
+
+---
+
+## Headless.Tus.S3
+
+`TusS3Store` stores each upload as one S3 multipart upload, in Amazon S3, Cloudflare R2, or an S3-compatible server such as MinIO or RustFS. It supports Creation (with upload), Creation Defer Length up to a cap, Concatenation, Expiration, Termination, and reading a file back. It does not support Checksum, so tusdotnet does not advertise it. Use `Headless.Tus.Azure` when clients send `Upload-Checksum`.
+
+### Setup
+
+```bash
+dotnet add package Headless.Tus.S3
+```
+
+For Cloudflare R2 without manual `IAmazonS3` registration, install [`Headless.Tus.CloudflareR2`](#headlesstuscloudflarer2) and call `UseCloudflareR2`. For Amazon S3 (`new AmazonS3Client()`, default `Provider = TusS3Provider.Aws`) or an S3-compatible server (MinIO, Ceph RGW, RustFS), register `IAmazonS3` configured as the [client settings](#s3-client-settings) table says, then call `UseS3`:
 
 ```csharp
 using Headless.Tus;
@@ -1004,7 +1030,7 @@ Create the bucket as a deploy step: `dotnet MyApp.dll resources provision -k S3B
 
 `UseS3` takes an `IConfiguration` section, an `Action<TusS3StoreOptions>`, or an `Action<TusS3StoreOptions, IServiceProvider>`. It resolves `IAmazonS3` from DI and does not configure it, uses an `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider` the application registered, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`. A store you construct, `new TusS3Store(s3, options, objectHeadersProvider, fileIdProvider, loggerFactory, timeProvider, httpContextAccessor)`, goes through `UseStore` with no provisioner and no per-tenant layout. Every parameter after `options` is optional, and invalid options throw `ValidationException`.
 
-**Verify:** `dotnet MyApp.dll resources provision -k S3Bucket` reports `Ok`, and `resources verify -k S3Bucket` exits `0`. Until the bucket exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. Invalid `TusS3StoreOptions` fail the host start with `OptionsValidationException`.
+**Verify:** For S3 / S3-compatible servers, `dotnet MyApp.dll resources provision -k S3Bucket` creates the bucket and reports `Ok`, and `resources verify -k S3Bucket` exits `0`. For `Provider = TusS3Provider.R2`, create the bucket out of band first (Cloudflare dashboard, Wrangler, or Terraform); `resources provision -k S3Bucket` and `resources verify -k S3Bucket` both verify bucket reachability via `ListObjectsV2(MaxKeys = 1)` without calling `PutBucket`, and `resources delete -k S3Bucket` purges store objects without calling `DeleteBucket`. Until the bucket exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. Invalid `TusS3StoreOptions` fail host start with `OptionsValidationException`.
 
 Custom headers on the finished object:
 
@@ -1089,7 +1115,7 @@ R2 is tested against a real R2 bucket, Amazon S3 against LocalStack. MinIO is su
 
 **Aborted multipart uploads.** R2 aborts an incomplete multipart upload 7 days after creation by default. With `Provider = R2` and no `MultipartUploadLifetime`, the store applies the same 7 days: once they pass since the first part, the upload reads as missing (`404`) and the cleanup removes it. An upload whose final PATCH already completed the multipart upload stays reachable. Finish an R2 upload within 7 days of its first part, and keep the endpoint's `Expiration` below that. When the server reports the multipart upload gone (`NoSuchUpload`), the store answers with `TusStoreException`, never a corrupt upload. The store never edits bucket lifecycle rules: when a rule changes R2's window, or a bucket elsewhere has an abort rule, set `MultipartUploadLifetime` to match.
 
-**Provisioning.** `resources provision -k S3Bucket` creates the bucket, and a bucket the account already owns counts as created. On R2 that step needs a token that can create buckets; the serving host needs only object read, write, and list rights. A starting host checks the bucket with one `ListObjectsV2` call and holds the `warmup` readiness check until it exists. `resources purge` deletes the store's objects under `Prefix` (working sets, completed records, the finished objects they name, and the retention markers, every tenant's included) and keeps the bucket and every other object. `resources delete` does the same, then deletes the bucket only when nothing else is left in it.
+**Provisioning.** On Amazon S3 and S3-compatible servers, `resources provision -k S3Bucket` creates the bucket (a bucket the account already owns counts as created), and `resources delete` purges store objects then deletes the bucket when no foreign objects remain. On Cloudflare R2 (`UseCloudflareR2` or `Provider = TusS3Provider.R2`), buckets are treated as out-of-band infrastructure so object-scoped R2 API tokens work cleanly: `resources provision -k S3Bucket` verifies bucket existence via `ListObjectsV2(MaxKeys = 1)` without calling `PutBucket` (throwing `ResourceProvisioningException` with out-of-band creation guidance if missing), `resources delete` purges store objects and skips `DeleteBucket`, and `403 AccessDenied` maps to an actionable `ResourceProvisioningException`. On every provider, a starting host checks the bucket with one `ListObjectsV2` call and holds the `warmup` readiness check until it exists, and `resources purge` deletes only the store's objects under `Prefix` (working sets, completed records, the finished objects they name, and retention markers, every tenant's included) while keeping the bucket and foreign objects.
 
 **Storage requests.** With the `IHttpContextAccessor` that `UseS3` adds, the store reads an upload's state once per tus request. Without one it reads on every call and stays correct. R2 and S3 bill per operation:
 

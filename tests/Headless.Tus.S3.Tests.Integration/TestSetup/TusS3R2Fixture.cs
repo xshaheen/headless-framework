@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
+using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Tus;
 using Microsoft.Extensions.Logging;
@@ -7,9 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace Tests.TestSetup;
 
 /// <summary>
-/// Cloudflare R2, reached with the configuration the docs give an application. The run gets its own bucket, created on
-/// the first scenario and dropped with everything in it when the collection finishes, so a real account keeps no test
-/// state and two runs never share uploads. The token must allow bucket creation.
+/// Cloudflare R2, reached with the configuration the docs give an application. The run gets its own bucket, created
+/// out of band on the first scenario before <c>TusS3BucketProvisioner</c> verifies it and dropped with everything in
+/// it when the collection finishes, so a real account keeps no test state and two runs never share uploads. The token
+/// must allow bucket creation.
 /// </summary>
 /// <remarks>
 /// There is no R2 emulator, so every scenario that asks for a client skips when the R2_* environment variables are
@@ -25,6 +28,8 @@ public sealed class TusS3R2Fixture
         IAsyncDisposable
 {
     private readonly TusS3StoreFactory _stores;
+    private readonly SemaphoreSlim _bucketLock = new(1, 1);
+    private volatile bool _bucketCreated;
     private volatile bool _bucketTouched;
 
     public TusS3R2Fixture()
@@ -44,9 +49,48 @@ public sealed class TusS3R2Fixture
         return client;
     }
 
-    public Task<TusS3Store> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    /// <inheritdoc />
+    public async Task EnsureBucketExistsAsync(CancellationToken cancellationToken)
     {
-        return _stores.CreateAsync(CreateClient(), loggerFactory, cancellationToken);
+        if (_bucketCreated)
+        {
+            return;
+        }
+
+        await _bucketLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            if (_bucketCreated)
+            {
+                return;
+            }
+
+            using var client = CreateAccountClient();
+            _bucketTouched = true;
+
+            try
+            {
+                await client.S3.PutBucketAsync(new PutBucketRequest { BucketName = Bucket }, cancellationToken);
+            }
+            catch (AmazonS3Exception e) when (e.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
+            {
+                // Already created for this run.
+            }
+
+            _bucketCreated = true;
+        }
+        finally
+        {
+            _bucketLock.Release();
+        }
+    }
+
+    public async Task<TusS3Store> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    {
+        await EnsureBucketExistsAsync(cancellationToken);
+
+        return await _stores.CreateAsync(CreateClient(), loggerFactory, cancellationToken);
     }
 
     /// <summary>
@@ -88,6 +132,7 @@ public sealed class TusS3R2Fixture
         finally
         {
             _stores.Dispose();
+            _bucketLock.Dispose();
         }
     }
 
@@ -98,47 +143,54 @@ public sealed class TusS3R2Fixture
         var s3 = client.S3;
         var uploads = new ListMultipartUploadsRequest { BucketName = Bucket };
 
-        while (true)
+        try
         {
-            var page = await s3.ListMultipartUploadsAsync(uploads, CancellationToken.None);
-
-            foreach (var upload in page.MultipartUploads ?? [])
+            while (true)
             {
-                await s3.AbortMultipartUploadAsync(Bucket, upload.Key, upload.UploadId, CancellationToken.None);
+                var page = await s3.ListMultipartUploadsAsync(uploads, CancellationToken.None);
+
+                foreach (var upload in page.MultipartUploads ?? [])
+                {
+                    await s3.AbortMultipartUploadAsync(Bucket, upload.Key, upload.UploadId, CancellationToken.None);
+                }
+
+                if (page.IsTruncated != true)
+                {
+                    break;
+                }
+
+                uploads.KeyMarker = page.NextKeyMarker;
+                uploads.UploadIdMarker = page.NextUploadIdMarker;
             }
 
-            if (page.IsTruncated != true)
+            var objects = new ListObjectsV2Request { BucketName = Bucket };
+
+            while (true)
             {
-                break;
+                var page = await s3.ListObjectsV2Async(objects, CancellationToken.None);
+                var keys = (page.S3Objects ?? []).ConvertAll(o => new KeyVersion { Key = o.Key });
+
+                if (keys.Count > 0)
+                {
+                    await s3.DeleteObjectsAsync(
+                        new DeleteObjectsRequest { BucketName = Bucket, Objects = keys },
+                        CancellationToken.None
+                    );
+                }
+
+                if (page.IsTruncated != true)
+                {
+                    break;
+                }
+
+                objects.ContinuationToken = page.NextContinuationToken;
             }
 
-            uploads.KeyMarker = page.NextKeyMarker;
-            uploads.UploadIdMarker = page.NextUploadIdMarker;
+            await s3.DeleteBucketAsync(Bucket, CancellationToken.None);
         }
-
-        var objects = new ListObjectsV2Request { BucketName = Bucket };
-
-        while (true)
+        catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
         {
-            var page = await s3.ListObjectsV2Async(objects, CancellationToken.None);
-            var keys = (page.S3Objects ?? []).ConvertAll(o => new KeyVersion { Key = o.Key });
-
-            if (keys.Count > 0)
-            {
-                await s3.DeleteObjectsAsync(
-                    new DeleteObjectsRequest { BucketName = Bucket, Objects = keys },
-                    CancellationToken.None
-                );
-            }
-
-            if (page.IsTruncated != true)
-            {
-                break;
-            }
-
-            objects.ContinuationToken = page.NextContinuationToken;
+            // Bucket creation failed before the bucket existed, or it was already removed.
         }
-
-        await s3.DeleteBucketAsync(Bucket, CancellationToken.None);
     }
 }

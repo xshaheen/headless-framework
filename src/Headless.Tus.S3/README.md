@@ -4,9 +4,9 @@ Amazon S3, Cloudflare R2, and S3-compatible TUS store implementation.
 
 ## Why use this package
 
-Provides `TusS3Store`, an `ITusStore` implementation that backs resumable uploads with an S3 bucket through the application's own `IAmazonS3` client. It targets Cloudflare R2, Amazon S3, and S3-compatible servers such as MinIO. Supports Creation, CreationDeferLength, Concatenation, Expiration, and Termination; it does not support Checksum.
+Provides `TusS3Store`, an `ITusStore` implementation that backs resumable uploads with an S3 bucket. It targets Cloudflare R2, Amazon S3, and S3-compatible servers such as MinIO or RustFS. Supports Creation, CreationDeferLength, Concatenation, Expiration, and Termination; it does not support Checksum.
 
-Select it with `UseS3` inside `AddHeadlessTus`. It keeps each tenant's uploads under their own key prefix when uploads are scoped by tenant.
+Select it inside `AddHeadlessTus` with `UseS3` using the application's own `IAmazonS3` client. For Cloudflare R2 without manual `IAmazonS3` wiring, install `Headless.Tus.CloudflareR2` and call `UseCloudflareR2`. It keeps each tenant's uploads under their own key prefix when uploads are scoped by tenant.
 
 ## Install
 

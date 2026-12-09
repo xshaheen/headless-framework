@@ -31,6 +31,7 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _host = await TusS3TestHost.StartAsync(
             _client,
@@ -44,7 +45,7 @@ public abstract class PatchRequestCountTestsBase(IS3TestBackend backend) : TestB
 
     protected override async ValueTask DisposeAsyncCore()
     {
-        _host.Dispose();
+        (_host as IDisposable)?.Dispose();
         _client.Dispose();
         await base.DisposeAsyncCore();
     }
