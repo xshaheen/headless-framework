@@ -133,12 +133,14 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     [Theory]
     [InlineData("/data", HttpStatusCode.OK)]
     [InlineData("/error", HttpStatusCode.InternalServerError)]
+    [InlineData("/missing", HttpStatusCode.NotFound)]
     public async Task should_add_security_headers_to_every_response_by_default(
         string path,
         HttpStatusCode expectedStatus
     )
     {
-        // given - the failing endpoint proves the headers survive the exception handler clearing the response
+        // given - the failing endpoint proves the headers survive the exception handler clearing the response, and the
+        // unmapped path that they reach the problem details the status-code rewriter writes outside the step
         await using var app = await _CreateAppAsync(application =>
         {
             application.MapGet("/data", () => Results.Ok(new { Value = "test" }));

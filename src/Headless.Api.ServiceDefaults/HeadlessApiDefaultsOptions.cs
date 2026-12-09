@@ -68,8 +68,9 @@ public sealed class HeadlessApiDefaultsOptions
 
     /// <summary>
     /// Whether to add <c>X-Content-Type-Options: nosniff</c>, <c>Referrer-Policy: strict-origin-when-cross-origin</c>,
-    /// and <c>X-Frame-Options: SAMEORIGIN</c> to every response, in every environment. A header the response already
-    /// carries keeps its value. No <c>Content-Security-Policy</c> is added, because any default policy would break a
+    /// and <c>X-Frame-Options: SAMEORIGIN</c> to every response the app writes, error responses included, in every
+    /// environment. An HTTPS redirect ends the request before this step and carries none of them. A header the
+    /// response already carries keeps its value. No <c>Content-Security-Policy</c> is added, because any default policy would break a
     /// dashboard or API reference page served from the same host.
     /// </summary>
     public bool UseSecurityHeaders { get; set; } = true;

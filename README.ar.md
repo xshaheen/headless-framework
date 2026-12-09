@@ -89,7 +89,7 @@ builder.AddHeadless();
 var app = builder.Build();
 
 // Applies the Headless middleware order: forwarded headers, compression,
-// status-code/problem-details handling, exceptions, HTTPS/HSTS, and no-cache defaults.
+// status-code/problem-details handling, exceptions, HTTPS/HSTS, no-cache defaults, and security headers.
 app.UseHeadless();
 
 // Maps Headless operational endpoints such as health, liveness, OpenAPI JSON,
