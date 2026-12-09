@@ -133,6 +133,25 @@ public sealed class OperationTransformerTests : TestBase
     }
 
     [Fact]
+    public async Task should_document_a_controller_convention_when_the_action_carries_no_attribute()
+    {
+        var operation = new OpenApiOperation();
+        var description = TransformerContexts.Description("PUT", "orders");
+        description.Properties[ApiDescriptionEndpointMetadata.PropertyKey] = new object[]
+        {
+            new RequireIfMatchAttribute(),
+        };
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(description),
+            AbortToken
+        );
+
+        operation.Parameters!.Should().ContainSingle().Which.Required.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_add_401_and_403_beside_the_responses_the_operation_already_declares()
     {
         var operation = new OpenApiOperation
