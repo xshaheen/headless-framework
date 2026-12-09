@@ -381,7 +381,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 
 ### Captcha
 
-تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder.
+تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder، واحمي الـ endpoints بـ filters لـ Minimal API وMVC.
 
 | Package | الوصف |
 |---------|-------|
@@ -389,6 +389,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 | [Headless.Captcha](src/Headless.Captcha/README.md) | الـ setup وpipeline الـ validation |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Provider لـ Google reCAPTCHA v2/v3 |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Provider لـ Cloudflare Turnstile |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Filters لـ Minimal API وMVC بتتحقق من الـ CAPTCHA token قبل الـ model binding |
 
 ### Cloudflare
 

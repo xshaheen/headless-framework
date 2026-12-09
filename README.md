@@ -342,7 +342,7 @@ Multi-tier caching behind one abstraction: in-memory, Redis, and hybrid L1/L2.
 
 ### Captcha
 
-Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder.
+Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder, and guard endpoints with Minimal API and MVC filters.
 
 | Package | Description |
 |---------|-------------|
@@ -350,6 +350,7 @@ Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA
 | [Headless.Captcha](src/Headless.Captcha/README.md) | CAPTCHA setup and validation pipeline |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Google reCAPTCHA v2/v3 provider |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Cloudflare Turnstile provider |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Minimal API and MVC filters that verify a CAPTCHA token before model binding |
 
 ### Cloudflare
 
