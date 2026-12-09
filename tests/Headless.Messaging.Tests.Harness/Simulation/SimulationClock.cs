@@ -35,6 +35,7 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
     private readonly List<Deadline> _deadlines = [];
     private DateTimeOffset _now = start;
     private TaskCompletionSource _armed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _timersChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _armSequence;
     private int _firing;
 
@@ -161,6 +162,40 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
         }
     }
 
+    /// <summary>
+    /// Completes once no pending timer whose state <paramref name="matches"/> is due within <paramref name="window"/>
+    /// of now, at once when none is. A timer leaves the window when it is re-armed later, disposed, or fired, so a driver
+    /// can hold an advance until the code under test has moved a deadline it owes a move.
+    /// </summary>
+    /// <param name="window">How far ahead of now a matching timer must not be due.</param>
+    /// <param name="matches">Selects the timers to watch by the state their creator passed.</param>
+    /// <param name="cancellationToken">Abandons the wait.</param>
+    public async Task WhenNoTimerDueWithinAsync(
+        TimeSpan window,
+        Func<object?, bool> matches,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(matches);
+
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                var until = _now + window;
+                if (!_timers.Exists(timer => timer.DueAt <= until && matches(timer.State)))
+                {
+                    return;
+                }
+
+                changed = _timersChanged.Task;
+            }
+
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         Argument.IsNotNull(callback);
@@ -208,6 +243,7 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
             }
 
             _timers.Remove(timer);
+            _NotifyTimersChangedLocked();
 
             // A negative due time other than infinite is as invalid here as on the system clock's timers; both disarm.
             if (dueTime < TimeSpan.Zero)
@@ -242,6 +278,14 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
         return sequence;
     }
 
+    /// <summary>Wakes whoever waits for the pending timers to change; called under the gate.</summary>
+    private void _NotifyTimersChangedLocked()
+    {
+        var changed = _timersChanged;
+        _timersChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        changed.TrySetResult();
+    }
+
     private void _Disarm(SimulatedTimer timer)
     {
         lock (_gate)
@@ -249,6 +293,7 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
             timer.Disposed = true;
             timer.DueAt = null;
             _timers.Remove(timer);
+            _NotifyTimersChangedLocked();
         }
     }
 
@@ -298,6 +343,8 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
                     next.DueAt = null;
                     _timers.Remove(next);
                 }
+
+                _NotifyTimersChangedLocked();
             }
 
             try

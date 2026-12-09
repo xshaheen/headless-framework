@@ -54,8 +54,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
     // Written only while subscribing, before the consumer starts, and read by every delivery afterwards.
     private readonly Dictionary<string, string> _arrivalNames = new(StringComparer.Ordinal);
 
-    // Completes with the broker's reason when an every-instance client's channel shuts down while it is in use.
-    private readonly TaskCompletionSource<string> _channelLost = new(
+    // Completes with the reason the client stopped receiving: the broker cancelled its consumer, or an every-instance
+    // client's channel shut down while it was in use.
+    private readonly TaskCompletionSource<string> _consumingLost = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
@@ -231,7 +232,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             _Log,
             _rabbitMqOptions.CustomHeadersBuilder,
             _serviceProvider,
-            _kind is ConsumerSubscriptionKind.EveryInstance ? _OnEveryInstanceConsumerCancelledByBroker : null,
+            _OnConsumerCancelledByBroker,
             _envelopeGate,
             _lane,
             _arrivalNames
@@ -264,23 +265,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             throw;
         }
 
-        if (_kind is ConsumerSubscriptionKind.EveryInstance)
-        {
-            await _WaitUntilChannelLostAsync(cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        // RabbitMQ is push-based — after BasicConsumeAsync the broker delivers messages
-        // via the consumer callback. We just need to keep this task alive until shutdown.
-        // Using Timeout.Infinite avoids repeated timer+task allocations from a polling loop.
-        try
-        {
-            await _timeProvider.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Normal shutdown
-        }
+        // RabbitMQ pushes deliveries through the consumer callback, so listening only waits until the client stops
+        // receiving or the caller stops it.
+        await _WaitUntilConsumingLostAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default)
@@ -750,32 +737,45 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         };
     }
 
-    private async Task _WaitUntilChannelLostAsync(CancellationToken cancellationToken)
+    private async Task _WaitUntilConsumingLostAsync(CancellationToken cancellationToken)
     {
         string reason;
         try
         {
-            reason = await _channelLost.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            reason = await _consumingLost.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
-        // The connection does not recover on its own, so the listener fails and the core rebuilds the client.
-        throw new BrokerConnectionException(
-            new InvalidOperationException($"The every-instance RabbitMQ consumer stopped receiving: {reason}")
+        // The listener fails so the core marks the subscription failed and rebuilds the client.
+        if (_kind is ConsumerSubscriptionKind.EveryInstance)
+        {
+            // Its connection does not recover on its own, and its exclusive queue went with it.
+            throw new BrokerConnectionException(
+                new InvalidOperationException($"The every-instance RabbitMQ consumer stopped receiving: {reason}")
+            );
+        }
+
+        // Not a BrokerConnectionException: the broker answered, so this is no outage. A broker cancel cannot say whether
+        // the queue was deleted or its node went away. The broker answers the rebuild's consume with NOT_FOUND in both
+        // cases, so the rebuild fails with ResourceProvisioningException naming 'resources provision' until the queue
+        // is provisioned again or its node returns.
+        throw new InvalidOperationException(
+            $"The RabbitMQ consumer of subscription '{_subscriptionName}' stopped receiving: {reason}."
         );
     }
 
     // The channel stays open when the broker cancels the consumer, so without this the listener would wait forever on a
-    // queue that no longer exists instead of failing for the core to rebuild it with a new one.
-    private void _OnEveryInstanceConsumerCancelledByBroker(string consumerTag)
+    // queue that no longer exists instead of failing for the core to rebuild it. The client's own cancel, on a pause,
+    // is answered with basic.cancel-ok and never reaches this.
+    private void _OnConsumerCancelledByBroker(string consumerTag)
     {
         if (Volatile.Read(ref _disposed) == 0)
         {
-            _channelLost.TrySetResult(
-                $"the broker cancelled consumer '{consumerTag}', as it does when its queue is deleted"
+            _consumingLost.TrySetResult(
+                $"the broker cancelled consumer '{consumerTag}', as it does when its queue is deleted or the node holding it becomes unavailable"
             );
         }
     }
@@ -784,7 +784,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
     {
         if (Volatile.Read(ref _disposed) == 0)
         {
-            _channelLost.TrySetResult($"the channel shut down: {reason.ReplyText}");
+            _consumingLost.TrySetResult($"the channel shut down: {reason.ReplyText}");
         }
 
         return Task.CompletedTask;

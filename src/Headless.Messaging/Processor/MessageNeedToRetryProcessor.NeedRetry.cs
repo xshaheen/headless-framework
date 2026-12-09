@@ -520,7 +520,12 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         var skippedCircuitOpen = 0;
         var healthy = new List<MediumMessage>(messages.Count);
         var circuitWork = new List<CircuitRetryWork>();
-        var throttled = new List<ThrottledRetryWork>();
+        var deferred = new List<DeferredRetryWork>();
+
+        // A consumer whose retries from an earlier pickup are still queued or running gets its new rows put back for a
+        // poll, so its backlog falls due behind other consumers' rows instead of filling every claim. Asked once per
+        // consumer, before this pickup hands anything over, so all of one claim's rows of a consumer queue together.
+        var busyConsumers = new Dictionary<string, bool>(StringComparer.Ordinal);
         bool orphanPickupSucceeded;
 
         try
@@ -596,14 +601,19 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
                 }
 
                 var consumerIdentity = message.Origin.GetConsumerIdentity();
-                var rateLimited = _GetRateLimitedConsumer(message, descriptor, consumerIdentity, context);
 
                 // The row's own delivery is still alive on this host, waiting for its permit without a lease. That
                 // delivery keeps putting the row's pickup off, so a claim lands here only when it could not, such as
                 // after a failed hold. The delivery runs the row; a dispatch from here would take the lease it needs.
-                if (rateLimited is not null && _rateLimiters!.IsWaiting(message.StorageId))
+                // Any other rate-limited row takes its permit when it starts, not here.
+                if (
+                    _GetRateLimitedConsumer(message, descriptor, consumerIdentity, context) is not null
+                    && _rateLimiters!.IsWaiting(message.StorageId)
+                )
                 {
-                    throttled.Add(new ThrottledRetryWork(message, consumerIdentity, _initialDispatchGrace));
+                    deferred.Add(
+                        new DeferredRetryWork(message, consumerIdentity, _initialDispatchGrace, ConsumerBusy: false)
+                    );
                     continue;
                 }
 
@@ -611,39 +621,16 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
                     ? CircuitRetryDecision.Closed
                     : _GetCircuitRetryDecision(state.Key.Lane, consumerIdentity);
 
-                // A row that is about to run needs its consumer's permit. This task dispatches the batch one row at a
-                // time, so waiting for one here would hold every other consumer's retry behind it: the permit is taken
-                // now or the row is put back for later.
-                if (
-                    rateLimited is not null
-                    && decision.Kind is CircuitRetryDecisionKind.Closed or CircuitRetryDecisionKind.ProbeAcquired
-                )
+                if (decision.Kind is CircuitRetryDecisionKind.Closed)
                 {
-                    if (!_rateLimiters!.TryAcquire(rateLimited))
+                    if (_IsConsumerBusy(state.Key.Lane, consumerIdentity, busyConsumers))
                     {
-                        if (decision.Kind is CircuitRetryDecisionKind.ProbeAcquired)
-                        {
-                            _circuitBreakerStateManager?.ReleaseHalfOpenProbe(
-                                CircuitBreakerKeys.For(state.Key.Lane, consumerIdentity!),
-                                decision.Epoch
-                            );
-                        }
-
-                        throttled.Add(
-                            new ThrottledRetryWork(
-                                message,
-                                consumerIdentity,
-                                ConsumerRateLimiters.DeferralFor(rateLimited.RateLimit!, _initialDispatchGrace)
-                            )
+                        deferred.Add(
+                            new DeferredRetryWork(message, consumerIdentity, state.CurrentInterval, ConsumerBusy: true)
                         );
                         continue;
                     }
 
-                    message.HoldsRateLimitPermit = true;
-                }
-
-                if (decision.Kind is CircuitRetryDecisionKind.Closed)
-                {
                     healthy.Add(message);
                     continue;
                 }
@@ -689,12 +676,12 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
             throw;
         }
 
-        // Before the dispatch below, so a waiting delivery's row is leased no longer than it must be. A permit that
+        // Before the hand-off below, so a waiting delivery's row is leased no longer than it must be. A permit that
         // arrives while this claim still holds the row is spent: the delivery's lease take is refused, and the row runs
         // from a later pickup.
-        foreach (var work in throttled)
+        foreach (var work in deferred)
         {
-            await _DeferThrottledClaimAsync(connection, work).ConfigureAwait(false);
+            await _DeferClaimAsync(connection, work).ConfigureAwait(false);
         }
 
         // Circuit claims are deliberately absent from this generic release range. Once classified,
@@ -709,7 +696,8 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
             .ToList();
         var nextUnhanded = 0;
 
-        // Circuit claims wait behind the healthy rows too, so they are renewed with them until their disposition.
+        // A hand-off can still wait, behind a full sequencer or the parallel channel, so the claims waiting for theirs,
+        // circuit claims included, are renewed until their turn.
         var claimRenewal = _StartClaimRenewal(
             [.. healthy, .. circuitWork.Select(static work => work.Message)],
             connection.RenewReceiveLeaseAsync,
@@ -823,14 +811,47 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     }
 
     /// <summary>
-    /// Puts a claimed row of a throttled consumer back with a later due time, so the cycle goes on without it. A
-    /// failure leaves the claim to its lease expiry.
+    /// Whether <paramref name="consumerIdentity"/>'s retries from an earlier pickup are still queued or running on this
+    /// host. A dispatcher that does not queue retries reports none.
     /// </summary>
-    private async ValueTask _DeferThrottledClaimAsync(IDataStorage storage, ThrottledRetryWork work)
+    // One pickup serves one lane, so its answers are kept by identity alone.
+    private bool _IsConsumerBusy(MessageLane lane, string? consumerIdentity, Dictionary<string, bool> busyConsumers)
+    {
+        if (_dispatcher is not IRetryDispatcher retryDispatcher)
+        {
+            return false;
+        }
+
+        var key = consumerIdentity ?? string.Empty;
+        if (!busyConsumers.TryGetValue(key, out var busy))
+        {
+            busy = retryDispatcher.HasPendingRetries(lane, consumerIdentity);
+            busyConsumers.Add(key, busy);
+        }
+
+        return busy;
+    }
+
+    /// <summary>
+    /// Puts a claimed row back with a later due time, so the cycle goes on without it: a busy consumer's row, or one
+    /// whose own delivery waits for a rate-limit permit. The deferral spends no retry. A failure leaves the claim to its
+    /// lease expiry.
+    /// </summary>
+    private async ValueTask _DeferClaimAsync(IDataStorage storage, DeferredRetryWork work)
     {
         if (_logger.IsEnabled(LogLevel.Debug))
         {
-            _logger.RetryDeferredForRateLimit(work.Message.StorageId, LogSanitizer.Sanitize(work.ConsumerIdentity));
+            if (work.ConsumerBusy)
+            {
+                _logger.RetryDeferredForBusyConsumer(
+                    work.Message.StorageId,
+                    LogSanitizer.Sanitize(work.ConsumerIdentity)
+                );
+            }
+            else
+            {
+                _logger.RetryDeferredForRateLimit(work.Message.StorageId, LogSanitizer.Sanitize(work.ConsumerIdentity));
+            }
         }
 
         try
@@ -846,7 +867,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         }
         catch (Exception ex)
         {
-            _logger.ThrottledRetryDeferralFailed(
+            _logger.ClaimedRetryDeferralFailed(
                 ex,
                 work.Message.StorageId,
                 LogSanitizer.Sanitize(work.ConsumerIdentity)
@@ -854,7 +875,12 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         }
     }
 
-    private readonly record struct ThrottledRetryWork(MediumMessage Message, string? ConsumerIdentity, TimeSpan Delay);
+    private readonly record struct DeferredRetryWork(
+        MediumMessage Message,
+        string? ConsumerIdentity,
+        TimeSpan Delay,
+        bool ConsumerBusy
+    );
 
     private void _RecordInboxRecovery(MediumMessage message, InboxMetricOutcome outcome)
     {
@@ -1323,11 +1349,18 @@ internal static partial class RetryProcessorLog
     internal static partial void RetryDeferredForRateLimit(this ILogger logger, Guid storageId, string? consumer);
 
     [LoggerMessage(
+        EventId = 3133,
+        Level = LogLevel.Debug,
+        Message = "Deferring retry for message {StorageId}: consumer {Consumer} still has retries queued or running from an earlier pickup"
+    )]
+    internal static partial void RetryDeferredForBusyConsumer(this ILogger logger, Guid storageId, string? consumer);
+
+    [LoggerMessage(
         EventId = 3124,
         Level = LogLevel.Warning,
-        Message = "Deferring the retry of message {StorageId} for rate-limited consumer {Consumer} failed; the claim is retained until its lease expires"
+        Message = "Deferring the retry of message {StorageId} for consumer {Consumer} failed; the claim is retained until its lease expires"
     )]
-    internal static partial void ThrottledRetryDeferralFailed(
+    internal static partial void ClaimedRetryDeferralFailed(
         this ILogger logger,
         Exception exception,
         Guid storageId,

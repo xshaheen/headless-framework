@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -14,6 +15,28 @@ namespace Tests.RequestReply;
 public sealed record PriceQuoteRequest(string Sku);
 
 public sealed record PriceQuote(decimal Price);
+
+/// <summary>
+/// A polymorphic response contract: the responder declares the abstract base, and each outcome is a subtype the
+/// serializer tells apart by its <c>$type</c> discriminator.
+/// </summary>
+[JsonDerivedType(typeof(PriceFound), "found")]
+[JsonDerivedType(typeof(PriceNotFound), "not-found")]
+public abstract record PriceLookup;
+
+public sealed record PriceFound(decimal Price) : PriceLookup;
+
+public sealed record PriceNotFound(string Sku) : PriceLookup;
+
+/// <summary>A subtype the base's <c>[JsonDerivedType]</c> list leaves out, so no reader of the base could name it.</summary>
+public sealed record PriceUnlisted(string Reason) : PriceLookup;
+
+/// <summary>The contract a request/reply test host declares for <see cref="PriceLookup"/>.</summary>
+internal static class PriceLookupContract
+{
+    public const string Name = "tests.price-lookup";
+    public const string Version = "1";
+}
 
 /// <summary>
 /// The contract every request/reply test host declares for <see cref="PriceQuote"/>, so a reply's contract headers are

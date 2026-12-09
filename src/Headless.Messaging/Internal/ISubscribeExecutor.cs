@@ -388,21 +388,17 @@ internal sealed class SubscribeExecutor(
         // so a throttled delivery holds neither a database connection nor lease time while it waits. Each attempt, a
         // retry included, runs the handler again, so each one takes a permit. A message already past its request or
         // delivery deadline will not run the handler, so it skips the wait and leaves the permit to live work; the
-        // checks after the reservation below end it. A retry pickup that cannot wait takes the permit before it
-        // dispatches the row, and the first attempt runs on that one.
-        if (message.HoldsRateLimitPermit)
-        {
-            message.HoldsRateLimitPermit = false;
-        }
-        else if (
+        // checks after the reservation below end it.
+        if (
             _rateLimiters is not null
             && !RequestEnvelope.IsExpired(message.Lane, message.Origin.Headers, timeProvider.GetUtcNow())
             && !DeliverByEnvelope.IsExpired(message.Origin.Headers, timeProvider.GetUtcNow())
         )
         {
-            // An immediate retry of a row the pickup dispatched lands here with the pickup's permit already spent.
+            // A persisted retry holds its row's claim and its consumer's turn, so it takes a permit now or puts the row
+            // back for later; its immediate retries land here too and do the same.
             if (
-                executionState is { RunsOnPickupTask: true }
+                executionState is { DefersWhenThrottled: true }
                 && descriptor.RateLimit is { } rateLimit
                 && dataStorage is ICircuitRetryDeferralStorage deferralStorage
                 && message.Lease.State is RowLeaseState.Active

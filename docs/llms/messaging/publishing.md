@@ -168,7 +168,7 @@ public sealed class OrderEvents(IBus bus)
 A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`.
 
 - **The exception does not tell you whether the row was written.** The database can commit the insert and then lose the reply. That publish throws the same exception type as a write that never reached the database, and its message is still delivered.
-- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message.
+- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message. A recurring job takes the id from its occurrence: see [Publish a message from a recurring job](../jobs/recurring.md#publish-a-message-from-a-recurring-job).
 - **The outbox stores a retry as a second row.** It does not deduplicate on the message id, so a retry after a lost reply sends the message twice.
 - **The consumer's inbox runs the handler once.** For a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, the second copy is admitted as a duplicate of the first, and the handler does not run again. This holds while the first copy's inbox row is retained: `InboxRetention`, 30 days by default (see [Tune](consumers.md#tune)).
 - **Make these handlers idempotent by business key.** The handler can run twice for a runtime subscription, an every-instance Bus consumer, in-memory storage after a restart, a retry that arrives after the inbox row expired, and a retry with a different message id.
@@ -196,6 +196,13 @@ Every message carries framework headers: message id, message name, contract vers
 - **Header values** reject control characters before publish, including explicit `MessageId`, `CorrelationId`, `CallbackName`, and `TenantId`.
 - **`PublishOptions.MessageName`** follows the same validator as registered message names.
 - **Contract version.** `Message<T>(name, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`; a missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
+
+### Polymorphic payloads
+
+The payload follows System.Text.Json's polymorphic rules, whichever contract you publish it under:
+
+- **A listed subtype carries its discriminator.** A type that a `[JsonDerivedType]` base lists is written with a leading `$type` member, even when you publish it under its own contract. A consumer of the base reads the subtype back. A consumer of the subtype skips the member under the default options, but a reader that rejects unknown members, such as one on the internal JSON preset (`JsonConstants.CreateInternalJsonOptions()`), refuses it.
+- **An unlisted subtype cannot be published.** When a type's base class or interface carries `[JsonDerivedType]` but does not list that type, `PublishAsync` and `EnqueueAsync` throw `NotSupportedException`, and a responder that returns it faults the call with `response_not_sent`. List the type on the base, or remove the attribute from the base.
 
 ### Correlation and causation
 

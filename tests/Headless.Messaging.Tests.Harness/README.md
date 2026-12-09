@@ -14,7 +14,7 @@ A messaging change is confirmed in seconds by the fast tier, and the slower tier
 |---|---|---|---|
 | Fast | `Headless.Messaging.Tests.Unit`, `Headless.Messaging.InMemory.Tests.Unit`, `Headless.Messaging.Storage.InMemory.Tests.Unit` | `make test-affected`, `make verify-affected`, CI | The real pipeline against the simulated broker and fault-injecting store (`Simulation/`), on a fake clock: retry, settlement order, shutdown drain, circuit pause and resume, request/reply, and every contract suite the simulator supports |
 | Real broker | `Headless.Messaging.<Broker>.Tests.Integration` | `make test-affected-integration` before a PR; every suite on a pull request or merge that reaches one, and weekly | Protocol behavior the simulator only models: settlement, redelivery, restart and network-fault recovery, ordering, size limits |
-| Real database | `Headless.Messaging.Storage.<Db>.Tests.Integration` | as above | Store-clock leases, clock skew, racing claimants, lost commit replies, fault classification |
+| Real database | `Headless.Messaging.Storage.<Db>.Tests.Integration`, `Headless.Messaging.Testing.Tests.Integration` | as above | Store-clock leases, clock skew, racing claimants, lost commit replies, fault classification; the test harness's reset waiting on in-flight and transaction-held rows on PostgreSQL and SQL Server |
 | End to end | `Headless.Messaging.<Broker><Store>.Tests.Integration` | as above | Outbox to broker to consumer to inbox through the real host |
 | Scheduled | `Headless.Messaging.Tests.Chaos` | `make test-messaging-chaos`; weekly (full sizes) or on dispatch | Several hosts under broker, storage, and network faults, checked by a message ledger; never selected by an affected run |
 
@@ -145,7 +145,7 @@ That policy holds only while the real brokers keep passing, so `.github/workflow
 | `BrokerInterruptionRecovery` | S | S | S | S | N/A | S‡ | N/A | S | S |
 | `ConnectionDropRecovery` | S | S | S | S | U | S‡ | N/A | S | S |
 | `PublishDuringOutage` | S | S | S | S | U | S‡ | N/A | S | S |
-| `ReadFaultEndsListening` | S | U | U | S | U | N/A | N/A | S | U |
+| `ReadFaultEndsListening` | S | S | S | S | U | N/A | N/A | S | S |
 | `StaleSettlement` | S | S | S | S | U | S‡ | S | S | S |
 | `HandlerFailureRedelivery` | S | S | S | S | U | S‡ | S | S | S |
 | `BoundedGracefulShutdown` | S | S | S | S | S† | S‡ | S | S | S |
@@ -221,7 +221,7 @@ protected override DataStorageCapabilities Capabilities => new()
 | `ConfigureRequestReplyServices(IServiceCollection)` | Wiring must win over a provider default | Runs after `AddHeadlessMessaging` for each host |
 | `HasReplyObjectsAsync(string replyAddress, CancellationToken)` | The provider declares request/reply | Whether the broker still holds the queue, subscription, or channel behind a reply address; must be `true` while the caller runs |
 
-Derive the leaf from `TransportRequestReplyConformanceTestsBase` and implement `CreateDriverAsync`; the base runs each scenario as its own `[Fact]` with `AbortToken`: round trip, two callers, responder failure, no responder, timeout without a running responder, late reply, foreign reply address, restarted caller, tenant flow, and stopped-caller cleanup (`should_leave_no_reply_objects_after_the_caller_stops`). A provider that does not declare request/reply calls `AssertRejectedAtStartupAsync` from its own `[Fact]` instead. The timeout scenario starts and stops a responder host before calling, so a broker that refuses sends to unprovisioned destinations still reaches a timeout. Each scenario names its contracts after a fresh run id, so leaves may share one broker container.
+Derive the leaf from `TransportRequestReplyConformanceTestsBase` and implement `CreateDriverAsync`; the base runs each scenario as its own `[Fact]` with `AbortToken`: round trip, polymorphic response contract (an abstract response with `[JsonDerivedType]` subtypes), two callers, responder failure, no responder, timeout without a running responder, late reply, foreign reply address, restarted caller, tenant flow, and stopped-caller cleanup (`should_leave_no_reply_objects_after_the_caller_stops`). A provider that does not declare request/reply calls `AssertRejectedAtStartupAsync` from its own `[Fact]` instead. The timeout scenario starts and stops a responder host before calling, so a broker that refuses sends to unprovisioned destinations still reaches a timeout. Each scenario names its contracts after a fresh run id, so leaves may share one broker container.
 
 ## Creating Transport Provider Tests
 

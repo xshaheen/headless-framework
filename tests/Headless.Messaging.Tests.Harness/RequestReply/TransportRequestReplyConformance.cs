@@ -52,6 +52,54 @@ public static class TransportRequestReplyConformance
     }
 
     /// <summary>
+    /// A responder that declares an abstract response contract with <c>[JsonDerivedType]</c> subtypes answers with a
+    /// subtype, and the caller receives that subtype with its own members, for each subtype the contract lists.
+    /// </summary>
+    public static async Task AssertPolymorphicResponseRoundTripAsync(
+        TransportProviderConformanceDriver driver,
+        CancellationToken cancellationToken
+    )
+    {
+        _RequireSupport(driver);
+        var contracts = new RequestReplyConformanceContracts();
+        await using var responder = await RequestReplyConformanceHost.StartResponderAsync(
+            driver,
+            contracts,
+            cancellationToken
+        );
+        await using var caller = await RequestReplyConformanceHost.StartCallerAsync(
+            driver,
+            contracts,
+            cancellationToken
+        );
+        var requests = caller.Services.GetRequiredService<IRequestClient>();
+        const string outOfStockSku = ConformanceStockDesk.OutOfStockPrefix + "sku-2";
+
+        var inStock = await requests.RequestAsync<ConformanceStockRequest, ConformanceStock>(
+            new ConformanceStockRequest("sku-1"),
+            _Patient,
+            cancellationToken
+        );
+        var outOfStock = await requests.RequestAsync<ConformanceStockRequest, ConformanceStock>(
+            new ConformanceStockRequest(outOfStockSku),
+            _Patient,
+            cancellationToken
+        );
+
+        inStock
+            .Should()
+            .BeOfType<ConformanceInStock>()
+            .Which.Should()
+            .Be(new ConformanceInStock("sku-1", ConformanceStockDesk.Quantity));
+        outOfStock
+            .Should()
+            .BeOfType<ConformanceOutOfStock>()
+            .Which.Should()
+            .Be(new ConformanceOutOfStock(outOfStockSku, ConformanceStockDesk.RestockOn));
+        responder.Probe.Handled.Should().Equal("stock:sku-1", "stock:" + outOfStockSku);
+    }
+
+    /// <summary>
     /// A header the responder sets reaches the caller unchanged, and none of the reply protocol's own headers reach it.
     /// </summary>
     public static async Task AssertReplyHeadersRoundTripAsync(

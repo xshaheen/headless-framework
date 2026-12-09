@@ -5,11 +5,12 @@ packages:
 
 # Run recurring jobs
 
-> Part of [Jobs](../jobs.md). Declare cron jobs and seed them at deploy time, create recurring definitions at run time, pause and resume them, and control missed runs, overlap, time zones, and DST.
+> Part of [Jobs](../jobs.md). Declare cron jobs and seed them at deploy time, create recurring definitions at run time, publish messages from them without duplicates, pause and resume them, and control missed runs, overlap, time zones, and DST.
 
 ## Cron expressions and time zones
 
 - **Six fields, seconds first.** `"0 */5 * * * *"` fires every five minutes. A five-field expression is rejected (`HF003` on the attribute). A value that starts with `%`, such as `"%Reports:UsCron%"`, names a configuration key resolved per host at startup.
+- **Month and day names.** The month and day-of-week fields take English names in any case, alone, in lists, and in ranges: `"0 0 9 * * MON-FRI"`, `"0 0 0 1 JAN,JUL *"`. A name is any leading part of the full name (`MON`, `Monday`, `Thurs`). Use the three-letter form, because a shorter part resolves to the first name it starts, so `T` is Tuesday and `MA` is March. A step after `/` is always a number. Write a range low to high (`MON-FRI`). A `[Job]` attribute value such as `FRI-MON` fails with `HF003`. A `%Section:Key` value or a run-time definition is not checked for this, and the scheduler runs `FRI-MON` as `MON-FRI`, not Friday through Monday.
 - **Zone.** A definition uses its own `TimeZone` (attribute) or `RecurringJobOptions.TimeZoneId`, else the scheduler's `SchedulerTimeZone`. Both must be IANA zones. An unknown or non-IANA `TimeZoneId` is rejected. `AddHeadlessJobs` throws `InvalidOperationException` when `SchedulerTimeZone` has no IANA id, such as a Windows id, a custom zone, or a non-IANA `TimeZoneInfo.Local`. `TimeZoneInfo.Utc` is accepted.
 - **Same zone on every node.** When nodes disagree, a tick still never runs twice, but each tick fires at the time projected in the zone of whichever node advanced it last, and missed-run detection can be wrong. Nodes with different `SchedulerTimeZone` also never reach [fleet agreement](#fleet-agreement).
 - **Occurrences are stored in UTC.** Each firing creates a `CronJobOccurrenceEntity` with its own `Id`, claimed and run like a time job.
@@ -126,6 +127,39 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 - Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement.
 
 **Verify:** the returned id resolves through `ICronJobManager` or the dashboard's Cron jobs view, with its next fire time.
+
+## Publish a message from a recurring job
+
+When a cron job publishes a message through `IBus`, set the publish's `MessageId` from the occurrence's `JobContext.Id`. A retry or crash re-run of the same occurrence then publishes under the same id, and the consumer's inbox admits the repeat as a duplicate instead of running the handler again. Without an explicit id, each attempt gets a fresh one, and a job that fails after its publish sends the message twice.
+
+```csharp
+using Headless.Jobs;
+using Headless.Messaging;
+
+public sealed record InvoiceRunDue(DateTimeOffset DueAt);
+
+[Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
+public sealed class InvoiceRunJob(IBus bus) : IJob
+{
+    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        var message = new InvoiceRunDue(new DateTimeOffset(context.ScheduledFor, TimeSpan.Zero));
+
+        // context.Id is the occurrence's row id: every attempt of this occurrence publishes under one message id.
+        await bus.PublishAsync(
+            message,
+            new PublishOptions { MessageId = $"billing.invoice-run:{context.Id:N}" },
+            cancellationToken
+        );
+    }
+}
+```
+
+- **What deduplicates.** The consumer's inbox, for a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, while the first copy's inbox row is retained (`InboxRetention`, 30 days by default). The outbox stores each attempt's publish as its own row. [When a publish throws](../messaging/publishing.md#when-a-publish-throws) lists the cases where the handler can still run twice, so keep it idempotent by business key.
+- **What shares an id.** `JobContext.Id` stays the same across retries, crash re-runs, and requeues of one occurrence. The next tick, and a misfire recovery run, are new occurrences with new ids, so each publishes a new message. When the message must be unique per period whichever occurrence sends it, build the id from `context.ScheduledFor` instead.
+- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
+
+**Verify:** in an integration test on PostgreSQL or SQL Server messaging storage, give the job one retry and make it throw after the publish on its first attempt (`context.RetryCount == 0`). Assert that the job ran twice and the consumer's handler ran once. The dashboard's Published view shows two rows under one message id.
 
 ## Pause and resume
 

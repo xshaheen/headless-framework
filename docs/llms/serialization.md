@@ -229,7 +229,7 @@ The converters live in namespace `Headless.Serializer.Converters`. Add them to y
 | `StringToGuidJsonConverter`, `NullableStringToGuidJsonConverter` | `Guid` and `Guid?` from the N, D, B, P, and X formats |
 | `StringToBooleanJsonConverter` | `bool` from the strings `"true"` and `"false"` |
 | `SingleOrListJsonConverter<TItem>`, `SingleOrHashsetJsonConverter<TItem>` | Accept a single value or an array, as `List<TItem?>` or `HashSet<TItem?>` |
-| `ObjectToInferredTypesJsonConverter` | Reads `object` as `bool`, `long` for an integer that fits, `decimal` for other numbers (`double` when `decimal` cannot hold the value), `string` for every string, and `JsonElement` for objects and arrays. It never turns a string into a date; parse a date string yourself |
+| `ObjectToInferredTypesJsonConverter` | Reads `object` as `bool`, `long` for an integer that fits, `decimal` for other numbers (`double` when `decimal` cannot hold the value), `string` for every string, and `JsonElement` for objects and arrays. It never turns a string into a date; parse a date string yourself. Writes `object` the way System.Text.Json does: a value whose type a `[JsonDerivedType]` base lists gets its `$type` discriminator, so a reader of the base gets the subtype back, and a subtype the base does not list throws `NotSupportedException` |
 | `CollectionItemJsonConverter<TDatatype, TConverterType>` | Applies a per-item converter to any `IEnumerable` |
 
 #### Type info modifiers

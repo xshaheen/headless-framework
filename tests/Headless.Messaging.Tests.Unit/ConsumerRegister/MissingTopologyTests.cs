@@ -43,6 +43,26 @@ public sealed class MissingTopologyTests : TestBase
         await host.WithinBoundAsync(host.Register().OnTopologyChangedAsync(AbortToken).AsTask(), AbortToken);
     }
 
+    // The transport check also runs once as the host starts, and rebuilds the subscription the start left unhealthy on
+    // its own, after the host has started. Provisioning while that rebuild's client is still starting lets it heal the
+    // subscription, and the check the test runs then finds nothing to rebuild. Once that rebuild reports the topology
+    // missing again, no client of the subscription is starting until the next check, so provisioning then leaves the
+    // rebuild to the check the test runs.
+    private static async Task _ProvisionAfterStartupCheckAsync(SimulationHost host, SimulatedTopology topology)
+    {
+        await host.WithinBoundAsync(
+            host.GetRequiredService<RegisterEventLog>()
+                .WhenAsync(static log =>
+                    log.SkipWhile(static e => !string.Equals(e.Name, "TransportUnhealthy", StringComparison.Ordinal))
+                        .Any(static e => string.Equals(e.Name, "ConsumerTopologyMissing", StringComparison.Ordinal))
+                ),
+            AbortToken
+        );
+        host.Register().IsHealthy().Should().BeFalse("the startup check's rebuild found the topology missing too");
+
+        topology.Provision();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -71,7 +91,7 @@ public sealed class MissingTopologyTests : TestBase
         await host.WithinBoundAsync(probe.WhenCompletedAsync("refund-1", 1), AbortToken);
 
         // and when: the deployment provisions the topology, and the next transport check runs
-        topology.Provision();
+        await _ProvisionAfterStartupCheckAsync(host, topology);
         await _RunTransportCheckAsync(host);
         host.Register().IsHealthy().Should().BeTrue();
 
@@ -117,7 +137,7 @@ public sealed class MissingTopologyTests : TestBase
         await host.WithinBoundAsync(probe.WhenCompletedAsync("refund-1", 1), AbortToken);
 
         // and when: the deployment provisions the topology, and the next transport check runs
-        topology.Provision();
+        await _ProvisionAfterStartupCheckAsync(host, topology);
         await _RunTransportCheckAsync(host);
         host.Register().IsHealthy().Should().BeTrue();
 

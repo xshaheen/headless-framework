@@ -69,6 +69,7 @@ internal static class LedgerHosts
             services =>
             {
                 services.AddSingleton(probe);
+                RegisterEventLog.AddTo(services);
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.Message<PipelineOrder>(PipelineOrder.Name);
