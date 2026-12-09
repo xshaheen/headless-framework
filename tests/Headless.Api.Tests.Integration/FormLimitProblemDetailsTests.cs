@@ -74,6 +74,57 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
+    [InlineData("/mvc/form-limits/fields")]
+    [InlineData("/minimal/form-limits/fields")]
+    [InlineData("/middleware/form-limits")]
+    public async Task should_answer_413_without_a_problem_body_when_the_client_takes_no_json(string path)
+    {
+        // given - a client that accepts only plain text gets the host's default response, with the request's status
+        await using var app = await _CreateAppAsync();
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = _CreateForm(_TooManyFields) };
+        request.Headers.Accept.ParseAdd("text/plain");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+    }
+
+    [Fact]
+    public async Task should_keep_the_bad_request_problem_when_use_headless_runs_no_exception_handler()
+    {
+        // given - without the exception handler a thrown binding failure would reach the server and close the connection
+        await using var app = await _CreateAppAsync(useExceptionHandler: false);
+        using var client = _CreateClient(app);
+        using var content = _CreateForm(_TooManyFields);
+
+        // when
+        using var response = await client.PostAsync("/minimal/form-limits/fields", content, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+    }
+
+    [Fact]
+    public async Task should_leave_a_malformed_form_read_by_middleware_to_the_host_default()
+    {
+        // given - the form reader's malformed-form error is not a limit, so the handler does not claim it
+        await using var app = await _CreateAppAsync();
+        using var client = _CreateClient(app);
+        using var content = new ByteArrayContent("name=a"u8.ToArray());
+        content.Headers.ContentType = new MediaTypeHeaderValue("multipart/form-data");
+
+        // when
+        using var response = await client.PostAsync("/middleware/form-limits", content, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+    }
+
+    [Theory]
     [InlineData(_TooManyFields)]
     [InlineData(_OversizedFile)]
     public async Task should_keep_the_bare_bad_request_when_the_app_turns_throw_on_bad_request_off(string form)
@@ -177,7 +228,11 @@ public sealed class FormLimitProblemDetailsTests : TestBase
 #pragma warning restore CA2000
     }
 
-    private async Task<WebApplication> _CreateAppAsync(bool? throwOnBadRequest = null, long? maxRequestBodySize = null)
+    private async Task<WebApplication> _CreateAppAsync(
+        bool? throwOnBadRequest = null,
+        long? maxRequestBodySize = null,
+        bool useExceptionHandler = true
+    )
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -212,6 +267,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         {
             options.UseHttpsRedirection = false;
             options.UseHsts = false;
+            options.UseExceptionHandler = useExceptionHandler;
         });
 
         // Middleware that reads the form before any endpoint binds it, as a request fingerprint or an audit step does.

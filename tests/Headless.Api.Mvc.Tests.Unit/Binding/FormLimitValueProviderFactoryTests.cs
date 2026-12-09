@@ -82,6 +82,40 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
     }
 
     [Fact]
+    public async Task should_read_the_form_outside_a_controller_as_mvc_form_value_providers_would()
+    {
+        // given - a Razor page or another action context with no per-request factory list
+        var httpContext = _CreateHttpContext(_UrlEncoded, new MemoryStream("a=1&b=2&c=3"u8.ToArray()));
+        var context = new ValueProviderFactoryContext(
+            new ActionContext(httpContext, new RouteData(), new ControllerActionDescriptor())
+        );
+
+        // when
+        var act = () => new FormLimitValueProviderFactory().CreateValueProviderAsync(context);
+
+        // then
+        (await act.Should().ThrowExactlyAsync<BadHttpRequestException>())
+            .Which.StatusCode.Should()
+            .Be(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    [Fact]
+    public async Task should_leave_a_dropped_connection_to_mvc_form_value_providers()
+    {
+        // given - the body read fails the way a client that disconnects mid-upload fails it
+        var httpContext = _CreateHttpContext(_UrlEncoded, new FailingStream());
+        var context = new ValueProviderFactoryContext(
+            new ActionContext(httpContext, new RouteData(), new ControllerActionDescriptor())
+        );
+
+        // when
+        var act = () => new FormLimitValueProviderFactory().CreateValueProviderAsync(context);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public void should_register_once_ahead_of_mvc_form_value_providers()
     {
         // given
@@ -105,12 +139,10 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
         bool formFactoriesPresent = true
     )
     {
-        var httpContext = new DefaultHttpContext
-        {
-            Request = { ContentType = contentType, Body = new MemoryStream(Encoding.UTF8.GetBytes(body)) },
-        };
-        httpContext.Features.Set<IFormFeature>(
-            new FormFeature(httpContext.Request, new FormOptions { ValueCountLimit = valueCountLimit })
+        var httpContext = _CreateHttpContext(
+            contentType,
+            new MemoryStream(Encoding.UTF8.GetBytes(body)),
+            valueCountLimit
         );
 
         var controller = new ControllerContext(
@@ -123,5 +155,31 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
         };
 
         return new ValueProviderFactoryContext(controller);
+    }
+
+    private static DefaultHttpContext _CreateHttpContext(string contentType, Stream body, int valueCountLimit = 2)
+    {
+        var httpContext = new DefaultHttpContext { Request = { ContentType = contentType, Body = body } };
+        httpContext.Features.Set<IFormFeature>(
+            new FormFeature(httpContext.Request, new FormOptions { ValueCountLimit = valueCountLimit })
+        );
+
+        return httpContext;
+    }
+
+    private sealed class FailingStream : MemoryStream
+    {
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken
+        ) => throw new IOException("The client disconnected.");
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            throw new IOException("The client disconnected.");
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new IOException("The client disconnected.");
     }
 }

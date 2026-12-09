@@ -113,7 +113,7 @@ The exception handler covers MVC actions, Minimal API endpoints, and middleware 
 | --- | --- | --- |
 | 1 | `UseForwardedHeaders()` with the app's `ForwardedHeadersOptions` from DI, then `TrustForwardedHeadersFromAnyProxy` and `ConfigureForwardedHeaders` | `UseForwardedHeaders` |
 | 2 | `UseResponseCompression()` | `UseResponseCompression` |
-| 3 | `UseStatusCodePages()`, then `UseStatusCodesRewriter()`, which writes bare 400, 401, 403, and 404 responses as `application/problem+json` | `UseStatusCodePages` |
+| 3 | `UseStatusCodePages()`, then `UseStatusCodesRewriter()`, which writes bare 400, 401, 403, 404, and 413 responses as `application/problem+json` | `UseStatusCodePages` |
 | 4 | `UseExceptionHandler()`, which maps framework-known exceptions | `UseExceptionHandler` |
 | 5 | `UseHttpsRedirection()`, never in Development or Test | `UseHttpsRedirection` |
 | 6 | `UseHsts()`, never in Development or Test | `UseHsts` |
@@ -236,7 +236,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 
 ### API and behavior
 
-- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. It also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to `false` after this call. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
+- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. It also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to `false` after this call. `UseHeadless(options => options.UseExceptionHandler = false)` leaves ASP.NET Core's default in place, because a thrown binding failure needs the exception handler middleware. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
 - `GeneralMessageDescriber.TenantRequired()` (`g:tenant_required`), `CrossTenantWrite()` (`g:cross_tenant_write`), `TenantMismatch()` (`g:tenant_mismatch`), `InvalidRequestType()` (`g:invalid_request_type`), and `InvalidParameterValue(parameter)` (`g:invalid_parameter_value`, which MVC answers when a request value cannot be bound): per-call localized descriptors. Their codes are on `GeneralErrorCodes`.
 - `AddHeadlessApiResponseCompression()`: Brotli and Gzip at `Fastest` level. Adds `application/problem+json`, `image/svg+xml`, and `image/x-icon` to the compressed MIME types.
 - `AddHeadlessAntiforgery()`: registers antiforgery services.

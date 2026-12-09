@@ -98,7 +98,8 @@ public static class SetupApiServices
         /// <para>
         /// It also turns on <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API
         /// binding failure reaches the handler instead of ending as a bare 400. Set it back to <see langword="false"/>
-        /// after this call to keep ASP.NET Core's bare status codes.
+        /// after this call to keep ASP.NET Core's bare status codes. <c>UseHeadless</c> leaves ASP.NET Core's default in
+        /// place when its exception handler step is off, because a thrown binding failure needs that middleware.
         /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
@@ -146,11 +147,13 @@ public static class SetupApiServices
 
             // A Minimal API binding failure must reach the handler above: a bare 400 hides a form over its limits.
             // TryAddEnumerable keeps a repeated call from re-enabling an option the application turned off in between.
+            // One instance serves both registrations, so UseHeadless can switch it off with its exception handler.
+            services.TryAddSingleton<ThrowOnBadRequestRouteHandlerOptions>();
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<
                     IConfigureOptions<RouteHandlerOptions>,
                     ThrowOnBadRequestRouteHandlerOptions
-                >()
+                >(static provider => provider.GetRequiredService<ThrowOnBadRequestRouteHandlerOptions>())
             );
 
             return services;

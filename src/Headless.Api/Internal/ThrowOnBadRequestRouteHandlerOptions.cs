@@ -11,15 +11,29 @@ namespace Headless.Api;
 /// cannot be bound reaches <see cref="HeadlessApiExceptionHandler"/> as a <see cref="BadHttpRequestException"/>.
 /// </summary>
 /// <remarks>
+/// <para>
 /// With the option off (ASP.NET Core's default outside Development) the request delegate factory answers a bare 400
 /// and keeps the cause to itself, so a form over its limits looks like a malformed one and an unsupported content
-/// type gets no problem body. The handler answers the same bad-request problem the bare 400 was rewritten to, so
-/// nothing else changes. Registered once, before the application's own configuration, which can still turn it off.
+/// type gets no problem body. The handler answers the same bad-request problem the bare 400 was rewritten to.
+/// Registered once, before the application's own configuration, which can still turn it off.
+/// </para>
+/// <para>
+/// Throwing is safe only where the exception handler middleware runs: without it, the exception reaches the server,
+/// which closes the connection. <c>UseHeadless</c> sets <see cref="Enabled"/> to <see langword="false"/> when its
+/// exception handler step is off, which leaves ASP.NET Core's default in place. The options are read when the
+/// endpoints are first built, after the pipeline is configured.
+/// </para>
 /// </remarks>
 internal sealed class ThrowOnBadRequestRouteHandlerOptions : IConfigureOptions<RouteHandlerOptions>
 {
+    /// <summary>Whether the option is turned on; <c>UseHeadless</c> turns it off with its exception handler.</summary>
+    public bool Enabled { get; set; } = true;
+
     public void Configure(RouteHandlerOptions options)
     {
-        options.ThrowOnBadRequest = true;
+        if (Enabled)
+        {
+            options.ThrowOnBadRequest = true;
+        }
     }
 }

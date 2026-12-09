@@ -106,6 +106,9 @@ internal sealed partial class HeadlessApiExceptionHandler(
         int statusCode;
         int? retryAfterSeconds = null;
         var noStore = false;
+        // A request the server could not read is the client's fault whatever it accepts, so its status survives a
+        // client that takes no JSON instead of becoming the host's 500.
+        var unreadableRequest = false;
 
         try
         {
@@ -287,6 +290,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     // the body keeps exception text out. ASP.NET Core records nothing for an exception an
                     // IExceptionHandler handled, so without this the reason is lost.
                     _LogBadHttpRequest(logger, badRequest, statusCode);
+                    unreadableRequest = true;
                     problemDetails =
                         statusCode == StatusCodes.Status400BadRequest
                             ? problemDetailsCreator.BadRequest()
@@ -298,6 +302,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 case InvalidDataException formLimit when FormLimitExceeded.Is(formLimit):
                     _LogBadHttpRequest(logger, formLimit, StatusCodes.Status413PayloadTooLarge);
                     statusCode = StatusCodes.Status413PayloadTooLarge;
+                    unreadableRequest = true;
                     problemDetails = _CreateNormalized(statusCode);
                     break;
 
@@ -334,6 +339,11 @@ internal sealed partial class HeadlessApiExceptionHandler(
         // default page render. Empty/missing Accept counts as "accept everything".
         if (!_AcceptsJsonProblemDetails(httpContext.Request))
         {
+            if (unreadableRequest && !httpContext.Response.HasStarted)
+            {
+                httpContext.Response.StatusCode = statusCode;
+            }
+
             return false;
         }
 

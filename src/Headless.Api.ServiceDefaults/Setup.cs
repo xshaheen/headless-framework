@@ -462,6 +462,12 @@ public static class SetupApi
         {
             _UseExceptionHandler(app, options);
         }
+        else if (app.Services.GetService<ThrowOnBadRequestRouteHandlerOptions>() is { } throwOnBadRequest)
+        {
+            // Without the exception handler a thrown binding failure reaches the server, which closes the connection,
+            // so Minimal API binding failures keep ASP.NET Core's bare status codes.
+            throwOnBadRequest.Enabled = false;
+        }
 
         if (options.UseHttpsRedirection && enforceHttps)
         {

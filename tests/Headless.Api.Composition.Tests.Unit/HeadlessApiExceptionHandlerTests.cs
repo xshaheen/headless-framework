@@ -641,6 +641,23 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         _AssertWrittenProblem(harness, httpContext, StatusCodes.Status400BadRequest);
     }
 
+    [Fact]
+    public async Task should_keep_413_without_a_body_when_the_client_takes_no_json()
+    {
+        // given - a browser form post that accepts only HTML
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Accept = "text/html";
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, _CreateFormLimitException(), AbortToken);
+
+        // then - the host writes its default page with the request's status, not a 500
+        result.Should().BeFalse();
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+    }
+
     private static InvalidDataException _CreateFormLimitException()
     {
         try
