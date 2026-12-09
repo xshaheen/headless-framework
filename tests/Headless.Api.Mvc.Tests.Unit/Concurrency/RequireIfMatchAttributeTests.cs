@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
 
 namespace Tests.Concurrency;
 
@@ -200,6 +201,18 @@ public sealed class RequireIfMatchAttributeTests : TestBase
                 Arg.Any<string>(),
                 Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfNoneMatchInvalid)
             );
+    }
+
+    [Fact]
+    public async Task should_return_400_when_a_create_only_action_gets_two_if_none_match_fields()
+    {
+        var (context, ifMatch) = _CreateContext(allowCreateOnly: true);
+        context.HttpContext.Request.Headers.IfNoneMatch = new StringValues(["*", "*"]);
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
+
+        context.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
+        ifMatch.IsCreateOnly.Should().BeFalse();
     }
 
     [Fact]
