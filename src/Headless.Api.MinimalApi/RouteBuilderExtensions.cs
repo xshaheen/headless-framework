@@ -9,23 +9,82 @@ namespace Headless.Api;
 [PublicAPI]
 public static class RouteBuilderExtensions
 {
-    /// <summary>Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint.</summary>
-    /// <param name="builder">The route handler builder to configure.</param>
+    /// <summary>
+    /// Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint, or every endpoint of the
+    /// group.
+    /// </summary>
+    /// <remarks>
+    /// It adds <see cref="RequireIfMatchAttribute"/> metadata and checks the header before the handler's arguments are
+    /// bound. A handler that already carries <c>[RequireIfMatch]</c> under <see cref="ApplyEndpointAttributes{TBuilder}"/>
+    /// is checked once.
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
-    public static RouteHandlerBuilder RequireIfMatch(this RouteHandlerBuilder builder)
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder RequireIfMatch<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
     {
-        return builder.WithMetadata(new RequireIfMatchAttribute()).AddEndpointFilter(new IfMatchEndpointFilter());
+        Argument.IsNotNull(builder);
+
+        builder.WithMetadata(new RequireIfMatchAttribute());
+        // It wraps the request delegate, which exists only once the endpoint is built, so it is a final convention.
+        builder.Finally(static endpoint => EndpointAttributeConventions.ApplyIfMatch(endpoint));
+
+        return builder;
     }
 
     /// <summary>
     /// Emits an <c>ETag</c> response field when a successful endpoint result exposes
-    /// <see cref="IHasEntityTag"/>.
+    /// <see cref="IHasEntityTag"/>, on the endpoint or every endpoint of the group.
     /// </summary>
-    /// <param name="builder">The route handler builder to configure.</param>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
-    public static RouteHandlerBuilder WithEntityTag(this RouteHandlerBuilder builder)
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder WithEntityTag<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
     {
+        Argument.IsNotNull(builder);
+
         return builder.AddEndpointFilter(new EntityTagResponseEndpointFilter());
+    }
+
+    /// <summary>
+    /// Makes the request attributes a handler carries act on every endpoint the builder configures, as they act on an
+    /// MVC action: <see cref="RequireIfMatchAttribute"/> answers 428 or 400 for a missing or invalid <c>If-Match</c>,
+    /// <see cref="RequireEnvironmentAttribute"/> and <see cref="BlockInEnvironmentAttribute"/> (any
+    /// <see cref="IEnvironmentRestrictionMetadata"/>) answer 404 outside their environment, and
+    /// <see cref="VaryByAcceptLanguageAttribute"/> adds <c>Accept-Language</c> to <c>Vary</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It reads the endpoint's final metadata: the handler's own attributes, and the same attributes added with
+    /// <c>WithMetadata(...)</c> on the endpoint or a group. Each check reads only the request, so it runs before the
+    /// handler's arguments are bound, the environment check first. An endpoint that carries none of the attributes runs
+    /// unchanged.
+    /// </para>
+    /// <para>
+    /// <see cref="HeadlessApiSurfaceEndpointRouteBuilderExtensions.MapApiSurface"/> applies it to every endpoint of a
+    /// surface; call it on any other group or endpoint. Applying it twice, or beside <see cref="RequireIfMatch{TBuilder}"/>
+    /// or <c>VaryByAcceptLanguage()</c>, runs each check once. MVC actions are left alone, because MVC runs the same
+    /// attributes as filters.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder ApplyEndpointAttributes<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        // A group's regular conventions run before the handler's attributes join the endpoint's metadata, and the checks
+        // wrap the request delegate, so it is a final convention.
+        builder.Finally(static endpoint => EndpointAttributeConventions.Apply(endpoint));
+
+        return builder;
     }
 
     /// <summary>

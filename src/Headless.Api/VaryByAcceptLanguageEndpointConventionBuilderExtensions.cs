@@ -2,8 +2,6 @@
 
 using Headless.Checks;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -27,9 +25,10 @@ public static class VaryByAcceptLanguageEndpointConventionBuilderExtensions
         /// The name is added before the handler runs, so response caching stores the entry per language, and again
         /// just before the response sends its headers, so a <c>Vary</c> value the handler assigns outright keeps its
         /// names and still gains <c>Accept-Language</c> once on the wire. Works on Minimal API endpoints, route groups, and
-        /// <c>MapControllers()</c>; for one MVC action, use <c>[VaryByAcceptLanguage]</c> from
-        /// <c>Headless.Api.Mvc</c>. MVC's <c>[ResponseCache]</c> clears <c>Vary</c> after the first append, so mark an
-        /// action that carries it with the attribute, which runs after it. It sets only the response header: ASP.NET Core output caching ignores
+        /// <c>MapControllers()</c>, and marks an endpoint once however many of them, and its
+        /// <see cref="VaryByAcceptLanguageAttribute"/>, apply. MVC's <c>[ResponseCache]</c> clears <c>Vary</c> after the
+        /// first append, so mark an action that carries it with the attribute, which runs after it. It sets only the
+        /// response header: ASP.NET Core output caching ignores
         /// <c>Vary</c>, so vary an output-cache policy with <c>SetVaryByHeader("Accept-Language")</c> instead.
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
@@ -37,20 +36,7 @@ public static class VaryByAcceptLanguageEndpointConventionBuilderExtensions
         {
             Argument.IsNotNull(builder);
 
-            builder.Add(static endpoint =>
-            {
-                if (endpoint.RequestDelegate is { } next)
-                {
-                    endpoint.RequestDelegate = context =>
-                    {
-                        // Up front for response and output caching, which read Vary on the first body write, before
-                        // any OnStarting callback; again on starting for a handler that assigned Vary outright.
-                        ResponseVary.Append(context.Response, HeaderNames.AcceptLanguage);
-                        ResponseVary.AppendOnStarting(context.Response, HeaderNames.AcceptLanguage);
-                        return next(context);
-                    };
-                }
-            });
+            builder.Add(static endpoint => AcceptLanguageVary.Apply(endpoint));
 
             return builder;
         }

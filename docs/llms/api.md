@@ -40,7 +40,7 @@ Other packages:
 - Antiforgery is off by default. For cookie-authenticated apps, set `options.Antiforgery.Enabled = true` and call `app.UseAntiforgery()` yourself after `UseAuthentication()` and `UseAuthorization()`. Bearer-token APIs leave it off.
 - Inject `IRequestContext` for the request's user, tenant, locale, time zone, and correlation ID. Do not read `HttpContext` in service code.
 - Branch on a problem's `error.code`, `title`, or `type`, never on `detail` or a description: those are localized. Call a `*MessageDescriber` factory per response, never cache its result in a `static`. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
-- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (Minimal API, route group, or `MapControllers()`) or `[VaryByAcceptLanguage]` (one MVC action or controller). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. Mark an action that carries `[ResponseCache]` with `[VaryByAcceptLanguage]`, not the convention. See [Vary on the request language](#vary-on-the-request-language).
+- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (Minimal API, route group, or `MapControllers()`) or `[VaryByAcceptLanguage]` (one MVC action or controller, or one Minimal API handler under `ApplyEndpointAttributes()`). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. Mark an action that carries `[ResponseCache]` with `[VaryByAcceptLanguage]`, not the convention. See [Vary on the request language](#vary-on-the-request-language).
 - Write a CORS policy in code with ASP.NET Core's `AddCors`, or bind it from configuration with `services.AddHeadlessCors(configuration.GetSection("Cors"))`. Never combine `SetIsOriginAllowed(_ => true)` with `AllowCredentials()`: that reflects every origin and hands it the user's session. Approve origins known only at request time (tenant custom domains) through an `ICorsOriginSource`. See [CORS](#cors).
 - Use `AddHeadlessAllowAnyCors()` in Development only. It never allows credentials and fails startup outside Development unless `AllowAnyOriginOutsideDevelopment` is set for a deliberately public API.
 - Do not treat CORS as protection from non-browser callers. Native mobile clients send no `Origin` header, so no policy applies to them.
@@ -49,6 +49,7 @@ Other packages:
 - For response replay, register `services.AddHeadlessIdempotency(...)` with a provider and `services.AddHeadlessHttpIdempotency(...)`, then place `app.UseHeadlessHttpIdempotency()` after `UseAuthorization()` and `UseHeadlessTenancy()`, so a request that fails authentication or authorization never admits a key. Keep response compression outside it (`UseHeadless()` already does). Change the key header only globally through `AddHeadlessHttpIdempotency(o => o.HeaderName = ...)`: a per-endpoint `HeaderName` set through `.WithIdempotency()` is ignored.
 - `Basic` and `ApiKey` handlers authenticate only credentials sent for their own scheme. A cookie or bearer principal does not satisfy an endpoint that requires `Basic` or `ApiKey`. Query-string API keys work only with `AllowApiKeyInQueryString = true`.
 - `AddHeadless()` registers neither `IFieldEncryptor` nor `IBlindIndexer`. An app that encrypts values, including encrypted `Headless.Settings` definitions, calls `AddHeadlessEncryption(...)`. See [Encryption](encryption.md).
+- On a Minimal API handler, `[RequireIfMatch]`, `[RequireEnvironment]`, `[BlockInEnvironment]`, and `[VaryByAcceptLanguage]` act only under `.ApplyEndpointAttributes()`, which `MapApiSurface(...)` applies. On an endpoint outside a surface, call it on the endpoint or its group. Do not rely on the attribute alone: `Headless.OpenApi` documents a required `If-Match` or hides the endpoint, while the endpoint ignores the attribute. See [Headless.Api.MinimalApi](#headlessapiminimalapi).
 - Prefer `Headless.Api.MinimalApi` for new projects. Call `.ValidateArguments()` on a route group. Use `.Validate<T>()` on one endpoint only when the group convention does not fit, and never both for one argument. Return `ApiResult` through `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper, not a hand-written bridge.
 - Validate a mediator request in one place: either at the endpoint (`ValidateArguments()`, `AddHeadlessMvcArgumentValidation()`) or in the mediator (`AddMediatorValidationRequestBehavior()`), never both. With both, every validator runs twice.
 - For MVC, inherit from `ApiControllerBase` and call `ConfigureHeadlessMvc()`. Do not configure `MvcOptions` by hand for what it covers.
@@ -116,15 +117,18 @@ app.MapGroup("/catalog").VaryByAcceptLanguage();
 // Every controller action at once.
 app.MapControllers().VaryByAcceptLanguage();
 
-// MVC: one action or one controller (Headless.Api.Mvc).
+// MVC: one action or one controller.
 [HttpGet("{id}")]
 [VaryByAcceptLanguage]
 public IActionResult GetProduct(int id) => Ok(_products.Find(id));
+
+// Minimal API: one handler, under ApplyEndpointAttributes() (MapApiSurface applies it).
+app.MapGroup("/products").ApplyEndpointAttributes().MapGet("/{id}", [VaryByAcceptLanguage] (int id) => GetProduct(id));
 ```
 
 - The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
 - MVC's `[ResponseCache]` clears `Vary` on every action it marks, after the convention's first append, so under `UseResponseCaching()` the convention cannot key that action by language. Mark such an action `[VaryByAcceptLanguage]` instead.
-- The attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included, so the response cache stores one entry per language.
+- On an MVC action, the attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included, so the response cache stores one entry per language. On a Minimal API handler it acts as the convention does. The convention and the attribute on one endpoint add the name once.
 - A name already listed is never added twice, whatever its casing and whether it sits in its own header line or a comma-joined one.
 - ASP.NET Core output caching ignores the response `Vary` header. To cache a localized endpoint with `CacheOutput(...)`, also call `SetVaryByHeader("Accept-Language")` on its policy.
 
@@ -202,7 +206,7 @@ Interfaces and contracts for request context, client information, problem detail
   - Never put an entity name or key in an `EntityNotFound` detail. It belongs in server logs.
   - `ServiceUnavailable` is the 503 for a control that fails closed, such as a limiter whose counter store is unreachable. It writes `Extensions["retryAfter"]` only when you pass `retryAfterSeconds`. Set the matching `Retry-After` header yourself, as with `TooManyRequests`.
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
-- `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles.
+- `RequireIfMatchAttribute`: marks a conditional write for the MVC, Minimal API (under `ApplyEndpointAttributes()`), and OpenAPI concurrency profiles.
 - `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `Responses` (`HttpResponseDescription(statusCode, description)`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
 - Documentation contracts that `Headless.OpenApi` reads:
   - `IEnvironmentRestrictionMetadata.IsAvailableIn(IHostEnvironment)`: endpoint metadata for an endpoint that answers 404 outside some environments. The endpoint is left out of documents generated there.
@@ -284,6 +288,9 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs.
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
 - `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](#vary-on-the-request-language).
+- `[VaryByAcceptLanguage]`: the same behavior on one MVC action or controller, or one Minimal API handler.
+- `[RequireEnvironment(name)]` and `[BlockInEnvironment(name)]`: answer 404 problem details outside, or inside, the named host environment, and the handler never runs. `Headless.OpenApi` leaves the endpoint out of documents generated there. Both work on an MVC action or controller, and on a Minimal API handler.
+  - A Minimal API handler needs `.ApplyEndpointAttributes()` from `Headless.Api.MinimalApi` for these attributes to act. MVC runs them as filters with no setup.
 - HTTP tenant resolution: `ResolveFromClaims()`, `UseHeadlessTenancy()`, `[SkipTenantResolution]`, and `.SkipTenantResolution()`.
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
@@ -1070,7 +1077,8 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
 - `app.MapApiSurface(name)`: maps a surface's route group with its prefix, authorization, tenancy, and OpenAPI tag defaults.
-- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters.
+- `.WithEntityTag()` and `.RequireIfMatch()` on a route group or endpoint: write an `ETag` for a successful `IHasEntityTag` result, and require one strong `If-Match` tag.
+- `.ApplyEndpointAttributes()` on a route group or endpoint: makes the request attributes a handler carries act as they do on an MVC action. `[RequireIfMatch]` answers 428 `g:if_match_required` or 400 `g:if_match_invalid`. `[RequireEnvironment]`, `[BlockInEnvironment]`, and any other `IEnvironmentRestrictionMetadata` answer 404 outside their environment. `[VaryByAcceptLanguage]` adds `Accept-Language` to `Vary`. `MapApiSurface(...)` applies it to every surface endpoint.
 - The extensions and result types are in the `Headless.Api` namespace. Import `Headless.Api` and `Headless.Primitives` (for `ApiResult`). Do not write a local bridge.
 
 ### Design constraints
@@ -1081,6 +1089,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
 - **The `Map*Request`, `Map*Query`, and `Map*Command` helpers bind the whole message from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body. A message whose body also needs a route value, such as `PUT /orders/{id}`, needs its own handler that binds both and calls `DispatchAsync`.
 - **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result or call `ApiResultError.ToHttpResult(httpContext)`.
 - **`ValidateArguments()` decides once per endpoint, when endpoints are built.** It keeps the handler parameters whose type has an `IValidator<T>` registration. An endpoint with none gets no filter. A validator registered after the endpoints are built is not seen. Do not also apply `.Validate<T>()` for the same argument, or its validators run twice.
+- **`ApplyEndpointAttributes()` reads the endpoint's final metadata.** It sees the handler's own attributes and the same attributes added with `.WithMetadata(...)` on the endpoint or a group. Each check reads only the request, so it answers before the handler's arguments are bound: the environment check first, then `If-Match`. An endpoint with none of the attributes runs unchanged. The convention applied from several places, or beside `.RequireIfMatch()` or `.VaryByAcceptLanguage()`, runs each check once. On `MapControllers()` it does nothing, because MVC runs the attributes as filters. Without the convention, an attribute on a handler only changes the OpenAPI document.
 - **`RejectEnumNumbers()` refuses only enum numbers.** Outside the body, ASP.NET Core binds an enum member name exactly as declared, answers its own generic 400 for anything else (other casing, an unknown name, a `[JsonStringEnumMemberName]` alias), and also binds a number. The convention refuses a value whose text, or any comma-separated part of a `[Flags]` value, starts with a digit or a sign. It checks route, query, and header values, a simple `[FromForm]` enum, the direct enum members of a `[FromForm]` type, and the members of an `[AsParameters]` type. An enum nested deeper in a form type is left to ASP.NET Core, which binds a number there. An endpoint with no enum parameter runs unchanged, and applying it twice has no further effect. Other bad simple values (`?page=abc`) and empty values get ASP.NET Core's generic bad-request. The Headless web preset writes enums by member name, so a value a client copies from a response or the OpenAPI document binds as it is. Do not alias an enum you bind from a route, query, header, or form value. Rename the member instead, because an alias binds only from the body.
 - **Validate a mediator request in one place.** With `AddMediatorValidationRequestBehavior()` registered (see [mediator.md](mediator.md)), the validators of a request that a `Map*Request` route or `DispatchAsync` sends run twice: once in the `ValidateArguments()` filter, which answers 422, and again in the mediator, which throws `ValidationException`. An MVC action under `AddHeadlessMvcArgumentValidation()` does the same. An async validator that queries a database doubles its I/O. Pick one. Validate in the mediator when requests also come from message consumers or jobs, and leave HTTP validation off. Otherwise leave the mediator behavior unregistered and validate at the endpoint. Both answer the same 422. The framework does not detect the overlap.
 
@@ -1134,6 +1143,13 @@ app.MapPut(
         await service.UpdateAsync(id, request, ifMatch.EntityTag!, ct)
 ).RequireIfMatch();
 
+// The same check from the handler's attribute: outside a surface, ApplyEndpointAttributes() makes it act.
+orders.ApplyEndpointAttributes().MapPut(
+    "/{id:guid}/notes",
+    [RequireIfMatch] async (Guid id, UpdateNotes request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
+        await service.UpdateNotesAsync(id, request, ifMatch.EntityTag!, ct)
+);
+
 app.Run();
 
 public sealed record GetOrder(Guid Id) : IRequest<ApiResult<OrderView>>;
@@ -1149,7 +1165,7 @@ public sealed record RenameOrderBody(string Name);
 public sealed record RenameOrder(Guid Id, string Name) : IRequest<ApiResult>;
 ```
 
-**Verify:** `POST /orders` with an invalid body answers 422 with `errors`, `GET /orders/{id}` answers with an `ETag` header, and `PUT /orders/{id}/lines` without `If-Match` answers 428 with `g:if_match_required`.
+**Verify:** `POST /orders` with an invalid body answers 422 with `errors`, `GET /orders/{id}` answers with an `ETag` header, and `PUT /orders/{id}/lines` or `PUT /orders/{id}/notes` without `If-Match` answers 428 with `g:if_match_required`.
 
 ### Configuration
 
@@ -1181,13 +1197,13 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 
 ### Runtime behavior
 
-- `MapApiSurface` adds the surface's route, authorization, tenancy, and default-tag conventions, and applies `RejectEnumNumbers()` to every surface endpoint.
+- `MapApiSurface` adds the surface's route, authorization, tenancy, and default-tag conventions, and applies `RejectEnumNumbers()` and `ApplyEndpointAttributes()` to every surface endpoint. A surface endpoint missing from the current environment answers 404 before its enum values are checked.
 - `ConfigureHeadlessMinimalApi` configures `JsonOptions` and nothing else.
 - An `ApiResult` result type publishes its success response to OpenAPI with no `.Produces(...)` call. The error responses come from `Headless.OpenApi`, so no endpoint needs `.ProducesProblem(...)` for 404, 409, or 422.
 - A `ForbiddenError` writes its descriptor's description, after `IErrorDescriptionLocalizer`, as the problem `detail`, and so does an `UnauthorizedError` that carries a descriptor. A thrown `UnauthorizedException`, `ForbiddenException`, `ConflictException`, FluentValidation `ValidationException`, or `EntityNotFoundException` writes the same status and body as the returned `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ValidationError`, or `NotFoundError`. MVC `ToActionResult` shares the mapping.
 - An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
-- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result and reject a missing or invalid `If-Match` before the handler runs.
+- `.WithEntityTag()` writes an `ETag` for a successful `IHasEntityTag` result. `.RequireIfMatch()` and `[RequireIfMatch]` under `ApplyEndpointAttributes()` reject a missing or invalid `If-Match` before the handler's arguments are bound.
 
 ---
 
@@ -1198,7 +1214,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
 ### API and behavior
 
 - `ApiControllerBase`: base controller with common helpers.
-- `BlockInEnvironmentAttribute` and `RequireEnvironmentAttribute`: answer 404 outside their environment, and `Headless.OpenApi` leaves the action out of documents generated there.
+- `[BlockInEnvironment]`, `[RequireEnvironment]`, and `[VaryByAcceptLanguage]` ship in `Headless.Api` and act on actions and controllers as filters. See [Headless.Api](#headlessapi).
 - `UseRedirectToCanonicalUrl()`: URL canonicalization (`RedirectToCanonicalUrlRule`). See [URL Canonicalization](#url-canonicalization).
 - Preconfigured JSON and MVC options.
 - **Enum binding.** An enum bound from a route, query, header, or form value binds by member name in any casing (`?status=Active`, `active`), and as comma-separated names for `[Flags]`. A value with a numeric part (`1`, `-1`, `Read,2`) or an unknown name is a binding failure. A `[JsonStringEnumMemberName]` alias binds only from the body. An explicit `[ModelBinder]` on the parameter still wins.
@@ -1211,7 +1227,6 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
   - `ApiResultError.ToActionResult(...)` returns a plain `ActionResult` and publishes nothing.
 - API versioning integration with API Explorer.
 - Opt-in strong `ETag` responses and `If-Match` validation.
-- `[VaryByAcceptLanguage]`: adds `Accept-Language` to the `Vary` header of the action's or controller's responses. See [Vary on the request language](#vary-on-the-request-language).
 
 ### Install
 

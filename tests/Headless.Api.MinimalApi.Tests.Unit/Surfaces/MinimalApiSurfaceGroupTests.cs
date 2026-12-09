@@ -128,6 +128,31 @@ public sealed class MinimalApiSurfaceGroupTests : TestBase
         _Tags("users").Should().Equal("Users");
     }
 
+    [Fact]
+    public async Task should_require_if_match_on_a_surface_endpoint_whose_handler_is_marked_require_if_match()
+    {
+        // given
+        await using var services = _CreateRequestServices();
+        var endpoints = new DefaultEndpointRouteBuilder(services);
+        endpoints.MapApiSurface("portal").MapPut("/orders", [RequireIfMatch] () => "ran");
+        var context = MinimalApiTestHost.CreateHttpContext(services);
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(context);
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status428PreconditionRequired);
+    }
+
+    private static ServiceProvider _CreateRequestServices()
+    {
+        return MinimalApiTestHost.CreateServices(services =>
+        {
+            services.AddHeadlessMinimalApiEntityTagConcurrency();
+            services.AddHeadlessApiSurface("portal");
+        });
+    }
+
     private sealed class DefaultEndpointRouteBuilder(IServiceProvider sp) : IEndpointRouteBuilder
     {
         public IServiceProvider ServiceProvider { get; } = sp;
