@@ -197,10 +197,19 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
         var healthy = await _server.DeriveAsync();
 
         // when
-        var act = async () => await _server.DisposeAsync();
+        Exception? thrown = null;
+
+        try
+        {
+            await _server.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
 
         // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Stop failed.*");
+        thrown.Should().BeOfType<AggregateException>().Which.InnerExceptions.Should().ContainSingle();
         var server = _server;
         ((Func<IServiceProvider>)(() => server.Services)).Should().ThrowExactly<ObjectDisposedException>();
         ((Func<IServiceProvider>)(() => healthy.Services)).Should().ThrowExactly<ObjectDisposedException>();

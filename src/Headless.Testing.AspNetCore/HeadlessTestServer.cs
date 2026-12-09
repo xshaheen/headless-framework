@@ -547,7 +547,10 @@ public sealed class HeadlessTestServer<TProgram>(
     /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
     /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
     /// <returns>The value returned by <paramref name="action"/>.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the host registers no <see cref="ICurrentTenant"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the host registers no <see cref="ICurrentTenant"/>, or registers one that does not apply the change,
+    /// such as <see cref="NullCurrentTenant"/>.
+    /// </exception>
     public async Task<T> ExecuteScopeAsync<T>(Func<IServiceProvider, Task<T>> action, string? tenantId)
     {
         await using var scope = Services.CreateAsyncScope();
@@ -584,7 +587,10 @@ public sealed class HeadlessTestServer<TProgram>(
     /// </summary>
     /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
     /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
-    /// <exception cref="InvalidOperationException">Thrown when the host registers no <see cref="ICurrentTenant"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the host registers no <see cref="ICurrentTenant"/>, or registers one that does not apply the change,
+    /// such as <see cref="NullCurrentTenant"/>.
+    /// </exception>
     public async Task ExecuteScopeAsync(Func<IServiceProvider, Task> action, string? tenantId)
     {
         await using var scope = Services.CreateAsyncScope();
@@ -726,6 +732,9 @@ public sealed class HeadlessTestServer<TProgram>(
     /// Disposes every variant <see cref="DeriveAsync"/> started that is still running, then the underlying factory,
     /// database connection, and test host. Idempotent.
     /// </summary>
+    /// <exception cref="AggregateException">
+    /// Thrown after this server has stopped when one or more derived servers failed to stop; holds each failure.
+    /// </exception>
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
