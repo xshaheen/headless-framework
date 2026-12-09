@@ -39,6 +39,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             app.MapGet("/admin", () => "admin").RequireAuthorization(_RegisteredPolicy);
             app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
             app.MapGet("/requirement", () => "requirement").WithMetadata(new OperatorRequirementData());
+            app.MapGet("/opened", () => "opened").RequireAuthorization(_Permission).AllowAnonymous();
+            app.MapGroup("/team").RequireAuthorization(_Permission).MapGet("/public", () => "public").AllowAnonymous();
         });
 
         // when
@@ -69,6 +71,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [InlineData("unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
     [InlineData("anonymous-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
     [InlineData("attached-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
+    [InlineData("anonymous-group", "[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'")]
+    [InlineData("anonymous-then-permission", "[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'")]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -79,7 +83,10 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         {
             app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
 
-            var reports = app.MapGet("/reports", () => "reports");
+            IEndpointRouteBuilder routes = string.Equals(shape, "anonymous-group", StringComparison.Ordinal)
+                ? app.MapGroup("").AllowAnonymous()
+                : app;
+            var reports = routes.MapGet("/reports", () => "reports");
 
             _ = shape switch
             {
@@ -88,6 +95,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "roles" => reports.WithMetadata(new AuthorizeAttribute { Roles = "ops" }),
                 "exempt-only" => reports.WithMetadata(new ExemptFromPermissionsAttribute("public report")),
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
+                "anonymous-group" => reports.RequireAuthorization(_Permission),
+                "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
                 "attached-unknown" => reports
                     .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
                     .RequireAuthorization("Orders.Typo"),
@@ -102,6 +111,45 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         var failure = (await act.Should().ThrowAsync<Exception>()).Which.Message;
         failure.Should().Contain("1 endpoint(s) declare none").And.Contain($"GET /reports: {reason}");
         failure.Should().NotContain("/orders/");
+    }
+
+    [Theory]
+    [InlineData("anonymous-controller", "GET /mvc/anonymous (")]
+    [InlineData("anonymous-map-controllers", "GET /mvc/permission (")]
+    [InlineData("anonymous-action-in-authorized-map-controllers", null)]
+    public async Task should_apply_allow_anonymous_by_scope_on_controller_actions(string shape, string? failingEndpoint)
+    {
+        // given
+        await using var app = await _StartAsync(
+            controllers: shape switch
+            {
+                "anonymous-controller" => [typeof(AnonymousControllerWithPermissionAction)],
+                "anonymous-map-controllers" => [typeof(PermissionActionController)],
+                _ => [typeof(AnonymousActionController)],
+            },
+            controllerConventions: shape switch
+            {
+                "anonymous-map-controllers" => controllers => controllers.AllowAnonymous(),
+                "anonymous-action-in-authorized-map-controllers" => controllers => controllers.RequireAuthorization(),
+                _ => null,
+            }
+        );
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        if (failingEndpoint is null)
+        {
+            await act.Should().NotThrowAsync();
+            return;
+        }
+
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain(failingEndpoint)
+            .And.Contain("[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'");
     }
 
     [Fact]
@@ -207,7 +255,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     private static async Task<WebApplication> _StartAsync(
         Action<WebApplication>? map = null,
         Type[]? controllers = null,
-        Action<IServiceCollection>? configure = null
+        Action<IServiceCollection>? configure = null,
+        Action<ControllerActionEndpointConventionBuilder>? controllerConventions = null
     )
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -244,7 +293,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
             if (controllers is not null)
             {
-                app.MapControllers();
+                var mapped = app.MapControllers();
+                controllerConventions?.Invoke(mapped);
             }
 
             await app.StartAsync(AbortToken);
@@ -289,6 +339,31 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpGet("mine")]
         [ExemptFromPermissions("every signed-in user lists their own orders")]
         public string Mine() => "mine";
+    }
+
+    [Route("mvc/anonymous")]
+    [AllowAnonymous]
+    public sealed class AnonymousControllerWithPermissionAction : ControllerBase
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public string Get() => "anonymous";
+    }
+
+    [Route("mvc/permission")]
+    public sealed class PermissionActionController : ControllerBase
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public string Get() => "permission";
+    }
+
+    [Route("mvc/open")]
+    public sealed class AnonymousActionController : ControllerBase
+    {
+        [HttpGet]
+        [AllowAnonymous]
+        public string Get() => "open";
     }
 
     [Route("mvc/reports")]

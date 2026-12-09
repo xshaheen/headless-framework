@@ -5,6 +5,7 @@ using AwesomeAssertions;
 using Headless.Checks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -38,7 +39,11 @@ namespace Headless.Permissions.Testing;
 /// An endpoint fails when it has no authorization metadata, when its only authorization data names no policy (a bare
 /// <c>[Authorize]</c>, <c>RequireAuthorization()</c>, or <c>[Authorize(Roles = "...")]</c>, which leave the decision to
 /// the default policy and any roles), or when a policy name it carries does not resolve, even beside
-/// <c>[AllowAnonymous]</c>, because the authorization middleware resolves every named policy first. The fallback policy does not count, because
+/// <c>[AllowAnonymous]</c>, because the authorization middleware resolves every named policy first. It also fails when
+/// an <c>[AllowAnonymous]</c> from an outer scope (a route group, a controller, or <c>MapControllers()</c>) voids a
+/// policy the endpoint declares nearer to itself, because the middleware then skips that policy; an
+/// <c>[AllowAnonymous]</c> on the endpoint or action itself, inside an authorized group or controller, passes. The
+/// fallback policy does not count, because
 /// it is not declared on the endpoint. Only endpoint metadata is read: an MVC <c>AuthorizeFilter</c> added to
 /// <c>MvcOptions.Filters</c> is not seen.
 /// </para>
@@ -128,6 +133,11 @@ public static class EndpointPermissionAssertions
             }
         }
 
+        if (_FindVoidedPolicy(metadata) is { } voided)
+        {
+            return $"[AllowAnonymous] from an outer scope voids {voided}; anonymous callers reach it";
+        }
+
         if (
             metadata.GetMetadata<IAllowAnonymous>() is not null
             || policyNames.Count > 0
@@ -155,6 +165,79 @@ public static class EndpointPermissionAssertions
         return authorizeData.Any(data => !string.IsNullOrWhiteSpace(data.Roles))
             ? "[Authorize] names roles but no policy"
             : "[Authorize] names no policy, so only the default policy applies";
+    }
+
+    // The authorization middleware skips every policy once any IAllowAnonymous is present, so a policy declared nearer
+    // the endpoint than the last AllowAnonymous never runs. An AllowAnonymous nearer than every policy is the
+    // endpoint's own deliberate opening and passes.
+    private static string? _FindVoidedPolicy(EndpointMetadataCollection metadata)
+    {
+        if (metadata.GetMetadata<IAllowAnonymous>() is null)
+        {
+            return null;
+        }
+
+        var scoped = _InScopeOrder(metadata);
+        var lastAnonymous = -1;
+
+        for (var i = 0; i < scoped.Length; i++)
+        {
+            if (scoped[i] is IAllowAnonymous)
+            {
+                lastAnonymous = i;
+            }
+        }
+
+        for (var i = lastAnonymous + 1; i < scoped.Length; i++)
+        {
+            switch (scoped[i])
+            {
+                case IAuthorizeData { Policy: { } policy } when !string.IsNullOrWhiteSpace(policy):
+                    return $"policy '{policy}'";
+                case AuthorizationPolicy:
+                    return "its attached policy";
+                case IAuthorizationRequirementData data when data.GetRequirements().Any():
+                    return $"its {data.GetType().Name} requirement";
+            }
+        }
+
+        return null;
+    }
+
+    // Minimal API metadata is already outer to inner: group conventions, handler attributes, endpoint conventions.
+    // MVC adds the controller and action attributes just before the ActionDescriptor, after any route group
+    // conventions, and appends the MapControllers() conventions after it, so those move ahead of the attributes.
+    private static object[] _InScopeOrder(EndpointMetadataCollection metadata)
+    {
+        if (metadata.GetMetadata<ActionDescriptor>() is not { } action)
+        {
+            return [.. metadata];
+        }
+
+        var actionIndex = -1;
+
+        for (var i = 0; i < metadata.Count; i++)
+        {
+            if (ReferenceEquals(metadata[i], action))
+            {
+                actionIndex = i;
+                break;
+            }
+        }
+
+        var attributesStart = actionIndex - action.EndpointMetadata.Count;
+
+        if (actionIndex < 0 || attributesStart < 0)
+        {
+            return [.. metadata];
+        }
+
+        return
+        [
+            .. metadata.Take(attributesStart),
+            .. metadata.Skip(actionIndex + 1),
+            .. metadata.Skip(attributesStart).Take(action.EndpointMetadata.Count),
+        ];
     }
 
     private static string _Describe(Endpoint endpoint)
