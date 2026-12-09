@@ -68,8 +68,7 @@ public static class SetupApiServices
         /// Registers <see cref="IProblemDetailsCreator"/>, a no-op <see cref="IErrorDescriptionLocalizer"/>
         /// (register your own before or after this call to localize application error codes), ASP.NET Core's
         /// <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> with a
-        /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator and adds
-        /// <c>Accept-Language</c> to its <c>Vary</c> header, because the body follows the request culture, and
+        /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator, and
         /// <see cref="HeadlessApiExceptionHandler"/> as a singleton
         /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>.
         /// </summary>
@@ -92,6 +91,11 @@ public static class SetupApiServices
         /// <item><description>Client-cancelled (<see cref="OperationCanceledException"/> with <c>RequestAborted</c>) → 499</description></item>
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
+        /// <para>
+        /// Every problem response written through <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/>,
+        /// <c>Results.Problem</c>, or the MVC problem results adds <c>Accept-Language</c> to its <c>Vary</c> header,
+        /// whatever the request's <c>Accept</c> header, because the body follows the request culture.
+        /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessProblemDetails()
@@ -113,6 +117,7 @@ public static class SetupApiServices
                     creator.Normalize(context.ProblemDetails);
 
                     // The body is in the request culture, so a shared cache must key it by the language asked for.
+                    // MVC problem results invoke this hook directly rather than through the service, so it stamps too.
                     ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
 
                     // A body written for an exception can carry its text (the developer exception page writes the
@@ -133,6 +138,17 @@ public static class SetupApiServices
             // AddExceptionHandler<T>() uses plain AddSingleton which is not idempotent; using
             // TryAddEnumerable directly collapses duplicate registrations to a single descriptor.
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IExceptionHandler, HeadlessApiExceptionHandler>());
+
+            // The hook above runs only when a writer accepts the request; a client that does not accept JSON gets the
+            // body from Results.Problem's or the exception handler's own fallback, which still asks this service first.
+            if (!services.IsAdded<AcceptLanguageVaryProblemDetailsService.RegistrationMarker>())
+            {
+                services.AddSingleton(new AcceptLanguageVaryProblemDetailsService.RegistrationMarker());
+                services.TryDecorateWith<
+                    Microsoft.AspNetCore.Http.IProblemDetailsService,
+                    AcceptLanguageVaryProblemDetailsService
+                >();
+            }
 
             return services;
         }
