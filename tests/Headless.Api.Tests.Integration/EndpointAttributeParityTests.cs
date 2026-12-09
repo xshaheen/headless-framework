@@ -10,13 +10,14 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Net.Http.Headers;
 
 namespace Tests;
 
 /// <summary>
 /// Pins that each request attribute answers the same on a Minimal API handler under EnforceEndpointAttributes() as on
-/// the MVC action that carries it.
+/// the MVC action that carries it, and that routing keeps an endpoint out of an environment its attributes exclude.
 /// </summary>
 public sealed class EndpointAttributeParityTests : TestBase
 {
@@ -57,6 +58,10 @@ public sealed class EndpointAttributeParityTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+        // The same problem as a route that does not exist at all.
+        (await response.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Contain("endpoint-not-found");
     }
 
     [Theory]
@@ -101,10 +106,7 @@ public sealed class EndpointAttributeParityTests : TestBase
     {
         // given
         await using var app = await _CreateAppAsync(controllers: application =>
-            application
-                .MapControllers()
-                .WithMetadata(new RequireEnvironmentAttribute("Development"))
-                .EnforceEndpointAttributes()
+            application.MapControllers().WithMetadata(new RequireEnvironmentAttribute("Development"))
         );
         using var client = _CreateClient(app);
 
@@ -159,6 +161,109 @@ public sealed class EndpointAttributeParityTests : TestBase
         checks.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("no-convention")]
+    [InlineData("surface-and-endpoint")]
+    [InlineData("group-then-enum-guard")]
+    [InlineData("nested-group")]
+    [InlineData("endpoint-twice")]
+    [InlineData("group-then-require-if-match")]
+    public async Task should_answer_404_before_any_other_check_wherever_an_endpoint_outside_its_environment_is_mapped(
+        string placement
+    )
+    {
+        // given: a numeric enum value the enum guard would reject with 400, and no If-Match. The route is one no other
+        // endpoint of this assembly matches, because routing falls through to the next match, such as {tenant}/orders.
+        await using var app = await _CreateAppAsync(map: application =>
+        {
+            var handler = [RequireEnvironment("Development")] (OrderStatus status) => status.ToString();
+
+            _ = placement switch
+            {
+                "no-convention" => application
+                    .MapGroup("/placed")
+                    .RejectEnumNumbers()
+                    .MapGet("/restricted-orders", handler),
+                "surface-and-endpoint" => application
+                    .MapApiSurface("portal")
+                    .MapGet("/placed/restricted-orders", handler)
+                    .EnforceEndpointAttributes(),
+                "group-then-enum-guard" => application
+                    .MapGroup("/placed")
+                    .EnforceEndpointAttributes()
+                    .RejectEnumNumbers()
+                    .MapGet("/restricted-orders", handler),
+                "nested-group" => application
+                    .MapGroup("/placed")
+                    .RejectEnumNumbers()
+                    .MapGroup("")
+                    .EnforceEndpointAttributes()
+                    .MapGet("/restricted-orders", handler),
+                "endpoint-twice" => application
+                    .MapGroup("/placed")
+                    .RejectEnumNumbers()
+                    .MapGet("/restricted-orders", handler)
+                    .EnforceEndpointAttributes()
+                    .EnforceEndpointAttributes(),
+                _ => application
+                    .MapGroup("/placed")
+                    .EnforceEndpointAttributes()
+                    .RequireIfMatch()
+                    .MapGet("/restricted-orders", handler),
+            };
+        });
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/placed/restricted-orders?status=1", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Contain("endpoint-not-found");
+    }
+
+    [Fact]
+    public async Task should_serve_the_endpoint_available_here_when_environments_split_one_route()
+    {
+        // given
+        await using var app = await _CreateAppAsync(map: application =>
+        {
+#pragma warning disable ASP0022 // False positive: the environments do not overlap, so routing never sees both.
+            application.MapGet("/split", [RequireEnvironment("Development")] () => "development");
+            application.MapGet("/split", [RequireEnvironment(EnvironmentNames.Test)] () => "test");
+#pragma warning restore ASP0022
+        });
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/split", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("test");
+    }
+
+    [Fact]
+    public async Task should_judge_an_endpoint_environment_once_not_per_request()
+    {
+        // given
+        var restriction = new CountingRestriction();
+        await using var app = await _CreateAppAsync(map: application =>
+            application.MapGet("/counted", () => "ran").WithMetadata(restriction)
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        for (var i = 0; i < 3; i++)
+        {
+            using var response = await client.GetAsync("/counted", AbortToken);
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        }
+
+        // then
+        restriction.Calls.Should().Be(1);
+    }
+
     private static int _Count(HttpResponseMessage response, string token)
     {
         return response.Headers.Vary.Count(value => value.Equals(token, StringComparison.OrdinalIgnoreCase));
@@ -166,13 +271,16 @@ public sealed class EndpointAttributeParityTests : TestBase
 
     private async Task<WebApplication> _CreateAppAsync(
         Action<WebApplication>? controllers = null,
-        Func<EntityTag, bool>? ifMatchValidator = null
+        Func<EntityTag, bool>? ifMatchValidator = null,
+        Action<WebApplication>? map = null
     )
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
         );
         builder.WebHost.UseUrls("http://127.0.0.1:0");
+        // Before AddHeadless, which closes surface registration for OpenAPI document inference.
+        builder.Services.AddHeadlessApiSurface("portal");
         builder.AddHeadless(configureServices: options =>
         {
             options.Validation.ValidateServiceProviderOnStartup = false;
@@ -213,6 +321,7 @@ public sealed class EndpointAttributeParityTests : TestBase
         );
 
         (controllers ?? (static application => application.MapControllers()))(app);
+        map?.Invoke(app);
 
         await app.StartAsync(AbortToken);
         return app;
@@ -221,6 +330,25 @@ public sealed class EndpointAttributeParityTests : TestBase
     private static HttpClient _CreateClient(WebApplication app)
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+    }
+
+    private enum OrderStatus
+    {
+        Open = 1,
+        Closed = 2,
+    }
+
+    private sealed class CountingRestriction : IEnvironmentRestrictionMetadata
+    {
+        private int _calls;
+
+        public int Calls => _calls;
+
+        public bool IsAvailableIn(IHostEnvironment environment)
+        {
+            Interlocked.Increment(ref _calls);
+            return false;
+        }
     }
 }
 

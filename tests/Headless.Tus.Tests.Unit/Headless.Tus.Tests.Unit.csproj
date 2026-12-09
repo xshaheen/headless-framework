@@ -9,6 +9,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- AddHeadlessTenancy, which the tenancy seam is configured through, lives in Headless.MultiTenancy. -->
+    <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.CloudflareR2\Headless.Tus.CloudflareR2.csproj" />

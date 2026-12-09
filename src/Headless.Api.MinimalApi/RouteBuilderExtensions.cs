@@ -52,25 +52,23 @@ public static class RouteBuilderExtensions
 
     /// <summary>
     /// Makes the request attributes a handler carries act on every endpoint the builder configures, as they act on an
-    /// MVC action: <see cref="RequireIfMatchAttribute"/> answers 428 or 400 for a missing or invalid <c>If-Match</c>,
-    /// <see cref="RequireEnvironmentAttribute"/> and <see cref="BlockInEnvironmentAttribute"/> (any
-    /// <see cref="IEnvironmentRestrictionMetadata"/>) answer 404 outside their environment, and
+    /// MVC action: <see cref="RequireIfMatchAttribute"/> answers 428 or 400 for a missing or invalid <c>If-Match</c>, and
     /// <see cref="VaryByAcceptLanguageAttribute"/> adds <c>Accept-Language</c> to <c>Vary</c>.
     /// </summary>
     /// <remarks>
     /// <para>
     /// It reads the endpoint's final metadata: the handler's own attributes, and the same attributes added with
-    /// <c>WithMetadata(...)</c> on the endpoint or a group. The environment is judged once, when the endpoint is built:
-    /// an endpoint missing from it answers 404 to every request. The other checks read only the request, so they run
-    /// before the handler's arguments are bound. An endpoint that carries none of the attributes runs
-    /// unchanged.
+    /// <c>WithMetadata(...)</c> on the endpoint or a group. The checks read only the request, so they run before the
+    /// handler's arguments are bound. An endpoint that carries none of the attributes runs unchanged.
+    /// <see cref="RequireEnvironmentAttribute"/> and <see cref="BlockInEnvironmentAttribute"/> need no convention:
+    /// routing never selects an endpoint the host environment excludes.
     /// </para>
     /// <para>
     /// <see cref="HeadlessApiSurfaceEndpointRouteBuilderExtensions.MapApiSurface"/> applies it to every endpoint of a
     /// surface; call it on any other group or endpoint. Applying it twice, or beside <see cref="RequireIfMatch{TBuilder}"/>
-    /// or <c>VaryByAcceptLanguage()</c>, runs each check once. On <c>MapControllers()</c> it enforces only an
-    /// environment or <c>Vary</c> attribute that a convention added as metadata, because MVC runs the action's and
-    /// controller's own attributes as filters and checks <c>If-Match</c> with its own filter.
+    /// or <c>VaryByAcceptLanguage()</c>, runs each check once. On <c>MapControllers()</c> it applies only a <c>Vary</c>
+    /// attribute that a convention added as metadata, because MVC runs the action's and controller's own attributes as
+    /// filters and checks <c>If-Match</c> with its own filter.
     /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>

@@ -77,7 +77,6 @@ public static class HeadlessApiSurfaceEndpointRouteBuilderExtensions
             }
         });
         group.RejectEnumNumbers();
-        // Registered after the enum guard, so an endpoint missing from this environment answers 404 in its place.
         group.EnforceEndpointAttributes();
         configure?.Invoke(group);
         return group;

@@ -3,29 +3,24 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Abstractions;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Headless.Api;
 
 /// <summary>
 /// Makes the request attributes a Minimal API endpoint carries act on it as MVC makes them act on an action:
-/// <see cref="RequireIfMatchAttribute"/>, every <see cref="IEnvironmentRestrictionMetadata"/> such as
-/// <see cref="RequireEnvironmentAttribute"/> and <see cref="BlockInEnvironmentAttribute"/>, and
-/// <see cref="VaryByAcceptLanguageAttribute"/>.
+/// <see cref="RequireIfMatchAttribute"/> and <see cref="VaryByAcceptLanguageAttribute"/>. Environment restrictions need
+/// no convention: routing never selects an endpoint the current environment excludes.
 /// </summary>
 /// <remarks>
 /// <para>
 /// It runs from a final convention, once the handler's attributes and every group and endpoint convention have added
-/// their metadata; a regular convention on a group runs before the handler's attributes join the metadata. The host
-/// environment cannot change while the app runs, so the environment is judged once, here: an endpoint missing from it
-/// answers 404 and nothing else, and an available one pays nothing per request.
+/// their metadata; a regular convention on a group runs before the handler's attributes join the metadata.
 /// </para>
 /// <para>
 /// A check applied from several places (a surface, a group, the endpoint's own convention method) applies once. On an
 /// MVC action, MVC already runs the action's and controller's attributes as filters, and its <c>If-Match</c> filter reads
-/// the endpoint's metadata, so only an environment or <c>Vary</c> attribute that a convention added as metadata
-/// (<c>MapControllers().WithMetadata(...)</c>) is enforced here.
+/// the endpoint's metadata, so only a <c>Vary</c> attribute that a convention added as metadata
+/// (<c>MapControllers().WithMetadata(...)</c>) is applied here.
 /// </para>
 /// </remarks>
 internal static class EndpointAttributeConventions
@@ -33,37 +28,27 @@ internal static class EndpointAttributeConventions
     /// <summary>Applies the check of each attribute <paramref name="endpoint"/> carries.</summary>
     public static void Apply(EndpointBuilder endpoint)
     {
-        var (ifMatch, vary, environment) = (false, false, false);
+        var (ifMatch, vary) = (false, false);
 
         foreach (var item in endpoint.Metadata)
         {
             ifMatch |= item is RequireIfMatchAttribute;
             vary |= item is VaryByAcceptLanguageAttribute;
-            environment |= item is IEnvironmentRestrictionMetadata;
         }
 
-        if (!ifMatch && !vary && !environment)
+        if (vary)
         {
-            return;
-        }
+            var mvcFilters = _MvcFilters(endpoint);
 
-        var mvcFilters = vary || environment ? _MvcFilters(endpoint) : null;
-
-        if (vary && endpoint.Metadata.OfType<VaryByAcceptLanguageAttribute>().Any(x => mvcFilters?.Contains(x) != true))
-        {
-            AcceptLanguageVary.Apply(endpoint);
+            if (endpoint.Metadata.OfType<VaryByAcceptLanguageAttribute>().Any(x => mvcFilters?.Contains(x) != true))
+            {
+                AcceptLanguageVary.Apply(endpoint);
+            }
         }
 
         if (ifMatch)
         {
             ApplyIfMatch(endpoint);
-        }
-
-        // Last, so an endpoint missing from this environment answers 404 in place of every check above; the request
-        // wrappers skip an endpoint already found missing, so a later convention cannot put a check in front of it.
-        if (environment)
-        {
-            _ApplyEnvironment(endpoint, mvcFilters);
         }
     }
 
@@ -72,7 +57,6 @@ internal static class EndpointAttributeConventions
     {
         if (
             endpoint.Metadata.Contains(IfMatchAppliedMarker.Instance)
-            || EnvironmentRestriction.IsUnavailable(endpoint)
             || endpoint.RequestDelegate is not { } next
             || _IsMvcAction(endpoint)
             || !endpoint.Metadata.OfType<RequireIfMatchAttribute>().Any()
@@ -86,35 +70,6 @@ internal static class EndpointAttributeConventions
             IfMatchRequestValidator.Validate(context) is { } problem
                 ? TypedResults.Problem(problem).ExecuteAsync(context)
                 : next(context);
-    }
-
-    private static void _ApplyEnvironment(EndpointBuilder endpoint, HashSet<object>? mvcFilters)
-    {
-        // Again on each later run, so a wrapper another convention added since sits behind the 404.
-        if (EnvironmentRestriction.IsUnavailable(endpoint))
-        {
-            EnvironmentRestriction.MarkUnavailable(endpoint);
-
-            return;
-        }
-
-        if (endpoint.Metadata.Contains(EnvironmentAppliedMarker.Instance))
-        {
-            return;
-        }
-
-        endpoint.Metadata.Add(EnvironmentAppliedMarker.Instance);
-        var environment = endpoint.ApplicationServices.GetRequiredService<IHostEnvironment>();
-
-        foreach (var restriction in endpoint.Metadata.OfType<IEnvironmentRestrictionMetadata>())
-        {
-            if (mvcFilters?.Contains(restriction) != true && !restriction.IsAvailableIn(environment))
-            {
-                EnvironmentRestriction.MarkUnavailable(endpoint);
-
-                return;
-            }
-        }
     }
 
     // An MVC action's endpoint carries its descriptor; MVC checks If-Match there with its own filter.
@@ -135,10 +90,5 @@ internal static class EndpointAttributeConventions
     private sealed class IfMatchAppliedMarker
     {
         public static readonly IfMatchAppliedMarker Instance = new();
-    }
-
-    private sealed class EnvironmentAppliedMarker
-    {
-        public static readonly EnvironmentAppliedMarker Instance = new();
     }
 }

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -494,6 +495,24 @@ public sealed class CaptchaFilterTests : TestBase
         var act = () => _SendAsync(app.GetTestClient(), "/login", token: _Token);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task minimal_endpoint_missing_from_this_environment_answers_404_before_the_captcha_check()
+    {
+        await using var app = await _host.StartAsync(
+            a =>
+                a.MapPost("/login", () => "ok")
+                    .RequireCaptcha()
+                    .WithMetadata(new RequireEnvironmentAttribute(Environments.Development)),
+            services: static services => services.AddHeadlessProblemDetails(),
+            cancellationToken: AbortToken
+        );
+
+        using var response = await _SendAsync(app.GetTestClient(), "/login", token: _Token);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _host.DefaultRequests.Should().BeEmpty();
     }
 
     #endregion

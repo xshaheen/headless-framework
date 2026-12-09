@@ -102,6 +102,11 @@ public static class SetupApiServices
         /// whatever the request's <c>Accept</c> header, because the body follows the request culture.
         /// </para>
         /// <para>
+        /// It also keeps routing from selecting an endpoint whose <see cref="IEnvironmentRestrictionMetadata"/>, such as
+        /// <see cref="RequireEnvironmentAttribute"/>, excludes the host environment, so the request gets the 404 of a
+        /// missing endpoint, which <c>UseHeadless</c>'s status-code rewriter writes as problem details.
+        /// </para>
+        /// <para>
         /// Once <c>UseHeadless</c> adds the exception handler middleware, it also turns on
         /// <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API binding failure
         /// reaches the handler instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to
@@ -116,6 +121,10 @@ public static class SetupApiServices
             services.TryAddSingleton<IErrorDescriptionLocalizer>(NullErrorDescriptionLocalizer.Instance);
             services.TryAddSingleton<IProblemDetailsCreator, ProblemDetailsCreator>();
             services.AddProblemDetails();
+            // An endpoint missing from this host environment is never selected, before any of its code runs.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<MatcherPolicy, EnvironmentRestrictionMatcherPolicy>()
+            );
 
             // Resolve IProblemDetailsCreator from request services so consumer replacements are
             // honored at write time instead of capturing the default singleton at options-build time.

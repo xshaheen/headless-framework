@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
@@ -160,67 +159,6 @@ public sealed class EndpointAttributeConventionsTests : TestBase
         checks.Should().Be(1);
     }
 
-    [Theory]
-    [InlineData("/development-only", "Production", StatusCodes.Status404NotFound)]
-    [InlineData("/development-only", "Development", StatusCodes.Status200OK)]
-    [InlineData("/not-in-production", "Production", StatusCodes.Status404NotFound)]
-    [InlineData("/not-in-production", "Development", StatusCodes.Status200OK)]
-    public async Task should_answer_404_outside_the_environment_a_handler_attribute_names(
-        string route,
-        string environment,
-        int expectedStatus
-    )
-    {
-        var context = await _InvokeAsync(
-            endpoints =>
-            {
-                var group = endpoints.MapGroup("").EnforceEndpointAttributes();
-                group.MapGet("/development-only", [RequireEnvironment("Development")] () => "ran");
-                group.MapGet("/not-in-production", [BlockInEnvironment("Production")] () => "ran");
-            },
-            route,
-            environment: environment
-        );
-
-        context.Response.StatusCode.Should().Be(expectedStatus);
-    }
-
-    [Fact]
-    public async Task should_check_the_environment_once_when_the_convention_applies_from_several_places()
-    {
-        var restriction = new CountingRestriction();
-
-        var context = await _InvokeAsync(
-            endpoints =>
-                endpoints
-                    .MapGroup("")
-                    .EnforceEndpointAttributes()
-                    .EnforceEndpointAttributes()
-                    .MapGet("/restricted", () => "ran")
-                    .WithMetadata(restriction)
-                    .EnforceEndpointAttributes(),
-            "/restricted"
-        );
-
-        context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
-        restriction.Calls.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_answer_404_before_checking_if_match_when_the_endpoint_is_missing_from_the_environment()
-    {
-        var context = await _InvokeAsync(
-            endpoints =>
-                endpoints
-                    .MapGroup("")
-                    .EnforceEndpointAttributes()
-                    .MapPut("/orders", [RequireEnvironment("Development")] [RequireIfMatch] () => "ran"),
-            "/orders"
-        );
-
-        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-    }
-
     [Fact]
     public async Task should_vary_by_accept_language_once_when_the_handler_attribute_and_the_convention_both_apply()
     {
@@ -278,83 +216,16 @@ public sealed class EndpointAttributeConventionsTests : TestBase
         context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
     }
 
-    [Fact]
-    public async Task should_answer_404_before_checking_enum_values_on_a_surface_endpoint_missing_from_the_environment()
-    {
-        var context = await _InvokeAsync(
-            endpoints =>
-                endpoints
-                    .MapApiSurface("portal")
-                    .MapGet("/orders", [RequireEnvironment("Development")] (OrderStatus status) => status.ToString()),
-            "/orders",
-            request => request.QueryString = new QueryString("?status=1"),
-            configure: services => services.AddHeadlessApiSurface("portal")
-        );
-
-        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-    }
-
-    [Theory]
-    [InlineData("surface-and-endpoint")]
-    [InlineData("group-then-enum-guard")]
-    [InlineData("nested-group")]
-    [InlineData("endpoint-twice")]
-    [InlineData("group-then-require-if-match")]
-    public async Task should_answer_404_before_any_other_check_wherever_the_convention_is_added(string placement)
-    {
-        var context = await _InvokeAsync(
-            endpoints =>
-            {
-                var handler = [RequireEnvironment("Development")] (OrderStatus status) => status.ToString();
-
-                _ = placement switch
-                {
-                    "surface-and-endpoint" => endpoints
-                        .MapApiSurface("portal")
-                        .MapGet("/orders", handler)
-                        .EnforceEndpointAttributes(),
-                    "group-then-enum-guard" => endpoints
-                        .MapGroup("")
-                        .EnforceEndpointAttributes()
-                        .RejectEnumNumbers()
-                        .MapGet("/orders", handler),
-                    "nested-group" => endpoints
-                        .MapGroup("")
-                        .RejectEnumNumbers()
-                        .MapGroup("")
-                        .EnforceEndpointAttributes()
-                        .MapGet("/orders", handler),
-                    "endpoint-twice" => endpoints
-                        .MapGroup("")
-                        .RejectEnumNumbers()
-                        .MapGet("/orders", handler)
-                        .EnforceEndpointAttributes()
-                        .EnforceEndpointAttributes(),
-                    _ => endpoints.MapGroup("").EnforceEndpointAttributes().RequireIfMatch().MapGet("/orders", handler),
-                };
-            },
-            "/orders",
-            request => request.QueryString = new QueryString("?status=1"),
-            configure: services => services.AddHeadlessApiSurface("portal")
-        );
-
-        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-    }
-
     private static async Task<DefaultHttpContext> _InvokeAsync(
         Action<IEndpointRouteBuilder> map,
         string route,
         Action<HttpRequest>? arrange = null,
-        string environment = "Production",
         Action<IServiceCollection>? configure = null
     )
     {
         // The response is read after the call, which needs no service, so the container ends with it.
         await using var services = MinimalApiTestHost.CreateServices(services =>
         {
-            var hostEnvironment = Substitute.For<IHostEnvironment>();
-            hostEnvironment.EnvironmentName.Returns(environment);
-            services.AddSingleton(hostEnvironment);
             services.AddHeadlessMinimalApiEntityTagConcurrency();
             configure?.Invoke(services);
         });
@@ -378,22 +249,5 @@ public sealed class EndpointAttributeConventionsTests : TestBase
         using var reader = new StreamReader(context.Response.Body);
 
         return await reader.ReadToEndAsync(AbortToken);
-    }
-
-    private enum OrderStatus
-    {
-        Open = 1,
-        Closed = 2,
-    }
-
-    private sealed class CountingRestriction : IEnvironmentRestrictionMetadata
-    {
-        public int Calls { get; private set; }
-
-        public bool IsAvailableIn(IHostEnvironment environment)
-        {
-            Calls++;
-            return true;
-        }
     }
 }

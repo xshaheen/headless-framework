@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using Headless.Api;
 using Headless.Testing.Tests;
 using Headless.Tus;
 using Microsoft.AspNetCore.Builder;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using tusdotnet.Interfaces;
 using tusdotnet.Stores;
@@ -60,6 +62,34 @@ public sealed class MapHeadlessTusTests : TestBase
         await using var buffer = new MemoryStream();
         await stored.CopyToAsync(buffer, AbortToken);
         buffer.ToArray().Should().Equal(content);
+    }
+
+    [Fact]
+    public async Task should_answer_404_before_any_tus_processing_when_the_endpoint_is_missing_from_this_environment()
+    {
+        // given
+        await using var host = await TusEndpointTestHost.StartAsync(
+            new TusEndpointTestHostSetup
+            {
+                ConfigureServices = static services => services.AddHeadlessProblemDetails(),
+                Map = static endpoints =>
+                    endpoints
+                        .MapHeadlessTus(TusEndpointTestHost.Route)
+                        .WithMetadata(
+                            new BlockInEnvironmentAttribute(
+                                endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().EnvironmentName
+                            )
+                        ),
+            },
+            AbortToken
+        );
+
+        // when
+        using var created = await host.CreateAsync(uploadLength: 11);
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        System.IO.Directory.EnumerateFileSystemEntries(host.Directory).Should().BeEmpty();
     }
 
     [Fact]

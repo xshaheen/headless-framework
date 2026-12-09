@@ -47,9 +47,8 @@ internal sealed class EnumNumberGuard
     /// <summary>Wraps <paramref name="endpoint"/>'s request delegate when its handler binds an enum to check.</summary>
     public static void Apply(EndpointBuilder endpoint)
     {
-        // A surface and an explicit call on the same endpoint must not wrap it twice, and an endpoint missing from this
-        // environment answers 404 before any value is checked.
-        if (endpoint.Metadata.Contains(AppliedMarker.Instance) || EnvironmentRestriction.IsUnavailable(endpoint))
+        // A surface and an explicit call on the same endpoint must not wrap it twice.
+        if (endpoint.Metadata.Contains(AppliedMarker.Instance))
         {
             return;
         }
