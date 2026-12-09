@@ -49,6 +49,10 @@ internal sealed class MessagingTelemetry(
     // registration time.
     private readonly bool _hasEnrichers = enrichers.Length > 0 || (tenantTelemetry?.EnrichTraces ?? true);
 
+    // The batch span describes many messages, so the per-message enrichers cannot run on it; it writes the lane tags
+    // itself, and only when the lane enricher is configured, so SuppressLaneTags holds for batch spans too.
+    private readonly bool _tagsLane = Array.Exists(enrichers, static enricher => enricher is LaneTagEnricher);
+
     /// <summary>
     /// Shared fallback instance carrying the default tenant attribute and built-in enrichers (lane, delivery mode,
     /// retry-count). Used
@@ -583,9 +587,12 @@ internal sealed class MessagingTelemetry(
         activity.SetTag("code.function.name", descriptor.MethodName);
         activity.SetTag(MessagingMetrics.TagBatchMessageCount, rows.Count);
 
-        var (lane, destinationKind) = LaneTagEnricher.ToTagValues(descriptor.Lane);
-        activity.SetTag(MessagingTags.Lane, lane);
-        activity.SetTag(MessagingTags.DestinationKind, destinationKind);
+        if (_tagsLane)
+        {
+            var (lane, destinationKind) = LaneTagEnricher.ToTagValues(descriptor.Lane);
+            activity.SetTag(MessagingTags.Lane, lane);
+            activity.SetTag(MessagingTags.DestinationKind, destinationKind);
+        }
 
         if (completion is { } closedBy)
         {

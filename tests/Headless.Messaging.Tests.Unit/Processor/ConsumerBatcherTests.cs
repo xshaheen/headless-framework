@@ -421,6 +421,47 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_put_off_more_buffered_rows_than_the_largest_batch_in_batch_sized_calls()
+    {
+        // given: two tenants' open groups that together buffer one row more than the largest batch
+        var sut = _CreateSut();
+        var consumer = _Descriptor(
+            maxSize: ConsumerTuningBuilder.MaxBatchSize,
+            concurrency: 2,
+            maxWait: TimeSpan.FromSeconds(35)
+        );
+        var messages = Enumerable
+            .Range(0, ConsumerTuningBuilder.MaxBatchSize + 1)
+            .Select(i => _Message($"m-{i}", i % 2 == 0 ? "tenant-a" : "tenant-b"))
+            .ToArray();
+        foreach (var message in messages)
+        {
+            await sut.EnqueueAsync(message, consumer, AbortToken);
+        }
+
+        await _clock.WhenTimerCreated(_Tick).Bounded();
+
+        // when: the second keeper pass holds every buffered row
+        var nextPass = _clock.WatchForTimer(_Tick);
+        _clock.Advance(_Tick);
+        await nextPass.Bounded();
+        _clock.Advance(_Tick);
+        await _deferred.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+        await _deferred.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+
+        // then: no call carries more rows than one batch, and every row is held once
+        _deferrals
+            .Select(static d => d.StorageIds.Length)
+            .Should()
+            .BeEquivalentTo([ConsumerTuningBuilder.MaxBatchSize, 1]);
+        _deferrals
+            .SelectMany(static d => d.StorageIds)
+            .Should()
+            .BeEquivalentTo(messages.Select(static m => m.StorageId));
+        await _StopAsync(sut);
+    }
+
+    [Fact]
     public async Task should_not_let_the_window_of_a_closed_group_close_the_next_group_of_its_key()
     {
         // given: a group that closed on size before its window, and the next group of the same key

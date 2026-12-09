@@ -274,39 +274,44 @@ internal sealed class WaitingRows
             return;
         }
 
-        IReadOnlyList<ReceivedRowResult> results;
-        try
+        // A host buffers up to the batch size times the concurrency, which can pass the largest batch; one call per
+        // batch-sized slice keeps every deferral the size a single bulk statement was built for.
+        foreach (var slice in due.Chunk(ConsumerTuningBuilder.MaxBatchSize))
         {
-            using var timeout = new CancellationTokenSource(_tick, _backoffClock);
-            results = await deferMany([.. due.Select(static work => work.Message)], _grace, timeout.Token)
-                .ConfigureAwait(false);
-        }
-        catch (NotSupportedException)
-        {
-            // The store cannot hold such rows; they are left to the retry pickup.
-            _cannotDefer = true;
-            return;
-        }
-#pragma warning disable CA1031 // Says nothing about the rows: the next pass tries again while their grace may still hold.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            _logger.WaitingRowsHoldFailed(exception, due.Count);
-            return;
-        }
-
-        for (var i = 0; i < due.Count; i++)
-        {
-            if (results[i].IsApplied)
+            IReadOnlyList<ReceivedRowResult> results;
+            try
             {
-                due[i].PassesUntilHold = _PassesPerDeferral;
+                using var timeout = new CancellationTokenSource(_tick, _backoffClock);
+                results = await deferMany([.. slice.Select(static work => work.Message)], _grace, timeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
+            {
+                // The store cannot hold such rows; they are left to the retry pickup.
+                _cannotDefer = true;
+                return;
+            }
+#pragma warning disable CA1031 // Says nothing about the rows: the next pass tries again while their grace may still hold.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                _logger.WaitingRowsHoldFailed(exception, slice.Length);
                 continue;
             }
 
-            // The row is terminal, gone, or held by another attempt; its dispatch finds that out and writes nothing.
-            lock (_sync)
+            for (var i = 0; i < slice.Length; i++)
             {
-                _waiting.Remove(due[i]);
+                if (results[i].IsApplied)
+                {
+                    slice[i].PassesUntilHold = _PassesPerDeferral;
+                    continue;
+                }
+
+                // The row is terminal, gone, or held by another attempt; its dispatch finds that out and writes nothing.
+                lock (_sync)
+                {
+                    _waiting.Remove(slice[i]);
+                }
             }
         }
     }
