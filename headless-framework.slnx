@@ -153,6 +153,12 @@
         <Project Path="src/Headless.Captcha.ReCaptcha/Headless.Captcha.ReCaptcha.csproj" />
         <Project Path="src/Headless.Captcha.Turnstile/Headless.Captcha.Turnstile.csproj" />
     </Folder>
+    <Folder Name="/Cloudflare/">
+        <Project Path="src/Headless.Cloudflare/Headless.Cloudflare.csproj" />
+    </Folder>
+    <Folder Name="/Cloudflare/Tests/">
+        <Project Path="tests/Headless.Cloudflare.Tests.Unit/Headless.Cloudflare.Tests.Unit.csproj" />
+    </Folder>
     <Folder Name="/Dashboard/Tests/">
         <Project Path="tests/Headless.Cluster.Dashboard.Tests.Unit/Headless.Cluster.Dashboard.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Dashboard.Tests.Unit/Headless.Dashboard.Tests.Unit.csproj" />
