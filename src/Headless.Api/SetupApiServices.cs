@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -67,7 +68,8 @@ public static class SetupApiServices
         /// Registers <see cref="IProblemDetailsCreator"/>, a no-op <see cref="IErrorDescriptionLocalizer"/>
         /// (register your own before or after this call to localize application error codes), ASP.NET Core's
         /// <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> with a
-        /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator, and
+        /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator and adds
+        /// <c>Accept-Language</c> to its <c>Vary</c> header, because the body follows the request culture, and
         /// <see cref="HeadlessApiExceptionHandler"/> as a singleton
         /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>.
         /// </summary>
@@ -109,6 +111,9 @@ public static class SetupApiServices
                     using var cultureScope = RequestCultureScope.Enter(context.HttpContext);
                     var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
                     creator.Normalize(context.ProblemDetails);
+
+                    // The body is in the request culture, so a shared cache must key it by the language asked for.
+                    ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
 
                     // A body written for an exception can carry its text (the developer exception page writes the
                     // message and the full ToString()), so it is masked like the exception's log entry.
