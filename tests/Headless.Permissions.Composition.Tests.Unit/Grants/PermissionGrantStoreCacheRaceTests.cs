@@ -198,6 +198,23 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_a_cached_grant_when_the_refresh_after_a_revoke_cannot_read_the_store()
+    {
+        // given a cached grant
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+        _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+        // when a revoke lands but its cache refresh cannot read the store
+        await _sut.RevokeAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+
+        // then the next check loads the revoke instead of the cached grant
+        (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Prohibited);
+    }
+
+    [Fact]
     public async Task should_replace_cached_statuses_on_an_explicit_refresh()
     {
         // given a cached grant and a revoke written straight to storage, bypassing the store

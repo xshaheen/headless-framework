@@ -80,8 +80,10 @@ internal static class PermissionGrantCacheInvalidation
     /// write is already durable.
     /// </summary>
     /// <remarks>
-    /// A removed entry can again take a fill from a check that loaded the rows before the commit, which an entry holding a
-    /// value would have kept out. That window lasts one check, not the entry's whole lifetime.
+    /// Removing the entry gives up what a stored entry guarantees: a check already in flight across the commit, which
+    /// loaded the rows before it, can fill the old status back, and that fill then lasts until the entry expires. Only
+    /// a check that started before the commit and fills after the removal can do this; leaving the entry in place made
+    /// the old status certain.
     /// </remarks>
     public static async ValueTask SyncOrRemoveAsync(
         ICache<PermissionGrantCacheItem> cache,
