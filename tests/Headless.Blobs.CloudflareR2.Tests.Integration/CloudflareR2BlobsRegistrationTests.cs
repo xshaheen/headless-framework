@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Blobs;
-using Headless.Blobs.Aws;
 using Headless.Blobs.CloudflareR2;
+using Headless.Blobs.S3;
 using Headless.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -72,10 +72,10 @@ public sealed class CloudflareR2BlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.AddNamed("r2store", instance => instance.UseCloudflareR2(_ConfigureR2));
-            blobs.AddNamed("awsstore", instance => instance.UseAws(options => options.DisablePayloadSigning = false));
+            blobs.AddNamed("awsstore", instance => instance.UseS3(options => options.DisablePayloadSigning = false));
         });
         await using var sp = services.BuildServiceProvider();
-        var monitor = sp.GetRequiredService<IOptionsMonitor<AwsBlobStorageOptions>>();
+        var monitor = sp.GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>();
 
         // then — R2 forces DisablePayloadSigning on its own named options; the AWS store keeps its own value
         monitor.Get("r2store").DisablePayloadSigning.Should().BeTrue();
@@ -98,8 +98,8 @@ public sealed class CloudflareR2BlobsRegistrationTests
         await using var sp = services.BuildServiceProvider();
 
         // when
-        var defaultStorage = (AwsBlobStorage)sp.GetRequiredService<IBlobStorage>();
-        var named = (AwsBlobStorage)sp.GetRequiredService<IBlobStorageProvider>().GetStorage("images");
+        var defaultStorage = (S3BlobStorage)sp.GetRequiredService<IBlobStorage>();
+        var named = (S3BlobStorage)sp.GetRequiredService<IBlobStorageProvider>().GetStorage("images");
 
         // then: both R2 stores copy and move without the conditional headers.
         defaultStorage.SupportsSourcePreconditions.Should().BeFalse();
@@ -116,14 +116,14 @@ public sealed class CloudflareR2BlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseCloudflareR2(_ConfigureR2);
-            blobs.AddNamed(collidingName, instance => instance.UseAws(options => { }));
+            blobs.AddNamed(collidingName, instance => instance.UseS3(options => { }));
         });
         await using var sp = services.BuildServiceProvider();
-        var monitor = sp.GetRequiredService<IOptionsMonitor<AwsBlobStorageOptions>>();
+        var monitor = sp.GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>();
 
         // then — the default R2 store uses a private options snapshot, so neither the shared unnamed
-        // AwsBlobStorageOptions nor an internal-looking named AWS store inherits R2's DisablePayloadSigning = true.
-        sp.GetRequiredService<IOptions<AwsBlobStorageOptions>>().Value.DisablePayloadSigning.Should().BeFalse();
+        // S3BlobStorageOptions nor an internal-looking named AWS store inherits R2's DisablePayloadSigning = true.
+        sp.GetRequiredService<IOptions<S3BlobStorageOptions>>().Value.DisablePayloadSigning.Should().BeFalse();
         monitor.Get(collidingName).DisablePayloadSigning.Should().BeFalse();
     }
 

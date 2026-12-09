@@ -1,6 +1,6 @@
 ---
 domain: Blob Storage
-packages: Blobs.Abstractions, Blobs, Blobs.MultiTenancy, Blobs.Aws, Blobs.Azure, Blobs.CloudflareR2, Blobs.FileSystem, Blobs.Redis, Blobs.SshNet, Blobs.SignedUrlEndpoint
+packages: Blobs.Abstractions, Blobs, Blobs.MultiTenancy, Blobs.S3, Blobs.Azure, Blobs.CloudflareR2, Blobs.FileSystem, Blobs.Redis, Blobs.SshNet, Blobs.SignedUrlEndpoint
 ---
 
 # Blob Storage
@@ -14,8 +14,8 @@ Install `Headless.Blobs` and one or more provider packages. `Headless.Blobs` bri
 | Need | Package and call |
 | --- | --- |
 | Local development and tests, or single-node on-premises | `Headless.Blobs.FileSystem`, `UseFileSystem` |
-| Amazon S3 | `Headless.Blobs.Aws`, `UseAws` |
-| MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | `Headless.Blobs.Aws`, `UseS3Compatible` |
+| Amazon S3 | `Headless.Blobs.S3`, `UseS3` |
+| MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | `Headless.Blobs.S3`, `UseS3Compatible` |
 | Azure Blob Storage | `Headless.Blobs.Azure`, `UseAzure` |
 | Cloudflare R2 | `Headless.Blobs.CloudflareR2`, `UseCloudflareR2` |
 | An SFTP server or a legacy system | `Headless.Blobs.SshNet`, `UseSsh` |
@@ -143,7 +143,7 @@ if (storage is IPublicUrlBlobStorage publicStorage && publicStorage.GetPublicUrl
 | Provider | `IPublicUrlBlobStorage` |
 | --- | --- |
 | `Headless.Blobs.CloudflareR2` | Supported when `PublicContainerBaseUrls` is non-empty |
-| `Headless.Blobs.Aws` (`UseAws` and `UseS3Compatible`) | Supported when `PublicContainerBaseUrls` is non-empty |
+| `Headless.Blobs.S3` (`UseS3` and `UseS3Compatible`) | Supported when `PublicContainerBaseUrls` is non-empty |
 | `Headless.Blobs.Azure`, `FileSystem`, `Redis`, `SshNet` | Not supported |
 
 ### Metadata and sidecar companions
@@ -205,8 +205,8 @@ Pick one provider per store, default or named. The same provider can back severa
 | Provider | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
 | `Headless.Blobs.FileSystem` | Local development, tests, or single-node on-premises | More than one node serves the app | No shared storage; sidecar metadata; emulated paging |
-| `Headless.Blobs.Aws` | Amazon S3 | Egress cost matters | Tied to S3 pricing and the AWS SDK |
-| `Headless.Blobs.Aws` via `UseS3Compatible` | MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | The server is R2 (use `Headless.Blobs.CloudflareR2`), or it needs SDK settings the helper fixes | Path-style addressing, no ACL, and a buffered signed upload body are fixed; use `UseAws` with `AWSOptions` for anything else |
+| `Headless.Blobs.S3` | Amazon S3 | Egress cost matters | Tied to S3 pricing and the AWS SDK |
+| `Headless.Blobs.S3` via `UseS3Compatible` | MinIO, Ceph RGW, Garage, or another self-hosted S3-compatible server | The server is R2 (use `Headless.Blobs.CloudflareR2`), or it needs SDK settings the helper fixes | Path-style addressing, no ACL, and a buffered signed upload body are fixed; use `UseS3` with `AWSOptions` for anything else |
 | `Headless.Blobs.CloudflareR2` | S3-compatible storage with low egress cost and private buckets | You need public ACLs, or bucket creation from the app | No ACLs; no `IBlobContainerManager`, so create buckets outside the app |
 | `Headless.Blobs.Azure` | Azure, with Entra ID auth and SAS URLs | Not on Azure | Needs a `BlobServiceClient`; SAS from an Entra ID client needs an extra role |
 | `Headless.Blobs.SshNet` | Files must land on an SFTP server | High throughput, or native presigned URLs | Slower; sidecar metadata costs a second round trip; holds live SSH connections |
@@ -421,7 +421,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
     blobs.AddNamed("scratch", instance => instance.UseFileSystem(options => options.BaseDirectoryPath = "/tmp/blobs"));
     blobs.AddNamed(
         "archive",
-        instance => instance.UseAws(options => { }, awsOptions: builder.Configuration.GetAWSOptions("AWS:Archive"))
+        instance => instance.UseS3(options => { }, awsOptions: builder.Configuration.GetAWSOptions("AWS:Archive"))
     );
 });
 ```
@@ -489,8 +489,8 @@ dotnet add package Headless.Blobs.MultiTenancy
 ```csharp
 builder.Services.AddHeadlessBlobs(blobs =>
 {
-    blobs.UseAws(options => { /* ... */ });
-    blobs.AddNamed("shared", instance => instance.UseAws(options => { /* ... */ }));
+    blobs.UseS3(options => { /* ... */ });
+    blobs.AddNamed("shared", instance => instance.UseS3(options => { /* ... */ }));
 });
 
 builder.AddHeadlessTenancy(tenancy =>
@@ -530,20 +530,20 @@ public sealed class AvatarService(IBlobStorage storage)
 
 ---
 
-## Headless.Blobs.Aws
+## Headless.Blobs.S3
 
 Amazon S3, and S3-compatible servers through `UseS3Compatible`.
 
 ### Setup
 
 ```bash
-dotnet add package Headless.Blobs.Aws
+dotnet add package Headless.Blobs.S3
 ```
 
 ```csharp
 // Default store; the AWS SDK credential and region chain applies unless awsOptions overrides it.
 builder.Services.AddHeadlessBlobs(blobs =>
-    blobs.UseAws(options => { }, awsOptions: builder.Configuration.GetAWSOptions())
+    blobs.UseS3(options => { }, awsOptions: builder.Configuration.GetAWSOptions())
 );
 ```
 
@@ -551,7 +551,7 @@ Explicit credentials instead (one shape per app, since `AddHeadlessBlobs` runs o
 
 ```csharp
 builder.Services.AddHeadlessBlobs(blobs =>
-    blobs.UseAws(
+    blobs.UseS3(
         options => { },
         new AWSOptions
         {
@@ -587,7 +587,7 @@ await storage.UploadAsync(new BlobLocation("my-bucket", "reports/q1.pdf"), strea
 - No canned ACL, and a buffered, signed upload body without `aws-chunked` streaming. Payloads stay signed because the SDK refuses unsigned payloads over `http://`.
 - A plain `http://` endpoint fails options validation at startup unless `AllowInsecureHttp = true`. Set it only for local development.
 
-The container manager is registered as for `UseAws`, so `EnsureContainerAsync` creates buckets. Presigned URLs keep the endpoint's scheme, so a local `http://` MinIO returns `http://` URLs.
+The container manager is registered as for `UseS3`, so `EnsureContainerAsync` creates buckets. Presigned URLs keep the endpoint's scheme, so a local `http://` MinIO returns `http://` URLs.
 
 ```csharp
 // Local MinIO with its default root credentials.
@@ -624,13 +624,13 @@ builder.Services.AddHeadlessBlobs(blobs =>
 }
 ```
 
-`ServiceUrl`, `AccessKeyId`, and `SecretAccessKey` are required, and `ServiceUrl` must be an absolute `http` or `https` URL. When a server needs a setting the helper fixes, use `UseAws(options => { ... }, awsOptions)` and configure the SDK yourself.
+`ServiceUrl`, `AccessKeyId`, and `SecretAccessKey` are required, and `ServiceUrl` must be an absolute `http` or `https` URL. When a server needs a setting the helper fixes, use `UseS3(options => { ... }, awsOptions)` and configure the SDK yourself.
 
 **Verify:** a missing required value, or a plain `http://` endpoint without `AllowInsecureHttp`, fails the host start with `OptionsValidationException`. Against the server, `EnsureContainerAsync("my-bucket")` followed by `ContainerExistsAsync("my-bucket")` returns `true`.
 
 ### Configuration
 
-`AwsBlobStorageOptions` (`UseAws`):
+`S3BlobStorageOptions` (`UseS3`):
 
 | Option | Default | Notes |
 | --- | --- | --- |

@@ -185,7 +185,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | الـ Feature | نقطة الدخول | الـ Providers المتاحة |
 |------------|------------|---------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`، `UseRedis`، `UseHybrid` (L1+L2، مع `UseRedisBackplane` أو `UseMessagingBackplane` أو `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseAws`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseCloudflareR2`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
@@ -354,7 +354,7 @@ Interface واحدة لتخزين الملفات، وproviders لكل cloud وpr
 |---------|-------|
 | [Headless.Blobs.Abstractions](src/Headless.Blobs.Abstractions/README.md) | الـ interfaces بتاعة الـ blob storage |
 | [Headless.Blobs](src/Headless.Blobs/README.md) | Setup builder للـ default store وللـ named stores |
-| [Headless.Blobs.Aws](src/Headless.Blobs.Aws/README.md) | Provider لـ AWS S3 |
+| [Headless.Blobs.S3](src/Headless.Blobs.S3/README.md) | Provider لـ Amazon S3 وأي storage متوافق مع S3 |
 | [Headless.Blobs.Azure](src/Headless.Blobs.Azure/README.md) | Provider لـ Azure Blob Storage |
 | [Headless.Blobs.CloudflareR2](src/Headless.Blobs.CloudflareR2/README.md) | Provider لـ Cloudflare R2 (متوافق مع S3) |
 | [Headless.Blobs.FileSystem](src/Headless.Blobs.FileSystem/README.md) | تخزين على الـ file system المحلي |

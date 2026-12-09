@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using Headless.Blobs.Aws;
+using Headless.Blobs.S3;
 
 namespace Headless.Blobs.CloudflareR2;
 
