@@ -308,6 +308,12 @@ public sealed class SameOriginTests : TestBase
             var group = application.MapGroup("/account").RequireSameOrigin();
             group.MapPost("/callback", _Ok).AllowCrossOrigin();
             group.MapPost("/declared-callback", [AllowCrossOrigin] () => _Ok());
+            // A handler that takes HttpContext and returns Task binds as a RequestDelegate, which lists no method.
+            group.MapPost(
+                "/raw-callback",
+                [AllowCrossOrigin]
+                (HttpContext context) => context.Response.WriteAsync("ok")
+            );
             group.MapPost("/email", _Ok);
         });
         using var client = _CreateClient(app);
@@ -315,11 +321,13 @@ public sealed class SameOriginTests : TestBase
         // when
         using var callback = await _SendCrossSitePostAsync(client, "/account/callback");
         using var declared = await _SendCrossSitePostAsync(client, "/account/declared-callback");
+        using var raw = await _SendCrossSitePostAsync(client, "/account/raw-callback");
         using var guarded = await _SendCrossSitePostAsync(client, "/account/email");
 
         // then
         callback.StatusCode.Should().Be(HttpStatusCode.OK);
         declared.StatusCode.Should().Be(HttpStatusCode.OK);
+        raw.StatusCode.Should().Be(HttpStatusCode.OK);
         await _ShouldBeRefusedAsync(guarded);
     }
 

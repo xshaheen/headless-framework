@@ -37,24 +37,23 @@ internal static class SameOriginGuard
 
     /// <summary>
     /// The <see cref="ISameOriginMetadata"/> or <see cref="IAllowCrossOriginMetadata"/> entry that decides for an
-    /// endpoint, or <see langword="null"/> when it has neither. A declared attribute wins over a convention. Among the
-    /// declared attributes the nearest declaration wins: the action, then the methods it overrides, then the
-    /// controller, then its base types. Among the conventions the last one wins, so an endpoint's follows its
-    /// group's.
+    /// endpoint, or <see langword="null"/> when it has neither. A declared attribute wins over a convention. On an MVC
+    /// action the nearest declaration wins: the action, then the methods it overrides, then the controller, then its
+    /// base types. Among the conventions the last one wins, so an endpoint's follows its group's.
     /// </summary>
     /// <remarks>
-    /// Declared attributes are read from the member that declares them, not from their place in the metadata: MVC
-    /// lists a derived controller's attributes before its base's, and appends a copy of each filter attribute after
+    /// An MVC action's attributes are read from the member that declares them, not from their place in the metadata:
+    /// MVC lists a derived controller's attributes before its base's, and appends a copy of each filter attribute after
     /// the action, so position would let a base controller's <c>[AllowCrossOrigin]</c> outrank the derived
-    /// controller's <c>[RequireSameOrigin]</c>. An attribute instance anywhere else in the metadata, such as one added
-    /// through <c>WithMetadata</c>, does not count. A guard attribute counts only on an MVC action, the one place it
-    /// runs as a filter; an exempting attribute needs no filter and counts on a Minimal API handler too. When one
-    /// declaration carries both, the guard wins.
+    /// controller's <c>[RequireSameOrigin]</c>. When one MVC declaration carries both, the guard wins. On any other
+    /// endpoint a guard attribute guards nothing, because only MVC runs it as a filter, so it does not count there; an
+    /// exempting attribute needs no filter and counts wherever the metadata lists it, because a Minimal API handler
+    /// bound as a <c>RequestDelegate</c> exposes its attributes but not its method.
     /// </remarks>
     public static object? Resolve(IReadOnlyList<object> metadata)
     {
         ControllerActionDescriptor? action = null;
-        MethodInfo? handler = null;
+        object? exemptingAttribute = null;
         object? convention = null;
 
         foreach (var item in metadata)
@@ -64,9 +63,8 @@ internal static class SameOriginGuard
                 case ControllerActionDescriptor descriptor:
                     action ??= descriptor;
                     break;
-                // Minimal API lists the handler's method first, before any convention.
-                case MethodInfo method:
-                    handler ??= method;
+                case Attribute when item is IAllowCrossOriginMetadata:
+                    exemptingAttribute = item;
                     break;
                 case Attribute:
                     break;
@@ -76,24 +74,24 @@ internal static class SameOriginGuard
             }
         }
 
-        var declared =
-            action is not null ? _DeclaredOn(action)
-            : handler is not null ? _DeclaredOn(handler, countGuards: false)
-            : null;
+        var declared = action is not null ? _DeclaredOn(action) : exemptingAttribute;
 
         return declared ?? convention;
     }
 
     private static object? _DeclaredOn(ControllerActionDescriptor action)
     {
-        return _DeclaredOn(action.MethodInfo, countGuards: true) ?? _DeclaredOn(action.ControllerTypeInfo);
-    }
-
-    private static object? _DeclaredOn(MethodInfo method, bool countGuards)
-    {
-        for (MethodInfo? current = method; current is not null; current = _OverriddenBy(current))
+        for (MethodInfo? method = action.MethodInfo; method is not null; method = _OverriddenBy(method))
         {
-            if (_Deciding(current.GetCustomAttributes(inherit: false), countGuards) is { } found)
+            if (_Deciding(method.GetCustomAttributes(inherit: false)) is { } found)
+            {
+                return found;
+            }
+        }
+
+        for (Type? controller = action.ControllerTypeInfo; controller is not null; controller = controller.BaseType)
+        {
+            if (_Deciding(controller.GetCustomAttributes(inherit: false)) is { } found)
             {
                 return found;
             }
@@ -102,48 +100,44 @@ internal static class SameOriginGuard
         return null;
     }
 
-    private static object? _DeclaredOn(Type controller)
-    {
-        for (var current = controller; current is not null; current = current.BaseType)
-        {
-            if (_Deciding(current.GetCustomAttributes(inherit: false), countGuards: true) is { } found)
-            {
-                return found;
-            }
-        }
-
-        return null;
-    }
-
-    // The base-class method that method overrides, or null when it declares a new slot.
+    // The base-class method that method overrides, or null when it declares a new slot. Each base type is searched
+    // on its own declarations, where one name and parameter list match at most one method, so a hiding method further
+    // down the hierarchy cannot make the lookup ambiguous.
     private static MethodInfo? _OverriddenBy(MethodInfo method)
     {
-        if (
-            method.GetBaseDefinition().DeclaringType == method.DeclaringType
-            || method.DeclaringType?.BaseType is not { } baseType
-        )
+        if (method.GetBaseDefinition().DeclaringType == method.DeclaringType)
         {
             return null;
         }
 
         var parameters = Array.ConvertAll(method.GetParameters(), static parameter => parameter.ParameterType);
 
-        return baseType.GetMethod(
-            method.Name,
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-            binder: null,
-            parameters,
-            modifiers: null
-        );
+        for (var type = method.DeclaringType?.BaseType; type is not null; type = type.BaseType)
+        {
+            var overridden = type.GetMethod(
+                method.Name,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
+                binder: null,
+                parameters,
+                modifiers: null
+            );
+
+            if (overridden is { IsVirtual: true })
+            {
+                return overridden;
+            }
+        }
+
+        return null;
     }
 
-    private static object? _Deciding(object[] attributes, bool countGuards)
+    private static object? _Deciding(object[] attributes)
     {
         object? exempting = null;
 
         foreach (var attribute in attributes)
         {
-            if (countGuards && attribute is ISameOriginMetadata)
+            if (attribute is ISameOriginMetadata)
             {
                 return attribute;
             }
