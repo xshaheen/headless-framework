@@ -301,6 +301,7 @@ public sealed class HeadlessCloudflareSetupBuilder
                 {
                     var options = sp.GetRequiredService<IOptions<CloudflareIpRangeOptions>>().Value;
                     client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
+                    client.Timeout = Timeout.InfiniteTimeSpan;
                     client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
                 }
             )
@@ -321,6 +322,7 @@ public sealed class HeadlessCloudflareSetupBuilder
                 {
                     var options = sp.GetRequiredService<IOptionsMonitor<CloudflareCachePurgerOptions>>().Get(slot);
                     client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
+                    client.Timeout = Timeout.InfiniteTimeSpan;
                     client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
                 }
             )

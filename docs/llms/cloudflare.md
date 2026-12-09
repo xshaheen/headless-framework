@@ -37,7 +37,7 @@ builder.Services.AddHeadlessCloudflare(cf =>
 - Store `ApiToken` in a secret store, never in committed configuration. Give the token only the `Zone > Cache Purge` permission on the zones it purges.
 - Treat `ZoneId` as the 32-character lowercase hex ID from the zone's Overview page, not the domain name. Any other value fails options validation at startup.
 - Inject `ICloudflareCachePurger` for the default zone. Inject `ICloudflareCachePurgerProvider` and call `GetPurger(name)` for a zone added with `AddNamedZone`. The provider returns named zones only, never the default zone.
-- Catch `CloudflareApiException` around a purge. A failed batch stops the call; batches before it are already purged, so retrying the whole call purges them again, which is harmless.
+- Catch `CloudflareApiException` around a purge for Cloudflare API rejections, and handle transport or resilience failures (`HttpRequestException`, timeout, circuit breaker) as transient outages. A failed batch stops the call; batches before it are already purged, so retrying the whole call purges them again, which is harmless.
 - Do not wrap a purge in your own retry for a 429 with a long `Retry-After`. The purger already retries transient failures whose `Retry-After` is at most 5 seconds; a longer wait surfaces as `CloudflareApiException.RetryAfter` so the caller can schedule the retry, for example as a job.
 
 ---
@@ -106,8 +106,8 @@ builder.Services.AddHeadlessCloudflare(cf =>
 | Option | Default | Effect |
 | --- | --- | --- |
 | `EnableBackgroundRefresh` | `false` | Fetch Cloudflare's list after the host starts, then every `RefreshInterval`. Startup does not wait for the first fetch. |
-| `RefreshInterval` | 24 hours | Wait after a successful refresh. |
-| `RetryDelay` | 15 minutes | Wait after a failed or rejected refresh. The last good ranges stay in use. |
+| `RefreshInterval` | 24 hours | Wait after a successful refresh (1 hour to 30 days). |
+| `RetryDelay` | 15 minutes | Wait after a failed or rejected refresh (1 minute to 7 days). The last good ranges stay in use. |
 | `IncludeJdCloudRanges` | `false` | Also trust the `jdcloud_cidrs` ranges. Takes effect only with the refresh on. |
 | `ApiBaseUrl` | `https://api.cloudflare.com/client/v4/` | Base URL of the `ips` endpoint. HTTP is accepted only for a loopback test server. |
 
@@ -178,7 +178,7 @@ public sealed class SiteCachePurger(ICloudflareCachePurgerProvider purgers)
 
 #### Handle failures and retries
 
-A purge request succeeds only when the HTTP status is 2xx and the body says `"success": true`. Anything else throws `CloudflareApiException`:
+A purge request succeeds only when the HTTP status is 2xx and the body says `"success": true`. Any other HTTP response throws `CloudflareApiException` (transport, timeout, or circuit-breaker failures surface from the HTTP resilience pipeline, such as `HttpRequestException`, and also stop remaining batches):
 
 | Property | Holds |
 | --- | --- |

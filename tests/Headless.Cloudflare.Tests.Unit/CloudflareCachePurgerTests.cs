@@ -127,6 +127,38 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
     }
 
     [Fact]
+    public async Task should_stop_remaining_batches_and_propagate_a_transport_failure()
+    {
+        // given 61 URLs (3 batches): batch 1 succeeds, batch 2 hits a transport error, batch 3 must not be sent.
+        var urls = Enumerable.Range(0, 61).Select(i => $"https://www.example.com/page/{i}").ToList();
+        var calls = 0;
+        using var handler = new StubHttpMessageHandler(_ =>
+        {
+            calls++;
+            return calls == 1 ? Success() : throw new HttpRequestException("connection reset");
+        });
+        var purger = BuildProvider(
+                setup => setup.UseCachePurge(DefaultZone),
+                configureServices: services =>
+                    services.ConfigureAll<Microsoft.Extensions.Http.HttpClientFactoryOptions>(options =>
+                        options.HttpMessageHandlerBuilderActions.Add(builder =>
+                        {
+                            builder.AdditionalHandlers.Clear();
+                            builder.PrimaryHandler = handler;
+                        })
+                    )
+            )
+            .GetRequiredService<ICloudflareCachePurger>();
+
+        // when
+        var act = () => purger.PurgeUrlsAsync(urls, AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<HttpRequestException>().WithMessage("connection reset");
+        handler.CallCount.Should().Be(2);
+    }
+
+    [Fact]
     public async Task should_send_nothing_for_an_empty_input()
     {
         // given

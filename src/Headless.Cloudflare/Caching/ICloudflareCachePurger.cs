@@ -10,8 +10,10 @@ namespace Headless.Cloudflare;
 /// and the rest is sent in requests of at most 30 entries, one after another.
 /// </para>
 /// <para>
-/// A failed request throws <see cref="CloudflareApiException"/> and stops the call;
+/// A request rejected by Cloudflare throws <see cref="CloudflareApiException"/> and stops the call;
 /// <see cref="CloudflareApiException.CompletedBatchCount"/> tells how many requests Cloudflare accepted first.
+/// Transport, timeout, or circuit-breaker failures surface from the HTTP client pipeline (for example
+/// <see cref="HttpRequestException"/>) and also stop any remaining batches.
 /// </para>
 /// </remarks>
 [PublicAPI]

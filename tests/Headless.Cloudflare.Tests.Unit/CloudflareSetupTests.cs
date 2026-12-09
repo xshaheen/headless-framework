@@ -212,18 +212,22 @@ public sealed class CloudflareSetupTests : CloudflareTestBase
     }
 
     [Theory]
-    [InlineData("http://api.cloudflare.com/client/v4/", 24, 15)]
-    [InlineData("", 24, 15)]
+    [InlineData("http://api.cloudflare.com/client/v4/", 1440, 15)]
+    [InlineData("", 1440, 15)]
     [InlineData("https://api.cloudflare.com/client/v4/", 0, 15)]
-    [InlineData("https://api.cloudflare.com/client/v4/", 24, -1)]
-    public void should_reject_invalid_ip_range_options(string apiBaseUrl, int refreshHours, int retryMinutes)
+    [InlineData("https://api.cloudflare.com/client/v4/", 59, 15)]
+    [InlineData("https://api.cloudflare.com/client/v4/", 31 * 24 * 60, 15)]
+    [InlineData("https://api.cloudflare.com/client/v4/", 1440, -1)]
+    [InlineData("https://api.cloudflare.com/client/v4/", 1440, 0)]
+    [InlineData("https://api.cloudflare.com/client/v4/", 1440, (7 * 24 * 60) + 1)]
+    public void should_reject_invalid_ip_range_options(string apiBaseUrl, int refreshMinutes, int retryMinutes)
     {
         // given
         var services = BuildProvider(setup =>
             setup.UseIpRanges(o =>
             {
                 o.ApiBaseUrl = apiBaseUrl;
-                o.RefreshInterval = TimeSpan.FromHours(refreshHours);
+                o.RefreshInterval = TimeSpan.FromMinutes(refreshMinutes);
                 o.RetryDelay = TimeSpan.FromMinutes(retryMinutes);
             })
         );

@@ -25,12 +25,15 @@ public sealed class CloudflareIpRangeOptions
     /// </summary>
     public string ApiBaseUrl { get; set; } = CloudflareDefaults.ApiBaseUrl;
 
-    /// <summary>How long to wait after a successful refresh before the next one. Defaults to 24 hours.</summary>
+    /// <summary>
+    /// How long to wait after a successful refresh before the next one. Defaults to 24 hours. Must be between 1 hour
+    /// and 30 days.
+    /// </summary>
     public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromHours(24);
 
     /// <summary>
     /// How long to wait after a failed or rejected refresh before trying again; the last good ranges stay in use
-    /// meanwhile. Defaults to 15 minutes.
+    /// meanwhile. Defaults to 15 minutes. Must be between 1 minute and 7 days.
     /// </summary>
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(15);
 
@@ -47,7 +50,7 @@ internal sealed class CloudflareIpRangeOptionsValidator : AbstractValidator<Clou
     public CloudflareIpRangeOptionsValidator()
     {
         RuleFor(x => x.ApiBaseUrl).NotEmpty().HttpsOrLoopbackHttpUrl();
-        RuleFor(x => x.RefreshInterval).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.RetryDelay).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.RefreshInterval).InclusiveBetween(TimeSpan.FromHours(1), TimeSpan.FromDays(30));
+        RuleFor(x => x.RetryDelay).InclusiveBetween(TimeSpan.FromMinutes(1), TimeSpan.FromDays(7));
     }
 }
