@@ -71,22 +71,47 @@ public sealed class RequestCultureExceptionHandlersTests : TestBase
     public async Task should_dispose_the_handlers_it_created_but_not_an_instance_the_app_supplied()
     {
         // given
-        using var supplied = new DisposableHandler();
+        var disposed = new DisposalLog();
+        using var supplied = new DisposableHandler("supplied", disposed);
         var services = _CreateServices();
+        services.AddSingleton(disposed);
         services.AddHeadlessProblemDetails();
         services.AddSingleton<IExceptionHandler>(supplied);
-        services.AddExceptionHandler<DisposableHandler>();
+        services.AddSingleton<IExceptionHandler>(provider => new DisposableHandler(
+            "factory",
+            provider.GetRequiredService<DisposalLog>()
+        ));
+        services.AddExceptionHandler<AsyncDisposableHandler>();
         var provider = services.BuildServiceProvider();
         _ = provider.GetRequiredService<IEnumerable<IExceptionHandler>>();
-        var created = DisposableHandler.LastCreated!;
 
         // when
         await provider.DisposeAsync();
 
         // then
-        created.Should().NotBeSameAs(supplied);
-        created.Disposed.Should().BeTrue();
-        supplied.Disposed.Should().BeFalse();
+        disposed.Should().Equal("factory", "async");
+    }
+
+    [Fact]
+    public void should_dispose_the_handlers_it_created_when_the_container_is_disposed_synchronously()
+    {
+        // given
+        var disposed = new DisposalLog();
+        var services = _CreateServices();
+        services.AddSingleton(disposed);
+        services.AddHeadlessProblemDetails();
+        services.AddSingleton<IExceptionHandler>(provider => new DisposableHandler(
+            "factory",
+            provider.GetRequiredService<DisposalLog>()
+        ));
+        var provider = services.BuildServiceProvider();
+        _ = provider.GetRequiredService<IEnumerable<IExceptionHandler>>();
+
+        // when
+        provider.Dispose();
+
+        // then
+        disposed.Should().Equal("factory");
     }
 
     private static ServiceCollection _CreateServices()
@@ -148,17 +173,10 @@ public sealed class RequestCultureExceptionHandlersTests : TestBase
         }
     }
 
-    private sealed class DisposableHandler : IExceptionHandler, IDisposable
+    private sealed class DisposalLog : List<string>;
+
+    private sealed class DisposableHandler(string name, DisposalLog disposed) : IExceptionHandler, IDisposable
     {
-        public DisposableHandler()
-        {
-            LastCreated = this;
-        }
-
-        public static DisposableHandler? LastCreated { get; private set; }
-
-        public bool Disposed { get; private set; }
-
         public ValueTask<bool> TryHandleAsync(
             HttpContext httpContext,
             Exception exception,
@@ -170,7 +188,25 @@ public sealed class RequestCultureExceptionHandlersTests : TestBase
 
         public void Dispose()
         {
-            Disposed = true;
+            disposed.Add(name);
+        }
+    }
+
+    private sealed class AsyncDisposableHandler(DisposalLog disposed) : IExceptionHandler, IAsyncDisposable
+    {
+        public ValueTask<bool> TryHandleAsync(
+            HttpContext httpContext,
+            Exception exception,
+            CancellationToken cancellationToken
+        )
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            disposed.Add("async");
+            return ValueTask.CompletedTask;
         }
     }
 }
