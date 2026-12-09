@@ -156,8 +156,8 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Domain | Entry point | Providers you pick from |
 |--------|-------------|-------------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`, `UseRedis`, `UseHybrid` (L1+L2, with `UseRedisBackplane`, `UseMessagingBackplane`, or `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseAws`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` |
-| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` |
+| Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseDevelopment`, `UseNoop` |
@@ -315,7 +315,7 @@ One blob storage interface with providers for every major cloud and protocol.
 |---------|-------------|
 | [Headless.Blobs.Abstractions](src/Headless.Blobs.Abstractions/README.md) | Blob storage interfaces |
 | [Headless.Blobs](src/Headless.Blobs/README.md) | Unified setup builder for composing named blob stores |
-| [Headless.Blobs.Aws](src/Headless.Blobs.Aws/README.md) | AWS S3 blob storage |
+| [Headless.Blobs.S3](src/Headless.Blobs.S3/README.md) | Amazon S3 and S3-compatible blob storage |
 | [Headless.Blobs.Azure](src/Headless.Blobs.Azure/README.md) | Azure Blob storage |
 | [Headless.Blobs.CloudflareR2](src/Headless.Blobs.CloudflareR2/README.md) | Cloudflare R2 (S3-compatible) blob storage |
 | [Headless.Blobs.FileSystem](src/Headless.Blobs.FileSystem/README.md) | Local filesystem storage |
@@ -731,6 +731,7 @@ Base classes, builders, fixtures, and Testcontainers integration for real-databa
 |---------|-------------|
 | [Headless.Tus](src/Headless.Tus/README.md) | TUS registration and upload endpoints: isolation, validation, finished-upload lookup, CORS defaults, expired-upload cleanup |
 | [Headless.Tus.Azure](src/Headless.Tus.Azure/README.md) | Azure Blob TUS store |
+| [Headless.Tus.CloudflareR2](src/Headless.Tus.CloudflareR2/README.md) | Cloudflare R2 TUS store (self-contained R2 client over `Headless.Tus.S3`) |
 | [Headless.Tus.S3](src/Headless.Tus.S3/README.md) | Cloudflare R2, Amazon S3, and S3-compatible TUS store |
 | [Headless.Tus.FileSystem](src/Headless.Tus.FileSystem/README.md) | Local or mounted folder TUS store |
 | [Headless.Tus.DistributedLocks](src/Headless.Tus.DistributedLocks/README.md) | TUS file locking |

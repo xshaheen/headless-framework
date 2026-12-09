@@ -24,13 +24,14 @@ public abstract class HeadRequestCountTestsBase(IS3TestBackend backend) : TestBa
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _host = await TusS3TestHost.StartAsync(_client, _options, LoggerFactory, timeProvider: null, AbortToken);
     }
 
     protected override async ValueTask DisposeAsyncCore()
     {
-        _host.Dispose();
+        (_host as IDisposable)?.Dispose();
         _client.Dispose();
         await base.DisposeAsyncCore();
     }

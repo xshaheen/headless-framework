@@ -17,10 +17,10 @@ wall-clock 4 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/Entity
 wall-clock 1 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/PostgreSqlAuditLogLeastPrivilegeTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.SqlServer.Tests.Integration/SqlServerEntityFrameworkAuditLogAppendOnlyTests.cs
 wall-clock 2 tests/Headless.Blobs.Abstractions.Tests.Unit/BlobStorageExtensionsTests.cs
-wall-clock 2 tests/Headless.Blobs.Aws.Tests.Unit/AwsBlobStorageEngineTests.cs
 wall-clock 2 tests/Headless.Blobs.Azure.Tests.Unit/AzureBlobStoragePresignedTests.cs
 real-wait 1 tests/Headless.Blobs.CloudflareR2.Tests.Integration/CloudflareR2BlobStorageTests.cs
 wall-clock 1 tests/Headless.Blobs.CloudflareR2.Tests.Integration/CloudflareR2BlobStorageTests.cs
+wall-clock 2 tests/Headless.Blobs.S3.Tests.Unit/S3BlobStorageEngineTests.cs
 wall-clock 2 tests/Headless.Blobs.Tests.Harness/BlobStorageTestsBase.cs
 wall-clock 1 tests/Headless.Caching.Redis.Tests.Integration/RedisCacheExpiredCasDeleteTests.cs
 wall-clock 1 tests/Headless.Caching.Redis.Tests.Integration/RedisCacheTagTests.cs

@@ -28,6 +28,22 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
 
     public async Task ProvisionAsync(CancellationToken cancellationToken)
     {
+        // R2 buckets are provisioned out of band (dashboard, Wrangler, or IaC); object-scoped API tokens cannot
+        // call PutBucket, so provisioning verifies that the bucket exists instead of attempting creation.
+        if (options.Provider == TusS3Provider.R2)
+        {
+            if (!await _BucketExistsAsync(cancellationToken).ConfigureAwait(false))
+            {
+                throw new ResourceProvisioningException(
+                    $"The Cloudflare R2 tus upload bucket '{options.Bucket}' does not exist. Create the bucket out of band (Cloudflare dashboard, Wrangler, or Terraform) before deploying."
+                );
+            }
+
+            _logger.LogS3R2BucketVerified(options.Bucket);
+
+            return;
+        }
+
         try
         {
             await s3.PutBucketAsync(new PutBucketRequest { BucketName = options.Bucket }, cancellationToken)
@@ -47,9 +63,12 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
     {
         if (!await _BucketExistsAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new ResourceProvisioningException(
-                $"The tus upload bucket '{options.Bucket}' does not exist. Run 'resources provision -k {SetupTusS3.BucketResourceKind}' to create it."
-            );
+            var message =
+                options.Provider == TusS3Provider.R2
+                    ? $"The Cloudflare R2 tus upload bucket '{options.Bucket}' does not exist. Create the bucket out of band (Cloudflare dashboard, Wrangler, or Terraform) before starting the host."
+                    : $"The tus upload bucket '{options.Bucket}' does not exist. Run 'resources provision -k {SetupTusS3.BucketResourceKind}' to create it.";
+
+            throw new ResourceProvisioningException(message);
         }
     }
 
@@ -73,6 +92,14 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
         }
 
         await _DeleteStoreObjectsAsync(cancellationToken).ConfigureAwait(false);
+
+        // R2 buckets are managed out of band; object-scoped tokens cannot call DeleteBucket.
+        if (options.Provider == TusS3Provider.R2)
+        {
+            _logger.LogS3R2BucketDeleteSkipped(options.Bucket);
+
+            return;
+        }
 
         var remaining = await s3.ListObjectsV2Async(
                 new ListObjectsV2Request { BucketName = options.Bucket, MaxKeys = 1 },
@@ -120,6 +147,14 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
         catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
         {
             return false;
+        }
+        catch (AmazonS3Exception e)
+            when (options.Provider == TusS3Provider.R2 && e.StatusCode is HttpStatusCode.Forbidden)
+        {
+            throw new ResourceProvisioningException(
+                $"Access denied probing Cloudflare R2 bucket '{options.Bucket}'. Verify the R2 credentials, that the API token grants Object Read & Write permissions on this bucket, and that the bucket exists.",
+                e
+            );
         }
     }
 

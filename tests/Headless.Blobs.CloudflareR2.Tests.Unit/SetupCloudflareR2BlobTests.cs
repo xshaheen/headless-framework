@@ -51,7 +51,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         var services = _CreateServices();
         services.AddHeadlessBlobs(blobs => blobs.UseCloudflareR2(_ConfigureR2));
 
-        // AwsBlobStorage is IAsyncDisposable, so the provider must be disposed asynchronously once resolved.
+        // S3BlobStorage is IAsyncDisposable, so the provider must be disposed asynchronously once resolved.
         await using var sp = services.BuildServiceProvider();
 
         // when
@@ -334,7 +334,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
             capturedUpload!.Headers.CacheControl.Should().BeNull();
         }
 
-        // Single container-managed disposal through R2ClientHolder (AwsBlobStorage has OwnsClient = false).
+        // Single container-managed disposal through R2ClientHolder (S3BlobStorage has OwnsClient = false).
         mockS3.Received(1).Dispose();
     }
 

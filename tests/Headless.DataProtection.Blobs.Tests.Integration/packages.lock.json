@@ -797,21 +797,21 @@
           "Headless.Serializer.Json": "[1.0.0, )"
         }
       },
-      "headless.blobs.aws": {
-        "type": "Project",
-        "dependencies": {
-          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.4, )",
-          "AWSSDK.S3": "[4.1.4, )",
-          "Headless.Blobs": "[1.0.0, )",
-          "Headless.Blobs.Abstractions": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )"
-        }
-      },
       "headless.blobs.azure": {
         "type": "Project",
         "dependencies": {
           "Azure.Storage.Blobs": "[12.30.2, )",
           "Azure.Storage.Blobs.Batch": "[12.27.2, )",
+          "Headless.Blobs": "[1.0.0, )",
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
+      "headless.blobs.s3": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.4, )",
+          "AWSSDK.S3": "[4.1.4, )",
           "Headless.Blobs": "[1.0.0, )",
           "Headless.Blobs.Abstractions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )"
