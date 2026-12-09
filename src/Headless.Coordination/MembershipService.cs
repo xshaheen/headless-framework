@@ -496,8 +496,8 @@ internal sealed class MembershipService(
         }
         catch (ObjectDisposedException)
         {
-            // Defensive: Dispose() can race this at-most-once path during shutdown. The Interlocked guard
-            // above still ensures we proceed once; a disposed CTS just means no token observers remain.
+            // Defensive: Dispose() can race this path during shutdown. _TryLoseLease lets exactly one caller reach
+            // it, so a disposed CTS only means no token observers remain.
         }
 
         eventSource.Publish(new LocalMembershipLost(identity));
