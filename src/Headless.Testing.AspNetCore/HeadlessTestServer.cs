@@ -85,6 +85,7 @@ public sealed class HeadlessTestServer<TProgram>(
     private Func<IServiceProvider, DbConnection>? _resetConnectionProvider;
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
     private volatile bool _disposed;
+    private volatile bool _disposing;
     private TimeProvider? _sharedClock;
     private HostIdentityOptions? _hostIdentity;
     private HeadlessTestServer<TProgram>? _owner;
@@ -361,11 +362,11 @@ public sealed class HeadlessTestServer<TProgram>(
 
         _variants.TryAdd(variant, 0);
 
-        // This server may have been disposed while the variant started; it would then never dispose the variant.
-        if (_disposed)
+        // Disposal raises the flag before it walks the variants, so a variant registered after that walk sees it here.
+        if (_disposing)
         {
             await variant.DisposeAsync().ConfigureAwait(false);
-            Ensure.NotDisposed(_disposed, this);
+            throw new ObjectDisposedException(typeof(HeadlessTestServer<TProgram>).FullName);
         }
 
         return variant;
@@ -600,7 +601,21 @@ public sealed class HeadlessTestServer<TProgram>(
                     + "Register the application's tenancy, or a TestCurrentTenant in configureTestServices."
             );
 
-        return currentTenant.Change(tenantId);
+        var tenantScope = currentTenant.Change(tenantId);
+
+        // A no-op implementation such as NullCurrentTenant would otherwise run the action with no tenant at all.
+        if (!string.Equals(currentTenant.Id, tenantId, StringComparison.Ordinal))
+        {
+            tenantScope.Dispose();
+
+            throw new InvalidOperationException(
+                $"The test host's {nameof(ICurrentTenant)} ('{currentTenant.GetType().Name}') did not make '{tenantId}' "
+                    + "the current tenant. Register the application's tenancy, or a TestCurrentTenant in "
+                    + "configureTestServices."
+            );
+        }
+
+        return tenantScope;
     }
 
     /// <summary>Starts the test host, registers the fake time provider, and runs readiness checks.</summary>
@@ -718,10 +733,24 @@ public sealed class HeadlessTestServer<TProgram>(
             return;
         }
 
+        _disposing = true;
+
         // Variants first: they run against the same containers and databases, and stop cleanly only while those exist.
+        // A variant that fails to stop must not keep this server's host running, so its failure is raised afterwards.
+        List<Exception>? variantFailures = null;
+
         foreach (var variant in _variants.Keys)
         {
-            await variant.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await variant.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Rethrown below, once this server's own host has stopped
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                (variantFailures ??= []).Add(ex);
+            }
         }
 
         // Acquire both gates to ensure no initialization or reset is in flight.
@@ -757,6 +786,11 @@ public sealed class HeadlessTestServer<TProgram>(
             _initGate.Release();
             _initGate.Dispose();
             _resetGate.Dispose();
+        }
+
+        if (variantFailures is not null)
+        {
+            throw new AggregateException("Disposing a server derived from this one failed.", variantFailures);
         }
     }
 

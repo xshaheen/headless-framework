@@ -357,7 +357,7 @@ public async Task should_limit_attempts_with_redis_cache()
 - It waits for warm-ups, runs the server's readiness checks, and supports `ResetDatabaseAsync()` with the server's reset configuration.
 - It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks. Pass `timeProvider:` to run it on its own clock instead, such as a second `FakeTimeProvider` for a node whose time must not move with the server's. The clock you pass wins over any clock your delegates register.
 - It always gets its own host name: the server's `IHostIdentityAccessor.HostName` followed by `-variant-` and a number, with the server's `ApplicationName`. Coordination treats two hosts with one host name as one cluster node, so a variant on the server's name would take over its membership. A host name your delegates set is replaced too.
-- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running.
+- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure.
 - Each variant costs a host start. Put additive settings, such as an extra test controller, in the shared server's configuration instead.
 - `DeriveAsync` throws `InvalidOperationException` when the server is not initialized.
 
@@ -383,7 +383,8 @@ var invoices = await App.ExecuteScopeAsync(
 
 - The scope's `ICurrentTenant` is changed to `tenantId` for the delegate, and the tenant that was current before is restored afterwards, also when the delegate throws. Pass `tenantId: null` to run with no current tenant.
 - Name the argument (`tenantId:`). A bare `null` is ambiguous with the `ClaimsPrincipal` overload and does not compile.
-- The host must register an `ICurrentTenant`: the application's tenancy, or a `TestCurrentTenant` in `configureTestServices`. Without one the call throws `InvalidOperationException` before the delegate runs.
+- The host must register an `ICurrentTenant` that applies the change: the application's tenancy, or a `TestCurrentTenant` in `configureTestServices`. Without one, or with one that ignores the change such as `NullCurrentTenant`, the call throws `InvalidOperationException` before the delegate runs.
+- A `TestCurrentTenant` is one mutable value for the whole host. Do not run tenant scopes in parallel against it; the application's tenancy keeps each async flow's tenant apart.
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
 

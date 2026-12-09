@@ -95,9 +95,9 @@ public sealed class RecordingLoggerProvider(
     {
         Argument.IsNotNull(predicate);
 
-        if (timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        if (timeout != Timeout.InfiniteTimeSpan)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must not be negative.");
+            Argument.IsPositiveOrZero(timeout);
         }
 
         cancellationToken.ThrowIfCancellationRequested();

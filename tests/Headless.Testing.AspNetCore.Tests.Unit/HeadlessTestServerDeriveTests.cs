@@ -188,6 +188,26 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_the_server_when_disposing_a_variant_fails()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var failing = await _server.DeriveAsync(services => services.AddHostedService<FailingStopService>());
+        var healthy = await _server.DeriveAsync();
+
+        // when
+        var act = async () => await _server.DisposeAsync();
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Stop failed.*");
+        var server = _server;
+        ((Func<IServiceProvider>)(() => server.Services)).Should().ThrowExactly<ObjectDisposedException>();
+        ((Func<IServiceProvider>)(() => healthy.Services)).Should().ThrowExactly<ObjectDisposedException>();
+        ((Func<IServiceProvider>)(() => failing.Services)).Should().ThrowExactly<ObjectDisposedException>();
+    }
+
+    [Fact]
     public async Task should_share_a_clock_that_is_not_fake_with_the_variant()
     {
         // given
@@ -333,6 +353,14 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
     }
 
     private sealed class BaseMarker;
+
+    private sealed class FailingStopService : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) =>
+            Task.FromException(new InvalidOperationException("Stop failed."));
+    }
 
     private sealed class VariantMarker;
 

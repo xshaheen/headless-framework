@@ -232,6 +232,32 @@ public sealed class HeadlessTestServerTests : TestBase
     }
 
     [Fact]
+    public async Task should_throw_when_the_current_tenant_ignores_the_change()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            services.AddSingleton<ICurrentTenant>(new NullCurrentTenant())
+        );
+        await _server.InitializeAsync();
+        var invoked = false;
+
+        // when
+        var act = () =>
+            _server.ExecuteScopeAsync(
+                _ =>
+                {
+                    invoked = true;
+                    return Task.CompletedTask;
+                },
+                tenantId: "t1"
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*NullCurrentTenant*'t1'*");
+        invoked.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_send_requests_from_the_given_remote_ip_address()
     {
         // given
