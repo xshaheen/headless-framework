@@ -1417,6 +1417,63 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     }
 
     [Fact]
+    public async Task should_ask_whether_a_consumer_is_busy_on_the_lane_it_picks_up()
+    {
+        // given: the consumer is busy on the queue lane only, and the pickup serves the queue lane
+        var poll = TimeSpan.FromMilliseconds(7);
+        var busy = _CreateClaimedMessage("busy-consumer");
+        busy.Lane = MessageLane.Queue;
+        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage>();
+        var deferralStorage = (ICircuitRetryDeferralStorage)storage;
+        storage
+            .GetReceivedInboxOrphansOfNeedRetryAsync(
+                Arg.Any<MessageLane>(),
+                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
+        storage
+            .GetReceivedMessagesOfNeedRetryAsync(
+                MessageLane.Queue,
+                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([busy]));
+        deferralStorage
+            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        var dispatcher = Substitute.For<IDispatcher, IRetryDispatcher>();
+        var retryDispatcher = (IRetryDispatcher)dispatcher;
+        retryDispatcher.HasPendingRetries(MessageLane.Queue, "busy-consumer").Returns(true);
+        var sut = new MessageNeedToRetryProcessor(
+            Options.Create(new MessagingOptions()),
+            Options.Create(new RetryProcessorOptions { BaseInterval = poll, AdaptivePolling = false }),
+            NullLogger<MessageNeedToRetryProcessor>.Instance,
+            dispatcher,
+            Substitute.For<IDistributedLock>()
+        );
+        sut.SetCurrentIntervalForTest(MessageType.Subscribe, MessageLane.Queue, poll);
+        await using var context = _CreateContext(
+            new ServiceCollection().AddSingleton(storage).BuildServiceProvider(),
+            cancellationToken: AbortToken
+        );
+
+        // when
+        await _RunQuadrantCycleAsync(sut, context, MessageType.Subscribe, MessageLane.Queue);
+
+        // then: the row is put back, because the question was asked about the lane the row is on
+        await retryDispatcher
+            .DidNotReceive()
+            .DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>());
+        await deferralStorage
+            .Received(1)
+            .DeferReceivedRetryAsync(
+                Arg.Is<CircuitRetryDeferral>(request => request.Identity.StorageId == busy.StorageId),
+                CancellationToken.None
+            );
+    }
+
+    [Fact]
     public async Task should_defer_a_busy_consumers_rows_by_one_poll_and_hand_over_another_consumers_row()
     {
         // given: the busy consumer still has retries queued from an earlier pickup
