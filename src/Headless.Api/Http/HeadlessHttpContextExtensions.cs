@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Headless.Api;
 using Headless.Checks;
 using Headless.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -101,6 +102,36 @@ public static class HeadlessHttpContextExtensions
         headers[HeaderNames.Pragma] = "no-cache";
         headers[HeaderNames.Expires] = "-1";
         headers.Remove(HttpHeaderNames.ETag);
+    }
+
+    /// <summary>
+    /// Sets the RFC 9213 <c>CDN-Cache-Control</c> header the response gets when it starts, over any endpoint convention
+    /// or attribute. See <see cref="CdnCacheControlOptions"/> for when the directives apply.
+    /// </summary>
+    /// <param name="context">The HTTP context.</param>
+    /// <param name="options">The directives to write.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The response has already started.</exception>
+    public static void SetCdnCacheControl(this HttpContext context, CdnCacheControlOptions options)
+    {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(options);
+
+        CdnCacheControl.Writer.Set(context, options);
+    }
+
+    /// <summary>
+    /// Tells CDNs never to store this response, with <c>CDN-Cache-Control: no-store</c>, over any endpoint convention or
+    /// attribute.
+    /// </summary>
+    /// <param name="context">The HTTP context.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The response has already started.</exception>
+    public static void SetNoCdnCache(this HttpContext context)
+    {
+        Argument.IsNotNull(context);
+
+        CdnCacheControl.Writer.Set(context, CdnCacheControlOptions.NoStoreOptions);
     }
 
     /// <summary>

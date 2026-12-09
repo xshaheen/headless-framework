@@ -284,6 +284,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs.
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
 - `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](#vary-on-the-request-language).
+- CDN caching: `WithCdnCacheControl(CdnCacheControlOptions)` and `WithNoCdnCache()` on an endpoint or route group, `[CdnCacheControl(seconds)]` and `[NoCdnCache]` on a controller or action, and `HttpContext.SetCdnCacheControl(options)` and `SetNoCdnCache()` during a request. They write the RFC 9213 `CDN-Cache-Control` header. See [CDN caching](#cdn-caching).
 - HTTP tenant resolution: `ResolveFromClaims()`, `UseHeadlessTenancy()`, `[SkipTenantResolution]`, and `.SkipTenantResolution()`.
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
@@ -612,6 +613,36 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
 - Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, and `AggregateError`. The framework's statuses never change.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](openapi.md#headlessopenapi).
+
+#### CDN caching
+
+Use the `CDN-Cache-Control` helpers when a CDN in front of the app should cache a response that browsers must not. Browsers ignore the header, so `UseHeadless()`'s `Cache-Control: no-cache,no-store,must-revalidate` fallback still reaches them.
+
+```csharp
+var catalog = app.MapGroup("/catalog").WithCdnCacheControl(new CdnCacheControlOptions
+{
+    MaxAge = TimeSpan.FromMinutes(5),
+    StaleWhileRevalidate = TimeSpan.FromMinutes(1),
+});
+catalog.MapGet("/products", GetProducts);
+catalog.MapGet("/products/{id}/price", GetPrice).WithNoCdnCache(); // overrides the group
+
+[CdnCacheControl(300, StaleIfErrorSeconds = 600)]
+public sealed class ProductsController : ControllerBase
+{
+    [HttpGet("cart"), NoCdnCache] // overrides the controller
+    public CartView Cart() => ...;
+}
+```
+
+- The innermost setting wins: `SetCdnCacheControl()` or `SetNoCdnCache()` during the request, then an action attribute, its controller's attribute, an endpoint convention, and its group's convention, outermost last. A convention on `MapControllers()` loses to every controller and action attribute.
+- `NoStore` and `Private` go out on every response. The lifetimes (`max-age`, `stale-while-revalidate`, `stale-if-error`, `must-revalidate`) go out only on a `GET` or `HEAD` 2xx response. Such a response gets `no-store` instead when it sets a cookie, the user is signed in and `AllowAuthenticated` is `false` (the default), or the endpoint's own `Cache-Control` holds `no-store` or `private`. Other methods and statuses get no header.
+- `HttpContext.AddNoCacheHeaders()` in a handler under a cached group therefore answers `CDN-Cache-Control: no-store`. The `UseHeadless()` fallback does not: the header is decided before the fallback fills `Cache-Control`.
+- A `Set-Cookie` header that an outer middleware adds while the response starts (a session cookie, for example) is invisible to the check. Turn such middleware off for cached routes.
+- A CDN keys its cache by URL. Do not cache a response that varies by `ICurrentTenant`, by `Accept-Language` or another request culture, or by any other header, unless the CDN's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
+- Setting `SetCdnCacheControl()` after the response started throws `InvalidOperationException`. A negative lifetime throws `ArgumentOutOfRangeException`.
+
+**Verify:** `curl -sI https://<host>/catalog/products` shows `CDN-Cache-Control: max-age=300, stale-while-revalidate=60`, and the same request with an `Authorization` header shows `CDN-Cache-Control: no-store`.
 
 `TenantRequirement` and `[AllowMissingTenant]` work whether authorization passes the `HttpContext` or, under the `Microsoft.AspNetCore.Authorization.SuppressUseHttpContextAsAuthorizationResource` switch, the `Endpoint` as its resource.
 
