@@ -167,12 +167,13 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
     }
 
     [Fact]
-    public async Task should_answer_204_for_unit_requests_and_commands_on_every_verb()
+    public async Task should_answer_204_for_unit_requests_queries_and_commands_on_every_verb()
     {
         // given
         await using var services = _CreateServices();
         _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
         _sender.Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
+        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),
@@ -180,6 +181,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             (HttpMethods.Post, static e => e.MapPostRequest<ArchiveItem>("/items/{id}")),
             (HttpMethods.Put, static e => e.MapPutRequest<ArchiveItem>("/items/{id}")),
             (HttpMethods.Patch, static e => e.MapPatchRequest<ArchiveItem>("/items/{id}")),
+            (HttpMethods.Get, static e => e.MapGetQuery<CheckItemQuery>("/items/{id}")),
             (HttpMethods.Delete, static e => e.MapDeleteCommand<ArchiveItemCommand>("/items/{id}")),
             (HttpMethods.Post, static e => e.MapPostCommand<ArchiveItemCommand>("/items/{id}")),
             (HttpMethods.Put, static e => e.MapPutCommand<ArchiveItemCommand>("/items/{id}")),
@@ -212,6 +214,32 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         await _sender
             .Received(4)
             .Send(Arg.Is<ArchiveItemCommand>(command => command.Id == "a1"), Arg.Any<CancellationToken>());
+        await _sender.Received(1).Send(Arg.Is<CheckItemQuery>(query => query.Id == "a1"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void should_refuse_an_api_result_named_as_the_plain_response_type_when_mapping()
+    {
+        // given
+        var endpoints = new TestEndpointRouteBuilder(new ServiceCollection().BuildServiceProvider());
+        var maps = new Action[]
+        {
+            () => endpoints.MapGetRequest<FindApiResultItem, ApiResult<ItemView>>("/items/{id}"),
+            () => endpoints.MapPostRequest<FindApiResultItem, ApiResult<ItemView>>("/items", _ => "/items/a1"),
+            () => endpoints.MapGetQuery<CheckApiResultQuery, ApiResult>("/items/{id}"),
+            () => endpoints.MapPatchCommand<MutateApiResultCommand, ApiResult<ItemView>>("/items/{id}"),
+        };
+
+        foreach (var map in maps)
+        {
+            // when
+            var act = map;
+
+            // then
+            act.Should().Throw<InvalidOperationException>().WithMessage("*ApiResult*");
+        }
+
+        endpoints.DataSources.Should().BeEmpty();
     }
 
     [Fact]
@@ -358,4 +386,10 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
     public sealed record MutateItemCommand(string Id, string Name) : ICommand<ItemView>;
 
     public sealed record ArchiveItemCommand(string Id) : ICommand;
+
+    public sealed record CheckItemQuery(string Id) : IQuery<Unit>;
+
+    public sealed record CheckApiResultQuery(string Id) : IQuery<ApiResult>;
+
+    public sealed record MutateApiResultCommand(string Id) : ICommand<ApiResult<ItemView>>;
 }
