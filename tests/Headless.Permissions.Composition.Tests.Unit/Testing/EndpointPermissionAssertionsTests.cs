@@ -116,6 +116,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [Theory]
     [InlineData("anonymous-controller", "GET /mvc/anonymous (")]
     [InlineData("anonymous-map-controllers", "GET /mvc/permission (")]
+    [InlineData("anonymous-group-map-controllers", "GET /mvc/permission (")]
     [InlineData("anonymous-action-in-authorized-map-controllers", null)]
     public async Task should_apply_allow_anonymous_by_scope_on_controller_actions(string shape, string? failingEndpoint)
     {
@@ -124,13 +125,18 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             controllers: shape switch
             {
                 "anonymous-controller" => [typeof(AnonymousControllerWithPermissionAction)],
-                "anonymous-map-controllers" => [typeof(PermissionActionController)],
+                "anonymous-map-controllers" or "anonymous-group-map-controllers" =>
+                [
+                    typeof(PermissionActionController),
+                ],
                 _ => [typeof(AnonymousActionController)],
             },
-            controllerConventions: shape switch
+            mapControllers: shape switch
             {
-                "anonymous-map-controllers" => controllers => controllers.AllowAnonymous(),
-                "anonymous-action-in-authorized-map-controllers" => controllers => controllers.RequireAuthorization(),
+                "anonymous-map-controllers" => routes => routes.MapControllers().AllowAnonymous(),
+                "anonymous-group-map-controllers" => routes => routes.MapGroup("").AllowAnonymous().MapControllers(),
+                "anonymous-action-in-authorized-map-controllers" => routes =>
+                    routes.MapControllers().RequireAuthorization(),
                 _ => null,
             }
         );
@@ -256,7 +262,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         Action<WebApplication>? map = null,
         Type[]? controllers = null,
         Action<IServiceCollection>? configure = null,
-        Action<ControllerActionEndpointConventionBuilder>? controllerConventions = null
+        Func<IEndpointRouteBuilder, ControllerActionEndpointConventionBuilder>? mapControllers = null
     )
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -293,8 +299,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
             if (controllers is not null)
             {
-                var mapped = app.MapControllers();
-                controllerConventions?.Invoke(mapped);
+                (mapControllers ?? (routes => routes.MapControllers()))(app);
             }
 
             await app.StartAsync(AbortToken);
