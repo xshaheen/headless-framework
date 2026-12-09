@@ -37,80 +37,77 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     {
         // A relative schedule reaches the manager with no due time and its delay alongside: the store, not this node,
         // turns the delay into an instant.
-        var (scheduler, time, _) = _CreateScheduler();
+        var h = _CreateScheduler();
+        var twoHours = TimeSpan.FromHours(2);
         await (
             fluent
-                ? scheduler.ScheduleAfterAsync(
-                    new Request(),
-                    TimeSpan.FromHours(2),
-                    options => options.WithRetries(0),
-                    AbortToken
-                )
-                : scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromHours(2), AbortToken)
+                ? h.Scheduler.ScheduleAfterAsync(new Request(), twoHours, o => o.WithRetries(0), AbortToken)
+                : h.Scheduler.ScheduleAfterAsync(new Request(), twoHours, AbortToken)
         );
-        await time.Received(1)
+        await h
+            .Time.Received(1)
             .AddAsync(
-                Arg.Is<TimeJobEntity>(job => job.Function == _Typed.FunctionName && job.ExecutionTime == null),
-                TimeSpan.FromHours(2),
+                Arg.Is<TimeJobEntity>(j =>
+                    string.Equals(j.Function, _Typed.FunctionName, StringComparison.Ordinal) && j.ExecutionTime == null
+                ),
+                twoHours,
                 AbortToken
             );
+
         await (
             fluent
-                ? scheduler.ScheduleAfterAsync<RequestlessJob>(
-                    TimeSpan.Zero,
-                    options => options.WithRetries(0),
-                    AbortToken
-                )
-                : scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.Zero, AbortToken)
+                ? h.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.Zero, o => o.WithRetries(0), AbortToken)
+                : h.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.Zero, AbortToken)
         );
-        await time.Received(1)
+        await h
+            .Time.Received(1)
             .AddAsync(
-                Arg.Is<TimeJobEntity>(job => job.Function == _Requestless.FunctionName && job.ExecutionTime == null),
+                Arg.Is<TimeJobEntity>(j =>
+                    string.Equals(j.Function, _Requestless.FunctionName, StringComparison.Ordinal)
+                    && j.ExecutionTime == null
+                ),
                 TimeSpan.Zero,
                 AbortToken
             );
+
         var offset = new DateTimeOffset(2026, 9, 5, 18, 0, 0, TimeSpan.FromHours(3));
         await (
             fluent
-                ? scheduler.ScheduleAsync(new Request(), offset, options => options.WithRetries(0), AbortToken)
-                : scheduler.ScheduleAsync(new Request(), offset, AbortToken)
+                ? h.Scheduler.ScheduleAsync(new Request(), offset, o => o.WithRetries(0), AbortToken)
+                : h.Scheduler.ScheduleAsync(new Request(), offset, AbortToken)
         );
-        await time.Received(1)
+        await h
+            .Time.Received(1)
             .AddAsync(
-                Arg.Is<TimeJobEntity>(job =>
-                    job.ExecutionTime == offset.UtcDateTime && job.ExecutionTime.Value.Kind == DateTimeKind.Utc
+                Arg.Is<TimeJobEntity>(j =>
+                    j.ExecutionTime == offset.UtcDateTime && j.ExecutionTime.Value.Kind == DateTimeKind.Utc
                 ),
                 AbortToken
             );
-        await time.Received(1).AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>());
+        await h.Time.Received(1).AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task idempotent_relative_schedule_carries_the_delay_with_the_idempotency_window()
     {
-        var (scheduler, time, _) = _CreateScheduler();
+        var h = _CreateScheduler();
 
-        await scheduler.ScheduleAfterAsync<RequestlessJob>(
+        await h.Scheduler.ScheduleAfterAsync<RequestlessJob>(
             TimeSpan.FromMinutes(10),
-            options => options.WithIdempotencyKey("delayed-key").WithIdempotencyTtl(TimeSpan.FromHours(1)),
+            o => o.WithIdempotencyKey("delayed-key").WithIdempotencyTtl(TimeSpan.FromHours(1)),
             AbortToken
         );
 
-        await time.Received(1)
+        await h
+            .Time.Received(1)
             .AddIdempotentAsync(
-                Arg.Is<TimeJobEntity>(job => job.ExecutionTime == null),
+                Arg.Is<TimeJobEntity>(j => j.ExecutionTime == null),
                 "delayed-key",
                 TimeSpan.FromHours(1),
                 TimeSpan.FromMinutes(10),
                 AbortToken
             );
-        await time.DidNotReceive()
-            .AddIdempotentAsync(
-                Arg.Any<TimeJobEntity>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.Time.DidNotReceiveWithAnyArgs().AddIdempotentAsync(default!, default!, default, AbortToken);
     }
 
     [Theory]
@@ -118,67 +115,55 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     [InlineData(true)]
     public void a_negative_delay_throws_synchronously_before_the_manager_is_called(bool fluent)
     {
-        var (scheduler, time, _) = _CreateScheduler();
-        Action negative = () =>
+        var h = _CreateScheduler();
+        var neg = TimeSpan.FromTicks(-1);
+        Action typed = () =>
             _ = fluent
-                ? scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromTicks(-1), _ => { }, AbortToken)
-                : scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromTicks(-1), AbortToken);
-        Action negativeRequestless = () =>
+                ? h.Scheduler.ScheduleAfterAsync(new Request(), neg, _ => { }, AbortToken)
+                : h.Scheduler.ScheduleAfterAsync(new Request(), neg, AbortToken);
+        Action requestless = () =>
             _ = fluent
-                ? scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromTicks(-1), _ => { }, AbortToken)
-                : scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromTicks(-1), AbortToken);
+                ? h.Scheduler.ScheduleAfterAsync<RequestlessJob>(neg, _ => { }, AbortToken)
+                : h.Scheduler.ScheduleAfterAsync<RequestlessJob>(neg, AbortToken);
 
-        negative.Should().Throw<ArgumentOutOfRangeException>();
-        negativeRequestless.Should().Throw<ArgumentOutOfRangeException>();
-        time.ReceivedCalls().Should().BeEmpty();
+        typed.Should().Throw<ArgumentOutOfRangeException>();
+        requestless.Should().Throw<ArgumentOutOfRangeException>();
+        h.Time.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
     public async Task a_delayed_job_on_the_in_memory_store_is_due_at_the_store_clock_plus_the_delay()
     {
         var storeNow = new DateTimeOffset(2026, 9, 5, 12, 0, 0, TimeSpan.Zero);
-        await using var provider = _CreateHost(_ => { }, clock: new FakeTimeProvider(storeNow));
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = _CreateHost(_ => { }, new FakeTimeProvider(storeNow));
 
-        var id = await scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromMinutes(10), AbortToken);
+        var id = await host.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromMinutes(10), AbortToken);
 
-        (await store.GetTimeJobByIdAsync(id, AbortToken))!
-            .ExecutionTime.Should()
-            .Be(storeNow.AddMinutes(10).UtcDateTime);
+        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
     }
 
     [Fact]
     public async Task a_schedule_middleware_that_sets_an_absolute_time_wins_over_the_delay()
     {
-        await using var provider = _CreateHost(
-            options => options.AddModule<AbsoluteTimeMiddlewareModule>(),
-            clock: new FakeTimeProvider(new DateTimeOffset(2026, 9, 5, 12, 0, 0, TimeSpan.Zero))
+        await using var host = _CreateHost(
+            o => o.AddModule<AbsoluteTimeMiddlewareModule>(),
+            new FakeTimeProvider(new DateTimeOffset(2026, 9, 5, 12, 0, 0, TimeSpan.Zero))
         );
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
-        var id = await scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromMinutes(10), AbortToken);
+        var id = await host.Scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromMinutes(10), AbortToken);
 
-        (await store.GetTimeJobByIdAsync(id, AbortToken))!
-            .ExecutionTime.Should()
-            .Be(AbsoluteTimeMiddlewareModule.ExecutionTime);
+        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(AbsoluteTimeMiddlewareModule.ExecutionTime);
     }
 
     [Fact]
     public async Task a_delay_that_overflows_the_store_instant_throws_and_writes_no_row()
     {
-        await using var provider = _CreateHost(
-            _ => { },
-            clock: new FakeTimeProvider(DateTimeOffset.MaxValue.AddSeconds(-1))
-        );
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = _CreateHost(_ => { }, new FakeTimeProvider(DateTimeOffset.MaxValue.AddSeconds(-1)));
 
-        var overflow = () => scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromSeconds(2), AbortToken);
+        var overflow = () => host.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromSeconds(2), AbortToken);
 
         await overflow.Should().ThrowAsync<ArgumentOutOfRangeException>();
-        (await store.GetTimeJobsAsync(predicate: null, AbortToken)).Should().BeEmpty();
+        (await host.Store.GetTimeJobsAsync(predicate: null, AbortToken)).Should().BeEmpty();
     }
 
     [Theory]
@@ -191,45 +176,54 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             new JobOptions(),
             new() { [typeof(Request)] = new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed } },
             [],
-            _Registry(defaultPolicy: policy =>
-                policy.Immediate(1).Delayed(1, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))
-            )
+            _Registry(defaultPolicy: p => p.Immediate(1).Delayed(1, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)))
         );
-        var (scheduler, time, _) = _CreateScheduler(policies);
-        var call = new JobOptions { RetryIntervals = [7], Description = "invocation" };
-        TimeJobEntity? ordinary = null;
-        time.AddAsync(Arg.Any<TimeJobEntity>(), AbortToken).Returns(info => ordinary = info.Arg<TimeJobEntity>());
+        var h = _CreateScheduler(policies);
         await (
             fluent
-                ? scheduler.EnqueueAsync(
+                ? h.Scheduler.EnqueueAsync(
                     new Request(),
-                    options => options.WithRetryIntervals(7).WithDescription("invocation"),
+                    o => o.WithRetryIntervals(7).WithDescription("invocation"),
                     AbortToken
                 )
-                : scheduler.EnqueueAsync(new Request(), call, AbortToken)
+                : h.Scheduler.EnqueueAsync(
+                    new Request(),
+                    new JobOptions { RetryIntervals = [7], Description = "invocation" },
+                    AbortToken
+                )
         );
+        var ordinary = h.LastTimeJob;
         ordinary.Should().NotBeNull();
         ordinary.Retries.Should().Be(2);
         ordinary.RetryIntervals.Should().Equal(7);
         ordinary.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
         ordinary.Description.Should().Be("invocation");
 
-        await scheduler.ScheduleKeyedAsync(new JobKey("invoice"), new Request(), DateTimeOffset.UnixEpoch, AbortToken);
-        await time.Received(1)
+        await h.Scheduler.ScheduleKeyedAsync(
+            new JobKey("invoice"),
+            new Request(),
+            DateTimeOffset.UnixEpoch,
+            AbortToken
+        );
+        await h
+            .Time.Received(1)
             .ScheduleKeyedAsync(
                 Arg.Any<JobKey>(),
-                Arg.Is<TimeJobEntity>(job => job.Retries == 2 && job.RetryIntervals!.SequenceEqual(new[] { 0, 2 })),
+                Arg.Is<TimeJobEntity>(j => j.Retries == 2 && j.RetryIntervals!.SequenceEqual(new[] { 0, 2 })),
                 null,
                 AbortToken
             );
+
         var chain = JobChain.Start(new Request());
         chain.Root.Then<RequestlessJob>();
-        await scheduler.EnqueueAsync(chain.Build(), AbortToken);
-        ordinary!.Retries.Should().Be(2);
-        ordinary.RetryIntervals.Should().Equal(0, 2);
-        ordinary.RetryIntervals![0] = 123;
-        ordinary.Children.Single().Retries.Should().Be(2);
-        ordinary.Children.Single().RetryIntervals.Should().Equal(0, 2);
+        await h.Scheduler.EnqueueAsync(chain.Build(), AbortToken);
+        var root = h.LastTimeJob!;
+        root.Retries.Should().Be(2);
+        root.RetryIntervals.Should().Equal(0, 2);
+        root.RetryIntervals![0] = 123;
+        var child = root.Children.Should().ContainSingle().Subject;
+        child.Retries.Should().Be(2);
+        child.RetryIntervals.Should().Equal(0, 2);
     }
 
     [Fact]
@@ -239,56 +233,52 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             new JobOptions(),
             [],
             [],
-            _Registry(defaultPolicy: policy => policy.Immediate(3))
+            _Registry(defaultPolicy: p => p.Immediate(3))
         );
-        var (scheduler, time, _) = _CreateScheduler(policies);
-        TimeJobEntity? stored = null;
-        time.AddAsync(Arg.Any<TimeJobEntity>(), AbortToken).Returns(info => stored = info.Arg<TimeJobEntity>());
+        var h = _CreateScheduler(policies);
 
-        await scheduler.EnqueueAsync(new Request(), options => options.WithRetries(0), AbortToken);
-        stored!.Retries.Should().Be(0);
-        stored.RetryIntervals.Should().BeNull();
+        await h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(0), AbortToken);
+        h.LastTimeJob!.Retries.Should().Be(0);
+        h.LastTimeJob.RetryIntervals.Should().BeNull();
 
-        await scheduler.EnqueueAsync(
-            new Request(),
-            options => options.WithRetries(1).WithRetryIntervals(4),
-            AbortToken
-        );
-        stored.Retries.Should().Be(1);
-        stored.RetryIntervals.Should().Equal(4);
+        await h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(1).WithRetryIntervals(4), AbortToken);
+        h.LastTimeJob.Retries.Should().Be(1);
+        h.LastTimeJob.RetryIntervals.Should().Equal(4);
     }
 
     [Fact]
     public async Task invalid_fluent_retry_and_node_death_settings_fail_before_persistence()
     {
-        var (scheduler, time, _) = _CreateScheduler();
-        var invalidRetries = () =>
-            scheduler.EnqueueAsync(new Request(), options => options.WithRetries(-1), AbortToken);
-        var invalidIntervals = () =>
-            scheduler.EnqueueAsync<RequestlessJob>(options => options.WithRetryIntervals(-1), AbortToken);
-        var invalidPolicy = () =>
-            scheduler.EnqueueAsync(
-                new Request(),
-                options => options.WithNodeDeathPolicy((NodeDeathPolicy)999),
-                AbortToken
-            );
-        await invalidRetries.Should().ThrowAsync<ArgumentException>();
-        await invalidIntervals.Should().ThrowAsync<ArgumentException>();
-        await invalidPolicy.Should().ThrowAsync<ArgumentException>();
-        await time.DidNotReceive().AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>());
+        var h = _CreateScheduler();
+        Func<Task<Guid>>[] calls =
+        [
+            () => h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(-1), AbortToken),
+            () => h.Scheduler.EnqueueAsync<RequestlessJob>(o => o.WithRetryIntervals(-1), AbortToken),
+            () => h.Scheduler.EnqueueAsync(new Request(), o => o.WithNodeDeathPolicy((NodeDeathPolicy)999), AbortToken),
+        ];
+
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentException>();
+        }
+
+        await h.Time.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task keyed_cancellation_forwards_a_known_scope_and_rejects_an_unknown_function()
     {
-        var (scheduler, time, _) = _CreateScheduler();
+        var h = _CreateScheduler();
         var scope = new JobKeyScope(_Typed.FunctionName, "tenant");
         var key = new JobKey("invoice");
-        await scheduler.CancelKeyedAsync(scope, key, 7, AbortToken);
-        await time.Received(1).CancelKeyedAsync(scope, key, 7, AbortToken);
-        var unknown = () => scheduler.CancelKeyedAsync(new JobKeyScope("unknown.function"), key, 7, AbortToken);
+
+        await h.Scheduler.CancelKeyedAsync(scope, key, 7, AbortToken);
+        await h.Time.Received(1).CancelKeyedAsync(scope, key, 7, AbortToken);
+
+        var unknown = () => h.Scheduler.CancelKeyedAsync(new JobKeyScope("unknown.function"), key, 7, AbortToken);
         await unknown.Should().ThrowAsync<JobFunctionNotFoundException>();
-        await time.Received(1)
+        await h
+            .Time.Received(1)
             .CancelKeyedAsync(Arg.Any<JobKeyScope>(), Arg.Any<JobKey>(), Arg.Any<long>(), Arg.Any<CancellationToken>());
     }
 
@@ -302,30 +292,34 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             _Registry(
                 byFunction: new(StringComparer.Ordinal)
                 {
-                    [_Typed.FunctionName] = policy =>
-                        policy.Delayed(2, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)),
-                    [_Requestless.FunctionName] = policy => policy.Immediate(3),
+                    [_Typed.FunctionName] = p => p.Delayed(2, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)),
+                    [_Requestless.FunctionName] = p => p.Immediate(3),
                 }
             )
         );
-        var (scheduler, _, cron) = _CreateScheduler(policies);
-        await scheduler.ScheduleRecurringAsync(new Request(), "0 * * * * *", AbortToken);
-        await cron.Received(1)
+        var h = _CreateScheduler(policies);
+
+        await h.Scheduler.ScheduleRecurringAsync(new Request(), "0 * * * * *", AbortToken);
+        await h
+            .Cron.Received(1)
             .AddAsync(
-                Arg.Is<CronJobEntity>(job =>
-                    job.Retries == 2
-                    && job.OnNodeDeath == NodeDeathPolicy.Skip
-                    && job.RetryIntervals!.SequenceEqual(new[] { 2, 4 })
+                Arg.Is<CronJobEntity>(j =>
+                    j.Retries == 2
+                    && j.OnNodeDeath == NodeDeathPolicy.Skip
+                    && j.RetryIntervals!.SequenceEqual(new[] { 2, 4 })
                 ),
                 AbortToken
             );
-        await scheduler.ScheduleRecurringAsync<RequestlessJob>("0 * * * * *", AbortToken);
-        await cron.Received(1)
+
+        await h.Scheduler.ScheduleRecurringAsync<RequestlessJob>("0 * * * * *", AbortToken);
+        await h
+            .Cron.Received(1)
             .AddAsync(
-                Arg.Is<CronJobEntity>(job => job.Retries == 3 && job.RetryIntervals!.SequenceEqual(new[] { 0, 0, 0 })),
+                Arg.Is<CronJobEntity>(j => j.Retries == 3 && j.RetryIntervals!.SequenceEqual(new[] { 0, 0, 0 })),
                 AbortToken
             );
-        await scheduler.ScheduleRecurringAsync(
+
+        await h.Scheduler.ScheduleRecurringAsync(
             new Request(),
             "0 * * * * *",
             new RecurringJobOptions
@@ -336,10 +330,11 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             },
             AbortToken
         );
-        await cron.Received(1)
+        await h
+            .Cron.Received(1)
             .AddAsync(
-                Arg.Is<CronJobEntity>(job =>
-                    job.Retries == 0 && job.RetryIntervals!.Length == 0 && job.OnNodeDeath == NodeDeathPolicy.Retry
+                Arg.Is<CronJobEntity>(j =>
+                    j.Retries == 0 && j.RetryIntervals!.Length == 0 && j.OnNodeDeath == NodeDeathPolicy.Retry
                 ),
                 AbortToken
             );
@@ -350,18 +345,14 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddHeadlessJobs(options =>
-        {
             options
-                .ConfigureDefaults(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip))
-                .ConfigureJob<Request>(job => job.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
-                .Tune(
-                    _Requestless.FunctionName,
-                    tune => tune.Options(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Retry))
-                )
-                .DefaultFailurePolicy(policy => policy.Immediate(1))
+                .ConfigureDefaults(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip))
+                .ConfigureJob<Request>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
+                .Tune(_Requestless.FunctionName, t => t.Options(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Retry)))
+                .DefaultFailurePolicy(p => p.Immediate(1))
                 .Should()
-                .BeSameAs(options);
-        });
+                .BeSameAs(options)
+        );
     }
 
     [Fact]
@@ -370,53 +361,47 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         JobOptionsBuilder? retained = null;
         JobsOptionsBuilder<TimeJobEntity, CronJobEntity>? captured = null;
         var callbackCount = 0;
-        await using var provider = _CreateHost(options =>
+        await using var host = _CreateHost(options =>
         {
             captured = options;
-            options.ConfigureDefaults(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Retry));
-            options.ConfigureDefaults(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
-            options.ConfigureJob<Request>(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
-            options.ConfigureJob<Request>(job =>
+            options.ConfigureDefaults(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Retry));
+            options.ConfigureDefaults(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+            options.ConfigureJob<Request>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+            options.ConfigureJob<Request>(j =>
             {
                 ++callbackCount;
-                retained = job;
-                job.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed);
+                retained = j;
+                j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed);
             });
-            options.DefaultFailurePolicy(policy => policy.Immediate(9));
-            options.DefaultFailurePolicy(policy => policy.Immediate(3));
-            options.Tune(_Requestless.FunctionName, tune => tune.FailurePolicy(policy => policy.Immediate(9)));
-            options.Tune(_Requestless.FunctionName, tune => tune.FailurePolicy(policy => policy.Immediate(2)));
+            options.DefaultFailurePolicy(p => p.Immediate(9));
+            options.DefaultFailurePolicy(p => p.Immediate(3));
+            options.Tune(_Requestless.FunctionName, t => t.FailurePolicy(p => p.Immediate(9)));
+            options.Tune(_Requestless.FunctionName, t => t.FailurePolicy(p => p.Immediate(2)));
             retained!.WithNodeDeathPolicy(NodeDeathPolicy.Skip);
         });
         callbackCount.Should().Be(1);
-        captured!.ConfigureDefaults(job => job.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed));
-        captured.ConfigureJob<Request>(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Retry));
-        captured.DefaultFailurePolicy(policy => policy.Immediate(7));
+        captured!.ConfigureDefaults(j => j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed));
+        captured.ConfigureJob<Request>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Retry));
+        captured.DefaultFailurePolicy(p => p.Immediate(7));
         retained!.WithNodeDeathPolicy(NodeDeathPolicy.Retry);
 
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var typedId = await scheduler.EnqueueAsync(new Request(), AbortToken);
-        var typed = await persistence.GetTimeJobByIdAsync(typedId, AbortToken);
-        typed!.Retries.Should().Be(3);
+        var typed = await host.GetTimeJobAsync(await host.Scheduler.EnqueueAsync(new Request(), AbortToken));
+        typed.Retries.Should().Be(3);
         typed.RetryIntervals.Should().Equal(0, 0, 0);
         typed.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
-        var requestlessId = await scheduler.EnqueueAsync<RequestlessJob>(AbortToken);
-        var requestless = await persistence.GetTimeJobByIdAsync(requestlessId, AbortToken);
-        requestless!.Retries.Should().Be(2);
-        requestless.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
-        var callId = await scheduler.EnqueueAsync(new Request(), job => job.WithRetries(0), AbortToken);
-        var call = await persistence.GetTimeJobByIdAsync(callId, AbortToken);
-        call!.Retries.Should().Be(0);
 
-        await using var otherProvider = _CreateHost(options =>
-            options.DefaultFailurePolicy(policy => policy.Immediate(1))
+        var requestless = await host.GetTimeJobAsync(await host.Scheduler.EnqueueAsync<RequestlessJob>(AbortToken));
+        requestless.Retries.Should().Be(2);
+        requestless.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
+
+        var call = await host.GetTimeJobAsync(
+            await host.Scheduler.EnqueueAsync(new Request(), j => j.WithRetries(0), AbortToken)
         );
-        var otherId = await otherProvider.GetRequiredService<IJobScheduler>().EnqueueAsync(new Request(), AbortToken);
-        var other = await otherProvider
-            .GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            .GetTimeJobByIdAsync(otherId, AbortToken);
-        other!.Retries.Should().Be(1);
+        call.Retries.Should().Be(0);
+
+        await using var otherHost = _CreateHost(o => o.DefaultFailurePolicy(p => p.Immediate(1)));
+        var other = await otherHost.GetTimeJobAsync(await otherHost.Scheduler.EnqueueAsync(new Request(), AbortToken));
+        other.Retries.Should().Be(1);
         other.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
     }
 
@@ -426,27 +411,28 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     [InlineData("descriptor")]
     public async Task fluent_configuration_failures_leave_previous_policy_intact(string target)
     {
-        await using var provider = _CreateHost(options =>
+        await using var host = _CreateHost(options =>
         {
             Action<Action<JobOptionsBuilder>> configure = target switch
             {
-                "defaults" => callback => options.ConfigureDefaults(callback),
-                "request" => callback => options.ConfigureJob<Request>(callback),
-                _ => callback => options.Tune(_Requestless.FunctionName, tune => tune.Options(callback)),
+                "defaults" => cb => options.ConfigureDefaults(cb),
+                "request" => cb => options.ConfigureJob<Request>(cb),
+                _ => cb => options.Tune(_Requestless.FunctionName, t => t.Options(cb)),
             };
-            configure(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+            configure(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+
             Action<JobOptionsBuilder>[] invalid =
             [
-                job => job.WithRetries(-1),
-                job => job.WithRetryIntervals(-1),
-                job => job.WithRetries(1),
-                job => job.WithRetryIntervals(1),
-                job => job.WithNodeDeathPolicy((NodeDeathPolicy)999),
-                job => job.WithCorrelationId("correlation"),
-                job => job.WithCausationId("causation"),
-                job => job.WithDescription("invocation"),
-                job => job.WithTenantId("tenant"),
-                job => job.AsSystemJob(),
+                j => j.WithRetries(-1),
+                j => j.WithRetryIntervals(-1),
+                j => j.WithRetries(1),
+                j => j.WithRetryIntervals(1),
+                j => j.WithNodeDeathPolicy((NodeDeathPolicy)999),
+                j => j.WithCorrelationId("correlation"),
+                j => j.WithCausationId("causation"),
+                j => j.WithDescription("invocation"),
+                j => j.WithTenantId("tenant"),
+                j => j.AsSystemJob(),
             ];
             foreach (var callback in invalid)
             {
@@ -456,30 +442,29 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
             var failure = new InvalidOperationException("callback failed");
             var throwing = () =>
-                configure(job =>
+                configure(j =>
                 {
-                    job.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed);
+                    j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed);
                     throw failure;
                 });
             throwing.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(failure);
+
             var nullCallback = () => configure(null!);
             nullCallback.Should().Throw<ArgumentNullException>();
+
             Action nullOptions = target switch
             {
                 "defaults" => () => options.ConfigureDefaults((JobOptions)null!),
                 "request" => () => options.ConfigureJob<Request>((JobOptions)null!),
-                _ => () => options.Tune(_Requestless.FunctionName, tune => tune.Options((JobOptions)null!)),
+                _ => () => options.Tune(_Requestless.FunctionName, t => t.Options((JobOptions)null!)),
             };
             nullOptions.Should().Throw<ArgumentNullException>();
         });
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
+
         var id = target is "descriptor"
-            ? await scheduler.EnqueueAsync<RequestlessJob>(AbortToken)
-            : await scheduler.EnqueueAsync(new Request(), AbortToken);
-        var stored = await provider
-            .GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            .GetTimeJobByIdAsync(id, AbortToken);
-        stored!.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
+            ? await host.Scheduler.EnqueueAsync<RequestlessJob>(AbortToken)
+            : await host.Scheduler.EnqueueAsync(new Request(), AbortToken);
+        (await host.GetTimeJobAsync(id)).OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
     }
 
     [Theory]
@@ -488,29 +473,27 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     [InlineData("duplicate-identity")]
     public async Task fluent_configuration_preserves_identity_validation_at_resolution(string target)
     {
-        await using var provider = _CreateHost(options =>
+        await using var host = _CreateHost(options =>
         {
             switch (target)
             {
                 case "unknown-request":
-                    options.ConfigureJob<string>(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+                    options.ConfigureJob<string>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
                     break;
                 case "unknown-descriptor":
-                    options.Tune(
-                        "tests.unknown",
-                        tune => tune.Options(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip))
-                    );
+                    options.Tune("tests.unknown", t => t.Options(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip)));
                     break;
                 default:
-                    options.ConfigureJob<Request>(job => job.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
+                    options.ConfigureJob<Request>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
                     options.Tune(
                         _Typed.FunctionName,
-                        tune => tune.Options(job => job.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
+                        t => t.Options(j => j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
                     );
                     break;
             }
         });
-        var resolve = () => provider.GetRequiredService<IJobScheduler>();
+
+        var resolve = () => host.Provider.GetRequiredService<IJobScheduler>();
         resolve.Should().Throw<InvalidOperationException>();
     }
 
@@ -561,8 +544,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         );
         await using var provider = services.BuildServiceProvider();
         var id = await provider.GetRequiredService<IJobScheduler>().EnqueueAsync(new Request(), AbortToken);
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
+        var stored = await provider
+            .GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
+            .GetTimeJobByIdAsync(id, AbortToken);
         stored!.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
 
         var canonical = new JobFunctionDescriptor(_Requestless.FunctionName, null, "%Cron%", JobPriority.Normal, 0);
@@ -573,9 +557,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             {
                 [canonical.FunctionName] = new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed },
             },
-            _Registry(
-                byFunction: new(StringComparer.Ordinal) { [canonical.FunctionName] = policy => policy.Immediate(8) }
-            )
+            _Registry(byFunction: new(StringComparer.Ordinal) { [canonical.FunctionName] = p => p.Immediate(8) })
         );
         var projected = policies.Resolve(
             new JobFunctionDescriptor(_Requestless.FunctionName, null, "0 * * * * *", JobPriority.Normal, 0),
@@ -583,6 +565,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         );
         projected.Retries.Should().Be(8);
         projected.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
+
         var other = new JobSchedulingPolicies(new JobOptions { OnNodeDeath = NodeDeathPolicy.Skip }, [], []);
         other.Resolve(_Typed, null).OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
         other.Resolve(_Typed, null).Retries.Should().Be(0);
@@ -591,6 +574,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     [Fact]
     public void configuration_rejects_unknown_identity_invalid_retry_values_and_invocation_metadata()
     {
+        var registry = JobFunctionRegistryBuilder.Build([], [], []);
         var invalidRequest = new JobSchedulingPolicies(
             new JobOptions(),
             new() { [typeof(Request)] = new JobOptions() },
@@ -601,26 +585,25 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             [],
             new(StringComparer.Ordinal) { [_Requestless.FunctionName] = new JobOptions() }
         );
-        var registry = JobFunctionRegistryBuilder.Build([], [], []);
         var validateRequest = () => invalidRequest.Validate(registry);
         var validateDescriptor = () => invalidDescriptor.Validate(registry);
         validateRequest.Should().Throw<InvalidOperationException>();
         validateDescriptor.Should().Throw<InvalidOperationException>();
-        foreach (
-            var options in new[]
-            {
-                new JobOptions { Retries = -1 },
-                new JobOptions { RetryIntervals = [-1] },
-                new JobOptions { Retries = 1 },
-                new JobOptions { RetryIntervals = [1] },
-                new JobOptions { OnNodeDeath = (NodeDeathPolicy)999 },
-                new JobOptions { TenantId = "tenant" },
-                new JobOptions { CorrelationId = "correlation" },
-                new JobOptions { CausationId = "cause" },
-                new JobOptions { IsSystemJob = true },
-                new JobOptions { Description = "invocation" },
-            }
-        )
+
+        JobOptions[] invalid =
+        [
+            new() { Retries = -1 },
+            new() { RetryIntervals = [-1] },
+            new() { Retries = 1 },
+            new() { RetryIntervals = [1] },
+            new() { OnNodeDeath = (NodeDeathPolicy)999 },
+            new() { TenantId = "tenant" },
+            new() { CorrelationId = "correlation" },
+            new() { CausationId = "cause" },
+            new() { IsSystemJob = true },
+            new() { Description = "invocation" },
+        ];
+        foreach (var options in invalid)
         {
             var configure = () => JobSchedulingPolicies.Snapshot(options);
             configure.Should().Throw<ArgumentException>();
@@ -638,16 +621,14 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     )
     {
         var instant = new DateTimeOffset(2030, 3, 4, 5, 6, 7, TimeSpan.FromMinutes(offsetMinutes));
-        var (scheduler, time, _) = _CreateScheduler();
-        TimeJobEntity? captured = null;
-        time.AddAsync(Arg.Any<TimeJobEntity>(), AbortToken).Returns(call => captured = call.Arg<TimeJobEntity>());
+        var h = _CreateScheduler();
         await (
             requestless
-                ? scheduler.ScheduleAsync<RequestlessJob>(instant, AbortToken)
-                : scheduler.ScheduleAsync(new Request(), instant, AbortToken)
+                ? h.Scheduler.ScheduleAsync<RequestlessJob>(instant, AbortToken)
+                : h.Scheduler.ScheduleAsync(new Request(), instant, AbortToken)
         );
-        captured!.ExecutionTime.Should().Be(instant.UtcDateTime);
-        captured.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
+        h.LastTimeJob!.ExecutionTime.Should().Be(instant.UtcDateTime);
+        h.LastTimeJob.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
 
         var chain = requestless ? JobChain.Start<RequestlessJob>(instant) : JobChain.Start(new Request(), instant);
         if (requestless)
@@ -661,8 +642,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             chain.Root.Catch(new Request(), instant);
         }
 
-        await scheduler.EnqueueAsync(chain.Build(), AbortToken);
-        captured!.Children.Should().HaveCount(2);
+        await h.Scheduler.EnqueueAsync(chain.Build(), AbortToken);
+        var captured = h.LastTimeJob!;
+        captured.Children.Should().HaveCount(2);
         foreach (var node in captured.Children.Prepend(captured))
         {
             node.ExecutionTime.Should().Be(instant.UtcDateTime);
@@ -693,9 +675,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         }
     }
 
-    private static ServiceProvider _CreateHost(
+    private static HostHarness _CreateHost(
         Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure,
-        string requestlessCronExpression = "",
         TimeProvider? clock = null
     )
     {
@@ -709,56 +690,49 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
-            if (string.IsNullOrEmpty(requestlessCronExpression))
-            {
-                options.AddModule<DefaultsModule>();
-            }
-            else
-            {
-                options.AddModule<CronDefaultsModule>();
-            }
-
+            options.AddModule<DefaultsModule>();
             configure(options);
         });
-        return services.BuildServiceProvider();
+        return new(services);
     }
 
-    private static void _Register(JobsCatalogBuilder catalog, string requestlessCronExpression)
+    private sealed class HostHarness(ServiceCollection services) : IAsyncDisposable
     {
-        var descriptors = new[]
-        {
-            _Typed,
-            new JobFunctionDescriptor(
-                _Requestless.FunctionName,
-                null,
-                requestlessCronExpression,
-                _Requestless.Priority,
-                _Requestless.MaxConcurrency
-            ),
-        };
-        catalog.AddFunctions(
-            descriptors.ToDictionary(
-                descriptor => descriptor.FunctionName,
-                descriptor => new JobFunctionRegistration
-                {
-                    CronExpression = descriptor.CronExpression,
-                    Priority = JobPriority.Normal,
-                    MaxConcurrency = 0,
-                    Delegate = (_, _, _) => Task.CompletedTask,
-                    JobType = descriptor.RequestType is null ? typeof(RequestlessJob) : null,
-                },
-                StringComparer.Ordinal
-            )
-        );
-        catalog.AddDescriptors(descriptors.ToDictionary(descriptor => descriptor.FunctionName, StringComparer.Ordinal));
+        public ServiceProvider Provider { get; } = services.BuildServiceProvider();
+
+        public IJobScheduler Scheduler => Provider.GetRequiredService<IJobScheduler>();
+
+        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store =>
+            Provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        public async Task<TimeJobEntity> GetTimeJobAsync(Guid id) => (await Store.GetTimeJobByIdAsync(id, AbortToken))!;
+
+        public ValueTask DisposeAsync() => Provider.DisposeAsync();
     }
 
     private sealed class DefaultsModule : IJobsModule
     {
         private DefaultsModule() { }
 
-        static void IJobsModule.Register(JobsCatalogBuilder catalog) =>
-            _Register(catalog, requestlessCronExpression: "");
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            JobFunctionDescriptor[] descriptors = [_Typed, _Requestless];
+            catalog.AddFunctions(
+                descriptors.ToDictionary(
+                    d => d.FunctionName,
+                    d => new JobFunctionRegistration
+                    {
+                        CronExpression = d.CronExpression,
+                        Priority = JobPriority.Normal,
+                        MaxConcurrency = 0,
+                        Delegate = (_, _, _) => Task.CompletedTask,
+                        JobType = d.RequestType is null ? typeof(RequestlessJob) : null,
+                    },
+                    StringComparer.Ordinal
+                )
+            );
+            catalog.AddDescriptors(descriptors.ToDictionary(d => d.FunctionName, StringComparer.Ordinal));
+        }
     }
 
     // Pins every typed job to one absolute instant, the way a business-hours middleware would move a delayed job.
@@ -781,50 +755,40 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             );
     }
 
-    private sealed class CronDefaultsModule : IJobsModule
-    {
-        private CronDefaultsModule() { }
+    private static SchedulerHarness _CreateScheduler(JobSchedulingPolicies? policies = null) => new(policies);
 
-        static void IJobsModule.Register(JobsCatalogBuilder catalog) =>
-            _Register(catalog, requestlessCronExpression: "0 */5 * * * *");
-    }
-
-    private static (
-        IJobScheduler Scheduler,
-        ITimeJobManager<TimeJobEntity> Time,
-        ICronJobManager<CronJobEntity> Cron
-    ) _CreateScheduler(JobSchedulingPolicies? policies = null)
+    private sealed class SchedulerHarness
     {
-        var time = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cron = Substitute.For<ICronJobManager<CronJobEntity>>();
-        time.AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.Arg<TimeJobEntity>());
-        time.AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.Arg<TimeJobEntity>());
-        time.AddIdempotentAsync(
-                Arg.Any<TimeJobEntity>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call => call.Arg<TimeJobEntity>());
-        cron.AddAsync(Arg.Any<CronJobEntity>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.Arg<CronJobEntity>());
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            time,
-            cron,
-            type => type == typeof(Request) ? _Typed : null,
-            name =>
-                string.Equals(name, _Typed.FunctionName, StringComparison.Ordinal) ? _Typed
-                : string.Equals(name, _Requestless.FunctionName, StringComparison.Ordinal) ? _Requestless
-                : null,
-            Substitute.For<IInternalJobManager>(),
-            Substitute.For<IJobsHostScheduler>(),
-            descriptorByJobType: type => type == typeof(RequestlessJob) ? _Requestless : null,
-            policies: policies
-        );
-        return (scheduler, time, cron);
+        public IJobScheduler Scheduler { get; }
+
+        public ITimeJobManager<TimeJobEntity> Time { get; } = Substitute.For<ITimeJobManager<TimeJobEntity>>();
+
+        public ICronJobManager<CronJobEntity> Cron { get; } = Substitute.For<ICronJobManager<CronJobEntity>>();
+
+        public TimeJobEntity? LastTimeJob { get; private set; }
+
+        public SchedulerHarness(JobSchedulingPolicies? policies)
+        {
+            Time.AddAsync(default!, AbortToken).ReturnsForAnyArgs(c => LastTimeJob = c.Arg<TimeJobEntity>());
+            Time.AddAsync(default!, default, AbortToken).ReturnsForAnyArgs(c => LastTimeJob = c.Arg<TimeJobEntity>());
+            Time.AddIdempotentAsync(default!, default!, default, default, AbortToken)
+                .ReturnsForAnyArgs(c => LastTimeJob = c.Arg<TimeJobEntity>());
+            Cron.AddAsync(default!, AbortToken).ReturnsForAnyArgs(c => c.Arg<CronJobEntity>());
+
+            Scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
+                Time,
+                Cron,
+                type => type == typeof(Request) ? _Typed : null,
+                name =>
+                    string.Equals(name, _Typed.FunctionName, StringComparison.Ordinal) ? _Typed
+                    : string.Equals(name, _Requestless.FunctionName, StringComparison.Ordinal) ? _Requestless
+                    : null,
+                Substitute.For<IInternalJobManager>(),
+                Substitute.For<IJobsHostScheduler>(),
+                descriptorByJobType: type => type == typeof(RequestlessJob) ? _Requestless : null,
+                policies: policies
+            );
+        }
     }
 
     private sealed record Request;

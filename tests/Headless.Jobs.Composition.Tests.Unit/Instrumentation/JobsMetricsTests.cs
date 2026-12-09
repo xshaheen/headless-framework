@@ -33,13 +33,22 @@ public sealed class JobsMetricsTests : TestBase
     private const string _Retries = "headless.jobs.execution.retries";
     private const string _QueueLag = "headless.jobs.queue.lag";
     private const string _Skipped = "headless.jobs.cron.occurrences.skipped";
+    private const string _CompletionRejected = "headless.jobs.completion.rejected";
+    private const string _Reclaims = "headless.jobs.reclaims";
+    private const string _SweepDeferred = "headless.jobs.cron.fingerprint_sweep.deferred";
     private const string _FunctionTag = "headless.jobs.function";
     private const string _OutcomeTag = "headless.jobs.outcome";
     private const string _ErrorTypeTag = "error.type";
     private const string _RetryKindTag = "headless.jobs.retry.kind";
     private const string _TriggerTag = "headless.jobs.trigger";
+    private const string _LeaseLossReasonTag = "headless.jobs.lease_loss.reason";
+    private const string _ReclaimReasonTag = "headless.jobs.reclaim.reason";
+    private const string _ReclaimActionTag = "headless.jobs.reclaim.action";
+    private const string _ReasonTag = "headless.jobs.deferral_reason";
 
     private static readonly DateTimeOffset _Now = new(2026, 10, 13, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTime _Due = _Now.UtcDateTime.AddSeconds(-30);
+    private static readonly JobFunctionDelegate _Noop = static (_, _, _) => Task.CompletedTask;
 
     [Fact]
     public async Task should_record_one_duration_sample_and_a_succeeded_outcome_when_the_handler_succeeds()
@@ -47,21 +56,16 @@ public sealed class JobsMetricsTests : TestBase
         // given
         const string function = "metrics.succeeds";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(function));
 
         // when
-        await handler.ExecuteTaskAsync(
-            _Job(function, static (_, _, _) => Task.CompletedTask),
-            isDue: false,
-            AbortToken
-        );
+        await _ExecuteAsync(_NoopJob(function));
 
         // then
-        var duration = recorder.Of(_Duration).Should().ContainSingle().Subject;
+        var duration = recorder.SingleOf(_Duration);
         duration.Tags.Should().Contain(_FunctionTag, function).And.Contain(_OutcomeTag, "succeeded");
         duration.Tags.Should().NotContainKey(_ErrorTypeTag);
         duration.Value.Should().BeGreaterThanOrEqualTo(0);
-        var outcome = recorder.Of(_Outcomes).Should().ContainSingle().Subject;
+        var outcome = recorder.SingleOf(_Outcomes);
         outcome.Value.Should().Be(1);
         outcome.Tags.Should().Contain(_FunctionTag, function).And.Contain(_OutcomeTag, "succeeded");
     }
@@ -72,23 +76,20 @@ public sealed class JobsMetricsTests : TestBase
         // given
         const string function = "metrics.throws";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(function));
         var job = _Job(function, static (_, _, _) => throw new InvalidOperationException("the job fails"));
 
         // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+        await _ExecuteAsync(job);
 
         // then
-        var duration = recorder.Of(_Duration).Should().ContainSingle().Subject;
-        duration
+        recorder
+            .SingleOf(_Duration)
             .Tags.Should()
             .Contain(_OutcomeTag, "failed")
             .And.Contain(_ErrorTypeTag, "System.InvalidOperationException");
         recorder
-            .Of(_Outcomes)
-            .Should()
-            .ContainSingle()
-            .Which.Tags.Should()
+            .SingleOf(_Outcomes)
+            .Tags.Should()
             .Contain(_OutcomeTag, "failed")
             .And.Contain(_ErrorTypeTag, "System.InvalidOperationException");
     }
@@ -100,7 +101,6 @@ public sealed class JobsMetricsTests : TestBase
         const string parentFunction = "metrics.parent";
         const string childFunction = "metrics.child";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(parentFunction, childFunction));
         var parent = _Job(parentFunction, static (_, _, _) => throw new InvalidOperationException("parent fails"));
         var childRan = false;
         parent.TimeJobChildren.Add(
@@ -115,35 +115,32 @@ public sealed class JobsMetricsTests : TestBase
         );
 
         // when
-        await handler.ExecuteTaskAsync(parent, isDue: false, AbortToken);
+        await _ExecuteAsync(parent, registry: _Registry(parentFunction, childFunction));
 
         // then
         childRan.Should().BeFalse();
         recorder
             .Of(_Outcomes)
-            .Where(x => Equals(x.Tags[_FunctionTag], childFunction))
+            .Where(static x => Equals(x.Tags[_FunctionTag], childFunction))
             .Should()
             .ContainSingle()
             .Which.Tags.Should()
             .Contain(_OutcomeTag, "skipped");
-        recorder.Of(_Duration).Should().NotContain(x => Equals(x.Tags[_FunctionTag], childFunction));
+        recorder.Of(_Duration).Should().NotContain(static x => Equals(x.Tags[_FunctionTag], childFunction));
     }
 
     [Fact]
     public async Task should_record_a_failed_outcome_and_no_duration_when_recovery_already_spent_the_budget()
     {
         // given: crash-recovery reclaims consumed more attempts than the budget allows
-        const string function = "metrics.exhausted";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(function));
-        var job = _Job(function, static (_, _, _) => Task.CompletedTask, retries: 1, retryCount: 2);
 
         // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+        await _ExecuteAsync(_NoopJob("metrics.exhausted", retries: 1, retryCount: 2));
 
         // then
         recorder.Of(_Duration).Should().BeEmpty("the handler was never invoked");
-        recorder.Of(_Outcomes).Should().ContainSingle().Which.Tags.Should().Contain(_OutcomeTag, "failed");
+        recorder.SingleOf(_Outcomes).Tags.Should().Contain(_OutcomeTag, "failed");
         recorder.Of(_Retries).Should().BeEmpty("a run that never invoked the handler retried nothing");
     }
 
@@ -151,85 +148,67 @@ public sealed class JobsMetricsTests : TestBase
     public async Task should_count_an_in_process_retry_when_a_failure_schedules_another_attempt()
     {
         // given: the first attempt fails, the second succeeds
-        const string function = "metrics.retries";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(function));
         var attempts = 0;
         var job = _Job(
-            function,
+            "metrics.retries",
             (_, _, _) => ++attempts == 1 ? throw new InvalidOperationException("transient") : Task.CompletedTask,
             retries: 2
         );
 
         // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+        await _ExecuteAsync(job);
 
         // then
         attempts.Should().Be(2);
-        var retry = recorder.Of(_Retries).Should().ContainSingle().Subject;
+        var retry = recorder.SingleOf(_Retries);
         retry.Value.Should().Be(1);
         retry.Tags.Should().Contain(_RetryKindTag, "in_process");
-        recorder.Of(_Outcomes).Should().ContainSingle().Which.Tags.Should().Contain(_OutcomeTag, "succeeded");
+        recorder.SingleOf(_Outcomes).Tags.Should().Contain(_OutcomeTag, "succeeded");
     }
 
     [Fact]
     public async Task should_count_a_recovery_retry_when_a_reclaimed_run_resumes()
     {
         // given: a reclaim already charged one attempt to the row before this node picked it up
-        const string function = "metrics.recovered";
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry(function));
-        var job = _Job(function, static (_, _, _) => Task.CompletedTask, retries: 3, retryCount: 1);
 
         // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+        await _ExecuteAsync(_NoopJob("metrics.recovered", retries: 3, retryCount: 1));
 
         // then
-        var retry = recorder.Of(_Retries).Should().ContainSingle().Subject;
+        var retry = recorder.SingleOf(_Retries);
         retry.Value.Should().Be(1);
         retry.Tags.Should().Contain(_RetryKindTag, "recovery");
     }
 
-    [Fact]
-    public async Task should_record_the_lateness_of_a_due_run_as_scheduled_lag()
+    [Theory]
+    [InlineData(false, 90d, "scheduled")]
+    [InlineData(true, 3600d, "recovery")]
+    public async Task should_record_the_lateness_of_a_due_or_recovered_run_as_queue_lag(
+        bool recovered,
+        double expectedLagSeconds,
+        string expectedTrigger
+    )
     {
-        // given: the run starts 90 seconds after its scheduled instant
-        const string function = "metrics.lag";
+        // given
         using var recorder = new MetricRecorder();
-        var time = new FakeTimeProvider(_Now);
-        var handler = _Handler(_HealthyManager(), _Registry(function), time);
-        var job = _Job(function, static (_, _, _) => Task.CompletedTask);
-        job.ExecutionTime = _Now.UtcDateTime.AddSeconds(-90);
+        var scheduledAt = _Now.UtcDateTime.AddSeconds(-expectedLagSeconds);
+        var job = _NoopJob(recovered ? "metrics.recovery-lag" : "metrics.lag");
+        job.ExecutionTime = scheduledAt;
+        if (recovered)
+        {
+            job.Type = JobType.CronJobOccurrence;
+            job.RecoveredFromUtc = scheduledAt;
+        }
 
         // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+        await _ExecuteAsync(job, time: new FakeTimeProvider(_Now));
 
         // then
-        var lag = recorder.Of(_QueueLag).Should().ContainSingle().Subject;
-        lag.Value.Should().Be(90);
-        lag.Tags.Should().Contain(_TriggerTag, "scheduled");
-    }
-
-    [Fact]
-    public async Task should_record_the_lateness_of_a_recovered_run_as_recovery_lag()
-    {
-        // given: a missed-run recovery that has been owed for an hour
-        const string function = "metrics.recovery-lag";
-        using var recorder = new MetricRecorder();
-        var time = new FakeTimeProvider(_Now);
-        var handler = _Handler(_HealthyManager(), _Registry(function), time);
-        var job = _Job(function, static (_, _, _) => Task.CompletedTask);
-        job.Type = JobType.CronJobOccurrence;
-        job.ExecutionTime = _Now.UtcDateTime.AddHours(-1);
-        job.RecoveredFromUtc = _Now.UtcDateTime.AddHours(-1);
-
-        // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
-
-        // then
-        var lag = recorder.Of(_QueueLag).Should().ContainSingle().Subject;
-        lag.Value.Should().Be(3600);
-        lag.Tags.Should().Contain(_TriggerTag, "recovery");
+        var lag = recorder.SingleOf(_QueueLag);
+        lag.Value.Should().Be(expectedLagSeconds);
+        lag.Tags.Should().Contain(_TriggerTag, expectedTrigger);
     }
 
     [Fact]
@@ -238,12 +217,11 @@ public sealed class JobsMetricsTests : TestBase
         // given
         const string function = "metrics.run-now";
         using var recorder = new MetricRecorder();
-        var time = new FakeTimeProvider(_Now);
         var manager = _HealthyManager();
         manager
-            .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(call.Arg<JobExecutionState[]>()));
-        var handler = _Handler(manager, _Registry(function), time);
+            .SetTickersInProgress(default!, AbortToken)
+            .ReturnsForAnyArgs(static call => Task.FromResult(call.Arg<JobExecutionState[]>()));
+        var handler = _Handler(manager, _Registry(function), new FakeTimeProvider(_Now));
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
         var dispatcher = new JobsDispatcher(
             taskScheduler,
@@ -252,7 +230,7 @@ public sealed class JobsMetricsTests : TestBase
             manager,
             NullLogger<JobsDispatcher>.Instance
         );
-        var job = _Job(function, static (_, _, _) => Task.CompletedTask);
+        var job = _NoopJob(function);
         job.ExecutionTime = _Now.UtcDateTime;
 
         // when
@@ -260,7 +238,7 @@ public sealed class JobsMetricsTests : TestBase
         (await taskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
 
         // then
-        var lag = recorder.Of(_QueueLag).Should().ContainSingle().Subject;
+        var lag = recorder.SingleOf(_QueueLag);
         lag.Value.Should().Be(0);
         lag.Tags.Should().Contain(_TriggerTag, "run_now");
     }
@@ -270,18 +248,13 @@ public sealed class JobsMetricsTests : TestBase
     {
         // given: a stored row names a function this host never registered
         using var recorder = new MetricRecorder();
-        var handler = _Handler(_HealthyManager(), _Registry("metrics.registered"));
 
         // when
-        await handler.ExecuteTaskAsync(
-            _Job("metrics.stray", static (_, _, _) => Task.CompletedTask),
-            isDue: false,
-            AbortToken
-        );
+        await _ExecuteAsync(_NoopJob("metrics.stray"), registry: _Registry("metrics.registered"));
 
         // then
-        recorder.Of(_Duration).Should().ContainSingle().Which.Tags.Should().Contain(_FunctionTag, "_other");
-        recorder.Of(_Outcomes).Should().ContainSingle().Which.Tags.Should().Contain(_FunctionTag, "_other");
+        recorder.SingleOf(_Duration).Tags.Should().Contain(_FunctionTag, "_other");
+        recorder.SingleOf(_Outcomes).Tags.Should().Contain(_FunctionTag, "_other");
     }
 
     [Fact]
@@ -293,7 +266,8 @@ public sealed class JobsMetricsTests : TestBase
         await using var betaHost = _Host<BetaModule>();
 
         // when: both run a row for the function only the first host registers
-        foreach (var host in new[] { alphaHost, betaHost })
+        ServiceProvider[] hosts = [alphaHost, betaHost];
+        foreach (var host in hosts)
         {
             var handler = ActivatorUtilities.CreateInstance<JobsExecutionTaskHandler>(
                 host,
@@ -301,27 +275,22 @@ public sealed class JobsMetricsTests : TestBase
                 new JobsExecutionCancellationRegistry(),
                 new SchedulerOptionsBuilder()
             );
-            await handler.ExecuteTaskAsync(
-                _Job(AlphaModule.Function, static (_, _, _) => Task.CompletedTask),
-                isDue: false,
-                AbortToken
-            );
+            await handler.ExecuteTaskAsync(_NoopJob(AlphaModule.Function), isDue: false, AbortToken);
         }
 
         // then
-        recorder.Of(_Outcomes).Select(x => x.Tags[_FunctionTag]).Should().Equal(AlphaModule.Function, "_other");
+        recorder.Of(_Outcomes).Select(static x => x.Tags[_FunctionTag]).Should().Equal(AlphaModule.Function, "_other");
     }
 
     [Fact]
     public async Task should_bound_the_skipped_occurrence_function_tag_with_the_same_per_host_bound()
     {
-        // given: two definitions whose next occurrence overlaps one still running, one of them for a function this
-        // host does not register
+        // given: two definitions whose next occurrence overlaps one still running, one for an unregistered function
         using var recorder = new MetricRecorder();
-        var time = new FakeTimeProvider(_Now);
-        await using var host = _Host<AlphaModule>(time);
+        await using var host = _Host<AlphaModule>(new FakeTimeProvider(_Now));
         var store = host.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        foreach (var function in new[] { AlphaModule.Function, "metrics.not-registered" })
+        string[] functions = [AlphaModule.Function, "metrics.not-registered"];
+        foreach (var function in functions)
         {
             var definition = _OverlappingDefinition(function);
             await store.InsertCronJobsAsync([definition], AbortToken);
@@ -334,7 +303,7 @@ public sealed class JobsMetricsTests : TestBase
         // then
         recorder
             .Of(_Skipped)
-            .Select(x => x.Tags[_FunctionTag])
+            .Select(static x => x.Tags[_FunctionTag])
             .Should()
             .BeEquivalentTo([AlphaModule.Function, "_other"]);
     }
@@ -353,155 +322,6 @@ public sealed class JobsMetricsTests : TestBase
         builder.Meters.Should().Equal("Headless.Jobs");
     }
 
-    private static readonly DateTime _Due = _Now.UtcDateTime.AddSeconds(-30);
-
-    private static CronJobEntity _OverlappingDefinition(string function) =>
-        new()
-        {
-            Id = Guid.NewGuid(),
-            Function = function,
-            Expression = "0 0 * * * *",
-            ScheduleRevision = 0,
-            ReconciledThroughUtc = _Due.AddHours(-1),
-            NextDueUtc = _Due,
-            OnMissedRun = MissedRunPolicy.Coalesce,
-            MissedRunGraceSeconds = 60,
-            OnOverlap = CronOverlapPolicy.Skip,
-            CreatedAt = _Now.AddDays(-1),
-            UpdatedAt = _Now.AddHours(-4),
-        };
-
-    private static CronJobOccurrenceEntity<CronJobEntity> _RunningOccurrence(Guid definitionId) =>
-        new()
-        {
-            Id = Guid.NewGuid(),
-            CronJobId = definitionId,
-            ExecutionTime = _Due.AddHours(-1),
-            Status = JobStatus.InProgress,
-            Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
-            CreatedAt = _Now.AddHours(-1),
-            UpdatedAt = _Now.AddHours(-1),
-        };
-
-    private static ServiceProvider _Host<TModule>(TimeProvider? time = null)
-        where TModule : IJobsModule
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton(time ?? TimeProvider.System);
-        services.AddHeadlessJobs(options =>
-        {
-            options.DisableBackgroundServices();
-            options.AddModule<TModule>();
-        });
-
-        return services.BuildServiceProvider();
-    }
-
-    private static IInternalJobManager _HealthyManager()
-    {
-        var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        return manager;
-    }
-
-    private static JobFunctionRegistry _Registry(params string[] functions) =>
-        JobFunctionRegistryBuilder.Build(
-            [
-                .. functions.Select(name => new KeyValuePair<string, JobFunctionRegistration>(
-                    name,
-                    new JobFunctionRegistration
-                    {
-                        CronExpression = "",
-                        Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
-                        MaxConcurrency = 0,
-                    }
-                )),
-            ],
-            [],
-            []
-        );
-
-    private static JobsExecutionTaskHandler _Handler(
-        IInternalJobManager manager,
-        JobFunctionRegistry registry,
-        TimeProvider? time = null
-    )
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        return new JobsExecutionTaskHandler(
-            services.BuildServiceProvider(),
-            time ?? TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            registry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(registry)
-        );
-    }
-
-    private static JobExecutionState _Job(
-        string function,
-        JobFunctionDelegate body,
-        int retries = 0,
-        int retryCount = 0
-    ) =>
-        new()
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = function,
-            Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
-            Retries = retries,
-            RetryCount = retryCount,
-            RetryIntervals = [0],
-            Status = JobStatus.Queued,
-            RunCondition = RunCondition.OnSuccess,
-            CachedDelegate = body,
-        };
-
-    public sealed class AlphaModule : IJobsModule
-    {
-        public const string Function = "metrics.alpha";
-
-        private AlphaModule() { }
-
-        static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, Function);
-    }
-
-    public sealed class BetaModule : IJobsModule
-    {
-        private BetaModule() { }
-
-        static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, "metrics.beta");
-    }
-
-    private static void _Register(JobsCatalogBuilder catalog, string function)
-    {
-        catalog.AddFunctions(
-            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
-            {
-                [function] = new()
-                {
-                    CronExpression = "",
-                    Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
-                    MaxConcurrency = 0,
-                },
-            }
-        );
-    }
-
     [Fact]
     public async Task should_count_a_deferred_fingerprint_sweep_by_reason_without_naming_nodes()
     {
@@ -509,12 +329,14 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var unreadable = Substitute.For<INodeMembership>();
         unreadable
-            .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
-            .Returns<ValueTask<IReadOnlyList<NodeLivenessSnapshot>>>(_ => throw new InvalidOperationException("down"));
+            .GetLivenessSnapshotAsync(AbortToken)
+            .ReturnsForAnyArgs<ValueTask<IReadOnlyList<NodeLivenessSnapshot>>>(_ =>
+                throw new InvalidOperationException("down")
+            );
         var disagreeing = Substitute.For<INodeMembership>();
         disagreeing
-            .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
-            .Returns(
+            .GetLivenessSnapshotAsync(AbortToken)
+            .ReturnsForAnyArgs(
                 new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([
                     new NodeLivenessSnapshot(
                         new NodeIdentity(new NodeId("peer"), new NodeIncarnation(1)),
@@ -537,78 +359,45 @@ public sealed class JobsMetricsTests : TestBase
         // then
         recorder
             .Of(_SweepDeferred)
-            .Select(x => (x.Value, Reason: x.Tags[_ReasonTag]))
+            .Select(static x => (x.Value, Reason: x.Tags[_ReasonTag]))
             .Should()
             .Equal((1d, "membership_unavailable"), (1d, "fleet_disagreement"));
         recorder.Of(_SweepDeferred).Should().OnlyContain(x => x.Tags.Count == 1, "a node tag would be unbounded");
     }
 
-    [Fact]
-    public async Task should_count_a_rejected_success_and_a_lease_lost_outcome_when_the_success_write_matches_no_row()
+    [Theory]
+    [InlineData(false, "metrics.fenced.success", "succeeded")]
+    [InlineData(true, "metrics.fenced.failure", "failed")]
+    public async Task should_count_a_rejected_completion_and_lease_lost_outcome_when_the_write_matches_no_row(
+        bool handlerThrows,
+        string function,
+        string expectedOutcome
+    )
     {
-        // given: a reclaim took the row before the success write committed
-        const string function = "metrics.fenced.success";
+        // given: a reclaim took the row before the terminal write committed
         using var recorder = new MetricRecorder();
         var manager = _HealthyManager();
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-        var handler = _Handler(manager, _Registry(function));
+        manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+        var job = handlerThrows
+            ? _Job(function, static (_, _, _) => throw new InvalidOperationException("the job fails"))
+            : _NoopJob(function);
 
         // when
-        await handler.ExecuteTaskAsync(
-            _Job(function, static (_, _, _) => Task.CompletedTask),
-            isDue: false,
-            AbortToken
-        );
+        await _ExecuteAsync(job, manager: manager);
 
         // then
-        var rejected = recorder.Of(_CompletionRejected).Should().ContainSingle().Subject;
+        var rejected = recorder.SingleOf(_CompletionRejected);
         rejected.Value.Should().Be(1);
-        rejected.Tags.Should().Contain(_FunctionTag, function).And.Contain(_OutcomeTag, "succeeded");
+        rejected.Tags.Should().Contain(_FunctionTag, function).And.Contain(_OutcomeTag, expectedOutcome);
         recorder
             .Of(_Outcomes)
             .Should()
-            .ContainSingle("the store never held Succeeded, so only the lease loss counts")
+            .ContainSingle("the store never held the terminal status, so only the lease loss counts")
             .Which.Tags.Should()
             .Contain(_FunctionTag, function)
             .And.Contain(_OutcomeTag, "lease_lost")
             .And.Contain(_LeaseLossReasonTag, "completion_rejected");
         recorder.Of(_Duration).Should().BeEmpty("a run whose outcome the store refused adds no duration sample");
-    }
-
-    [Fact]
-    public async Task should_count_a_rejected_failure_and_a_lease_lost_outcome_when_the_failure_write_matches_no_row()
-    {
-        // given: the handler fails, and a reclaim took the row before the Failed write committed
-        const string function = "metrics.fenced.failure";
-        using var recorder = new MetricRecorder();
-        var manager = _HealthyManager();
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-        var handler = _Handler(manager, _Registry(function));
-        var job = _Job(function, static (_, _, _) => throw new InvalidOperationException("the job fails"));
-
-        // when
-        await handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
-
-        // then
-        recorder
-            .Of(_CompletionRejected)
-            .Should()
-            .ContainSingle()
-            .Which.Tags.Should()
-            .Contain(_FunctionTag, function)
-            .And.Contain(_OutcomeTag, "failed");
-        recorder
-            .Of(_Outcomes)
-            .Should()
-            .ContainSingle()
-            .Which.Tags.Should()
-            .Contain(_OutcomeTag, "lease_lost")
-            .And.Contain(_LeaseLossReasonTag, "completion_rejected");
-        recorder.Of(_Duration).Should().BeEmpty();
     }
 
     [Fact]
@@ -619,9 +408,7 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var time = new FakeTimeProvider(_Now);
         var manager = _HealthyManager();
-        manager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1), Task.FromResult(0));
+        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1), Task.FromResult(0));
         var handler = _Handler(manager, _Registry(function), time);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var job = _Job(
@@ -642,10 +429,8 @@ public sealed class JobsMetricsTests : TestBase
         // then
         job.LeaseLost.Should().BeTrue();
         recorder
-            .Of(_Outcomes)
-            .Should()
-            .ContainSingle()
-            .Which.Tags.Should()
+            .SingleOf(_Outcomes)
+            .Tags.Should()
             .Contain(_FunctionTag, function)
             .And.Contain(_OutcomeTag, "lease_lost")
             .And.Contain(_LeaseLossReasonTag, "renewal_unmatched");
@@ -660,8 +445,8 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var manager = Substitute.For<IInternalJobManager>();
         manager
-            .ReleaseDeadNodeResources(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new JobReclaimCounts { Released = 7341, Skipped = 7342 }));
+            .ReleaseDeadNodeResources((IReadOnlyCollection<string>)[], AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts { Released = 7341, Skipped = 7342 }));
         var reclaimer = new JobsDeadOwnerReclaimer(manager, new SchedulerOptionsBuilder());
 
         // when
@@ -670,12 +455,12 @@ public sealed class JobsMetricsTests : TestBase
         // then
         var dead = recorder
             .Of(_Reclaims)
-            .Where(x => Equals(x.Tags[_ReclaimReasonTag], "dead_node"))
-            .Select(x => (x.Value, Action: x.Tags[_ReclaimActionTag]))
+            .Where(static x => Equals(x.Tags[_ReclaimReasonTag], "dead_node"))
+            .Select(static x => (x.Value, Action: x.Tags[_ReclaimActionTag]))
             .ToList();
         dead.Should().Contain((7341d, "released")).And.Contain((7342d, "skipped"));
         dead.Should()
-            .NotContain(x => Equals(x.Action, "marked_failed"), "an action that moved nothing records nothing");
+            .NotContain(static x => Equals(x.Action, "marked_failed"), "an action that moved nothing records nothing");
     }
 
     [Theory]
@@ -727,7 +512,7 @@ public sealed class JobsMetricsTests : TestBase
     public void should_keep_the_first_lease_loss_reason_when_a_run_is_marked_twice()
     {
         // given
-        var job = _Job("metrics.marked.twice", static (_, _, _) => Task.CompletedTask);
+        var job = _NoopJob("metrics.marked.twice");
 
         // when
         job.MarkLeaseLost(JobsLeaseLossReason.MembershipLost);
@@ -745,15 +530,8 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var manager = Substitute.For<IInternalJobManager>();
         manager
-            .ReleaseDeadNodeResources(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
-            .Returns(
-                Task.FromException<JobReclaimCounts>(
-                    new JobReclaimException(
-                        new JobReclaimCounts { MarkedFailed = 8123 },
-                        [new InvalidOperationException("store blip")]
-                    )
-                )
-            );
+            .ReleaseDeadNodeResources((IReadOnlyCollection<string>)[], AbortToken)
+            .ReturnsForAnyArgs(_ReclaimFailure(new JobReclaimCounts { MarkedFailed = 8123 }));
         var reclaimer = new JobsDeadOwnerReclaimer(manager, new SchedulerOptionsBuilder());
 
         // when
@@ -761,14 +539,7 @@ public sealed class JobsMetricsTests : TestBase
 
         // then: the failure still reaches the bridge for its retry, and the moved rows are counted
         await act.Should().ThrowAsync<JobReclaimException>();
-        recorder
-            .Of(_Reclaims)
-            .Should()
-            .Contain(x =>
-                Equals(x.Value, 8123d)
-                && Equals(x.Tags[_ReclaimReasonTag], "dead_node")
-                && Equals(x.Tags[_ReclaimActionTag], "marked_failed")
-            );
+        recorder.AssertReclaimRecorded(8123d, "dead_node", "marked_failed");
     }
 
     [Fact]
@@ -778,39 +549,15 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var manager = Substitute.For<IInternalJobManager>();
         manager
-            .ReclaimStalledResources(Arg.Any<CancellationToken>())
-            .Returns(
-                Task.FromException<JobReclaimCounts>(
-                    new JobReclaimException(
-                        new JobReclaimCounts { Released = 8131 },
-                        [new InvalidOperationException("store blip")]
-                    )
-                )
-            );
-        var logger = new TickFailureLogger();
-        await using var harness = _FallbackService(manager, logger, membership: null);
+            .ReclaimStalledResources(AbortToken)
+            .ReturnsForAnyArgs(_ReclaimFailure(new JobReclaimCounts { Released = 8131 }));
 
         // when
-        await harness.Service.StartAsync(AbortToken);
+        var failure = await _RunFailingFallbackTickAsync(manager);
 
-        try
-        {
-            // then: the failure still ends the tick, and the moved rows are counted
-            var failure = await logger.TickFailed.Bounded();
-            failure.Should().BeOfType<JobReclaimException>();
-            recorder
-                .Of(_Reclaims)
-                .Should()
-                .Contain(x =>
-                    Equals(x.Value, 8131d)
-                    && Equals(x.Tags[_ReclaimReasonTag], "lease_expired")
-                    && Equals(x.Tags[_ReclaimActionTag], "released")
-                );
-        }
-        finally
-        {
-            await harness.Service.StopAsync(CancellationToken.None);
-        }
+        // then: the failure still ends the tick, and the moved rows are counted
+        failure.Should().BeOfType<JobReclaimException>();
+        recorder.AssertReclaimRecorded(8131d, "lease_expired", "released");
     }
 
     [Fact]
@@ -819,46 +566,53 @@ public sealed class JobsMetricsTests : TestBase
         // given: an owner absent from the liveness snapshot; its release skipped rows, then one owner failed
         using var recorder = new MetricRecorder();
         var manager = Substitute.For<IInternalJobManager>();
+        manager.ReclaimStalledResources(AbortToken).ReturnsForAnyArgs(Task.FromResult(new JobReclaimCounts()));
         manager
-            .ReclaimStalledResources(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(default(JobReclaimCounts)));
-        manager
-            .GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<string[]>([NodeOwnerTag.Format("orders", NodeIdentity.Parse("ghost@1"))]));
-        manager
-            .ReleaseDeadNodeResources(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
-            .Returns(
-                Task.FromException<JobReclaimCounts>(
-                    new JobReclaimException(
-                        new JobReclaimCounts { Skipped = 8137 },
-                        [new InvalidOperationException("store blip")]
-                    )
-                )
+            .GetActiveOwnerIdsAsync(AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromResult<string[]>([NodeOwnerTag.Format("orders", NodeIdentity.Parse("ghost@1"))])
             );
+        manager
+            .ReleaseDeadNodeResources((IReadOnlyCollection<string>)[], AbortToken)
+            .ReturnsForAnyArgs(_ReclaimFailure(new JobReclaimCounts { Skipped = 8137 }));
         var membership = Substitute.For<INodeMembership>();
         membership.ClusterName.Returns("orders");
         membership
-            .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([]));
-        var logger = new TickFailureLogger();
-        await using var harness = _FallbackService(manager, logger, membership);
+            .GetLivenessSnapshotAsync(AbortToken)
+            .ReturnsForAnyArgs(new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([]));
 
         // when
+        var failure = await _RunFailingFallbackTickAsync(manager, membership);
+
+        // then: the failure still ends the tick, and the moved rows are counted
+        failure.Should().BeOfType<JobReclaimException>();
+        recorder.AssertReclaimRecorded(8137d, "orphaned_owner", "skipped");
+    }
+
+    private static Task _ExecuteAsync(
+        JobExecutionState job,
+        IInternalJobManager? manager = null,
+        JobFunctionRegistry? registry = null,
+        TimeProvider? time = null
+    )
+    {
+        var handler = _Handler(manager ?? _HealthyManager(), registry ?? _Registry(job.FunctionName), time);
+
+        return handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
+    }
+
+    private static async Task<Exception?> _RunFailingFallbackTickAsync(
+        IInternalJobManager manager,
+        INodeMembership? membership = null
+    )
+    {
+        var logger = new TickFailureLogger();
+        await using var harness = _FallbackService(manager, logger, membership);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
-            // then: the failure still ends the tick, and the moved rows are counted
-            var failure = await logger.TickFailed.Bounded();
-            failure.Should().BeOfType<JobReclaimException>();
-            recorder
-                .Of(_Reclaims)
-                .Should()
-                .Contain(x =>
-                    Equals(x.Value, 8137d)
-                    && Equals(x.Tags[_ReclaimReasonTag], "orphaned_owner")
-                    && Equals(x.Tags[_ReclaimActionTag], "skipped")
-                );
+            return await logger.TickFailed.Bounded();
         }
         finally
         {
@@ -866,14 +620,168 @@ public sealed class JobsMetricsTests : TestBase
         }
     }
 
-    private const string _LeaseLossReasonTag = "headless.jobs.lease_loss.reason";
-    private const string _CompletionRejected = "headless.jobs.completion.rejected";
-    private const string _Reclaims = "headless.jobs.reclaims";
-    private const string _ReclaimReasonTag = "headless.jobs.reclaim.reason";
-    private const string _ReclaimActionTag = "headless.jobs.reclaim.action";
+    private static Task<JobReclaimCounts> _ReclaimFailure(JobReclaimCounts moved) =>
+        Task.FromException<JobReclaimCounts>(
+            new JobReclaimException(moved, [new InvalidOperationException("store blip")])
+        );
 
-    private const string _SweepDeferred = "headless.jobs.cron.fingerprint_sweep.deferred";
-    private const string _ReasonTag = "headless.jobs.deferral_reason";
+    private static CronJobEntity _OverlappingDefinition(string function) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Function = function,
+            Expression = "0 0 * * * *",
+            ScheduleRevision = 0,
+            ReconciledThroughUtc = _Due.AddHours(-1),
+            NextDueUtc = _Due,
+            OnMissedRun = MissedRunPolicy.Coalesce,
+            MissedRunGraceSeconds = 60,
+            OnOverlap = CronOverlapPolicy.Skip,
+            CreatedAt = _Now.AddDays(-1),
+            UpdatedAt = _Now.AddHours(-4),
+        };
+
+    private static CronJobOccurrenceEntity<CronJobEntity> _RunningOccurrence(Guid definitionId) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = definitionId,
+            ExecutionTime = _Due.AddHours(-1),
+            Status = JobStatus.InProgress,
+            Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
+            CreatedAt = _Now.AddHours(-1),
+            UpdatedAt = _Now.AddHours(-1),
+        };
+
+    private static ServiceProvider _Host<TModule>(TimeProvider? time = null)
+        where TModule : IJobsModule
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(time ?? TimeProvider.System);
+        services.AddHeadlessJobs(options =>
+        {
+            options.DisableBackgroundServices();
+            options.AddModule<TModule>();
+        });
+
+        return services.BuildServiceProvider();
+    }
+
+    private static IInternalJobManager _HealthyManager()
+    {
+        var manager = Substitute.For<IInternalJobManager>();
+        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        manager
+            .IsTimeJobCancellationRequestedAsync(default, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult<bool?>(false));
+
+        return manager;
+    }
+
+    private static JobFunctionRegistry _Registry(params string[] functions) =>
+        JobFunctionRegistryBuilder.Build(
+            [
+                .. functions.Select(static name => new KeyValuePair<string, JobFunctionRegistration>(
+                    name,
+                    new JobFunctionRegistration
+                    {
+                        CronExpression = "",
+                        Priority = JobPriority.Normal,
+                        Delegate = _Noop,
+                        MaxConcurrency = 0,
+                    }
+                )),
+            ],
+            [],
+            []
+        );
+
+    private static JobsExecutionTaskHandler _Handler(
+        IInternalJobManager manager,
+        JobFunctionRegistry registry,
+        TimeProvider? time = null
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(manager);
+
+        return _CreateHandler(services.BuildServiceProvider(), manager, registry, time);
+    }
+
+    private static JobsExecutionTaskHandler _CreateHandler(
+        IServiceProvider serviceProvider,
+        IInternalJobManager manager,
+        JobFunctionRegistry registry,
+        TimeProvider? time = null
+    ) =>
+        new(
+            serviceProvider,
+            time ?? TimeProvider.System,
+            Substitute.For<IJobsInstrumentation>(),
+            manager,
+            registry,
+            new JobsExecutionCancellationRegistry(),
+            new SchedulerOptionsBuilder(),
+            NullLogger<JobsExecutionTaskHandler>.Instance,
+            new JobsFunctionTagBound(registry)
+        );
+
+    private static JobExecutionState _NoopJob(string function, int retries = 0, int retryCount = 0) =>
+        _Job(function, _Noop, retries, retryCount);
+
+    private static JobExecutionState _Job(
+        string function,
+        JobFunctionDelegate body,
+        int retries = 0,
+        int retryCount = 0
+    ) =>
+        new()
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = function,
+            Type = JobType.TimeJob,
+            ExecutionTime = DateTime.UtcNow,
+            Retries = retries,
+            RetryCount = retryCount,
+            RetryIntervals = [0],
+            Status = JobStatus.Queued,
+            RunCondition = RunCondition.OnSuccess,
+            CachedDelegate = body,
+        };
+
+    public sealed class AlphaModule : IJobsModule
+    {
+        public const string Function = "metrics.alpha";
+
+        private AlphaModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, Function);
+    }
+
+    public sealed class BetaModule : IJobsModule
+    {
+        private BetaModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, "metrics.beta");
+    }
+
+    private static void _Register(JobsCatalogBuilder catalog, string function)
+    {
+        catalog.AddFunctions(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                [function] = new()
+                {
+                    CronExpression = "",
+                    Priority = JobPriority.Normal,
+                    Delegate = _Noop,
+                    MaxConcurrency = 0,
+                },
+            }
+        );
+    }
 
     private static CronFleetAgreement _Agreement(INodeMembership membership)
     {
@@ -901,17 +809,7 @@ public sealed class JobsMetricsTests : TestBase
         var serviceProvider = services.BuildServiceProvider();
         var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
         var registry = JobFunctionRegistryBuilder.Build([], [], []);
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            registry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(registry)
-        );
+        var handler = _CreateHandler(serviceProvider, manager, registry);
         var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
         ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
 
@@ -1018,6 +916,17 @@ public sealed class JobsMetricsTests : TestBase
                 return [.. _recorded.Where(x => string.Equals(x.Instrument, instrument, StringComparison.Ordinal))];
             }
         }
+
+        public Recorded SingleOf(string instrument) => Of(instrument).Should().ContainSingle().Subject;
+
+        public void AssertReclaimRecorded(double value, string reason, string action) =>
+            Of(_Reclaims)
+                .Should()
+                .Contain(x =>
+                    Equals(x.Value, value)
+                    && Equals(x.Tags[_ReclaimReasonTag], reason)
+                    && Equals(x.Tags[_ReclaimActionTag], action)
+                );
 
         public void Dispose() => _listener.Dispose();
 

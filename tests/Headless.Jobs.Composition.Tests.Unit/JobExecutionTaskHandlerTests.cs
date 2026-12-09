@@ -19,6 +19,8 @@ namespace Tests;
 
 public sealed class JobExecutionTaskHandlerTests : TestBase
 {
+    private static readonly DateTime _BaseTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(1, false)]
@@ -29,21 +31,6 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         bool cachedMismatch
     )
     {
-        var manager = _HealthyManager();
-        manager
-            .UpdateTickerAsync(
-                Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Idle && x.ReleaseLock),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult(affected));
-        await using var services = new ServiceCollection().AddSingleton(manager).BuildServiceProvider();
-        var ran = false;
-        var childRan = false;
-        var root = _Node("stable", () => ran = true);
-        root.ContractVersion = "1";
-        root.RetryCount = 3;
-        root.Retries = 1;
-        root.TimeJobChildren.Add(_Node("child", () => childRan = true, RunCondition.OnFailure));
         var registry = JobFunctionRegistryBuilder.Build(
             [],
             [],
@@ -54,23 +41,10 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 ),
             ]
         );
-        if (cachedMismatch)
-        {
-            JobsExecutionContext.CacheFunctionReferences(root, registry);
-        }
-
         var exhausted = false;
-        var handler = new JobsExecutionTaskHandler(
-            services,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            registry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(registry),
-            new JobsRetryOptions
+        await using var h = new HandlerHarness(
+            registry: registry,
+            retryOptions: new JobsRetryOptions
             {
                 OnExhausted = (_, _) =>
                 {
@@ -79,8 +53,27 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 },
             }
         );
+        var manager = h.Manager;
+        manager
+            .UpdateTickerAsync(
+                Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Idle && x.ReleaseLock),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromResult(affected));
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        var ran = false;
+        var childRan = false;
+        var root = _Node("stable", () => ran = true);
+        root.ContractVersion = "1";
+        root.RetryCount = 3;
+        root.Retries = 1;
+        root.TimeJobChildren.Add(_Node("child", () => childRan = true, RunCondition.OnFailure));
+        if (cachedMismatch)
+        {
+            JobsExecutionContext.CacheFunctionReferences(root, registry);
+        }
+
+        await h.ExecuteAsync(root);
 
         ran.Should().BeFalse("unsupported versions must be rejected before request deserialization in the delegate");
         root.ContractVersionError.Should().Contain("Unsupported stored Jobs contract");
@@ -93,16 +86,14 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         exhausted.Should().BeFalse("a node-local version gap must not exhaust the job's retry budget");
         root.LeaseLost.Should().Be(affected == 0);
         childRan.Should().BeFalse();
-        await manager
-            .Received(1)
+        await h
+            .Manager.Received(1)
             .UpdateTickerAsync(
                 Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Idle && x.ReleaseLock),
                 CancellationToken.None
             );
-        await manager.DidNotReceive().ApplyParentTerminalRunConditionsAsync(root.JobId, Arg.Any<CancellationToken>());
-        await manager
-            .DidNotReceive()
-            .UpdateSkipTimeJobsWithUnifiedContextAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>());
+        await h.Manager.DidNotReceiveWithAnyArgs().ApplyParentTerminalRunConditionsAsync(default, AbortToken);
+        await h.Manager.DidNotReceiveWithAnyArgs().UpdateSkipTimeJobsWithUnifiedContextAsync(default!, AbortToken);
     }
 
     [Theory]
@@ -192,17 +183,13 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 ]
             );
             JobsExecutionContext.CacheFunctionReferences(context, registry);
-            var handler = new JobsExecutionTaskHandler(
+            var handler = _CreateHandler(
                 services,
-                time,
-                Substitute.For<IJobsInstrumentation>(),
                 manager,
                 registry,
-                new JobsExecutionCancellationRegistry(),
-                options,
-                NullLogger<JobsExecutionTaskHandler>.Instance,
-                new JobsFunctionTagBound(registry),
-                retryOptions
+                options: options,
+                retryOptions: retryOptions,
+                time: time
             );
             await handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
             context.LeaseLost.Should().BeFalse();
@@ -238,36 +225,13 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     [InlineData(true)]
     public async Task should_preserve_parent_child_order_with_or_without_activity(bool activityEnabled)
     {
-        var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-
         var instrumentation = Substitute.For<IJobsInstrumentation>();
         var activityNames = new ConcurrentBag<string>();
         instrumentation
             .StartJobActivity(Arg.Do<string>(activityNames.Add), Arg.Any<JobExecutionState>())
             .Returns(_ => activityEnabled ? new Activity("job-test").Start() : null);
 
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        services.AddSingleton(instrumentation);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            manager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], []))
-        );
+        await using var h = new HandlerHarness(instrumentation: instrumentation);
 
         var parentStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inProgressStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -310,7 +274,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             )
         );
 
-        var execution = handler.ExecuteTaskAsync(parent, isDue: false, cancellationToken: AbortToken);
+        var execution = h.ExecuteAsync(parent);
         try
         {
             await deferredStarted.Task.Bounded();
@@ -325,7 +289,9 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
 
         parentCompleted.Should().BeTrue();
         deferredObservedParentCompletion.Should().BeTrue();
-        activityNames.Should().OnlyContain(name => name == "job.execute.timejob");
+        activityNames
+            .Should()
+            .OnlyContain(name => string.Equals(name, "job.execute.timejob", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -333,16 +299,12 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     [InlineData(null)]
     public async Task should_open_the_causal_scope_of_the_run_around_the_job_body(string? storedCorrelation)
     {
-        var manager = _HealthyManager();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
+        await using var h = new HandlerHarness();
         CausalContext? observed = null;
         var job = _Node("publishes", () => observed = CausalScope.Current);
         job.CorrelationId = storedCorrelation;
 
-        await handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(job);
 
         var runId = job.JobId.ToString("D");
         observed.Should().Be(new CausalContext(storedCorrelation ?? runId, runId));
@@ -352,12 +314,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     [Fact]
     public async Task should_keep_the_causal_scope_open_while_the_job_service_scope_disposes()
     {
-        var manager = _HealthyManager();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        services.AddScoped<DisposeTimeCausalProbe>();
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
+        await using var h = new HandlerHarness(configureServices: s => s.AddScoped<DisposeTimeCausalProbe>());
         DisposeTimeCausalProbe? probe = null;
         var job = _Job(
             "flushes-on-dispose",
@@ -370,7 +327,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         );
         job.CorrelationId = "order-7";
 
-        await handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(job);
 
         // A unit of work that flushes on dispose writes there, so that write must still carry the job's correlation.
         probe!.ObservedOnDispose.Should().Be(new CausalContext("order-7", job.JobId.ToString("D")));
@@ -391,25 +348,20 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     public async Task executes_a_linear_five_deep_chain_in_order()
     {
         // In-memory executor half: the in-process recursion runs every descendant of a five-node chain in
-        // parent-before-child order, past the old grandchild-level ceiling. A linear chain has one child per node, so
-        // completion order is deterministic.
-        var manager = _HealthyManager();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
-
+        // parent-before-child order, past the old grandchild-level ceiling.
+        await using var h = new HandlerHarness();
         var order = new List<string>();
         var root = _Node("root", () => order.Add("root"));
         var node = root;
-        foreach (var name in new[] { "c1", "c2", "c3", "c4" })
+        string[] names = ["c1", "c2", "c3", "c4"];
+        foreach (var name in names)
         {
             var child = _Node(name, () => order.Add(name));
             node.TimeJobChildren.Add(child);
             node = child;
         }
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         order.Should().Equal("root", "c1", "c2", "c3", "c4");
     }
@@ -417,14 +369,8 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     [Fact]
     public async Task executes_all_deferred_children_beyond_the_static_sibling_buffer()
     {
-        // Persisted data can carry more than the old fixed five-slot sibling buffer; every deferred child must
-        // still run once the buffers become lists.
-        var manager = _HealthyManager();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
-
+        // Persisted data can carry more than the old fixed five-slot sibling buffer; every deferred child must run.
+        await using var h = new HandlerHarness();
         var ran = new ConcurrentBag<string>();
         var root = _Node("root", () => { });
         for (var i = 0; i < 8; i++)
@@ -433,150 +379,89 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             root.TimeJobChildren.Add(_Node(name, () => ran.Add(name)));
         }
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         ran.Should().HaveCount(8);
     }
 
-    [Fact]
-    public async Task does_not_process_children_when_the_parent_loses_its_lease()
+    [Theory]
+    [InlineData("lease-lost")]
+    [InlineData("completion-fenced")]
+    [InlineData("terminate-fenced")]
+    [InlineData("durable-cancel-fenced")]
+    public async Task does_not_process_children_when_parent_lease_is_lost_or_terminal_write_is_fenced(string scenario)
     {
-        // A lease-lost parent returns WITHOUT a terminal status (row left InProgress for the reclaim sweep). Its
-        // children must be left unprocessed for reclaim — never wrongly Skipped by evaluating them against InProgress.
-        var manager = _HealthyManager();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(0));
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
+        // Whenever the parent loses its lease or its terminal write matches 0 rows (reclaimed/terminalized by a sweep),
+        // its children must be left unprocessed for reclaim — never run or skipped from unpersisted state.
+        var options = string.Equals(scenario, "durable-cancel-fenced", StringComparison.Ordinal)
+            ? new SchedulerOptionsBuilder { CancellationObservationInterval = TimeSpan.FromMilliseconds(10) }
+            : null;
+        await using var h = new HandlerHarness(options: options);
+
+        var manager = h.Manager;
+        if (string.Equals(scenario, "lease-lost", StringComparison.Ordinal))
+        {
+            manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+        }
+        else
+        {
+            manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+        }
+
+        if (string.Equals(scenario, "durable-cancel-fenced", StringComparison.Ordinal))
+        {
+            manager
+                .IsTimeJobCancellationRequestedAsync(default, AbortToken)
+                .ReturnsForAnyArgs(Task.FromResult<bool?>(true));
+        }
 
         var childRan = false;
-        var root = _Node("root", () => { });
+        var root = scenario switch
+        {
+            "terminate-fenced" => _Job(
+                "root",
+                RunCondition.OnSuccess,
+                (_, _, _) => throw new TerminateExecutionException("terminate mid-run")
+            ),
+            "durable-cancel-fenced" => _Job(
+                "root",
+                RunCondition.OnSuccess,
+                async (_, _, token) => await Task.Delay(Timeout.Infinite, token)
+            ),
+            _ => _Node("root", () => { }),
+        };
         root.TimeJobChildren.Add(_Node("child", () => childRan = true));
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         childRan.Should().BeFalse();
-        await manager
-            .DidNotReceive()
-            .UpdateSkipTimeJobsWithUnifiedContextAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>());
-    }
+        await h.Manager.DidNotReceiveWithAnyArgs().UpdateSkipTimeJobsWithUnifiedContextAsync(default!, AbortToken);
 
-    [Fact]
-    public async Task does_not_process_children_when_the_terminal_completion_write_is_fenced()
-    {
-        // The parent runs to a local Succeeded status, but the completion write matches 0 rows — the row was
-        // reclaimed/terminalized by a sweep and this status was never persisted (and may contradict the durable
-        // record). Children must be left unprocessed (not run, not skipped) for reclaim, not driven from unpersisted
-        // state.
-        var manager = _HealthyManager();
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
-
-        var childRan = false;
-        var root = _Node("root", () => { });
-        root.TimeJobChildren.Add(_Node("child", () => childRan = true));
-
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
-
-        childRan.Should().BeFalse();
-        await manager
-            .DidNotReceive()
-            .UpdateSkipTimeJobsWithUnifiedContextAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task does_not_process_children_when_a_terminate_exception_completion_write_is_fenced()
-    {
-        // The parent throws TerminateExecutionException (a Skipped terminal), but its fenced terminal write in
-        // the catch block matches 0 rows — the row was reclaimed/terminalized by a sweep. LeaseLost must be set and
-        // the children left for reclaim (never driven from the unpersisted Skipped status).
-        var manager = _HealthyManager();
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
-
-        var childRan = false;
-        var root = _Job(
-            "root",
-            RunCondition.OnSuccess,
-            (_, _, _) => throw new TerminateExecutionException("terminate mid-run")
-        );
-        root.TimeJobChildren.Add(_Node("child", () => childRan = true));
-
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
-
-        childRan.Should().BeFalse("a fenced terminate-completion write leaves children for reclaim, not execution");
-        root.LeaseLost.Should().BeTrue("a 0-row terminal write in the catch block flags lease loss");
-        // The catch-block terminal write is attempted under CancellationToken.None (survives graceful stop).
-        await manager
-            .Received()
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Skipped), CancellationToken.None);
-        await manager
-            .DidNotReceive()
-            .UpdateSkipTimeJobsWithUnifiedContextAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task does_not_process_children_when_a_durable_cancellation_completion_write_is_fenced()
-    {
-        // Durable cancellation is observed mid-run and the job settles Cancelled, but its fenced terminal
-        // write matches 0 rows (the row was reclaimed). LeaseLost must be set and the children left for reclaim.
-        var manager = _HealthyManager();
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(true));
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-
-        // A fast observation interval so the durable-cancellation poll fires promptly against the blocking delegate.
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder { CancellationObservationInterval = TimeSpan.FromMilliseconds(10) },
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], []))
-        );
-
-        var childRan = false;
-        var root = _Job(
-            "root",
-            RunCondition.OnSuccess,
-            async (_, _, token) => await Task.Delay(Timeout.Infinite, token)
-        );
-        root.TimeJobChildren.Add(_Node("child", () => childRan = true));
-
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
-
-        childRan.Should().BeFalse("a fenced durable-cancellation write leaves children for reclaim, not execution");
-        root.LeaseLost.Should()
-            .BeTrue("a 0-row Cancelled write in the durable-cancellation catch block flags lease loss");
-        root.Status.Should().Be(JobStatus.Cancelled);
+        if (string.Equals(scenario, "terminate-fenced", StringComparison.Ordinal))
+        {
+            root.LeaseLost.Should().BeTrue("a 0-row terminal write in the catch block flags lease loss");
+            // The catch-block terminal write is attempted under CancellationToken.None (survives graceful stop).
+            await h
+                .Manager.Received()
+                .UpdateTickerAsync(
+                    Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Skipped),
+                    CancellationToken.None
+                );
+        }
+        else if (string.Equals(scenario, "durable-cancel-fenced", StringComparison.Ordinal))
+        {
+            root.LeaseLost.Should()
+                .BeTrue("a 0-row Cancelled write in the durable-cancellation catch block flags lease loss");
+            root.Status.Should().Be(JobStatus.Cancelled);
+        }
     }
 
     [Fact]
     public async Task skips_the_entire_subtree_when_a_child_condition_is_not_met()
     {
         // A non-matching child skips with its whole subtree, at any depth (the skip gather is recursive).
-        var manager = _HealthyManager();
+        await using var h = new HandlerHarness();
+        var manager = h.Manager;
         JobExecutionState[]? skipped = null;
         manager
             .UpdateSkipTimeJobsWithUnifiedContextAsync(
@@ -584,21 +469,16 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(Task.CompletedTask);
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
 
         // root succeeds; its OnFailure branch F -> G -> H must be skipped whole.
-        var h = _Node("H", () => { });
         var g = _Node("G", () => { });
-        g.TimeJobChildren.Add(h);
+        g.TimeJobChildren.Add(_Node("H", () => { }));
         var f = _Node("F", () => { }, RunCondition.OnFailure);
         f.TimeJobChildren.Add(g);
         var root = _Node("root", () => { });
         root.TimeJobChildren.Add(f);
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         skipped.Should().NotBeNull();
         skipped!.Select(x => x.FunctionName).Should().BeEquivalentTo(["F", "G", "H"]);
@@ -608,22 +488,18 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     public async Task processes_deferred_children_even_when_the_timed_child_reconcile_fails()
     {
         // Finding 1: the post-completion timed-descendant reconcile is a recoverable side-effect. If it throws AFTER
-        // the parent's terminal write committed, the already-claimed non-timed deferred children must still be
-        // processed — otherwise they strand Idle beneath a terminal root that nothing rediscovers while the node lives.
-        var manager = _HealthyManager();
+        // the parent's terminal write committed, the already-claimed non-timed deferred children must still run.
+        await using var h = new HandlerHarness();
+        var manager = h.Manager;
         manager
-            .ApplyParentTerminalRunConditionsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException(new InvalidOperationException("reconcile boom")));
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        await using var serviceProvider = services.BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
+            .ApplyParentTerminalRunConditionsAsync(default, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException(new InvalidOperationException("reconcile boom")));
 
         var childRan = false;
         var root = _Node("root", () => { });
         root.TimeJobChildren.Add(_Node("child", () => childRan = true));
 
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         childRan.Should().BeTrue("a failing timed-descendant reconcile must not strand the deferred non-timed child");
     }
@@ -632,22 +508,21 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     public async Task does_not_run_a_chain_child_whose_start_write_is_refused()
     {
         // given: the root completes, but the child's start matches no row, while its lease still renews
-        var manager = _HealthyManager();
+        await using var h = new HandlerHarness();
         var root = _Node("root", () => { });
         var childRan = false;
         var child = _Node("child", () => childRan = true);
         root.TimeJobChildren.Add(child);
+        var manager = h.Manager;
         manager
             .UpdateTickerAsync(
                 Arg.Is<JobExecutionState>(x => x.JobId == child.JobId && x.Status == JobStatus.InProgress),
                 Arg.Any<CancellationToken>()
             )
             .Returns(Task.FromResult(0));
-        await using var serviceProvider = new ServiceCollection().AddSingleton(manager).BuildServiceProvider();
-        var handler = _Handler(serviceProvider, manager);
 
         // when
-        await handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+        await h.ExecuteAsync(root);
 
         // then
         childRan.Should().BeFalse("a child whose start the store refused must not run");
@@ -656,31 +531,73 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         root.LeaseLost.Should().BeFalse();
     }
 
+    private sealed class HandlerHarness : IAsyncDisposable
+    {
+        private readonly ServiceProvider _services;
+
+        public IInternalJobManager Manager { get; }
+
+        public JobsExecutionTaskHandler Handler { get; }
+
+        public HandlerHarness(
+            JobFunctionRegistry? registry = null,
+            IJobsInstrumentation? instrumentation = null,
+            SchedulerOptionsBuilder? options = null,
+            JobsRetryOptions? retryOptions = null,
+            Action<IServiceCollection>? configureServices = null
+        )
+        {
+            Manager = _HealthyManager();
+            var services = new ServiceCollection().AddSingleton(Manager);
+            if (instrumentation is not null)
+            {
+                services.AddSingleton(instrumentation);
+            }
+
+            configureServices?.Invoke(services);
+            _services = services.BuildServiceProvider();
+            Handler = _CreateHandler(_services, Manager, registry, instrumentation, options, retryOptions);
+        }
+
+        public Task ExecuteAsync(JobExecutionState root) =>
+            Handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: AbortToken);
+
+        public ValueTask DisposeAsync() => _services.DisposeAsync();
+    }
+
     private static IInternalJobManager _HealthyManager()
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
         manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
+            .IsTimeJobCancellationRequestedAsync(default, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult<bool?>(false));
         return manager;
     }
 
-    private static JobsExecutionTaskHandler _Handler(IServiceProvider serviceProvider, IInternalJobManager manager)
+    private static JobsExecutionTaskHandler _CreateHandler(
+        IServiceProvider serviceProvider,
+        IInternalJobManager manager,
+        JobFunctionRegistry? registry = null,
+        IJobsInstrumentation? instrumentation = null,
+        SchedulerOptionsBuilder? options = null,
+        JobsRetryOptions? retryOptions = null,
+        TimeProvider? time = null
+    )
     {
+        var effectiveRegistry = registry ?? JobFunctionRegistryBuilder.Build([], [], []);
         return new JobsExecutionTaskHandler(
             serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
+            time ?? TimeProvider.System,
+            instrumentation ?? Substitute.For<IJobsInstrumentation>(),
             manager,
-            JobFunctionRegistryBuilder.Build([], [], []),
+            effectiveRegistry,
             new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
+            options ?? new SchedulerOptionsBuilder(),
             NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], []))
+            new JobsFunctionTagBound(effectiveRegistry),
+            retryOptions
         );
     }
 
@@ -688,9 +605,8 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         string functionName,
         Action onRun,
         RunCondition runCondition = RunCondition.OnSuccess
-    )
-    {
-        return _Job(
+    ) =>
+        _Job(
             functionName,
             runCondition,
             (_, _, _) =>
@@ -699,20 +615,21 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 return Task.CompletedTask;
             }
         );
-    }
 
-    private static JobExecutionState _Job(string functionName, RunCondition runCondition, JobFunctionDelegate function)
-    {
-        return new JobExecutionState
+    private static JobExecutionState _Job(
+        string functionName,
+        RunCondition runCondition,
+        JobFunctionDelegate function
+    ) =>
+        new()
         {
             JobId = Guid.NewGuid(),
             FunctionName = functionName,
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _BaseTime,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = runCondition,
             CachedDelegate = function,
         };
-    }
 }

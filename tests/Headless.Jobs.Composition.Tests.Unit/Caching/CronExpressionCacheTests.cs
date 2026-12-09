@@ -31,12 +31,11 @@ public sealed class CronExpressionCacheTests : TestBase
     public async Task get_all_cron_job_expressions_cache_hit_skips_database_factory()
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
-        var cache = new RecordingCache
+        var cache = new CacheHarness(CacheBehavior.ReturnCached)
         {
-            Behavior = CacheBehavior.ReturnCached,
             CachedCronExpressions = [_Cron("cached", "*/5 * * * *")],
         };
-        var sut = fixture.CreateProvider(cache);
+        var sut = fixture.CreateProvider(cache.Cache);
 
         var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
 
@@ -47,76 +46,59 @@ public sealed class CronExpressionCacheTests : TestBase
         cache.LastOptions.Duration.Should().Be(TimeSpan.FromMinutes(10));
     }
 
-    [Fact]
-    public async Task get_all_cron_job_expressions_cache_miss_loads_database_once()
+    [Theory]
+    [InlineData("miss", false, 1)]
+    [InlineData("read-failure", false, 0)]
+    [InlineData("write-failure", false, 1)]
+    [InlineData("foreign-cancel", true, 0)] // OCE bound to a foreign/internal token fails open to the DB
+    public async Task get_all_cron_job_expressions_miss_or_cache_failure_returns_database_result(
+        string scenario,
+        bool foreignCancel,
+        int expectedFactoryCalls
+    )
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
         await fixture.SeedCronJobsAsync(_Cron("db", "0 */2 * * *"));
-        var cache = new RecordingCache { Behavior = CacheBehavior.InvokeFactory };
-        var sut = fixture.CreateProvider(cache);
+        var behavior = scenario switch
+        {
+            "miss" => CacheBehavior.InvokeFactory,
+            "write-failure" => CacheBehavior.ThrowAfterFactory,
+            _ => CacheBehavior.ThrowBeforeFactory,
+        };
+        var cache = new CacheHarness(behavior)
+        {
+            ReadException = foreignCancel
+                ? new OperationCanceledException("cache store timeout")
+                : new InvalidOperationException("cache read failed"),
+        };
+        var sut = fixture.CreateProvider(cache.Cache);
 
         var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
 
         result.Should().ContainSingle().Which.Function.Should().Be("db");
         cache.GetOrAddCalls.Should().Be(1);
-        cache.FactoryCalls.Should().Be(1);
+        cache.FactoryCalls.Should().Be(expectedFactoryCalls);
     }
 
-    [Fact]
-    public async Task get_all_cron_job_expressions_cache_read_failure_falls_back_to_database()
-    {
-        await using var fixture = await CronCacheFixture.CreateAsync();
-        await fixture.SeedCronJobsAsync(_Cron("db", "0 12 * * *"));
-        var cache = new RecordingCache { Behavior = CacheBehavior.ThrowBeforeFactory };
-        var sut = fixture.CreateProvider(cache);
-
-        var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
-
-        result.Should().ContainSingle().Which.Function.Should().Be("db");
-        cache.FactoryCalls.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task get_all_cron_job_expressions_cache_write_failure_returns_database_result()
-    {
-        await using var fixture = await CronCacheFixture.CreateAsync();
-        await fixture.SeedCronJobsAsync(_Cron("db", "0 6 * * *"));
-        var cache = new RecordingCache { Behavior = CacheBehavior.ThrowAfterFactory };
-        var sut = fixture.CreateProvider(cache);
-
-        var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
-
-        result.Should().ContainSingle().Which.Function.Should().Be("db");
-        cache.FactoryCalls.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task get_all_cron_job_expressions_cache_hit_with_no_value_returns_empty_without_database()
+    [Theory]
+    [InlineData("no-value")]
+    [InlineData("null-value")]
+    public async Task get_all_cron_job_expressions_authoritative_empty_cache_hit_returns_empty_without_database(
+        string scenario
+    )
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
         await fixture.SeedCronJobsAsync(_Cron("db", "0 9 * * *"));
-        var cache = new RecordingCache { Behavior = CacheBehavior.ReturnNoValue };
-        var sut = fixture.CreateProvider(cache);
+        var behavior = string.Equals(scenario, "no-value", StringComparison.Ordinal)
+            ? CacheBehavior.ReturnNoValue
+            : CacheBehavior.ReturnNullValue;
+        var cache = new CacheHarness(behavior);
+        var sut = fixture.CreateProvider(cache.Cache);
 
         var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
 
-        // Contract (#6): a cache hit is authoritative. A NoValue hit collapses to [] and never re-queries the DB,
-        // even though the DB has rows — providers must never persist a no-value cron entry.
-        result.Should().BeEmpty();
-        cache.FactoryCalls.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task get_all_cron_job_expressions_cache_hit_with_null_value_returns_empty_without_database()
-    {
-        await using var fixture = await CronCacheFixture.CreateAsync();
-        await fixture.SeedCronJobsAsync(_Cron("db", "0 10 * * *"));
-        var cache = new RecordingCache { Behavior = CacheBehavior.ReturnNullValue };
-        var sut = fixture.CreateProvider(cache);
-
-        var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
-
-        // Contract (#6): HasValue=true with Value=null also collapses to [] with no DB revalidation.
+        // Contract (#6): a cache hit (NoValue or HasValue=true with Value=null) is authoritative and collapses to []
+        // without re-querying the DB — providers must never persist a no-value/null cron entry.
         result.Should().BeEmpty();
         cache.FactoryCalls.Should().Be(0);
     }
@@ -124,33 +106,18 @@ public sealed class CronExpressionCacheTests : TestBase
     [Fact]
     public async Task get_all_cron_job_expressions_factory_failure_propagates_without_fallback()
     {
-        var cache = new RecordingCache { Behavior = CacheBehavior.InvokeFactory };
+        var cache = new CacheHarness(CacheBehavior.InvokeFactory);
         // The factory (DB load) itself throwing is a real load failure, not a cache-layer failure: factoryFailed
         // suppresses the fail-open path so the error surfaces rather than being masked as an empty cron set.
-        // The coordinated-write options template is unused on this path (no coordinator); any valid options suffices.
         var coordinatedWriteOptions = new DbContextOptionsBuilder<JobsDbContext>()
             .UseSqlite("DataSource=:memory:")
             .Options;
-        var dbContextFactory = new ThrowingDbContextFactory();
-        var ownerIdentity = new TestOwnerIdentity();
-        var schedulerOptions = new SchedulerOptionsBuilder();
-        var sut = new JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>(
-            dbContextFactory,
-            coordinatedWriteOptions,
-            TimeProvider.System,
-            new SequentialGuidGenerator(SequentialGuidType.Version7),
-            ownerIdentity,
-            schedulerOptions,
-            cache,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                dbContextFactory,
-                TimeProvider.System,
-                new SequentialGuidGenerator(SequentialGuidType.Version7),
-                ownerIdentity,
-                schedulerOptions
-            ),
-            NullLogger.Instance
-        );
+        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
+        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
+        dbContextFactory
+            .CreateDbContextAsync(AbortToken)
+            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
+        var sut = _CreateProvider(dbContextFactory, coordinatedWriteOptions, cache.Cache);
 
         var act = () => sut.GetAllCronJobExpressionsAsync(AbortToken);
 
@@ -159,35 +126,14 @@ public sealed class CronExpressionCacheTests : TestBase
     }
 
     [Fact]
-    public async Task get_all_cron_job_expressions_foreign_token_cache_cancellation_falls_back_to_database()
-    {
-        await using var fixture = await CronCacheFixture.CreateAsync();
-        await fixture.SeedCronJobsAsync(_Cron("db", "0 3 * * *"));
-        // An OperationCanceledException bound to a foreign/internal token (e.g. a Redis command timeout), not the
-        // caller's token, is a cache-layer failure and must fail open to the DB rather than propagate.
-        var cache = new RecordingCache
-        {
-            Behavior = CacheBehavior.ThrowBeforeFactory,
-            ReadException = new OperationCanceledException("cache store timeout"),
-        };
-        var sut = fixture.CreateProvider(cache);
-
-        var result = await sut.GetAllCronJobExpressionsAsync(AbortToken);
-
-        result.Should().ContainSingle().Which.Function.Should().Be("db");
-        cache.FactoryCalls.Should().Be(0);
-    }
-
-    [Fact]
     public async Task get_all_cron_job_expressions_caller_cancellation_propagates()
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
-        var cache = new RecordingCache
+        var cache = new CacheHarness(CacheBehavior.ThrowBeforeFactory)
         {
-            Behavior = CacheBehavior.ThrowBeforeFactory,
             ReadException = new OperationCanceledException("caller cancelled"),
         };
-        var sut = fixture.CreateProvider(cache);
+        var sut = fixture.CreateProvider(cache.Cache);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
@@ -203,8 +149,8 @@ public sealed class CronExpressionCacheTests : TestBase
         await using var fixture = await CronCacheFixture.CreateAsync();
         var cronJob = _Cron("db", "0 6 * * *");
         await fixture.SeedCronJobsAsync(cronJob);
-        var cache = new RecordingCache();
-        var sut = fixture.CreateProvider(cache);
+        var cache = new CacheHarness();
+        var sut = fixture.CreateProvider(cache.Cache);
 
         await sut.InsertCronJobsAsync([_Cron("new", "0 7 * * *")], AbortToken);
         cronJob.Expression = "0 8 * * *";
@@ -218,8 +164,8 @@ public sealed class CronExpressionCacheTests : TestBase
     public async Task cron_job_write_cache_invalidation_failure_is_best_effort()
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
-        var cache = new RecordingCache { RemoveException = new InvalidOperationException("cache remove failed") };
-        var sut = fixture.CreateProvider(cache);
+        var cache = new CacheHarness { RemoveException = new InvalidOperationException("cache remove failed") };
+        var sut = fixture.CreateProvider(cache.Cache);
 
         var result = await sut.InsertCronJobsAsync([_Cron("new", "0 7 * * *")], AbortToken);
 
@@ -255,9 +201,8 @@ public sealed class CronExpressionCacheTests : TestBase
         await act.Should().ThrowAsync<DbUpdateException>();
     }
 
-    private static CronJobEntity _Cron(string function, string expression)
-    {
-        return new()
+    private static CronJobEntity _Cron(string function, string expression) =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = function,
@@ -265,9 +210,37 @@ public sealed class CronExpressionCacheTests : TestBase
             Expression = expression,
             Request = [],
         };
+
+    private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _CreateProvider(
+        IDbContextFactory<JobsDbContext> dbContextFactory,
+        DbContextOptions<JobsDbContext> options,
+        ICache? cache = null
+    )
+    {
+        var ownerIdentity = new TestOwnerIdentity();
+        var schedulerOptions = new SchedulerOptionsBuilder();
+        var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
+
+        return new(
+            dbContextFactory,
+            options,
+            TimeProvider.System,
+            guidGenerator,
+            ownerIdentity,
+            schedulerOptions,
+            cache,
+            new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+                dbContextFactory,
+                TimeProvider.System,
+                guidGenerator,
+                ownerIdentity,
+                schedulerOptions
+            ),
+            NullLogger.Instance
+        );
     }
 
-    private sealed class CronCacheFixture : IAsyncDisposable
+    private sealed class CronCacheFixture : IDbContextFactory<JobsDbContext>, IAsyncDisposable
     {
         private readonly SqliteConnection _connection;
         private readonly ServiceProvider _services;
@@ -301,42 +274,21 @@ public sealed class CronExpressionCacheTests : TestBase
                 .Options;
 
             var fixture = new CronCacheFixture(connection, services, options);
-            await using var dbContext = fixture._CreateDbContext();
+            await using var dbContext = fixture.CreateDbContext();
             await dbContext.Database.EnsureCreatedAsync(AbortToken);
 
             return fixture;
         }
 
+        public JobsDbContext CreateDbContext() => new(_options);
+
         public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> CreateProvider(
             ICache? cache = null
-        )
-        {
-            var dbContextFactory = new TestDbContextFactory(_options);
-            var ownerIdentity = new TestOwnerIdentity();
-            var schedulerOptions = new SchedulerOptionsBuilder();
-
-            return new(
-                dbContextFactory,
-                _options,
-                TimeProvider.System,
-                new SequentialGuidGenerator(SequentialGuidType.Version7),
-                ownerIdentity,
-                schedulerOptions,
-                cache,
-                new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                    dbContextFactory,
-                    TimeProvider.System,
-                    new SequentialGuidGenerator(SequentialGuidType.Version7),
-                    ownerIdentity,
-                    schedulerOptions
-                ),
-                NullLogger.Instance
-            );
-        }
+        ) => _CreateProvider(this, _options, cache);
 
         public async Task SeedCronJobsAsync(params CronJobEntity[] cronJobs)
         {
-            await using var dbContext = _CreateDbContext();
+            await using var dbContext = CreateDbContext();
             await dbContext.Set<CronJobEntity>().AddRangeAsync(cronJobs, AbortToken);
             await dbContext.SaveChangesAsync(AbortToken);
         }
@@ -345,28 +297,6 @@ public sealed class CronExpressionCacheTests : TestBase
         {
             await _connection.DisposeAsync();
             await _services.DisposeAsync();
-        }
-
-        private JobsDbContext _CreateDbContext()
-        {
-            return new(_options);
-        }
-    }
-
-    private sealed class TestDbContextFactory(DbContextOptions<JobsDbContext> options)
-        : IDbContextFactory<JobsDbContext>
-    {
-        public JobsDbContext CreateDbContext()
-        {
-            return new(options);
-        }
-    }
-
-    private sealed class ThrowingDbContextFactory : IDbContextFactory<JobsDbContext>
-    {
-        public JobsDbContext CreateDbContext()
-        {
-            throw new InvalidOperationException("database unavailable");
         }
     }
 
@@ -379,7 +309,6 @@ public sealed class CronExpressionCacheTests : TestBase
         public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
         {
             owner = DisplayOwner;
-
             return true;
         }
     }
@@ -394,11 +323,11 @@ public sealed class CronExpressionCacheTests : TestBase
         ReturnNullValue,
     }
 
-    private sealed class RecordingCache : ICache
+    private sealed class CacheHarness
     {
-        public CacheEntryOptions? DefaultEntryOptions => null;
+        private readonly CacheBehavior _behavior;
 
-        public CacheBehavior Behavior { get; init; } = CacheBehavior.InvokeFactory;
+        public ICache Cache { get; } = Substitute.For<ICache>();
 
         public CronJobEntity[] CachedCronExpressions { get; init; } = [];
 
@@ -420,328 +349,71 @@ public sealed class CronExpressionCacheTests : TestBase
 
         public List<string> RemovedKeys { get; } = [];
 
-        public async ValueTask<CacheValue<T>> GetOrAddAsync<T>(
+        public CacheHarness(CacheBehavior behavior = CacheBehavior.InvokeFactory)
+        {
+            _behavior = behavior;
+            Cache
+                .GetOrAddAsync(
+                    Arg.Any<string>(),
+                    Arg.Any<Func<CancellationToken, ValueTask<CronJobEntity[]?>>>(),
+                    Arg.Any<CacheEntryOptions>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns(call =>
+                    _HandleGetOrAddAsync(
+                        call.ArgAt<string>(0),
+                        call.ArgAt<Func<CancellationToken, ValueTask<CronJobEntity[]?>>>(1),
+                        call.ArgAt<CacheEntryOptions>(2),
+                        call.ArgAt<CancellationToken>(3)
+                    )
+                );
+            Cache.RemoveAsync(default!, AbortToken).ReturnsForAnyArgs(call => _HandleRemove(call.ArgAt<string>(0)));
+            Cache.ExpireAsync(default!, AbortToken).ReturnsForAnyArgs(call => _HandleRemove(call.ArgAt<string>(0)));
+        }
+
+        private async ValueTask<CacheValue<CronJobEntity[]>> _HandleGetOrAddAsync(
             string key,
-            Func<CancellationToken, ValueTask<T?>> factory,
+            Func<CancellationToken, ValueTask<CronJobEntity[]?>> factory,
             CacheEntryOptions options,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             GetOrAddCalls++;
             LastKey = key;
             LastOptions = options;
 
-            if (Behavior == CacheBehavior.ReturnCached)
+            switch (_behavior)
             {
-                return new CacheValue<T>((T?)(object?)CachedCronExpressions, hasValue: true);
+                case CacheBehavior.ReturnCached:
+                    return new CacheValue<CronJobEntity[]>(CachedCronExpressions, hasValue: true);
+                case CacheBehavior.ReturnNoValue:
+                    return CacheValue<CronJobEntity[]>.NoValue;
+                case CacheBehavior.ReturnNullValue:
+                    return CacheValue<CronJobEntity[]>.Null;
+                case CacheBehavior.ThrowBeforeFactory:
+                    throw ReadException;
+                default:
+                    FactoryCalls++;
+                    var value = await factory(cancellationToken).ConfigureAwait(false);
+                    if (_behavior == CacheBehavior.ThrowAfterFactory)
+                    {
+                        throw WriteException;
+                    }
+
+                    return new CacheValue<CronJobEntity[]>(value, hasValue: true);
             }
-
-            if (Behavior == CacheBehavior.ReturnNoValue)
-            {
-                return CacheValue<T>.NoValue;
-            }
-
-            if (Behavior == CacheBehavior.ReturnNullValue)
-            {
-                return CacheValue<T>.Null;
-            }
-
-            if (Behavior == CacheBehavior.ThrowBeforeFactory)
-            {
-                throw ReadException;
-            }
-
-            FactoryCalls++;
-            var value = await factory(cancellationToken).ConfigureAwait(false);
-
-            if (Behavior == CacheBehavior.ThrowAfterFactory)
-            {
-                throw WriteException;
-            }
-
-            return new CacheValue<T>(value, hasValue: true);
         }
 
-        public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
-            string key,
-            Func<CacheFactoryContext<T>, CancellationToken, ValueTask<CacheFactoryResult<T>>> factory,
-            CacheEntryOptions options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
+        private ValueTask<bool> _HandleRemove(string key)
         {
             RemoveCalls++;
-
             if (RemoveException is not null)
             {
                 throw RemoveException;
             }
 
             RemovedKeys.Add(key);
-
             return ValueTask.FromResult(true);
-        }
-
-        public ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default)
-        {
-            RemoveCalls++;
-
-            if (RemoveException is not null)
-            {
-                throw RemoveException;
-            }
-
-            RemovedKeys.Add(key);
-
-            return ValueTask.FromResult(true);
-        }
-
-        public ValueTask<bool> UpsertAsync<T>(
-            string key,
-            T? value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> UpsertEntryAsync<T>(
-            string key,
-            T? value,
-            CacheEntryOptions options,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<int> UpsertAllAsync<T>(
-            IDictionary<string, T> value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> TryInsertAsync<T>(
-            string key,
-            T? value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> TryReplaceAsync<T>(
-            string key,
-            T? value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> TryReplaceIfEqualAsync<T>(
-            string key,
-            T? expected,
-            T? value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<double> IncrementAsync(
-            string key,
-            double amount,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> IncrementAsync(
-            string key,
-            long amount,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<double> SetIfHigherAsync(
-            string key,
-            double value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> SetIfHigherAsync(
-            string key,
-            long value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<double> SetIfLowerAsync(
-            string key,
-            double value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> SetIfLowerAsync(
-            string key,
-            long value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> SetAddAsync<T>(
-            string key,
-            IEnumerable<T> value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
-            IEnumerable<string> cacheKeys,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
-            string prefix,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
-            string prefix,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<CacheValue<T>> GetAsync<T>(string key, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> GetCountAsync(string prefix = "", CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<TimeSpan?> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
-            string key,
-            int pageIndex = 1,
-            int pageSize = 100,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
-            string key,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<bool> RemoveIfEqualAsync<T>(
-            string key,
-            T? expected,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<int> RemoveAllAsync(
-            IEnumerable<string> cacheKeys,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask ClearAsync(CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<long> SetRemoveAsync<T>(
-            string key,
-            IEnumerable<T> value,
-            TimeSpan? expiration,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask FlushAsync(CancellationToken cancellationToken = default)
-        {
-            throw new NotSupportedException();
         }
     }
 }

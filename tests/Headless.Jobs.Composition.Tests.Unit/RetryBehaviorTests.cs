@@ -14,27 +14,34 @@ namespace Tests;
 
 public sealed class RetryBehaviorTests : TestBase
 {
+    private static readonly DateTime _BaseUtc = new(2026, 7, 17, 10, 0, 0, DateTimeKind.Utc);
     private static readonly JobFunctionRegistry _EmptyRegistry = JobFunctionRegistryBuilder.Build([], [], []);
+    private readonly List<ServiceProvider> _serviceProviders = [];
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        foreach (var serviceProvider in _serviceProviders)
+        {
+            await serviceProvider.DisposeAsync();
+        }
+
+        await base.DisposeAsyncCore();
+    }
 
     // End-to-end unit tests that call the public ExecuteTaskAsync with a CronJobOccurrence
     // so RunContextFunctionAsync + retry logic is exercised. Tests that count attempts pass a
     // zero stored interval so retries run back-to-back: an empty interval array leaves pacing to
     // the failure policy, whose fallback delay is 30 seconds per retry.
 
-    [Fact()]
+    [Fact]
     public async Task execute_task_async_cron_job_occurrence_applies_retry_intervals_and_updates_retry_count()
     {
         // given: cron occurrence -> RunContextFunctionAsync path. The fake clock drives the retry delays, so
         // the 1..3s intervals pass by advancing time instead of waiting them out.
         var timeProvider = new FakeTimeProvider();
-        var (handler, context, _, attempts) = _SetupRetryTestFixture([1, 2, 3], retries: 3, timeProvider: timeProvider);
-        context.CachedDelegate = (_, jobContext, _) =>
-        {
-            attempts.Add(new Attempt(timeProvider.GetUtcNow().UtcDateTime, jobContext.RetryCount));
-            throw new InvalidOperationException("Fail for retry test");
-        };
+        var sut = _CreateFixture([1, 2, 3], retries: 3, timeProvider: timeProvider);
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         // Pump the clock until the run finishes: whenever the retry pipeline parks on a stored interval, the
         // next advance fires it. The iteration bound only stops a run parked somewhere the fake clock cannot
@@ -48,20 +55,16 @@ public sealed class RetryBehaviorTests : TestBase
         await execution.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then - initial + 3 retries = 4 attempts
-        attempts.Should().HaveCount(4);
-        for (var i = 0; i < 4; i++)
-        {
-            attempts[i].RetryCount.Should().Be(i);
-        }
+        sut.Attempts.Select(a => a.RetryCount).Should().Equal(0, 1, 2, 3);
 
         // Verify mapped retry intervals produced the expected spacing between attempts. The pump advances in
         // 50ms steps, so each spacing is the stored interval rounded up to one step.
-        var timeDiffs = new[]
-        {
-            (attempts[1].Timestamp - attempts[0].Timestamp).TotalSeconds,
-            (attempts[2].Timestamp - attempts[1].Timestamp).TotalSeconds,
-            (attempts[3].Timestamp - attempts[2].Timestamp).TotalSeconds,
-        };
+        double[] timeDiffs =
+        [
+            (sut.Attempts[1].Timestamp - sut.Attempts[0].Timestamp).TotalSeconds,
+            (sut.Attempts[2].Timestamp - sut.Attempts[1].Timestamp).TotalSeconds,
+            (sut.Attempts[3].Timestamp - sut.Attempts[2].Timestamp).TotalSeconds,
+        ];
 
         // A fake-clock timer never fires early, so the lower bound is exact; the upper bound only tolerates pump
         // steps that ran while a continuation had not parked on its timer yet, and stays far under the 30s
@@ -74,30 +77,25 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_cron_job_occurrence_uses_last_interval_when_retries_exceed_array_length()
     {
-        // Use zero intervals for speed
-        var (handler, context, _, attempts) = _SetupRetryTestFixture([0, 0], retries: 4);
+        var sut = _CreateFixture([0, 0], retries: 4);
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         // initial + 4 retries = 5 attempts
-        attempts.Should().HaveCount(5);
-
-        // Ensure we captured attempts and they happened in order. Timing is intentionally tiny.
-        attempts.Select(a => a.Timestamp).Should().BeInAscendingOrder();
+        sut.Attempts.Should().HaveCount(5);
+        sut.Attempts.Select(a => a.Timestamp).Should().BeInAscendingOrder();
     }
 
     [Fact]
     public async Task execute_task_async_cron_job_occurrence_stops_retrying_when_function_succeeds()
     {
-        // given: succeed on RetryCount==2
-        // Use zero intervals for speed; succeed at retry=2
-        var (handler, context, _, attempts) = _SetupRetryTestFixture([0, 0, 0, 0], retries: 4, succeedOnRetryCount: 2);
+        var sut = _CreateFixture([0, 0, 0, 0], retries: 4, succeedOnRetryCount: 2);
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         // Should stop after success on attempt with RetryCount=2 => initial + retry1 + retry2 = 3 attempts
-        attempts.Should().HaveCount(3);
-        attempts[^1].RetryCount.Should().Be(2);
+        sut.Attempts.Should().HaveCount(3);
+        sut.Attempts[^1].RetryCount.Should().Be(2);
     }
 
     [Theory]
@@ -108,61 +106,99 @@ public sealed class RetryBehaviorTests : TestBase
         int expectedAttempts
     )
     {
-        var options = new JobsRetryOptions();
-        var (handler, context, manager, attempts) = _SetupRetryTestFixture([0], retries, retryOptions: options);
+        var sut = _CreateFixture([0], retries, retryOptions: new JobsRetryOptions());
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().HaveCount(expectedAttempts);
-        context.RetryCount.Should().Be(retries);
-        context.Status.Should().Be(JobStatus.Failed);
-        await manager
-            .Received(retries + 1)
+        sut.Attempts.Should().HaveCount(expectedAttempts);
+        sut.Context.RetryCount.Should().Be(retries);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
+        await sut
+            .Manager.Received(retries + 1)
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task execute_task_async_fails_at_once_and_notifies_exhaustion_when_a_fail_rule_matches()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task execute_task_async_fails_at_once_and_notifies_exhaustion_when_a_fail_rule_matches(
+        bool matchSubtype
+    )
     {
         var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
-        var registry = _RegistryWith(
-            "TestFunction",
-            new FailurePolicyBuilder().FailOn<InvalidOperationException>().Build()
-        );
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var policy = matchSubtype
+            ? new FailurePolicyBuilder().FailOn<OperationCanceledException>().Build()
+            : new FailurePolicyBuilder().FailOn<InvalidOperationException>().Build();
+        Func<Exception> exceptionFactory = matchSubtype
+            ? static () => new TaskCanceledException("handler timeout")
+            : static () => new InvalidOperationException("permanent");
+        var expectedType = matchSubtype ? typeof(TaskCanceledException) : typeof(InvalidOperationException);
+
+        var sut = _CreateFixture(
             [0],
             retries: 5,
-            retryOptions: options,
-            exceptionFactory: static () => new InvalidOperationException("permanent"),
-            functionRegistry: registry
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
+            exceptionFactory: exceptionFactory,
+            functionRegistry: _RegistryWith("TestFunction", policy)
         );
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().ContainSingle("a matching fail rule skips the remaining retries");
-        context.RetryCount.Should().Be(0);
-        context.Status.Should().Be(JobStatus.Failed);
-        exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType<InvalidOperationException>();
+        sut.Attempts.Should().ContainSingle("a matching fail rule skips the remaining retries");
+        sut.Context.RetryCount.Should().Be(0);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
+        exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType(expectedType);
     }
 
-    [Fact]
-    public async Task execute_task_async_spends_the_row_budget_then_notifies_exhaustion_once()
+    [Theory]
+    [InlineData("timeout", 2)]
+    [InlineData("argument", 2)]
+    [InlineData("foreign-cancel", 2)]
+    [InlineData("foreign-cancel", 0)]
+    public async Task execute_task_async_spends_the_row_budget_for_retryable_failures_then_notifies_exhaustion(
+        string failureKind,
+        int retries
+    )
     {
         var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
-            [0, 0],
-            retries: 2,
-            retryOptions: options,
-            exceptionFactory: static () => new TimeoutException("transient")
+        using var foreignCancellation = new CancellationTokenSource();
+        await foreignCancellation.CancelAsync();
+
+        Func<Exception> exceptionFactory = failureKind switch
+        {
+            "timeout" => static () => new TimeoutException("transient"),
+#pragma warning disable MA0015 // False positive: the test stands in for a handler's argument failure, so no parameter of this lambda is involved.
+            "argument" => static () => new ArgumentException("bad input", "request"),
+#pragma warning restore MA0015
+            "foreign-cancel" => () => new OperationCanceledException(foreignCancellation.Token),
+            _ => throw new ArgumentOutOfRangeException(nameof(failureKind)),
+        };
+        var expectedExceptionType = failureKind switch
+        {
+            "timeout" => typeof(TimeoutException),
+            "argument" => typeof(ArgumentException),
+            "foreign-cancel" => typeof(OperationCanceledException),
+            _ => throw new ArgumentOutOfRangeException(nameof(failureKind)),
+        };
+
+        var sut = _CreateFixture(
+            string.Equals(failureKind, "timeout", StringComparison.Ordinal) ? [0, 0] : [0],
+            retries: retries,
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
+            exceptionFactory: exceptionFactory
         );
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Select(x => x.RetryCount).Should().Equal(0, 1, 2);
-        context.Status.Should().Be(JobStatus.Failed);
-        exhausted.Should().ContainSingle().Which.RetryCount.Should().Be(2);
+        sut.Attempts.Select(x => x.RetryCount).Should().Equal(Enumerable.Range(0, retries + 1));
+        sut.Context.RetryCount.Should().Be(retries);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
+        var record = exhausted.Should().ContainSingle().Which;
+        record.RetryCount.Should().Be(retries);
+        record.Exception.Should().BeOfType(expectedExceptionType);
+        await sut
+            .Manager.Received(1)
+            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed), CancellationToken.None);
     }
 
     [Theory]
@@ -173,36 +209,18 @@ public sealed class RetryBehaviorTests : TestBase
     )
     {
         var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [0],
             retries: 3,
-            retryOptions: options,
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: () => new TerminateExecutionException(requested, "stop here")
         );
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().ContainSingle();
-        context.Status.Should().Be(requested);
+        sut.Attempts.Should().ContainSingle();
+        sut.Context.Status.Should().Be(requested);
         exhausted.Should().BeEmpty("a handler that terminates its own run did not exhaust a retry budget");
-    }
-
-    [Fact]
-    public async Task execute_task_async_retries_argument_exceptions()
-    {
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
-            [0],
-            retries: 2,
-#pragma warning disable MA0015 // False positive: the test stands in for a handler's argument failure, so no parameter of this lambda is involved.
-            exceptionFactory: static () => new ArgumentException("bad input", "request")
-#pragma warning restore MA0015
-        );
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        attempts.Should().HaveCount(3, "Jobs keeps no built-in permanent exception set beyond its own terminators");
-        context.Status.Should().Be(JobStatus.Failed);
     }
 
     [Theory]
@@ -214,23 +232,22 @@ public sealed class RetryBehaviorTests : TestBase
     )
     {
         var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
         var registry = _EmptyRegistry with
         {
             DefaultFailurePolicy = new FailurePolicyBuilder().FailOn<InvalidOperationException>().Build(),
         };
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [0],
             retries: 3,
-            retryOptions: options,
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: () => (Exception)Activator.CreateInstance(exceptionType, "failure")!,
             functionRegistry: registry
         );
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().HaveCount(expectedAttempts);
-        context.Status.Should().Be(JobStatus.Failed);
+        sut.Attempts.Should().HaveCount(expectedAttempts);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
         exhausted.Should().ContainSingle();
     }
 
@@ -239,130 +256,74 @@ public sealed class RetryBehaviorTests : TestBase
     {
         var logger = new CapturingLogger<JobsExecutionTaskHandler>();
         var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
         var registry = _RegistryWith(
             "TestFunction",
             new FailurePolicyBuilder().FailWhen(static _ => throw new FormatException("broken rule")).Build()
         );
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [0],
             retries: 3,
-            retryOptions: options,
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
             exceptionFactory: static () => new TimeoutException("transient"),
             functionRegistry: registry,
             logger: logger
         );
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().ContainSingle("a fail rule that cannot classify the failure must not let it retry");
-        context.Status.Should().Be(JobStatus.Failed);
+        sut.Attempts.Should().ContainSingle("a fail rule that cannot classify the failure must not let it retry");
+        sut.Context.Status.Should().Be(JobStatus.Failed);
         exhausted.Should().ContainSingle();
         logger.Entries.Should().ContainSingle(e => e.EventId == 3108 && e.Level == LogLevel.Warning);
     }
 
     [Fact]
-    public async Task execute_task_async_retries_foreign_cancellation_then_notifies_exhaustion()
-    {
-        var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
-        var (handler, context, _, attempts) = _SetupRetryTestFixture([0], retries: 2, retryOptions: options);
-        using var foreignCancellation = new CancellationTokenSource();
-        await foreignCancellation.CancelAsync();
-        context.CachedDelegate = (_, jobContext, _) =>
-        {
-            attempts.Add(new Attempt(DateTime.UtcNow, jobContext.RetryCount));
-            throw new OperationCanceledException(foreignCancellation.Token);
-        };
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        attempts.Select(x => x.RetryCount).Should().Equal(0, 1, 2);
-        context.RetryCount.Should().Be(2);
-        context.Status.Should().Be(JobStatus.Failed);
-        exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task execute_task_async_fails_foreign_cancellation_at_once_when_a_fail_rule_matches_it()
-    {
-        var exhausted = new List<JobExhaustedContext>();
-        var options = _ExhaustionRecordingOptions(exhausted);
-        var registry = _RegistryWith(
-            "TestFunction",
-            new FailurePolicyBuilder().FailOn<OperationCanceledException>().Build()
-        );
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
-            [0],
-            retries: 5,
-            retryOptions: options,
-            exceptionFactory: static () => new TaskCanceledException("handler timeout"),
-            functionRegistry: registry
-        );
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        attempts.Should().ContainSingle("a fail rule matching a base type matches its subtypes");
-        context.RetryCount.Should().Be(0);
-        context.Status.Should().Be(JobStatus.Failed);
-        exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType<TaskCanceledException>();
-    }
-
-    [Fact]
     public async Task execute_task_async_persists_retry_count_before_the_next_attempt()
     {
-        var options = new JobsRetryOptions();
-        var (handler, context, manager, attempts) = _SetupRetryTestFixture([0], retries: 1, retryOptions: options);
+        var sut = _CreateFixture([0], retries: 1, retryOptions: new JobsRetryOptions());
         var persistedBeforeSecondAttempt = false;
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        sut.Manager.UpdateTickerAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 var state = call.Arg<JobExecutionState>();
                 if (state.RetryCount == 1 && state.Status == JobStatus.InProgress)
                 {
-                    persistedBeforeSecondAttempt = attempts.Count == 1;
+                    persistedBeforeSecondAttempt = sut.Attempts.Count == 1;
                 }
 
                 return Task.FromResult(1);
             });
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         persistedBeforeSecondAttempt.Should().BeTrue();
-        attempts.Select(x => x.RetryCount).Should().Equal(0, 1);
+        sut.Attempts.Select(x => x.RetryCount).Should().Equal(0, 1);
     }
 
     [Fact]
     public async Task execute_task_async_keeps_renewal_active_during_delay_and_fences_after_lease_loss()
     {
         // given: the renewal cadence and the 30s retry delay both run on a fake clock, so the loop renews only when the
-        // test advances it. On the real clock its first renewal raced the first attempt: the pre-execution check takes
-        // the stub's held lease, so that renewal already reports the loss, and a slow start let it land before or
-        // during the attempt instead of during the delay.
+        // test advances it.
         var timeProvider = new FakeTimeProvider();
-        var options = new JobsRetryOptions();
         var scheduler = new SchedulerOptionsBuilder
         {
             LeaseDuration = TimeSpan.FromSeconds(1),
             LeaseRenewalInterval = TimeSpan.FromMilliseconds(20),
         };
-        var (handler, context, manager, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [30],
             retries: 1,
-            retryOptions: options,
+            retryOptions: new JobsRetryOptions(),
             schedulerOptions: scheduler,
             timeProvider: timeProvider
         );
-        manager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1), Task.FromResult(0));
+        sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1), Task.FromResult(0));
 
         // The run writes the retry count right before it waits out the retry delay, so that write marks the delay.
         var retryWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        sut.Manager.UpdateTickerAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 if (call.Arg<JobExecutionState>().RetryCount == 1)
                 {
@@ -373,18 +334,18 @@ public sealed class RetryBehaviorTests : TestBase
             });
 
         // when: the first attempt fails and the run parks on its retry delay; one renewal cadence then passes
-        var execution = handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
         await retryWritten.Task.WaitAsync(AbortToken);
         timeProvider.Advance(scheduler.LeaseRenewalInterval.Value);
         await execution.WaitAsync(AbortToken);
 
         // then: the renewal saw the loss during the delay, and no second attempt started
-        attempts.Should().ContainSingle();
-        context.LeaseLost.Should().BeTrue();
-        context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalUnmatched);
-        context.Status.Should().Be(JobStatus.InProgress);
-        await manager
-            .DidNotReceive()
+        sut.Attempts.Should().ContainSingle();
+        sut.Context.LeaseLost.Should().BeTrue();
+        sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalUnmatched);
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
+        await sut
+            .Manager.DidNotReceive()
             .UpdateTickerAsync(
                 Arg.Is<JobExecutionState>(state => state.Status == JobStatus.Failed),
                 Arg.Any<CancellationToken>()
@@ -394,61 +355,64 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_resumes_from_the_durable_retry_count_without_resetting_the_budget()
     {
-        var options = new JobsRetryOptions();
-        var (handler, context, _, attempts) = _SetupRetryTestFixture([0], retries: 2, retryOptions: options);
-        context.RetryCount = 1;
+        var sut = _CreateFixture([0], retries: 2, retryOptions: new JobsRetryOptions());
+        sut.Context.RetryCount = 1;
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Select(x => x.RetryCount).Should().Equal(1, 2);
-        context.RetryCount.Should().Be(2);
+        sut.Attempts.Select(x => x.RetryCount).Should().Equal(1, 2);
+        sut.Context.RetryCount.Should().Be(2);
     }
 
     [Fact]
     public async Task execute_task_async_uses_a_fresh_scope_and_observes_each_failure()
     {
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
-        var options = new JobsRetryOptions();
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var scopes = new List<RetryScopeMarker>();
+        var sut = _CreateFixture(
             [0],
             retries: 1,
-            retryOptions: options,
+            retryOptions: new JobsRetryOptions(),
             configureServices: services =>
             {
                 services.AddScoped<RetryScopeMarker>();
                 services.AddSingleton(exceptionHandler);
             }
         );
-        var scopes = new List<RetryScopeMarker>();
-        context.CachedDelegate = (provider, jobContext, _) =>
+        sut.Context.CachedDelegate = (provider, jobContext, _) =>
         {
-            attempts.Add(new Attempt(DateTime.UtcNow, jobContext.RetryCount));
+            sut.Attempts.Add(new Attempt(_BaseUtc, jobContext.RetryCount));
             scopes.Add(provider.GetRequiredService<RetryScopeMarker>());
             throw new TimeoutException("transient");
         };
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         scopes.Should().HaveCount(2);
         scopes[0].Should().NotBeSameAs(scopes[1]);
         await exceptionHandler
             .Received(2)
-            .HandleExceptionAsync(Arg.Any<Exception>(), context.JobId, context.Type, Arg.Any<CancellationToken>());
+            .HandleExceptionAsync(
+                Arg.Any<Exception>(),
+                sut.Context.JobId,
+                sut.Context.Type,
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
     public async Task execute_task_async_fails_the_run_when_a_completed_attempts_scope_dispose_throws_and_the_retry_fails()
     {
-        var options = new JobsRetryOptions();
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [0],
             retries: 1,
-            retryOptions: options,
-            configureServices: services => services.AddScoped<ThrowingOnDisposeService>()
+            retryOptions: new JobsRetryOptions(),
+            configureServices: static services => services.AddScoped<ThrowingOnDisposeService>()
         );
-        context.CachedDelegate = (provider, jobContext, token) =>
+        sut.Context.CachedDelegate = (provider, jobContext, ct) =>
         {
-            attempts.Add(new Attempt(DateTime.UtcNow, jobContext.RetryCount));
+            _ = ct;
+            sut.Attempts.Add(new Attempt(_BaseUtc, jobContext.RetryCount));
             _ = provider.GetRequiredService<ThrowingOnDisposeService>();
 
             return jobContext.RetryCount == 0
@@ -456,360 +420,252 @@ public sealed class RetryBehaviorTests : TestBase
                 : throw new InvalidOperationException("the retry failed");
         };
 
-        await handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
 
         // The scope's dispose is part of the attempt: its failure fails the attempt, so the run is not recorded as a
         // success that no attempt finished.
-        attempts.Select(x => x.RetryCount).Should().Equal(0, 1);
-        context.Status.Should().Be(JobStatus.Failed);
-        context.AttemptEnd!.Outcome.Should().Be(JobAttemptOutcome.Failed);
+        sut.Attempts.Select(x => x.RetryCount).Should().Equal(0, 1);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
+        sut.Context.AttemptEnd!.Outcome.Should().Be(JobAttemptOutcome.Failed);
     }
 
     [Fact]
     public async Task execute_task_async_composes_cross_assembly_execute_middleware_once_per_attempt_and_observes_errors()
     {
-        {
-            var catalog = new JobsCatalogBuilder();
-            var descriptor = new JobFunctionDescriptor("TestFunction", null, "", JobPriority.Normal, 0);
-            catalog.AddFunctions(
-                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+        var catalog = new JobsCatalogBuilder();
+        var descriptor = new JobFunctionDescriptor("TestFunction", null, "", JobPriority.Normal, 0);
+        catalog.AddFunctions(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                [descriptor.FunctionName] = new()
                 {
-                    [descriptor.FunctionName] = new()
-                    {
-                        CronExpression = string.Empty,
-                        Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
-                        MaxConcurrency = 0,
-                    },
-                }
-            );
-            catalog.AddDescriptors(
-                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
-                {
-                    [descriptor.FunctionName] = descriptor,
-                }
-            );
+                    CronExpression = string.Empty,
+                    Priority = JobPriority.Normal,
+                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                },
+            }
+        );
+        catalog.AddDescriptors(
+            new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+            {
+                [descriptor.FunctionName] = descriptor,
+            }
+        );
 
-            var attempts = new List<(int Attempt, RetryScopeMarker Scope, CancellationToken Token)>();
-            var observedErrors = new List<string>();
-            var terminalInvocations = 0;
-            catalog.AddExecuteMiddleware(
-                "Consumer:ConsumerMiddleware",
-                null,
-                10,
-                async (middlewareContext, next, token) =>
+        var attempts = new List<(int Attempt, RetryScopeMarker Scope, CancellationToken Token)>();
+        var observedErrors = new List<string>();
+        var terminalInvocations = 0;
+        catalog.AddExecuteMiddleware(
+            "Consumer:ConsumerMiddleware",
+            null,
+            10,
+            async (middlewareContext, next, token) =>
+            {
+                try
                 {
-                    try
-                    {
-                        attempts.Add(
-                            (
-                                middlewareContext.Attempt,
-                                middlewareContext.Services.GetRequiredService<RetryScopeMarker>(),
-                                token
-                            )
-                        );
-                        await next(token);
-                    }
-                    catch (TimeoutException)
-                    {
-                        observedErrors.Add("consumer");
-                        throw;
-                    }
+                    attempts.Add(
+                        (
+                            middlewareContext.Attempt,
+                            middlewareContext.Services.GetRequiredService<RetryScopeMarker>(),
+                            token
+                        )
+                    );
+                    await next(token);
                 }
-            );
-            catalog.AddExecuteMiddleware(
-                "Producer:ProducerMiddleware",
-                null,
-                -10,
-                async (_, next, token) =>
+                catch (TimeoutException)
                 {
-                    try
-                    {
-                        await next(token);
-                    }
-                    catch (TimeoutException)
-                    {
-                        observedErrors.Add("producer");
-                        throw;
-                    }
+                    observedErrors.Add("consumer");
+                    throw;
                 }
-            );
-            var registry = catalog.Build([], [], configuration: null);
+            }
+        );
+        catalog.AddExecuteMiddleware(
+            "Producer:ProducerMiddleware",
+            null,
+            -10,
+            async (_, next, token) =>
+            {
+                try
+                {
+                    await next(token);
+                }
+                catch (TimeoutException)
+                {
+                    observedErrors.Add("producer");
+                    throw;
+                }
+            }
+        );
+        var registry = catalog.Build([], [], configuration: null);
 
-            var options = new JobsRetryOptions();
-            var (handler, context, manager, _) = _SetupRetryTestFixture(
-                [0],
-                retries: 1,
-                retryOptions: options,
-                configureServices: static services => services.AddScoped<RetryScopeMarker>(),
-                functionRegistry: registry
-            );
-            context.CachedDelegate = (_, functionContext, _) =>
+        var sut = _CreateFixture(
+            [0],
+            retries: 1,
+            retryOptions: new JobsRetryOptions(),
+            configureServices: static services => services.AddScoped<RetryScopeMarker>(),
+            functionRegistry: registry,
+            cachedDelegate: (_, functionContext, _) =>
             {
                 terminalInvocations++;
                 return functionContext.RetryCount == 0 ? throw new TimeoutException("transient") : Task.CompletedTask;
-            };
+            }
+        );
 
-            await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-            attempts.Select(attempt => attempt.Attempt).Should().Equal(0, 1);
-            terminalInvocations.Should().Be(2);
-            attempts[0].Scope.Should().NotBeSameAs(attempts[1].Scope);
-            attempts.Should().OnlyContain(attempt => attempt.Token.CanBeCanceled);
-            observedErrors.Should().Equal("consumer", "producer");
-            context.Status.Should().Be(JobStatus.DueDone);
-            await manager.Received(2).UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
-        }
+        attempts.Select(attempt => attempt.Attempt).Should().Equal(0, 1);
+        terminalInvocations.Should().Be(2);
+        attempts[0].Scope.Should().NotBeSameAs(attempts[1].Scope);
+        attempts.Should().OnlyContain(attempt => attempt.Token.CanBeCanceled);
+        observedErrors.Should().Equal("consumer", "producer");
+        sut.Context.Status.Should().Be(JobStatus.DueDone);
+        await sut.Manager.Received(2).UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task execute_task_async_invokes_exhausted_callback_only_after_the_owned_terminal_write()
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task execute_task_async_invokes_exhausted_callback_only_after_an_owned_terminal_write(
+        int terminalWriteRows,
+        bool expectCallback
+    )
     {
         var terminalWriteObserved = false;
+        var callbackCount = 0;
         var callbackObservedTerminalWrite = false;
         var options = new JobsRetryOptions
         {
             OnExhausted = (_, _) =>
             {
+                callbackCount++;
                 callbackObservedTerminalWrite = terminalWriteObserved;
                 return Task.CompletedTask;
             },
         };
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 1, retryOptions: options);
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        var sut = _CreateFixture([0], retries: 1, retryOptions: options);
+        sut.Manager.UpdateTickerAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
-                var state = call.Arg<JobExecutionState>();
-                if (state.Status == JobStatus.Failed)
+                var isFailed = call.Arg<JobExecutionState>().Status == JobStatus.Failed;
+                if (isFailed)
                 {
                     terminalWriteObserved = true;
                 }
 
-                return Task.FromResult(1);
+                return Task.FromResult(isFailed ? terminalWriteRows : 1);
             });
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        callbackObservedTerminalWrite.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task execute_task_async_does_not_invoke_exhausted_callback_after_a_stale_owner_write()
-    {
-        var callbackCount = 0;
-        var options = new JobsRetryOptions
+        callbackCount.Should().Be(expectCallback ? 1 : 0);
+        if (expectCallback)
         {
-            OnExhausted = (_, _) =>
-            {
-                callbackCount++;
-                return Task.CompletedTask;
-            },
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 1, retryOptions: options);
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(call.Arg<JobExecutionState>().Status == JobStatus.Failed ? 0 : 1));
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        callbackCount.Should().Be(0);
+            callbackObservedTerminalWrite.Should().BeTrue();
+        }
     }
 
-    [Fact]
-    public async Task execute_task_async_contains_exhausted_callback_failures_and_timeouts()
+    [Theory]
+    [InlineData("hang-system")]
+    [InlineData("hang-frozen")]
+    [InlineData("throw")]
+    public async Task execute_task_async_contains_exhausted_callback_failures_and_real_time_timeouts(string mode)
     {
-        var callbackTokenCancelled = false;
-        var options = new JobsRetryOptions
-        {
-            OnExhaustedTimeout = TimeSpan.FromMilliseconds(20),
-            OnExhausted = (_, token) =>
-            {
-                token.Register(() => callbackTokenCancelled = true);
-                return Task.Delay(Timeout.InfiniteTimeSpan, token);
-            },
-        };
-        var (handler, context, _, _) = _SetupRetryTestFixture([], retries: 0, retryOptions: options);
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        context.Status.Should().Be(JobStatus.Failed);
-        callbackTokenCancelled.Should().BeTrue();
-
-        options.OnExhausted = static (_, _) => throw new InvalidOperationException("observer failure");
-        var (throwingHandler, throwingContext, _, _) = _SetupRetryTestFixture([], retries: 0, retryOptions: options);
-        await throwingHandler.ExecuteTaskAsync(throwingContext, isDue: true, cancellationToken: AbortToken);
-        throwingContext.Status.Should().Be(JobStatus.Failed);
-    }
-
-    [Fact]
-    public async Task execute_task_async_bounds_a_hanging_per_retry_exception_observer()
-    {
-        // #6 (sibling of the OnExhausted bound): a slow / hanging IJobExceptionHandler.HandleExceptionAsync on the
-        // per-retry path must not stall retry progression until lease loss. A tiny OnExhaustedTimeout cancels the
-        // observer's linked token so a cooperative handler short-circuits and the retry proceeds to completion.
-        var observerTokenCancelled = false;
-        var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
-        exceptionHandler
-            .HandleExceptionAsync(
-                Arg.Any<Exception>(),
-                Arg.Any<Guid>(),
-                Arg.Any<JobType>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(async call =>
-            {
-                var token = call.Arg<CancellationToken>();
-                token.Register(() => observerTokenCancelled = true);
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            });
-
-        var options = new JobsRetryOptions { OnExhaustedTimeout = TimeSpan.FromMilliseconds(20) };
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
-            [0],
-            retries: 1,
-            retryOptions: options,
-            configureServices: services => services.AddSingleton(exceptionHandler)
-        );
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        // Initial + 1 retry = 2 attempts: the hanging observer did not block the retry from running.
-        attempts.Should().HaveCount(2);
-        context.Status.Should().Be(JobStatus.Failed);
-        // The observer's linked token was cancelled by the timeout bound so a cooperative handler can short-circuit.
-        observerTokenCancelled.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task execute_task_async_cuts_off_a_hanging_exhausted_callback_when_the_app_clock_never_advances()
-    {
-        // given: a host whose registered clock is frozen. The callback bound guards against a hung callback, so it
-        // must elapse in real time; on the app clock it would never fire and the run would never finish.
         var callbackTokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new JobsRetryOptions
         {
             OnExhaustedTimeout = TimeSpan.FromMilliseconds(20),
-            OnExhausted = (_, token) =>
-            {
-                token.Register(() => callbackTokenCancelled.TrySetResult());
-                return Task.Delay(Timeout.InfiniteTimeSpan, token);
-            },
+            OnExhausted = string.Equals(mode, "throw", StringComparison.Ordinal)
+                ? static (_, _) => throw new InvalidOperationException("observer failure")
+                : (_, token) =>
+                {
+                    token.Register(() => callbackTokenCancelled.TrySetResult());
+                    return Task.Delay(Timeout.InfiniteTimeSpan, token);
+                },
         };
-        var (handler, context, _, _) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [],
             retries: 0,
             retryOptions: options,
-            timeProvider: new FakeTimeProvider()
+            timeProvider: string.Equals(mode, "hang-frozen", StringComparison.Ordinal) ? new FakeTimeProvider() : null
         );
 
-        // when: the outer bound only turns a hang into a failure instead of a stuck test run
-        await handler
-            .ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken)
+        await sut
+            .Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken)
             .WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
-        // then
-        context.Status.Should().Be(JobStatus.Failed);
-        callbackTokenCancelled.Task.IsCompleted.Should().BeTrue();
+        sut.Context.Status.Should().Be(JobStatus.Failed);
+        if (!string.Equals(mode, "throw", StringComparison.Ordinal))
+        {
+            callbackTokenCancelled.Task.IsCompleted.Should().BeTrue();
+        }
     }
 
-    [Fact]
-    public async Task execute_task_async_cuts_off_a_hanging_exception_observer_when_the_app_clock_never_advances()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task execute_task_async_bounds_a_hanging_per_retry_exception_observer_in_real_time(bool frozenClock)
     {
-        // given: a frozen registered clock and an observer that hangs on the per-retry path, where it runs inline
-        // before the retry; a bound on the app clock would stall the retry forever.
+        // #6 (sibling of the OnExhausted bound): a slow / hanging IJobExceptionHandler.HandleExceptionAsync on the
+        // per-retry path must not stall retry progression until lease loss, even when the registered clock is frozen.
         var observerTokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
         exceptionHandler
-            .HandleExceptionAsync(
-                Arg.Any<Exception>(),
-                Arg.Any<Guid>(),
-                Arg.Any<JobType>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(async call =>
+            .HandleExceptionAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
             {
                 var token = call.Arg<CancellationToken>();
-                token.Register(() => observerTokenCancelled.TrySetResult());
+                await using var registration = token.Register(() => observerTokenCancelled.TrySetResult());
                 await Task.Delay(Timeout.InfiniteTimeSpan, token);
             });
 
-        var options = new JobsRetryOptions { OnExhaustedTimeout = TimeSpan.FromMilliseconds(20) };
-        var (handler, context, _, attempts) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [0],
             retries: 1,
-            retryOptions: options,
+            retryOptions: new JobsRetryOptions { OnExhaustedTimeout = TimeSpan.FromMilliseconds(20) },
             configureServices: services => services.AddSingleton(exceptionHandler),
-            timeProvider: new FakeTimeProvider()
+            timeProvider: frozenClock ? new FakeTimeProvider() : null
         );
 
-        // when: the outer bound only turns a hang into a failure instead of a stuck test run
-        await handler
-            .ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken)
+        await sut
+            .Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken)
             .WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
-        // then
-        attempts.Should().HaveCount(2);
-        context.Status.Should().Be(JobStatus.Failed);
+        sut.Attempts.Should().HaveCount(2);
+        sut.Context.Status.Should().Be(JobStatus.Failed);
         observerTokenCancelled.Task.IsCompleted.Should().BeTrue();
     }
 
     [Fact]
     public async Task execute_task_async_stamps_child_ownership_before_running_child_delegate()
     {
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        await using var serviceProvider = services.BuildServiceProvider();
-
         var childId = Guid.NewGuid();
         var childOwned = false;
-        internalManager
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.JobId == childId), Arg.Any<CancellationToken>())
+        var childInvoked = false;
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            type: JobType.TimeJob,
+            status: JobStatus.Queued,
+            functionName: "Parent",
+            cachedDelegate: static (_, _, _) => Task.CompletedTask
+        );
+        sut.Manager.UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.JobId == childId), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 childOwned = true;
                 return Task.FromResult(1);
             });
-        internalManager
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.JobId != childId), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(call.Arg<JobExecutionState>().JobId != childId || childOwned ? 1 : 0));
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+                Task.FromResult(call.Arg<JobExecutionState>().JobId != childId || childOwned ? 1 : 0)
+            );
 
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry)
-        );
-        var childInvoked = false;
-        var parent = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "Parent",
-            Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Status = JobStatus.Queued,
-            CachedDelegate = (_, _, _) => Task.CompletedTask,
-        };
-        parent.TimeJobChildren.Add(
+        sut.Context.TimeJobChildren.Add(
             new JobExecutionState
             {
                 JobId = childId,
-                ParentId = parent.JobId,
+                ParentId = sut.Context.JobId,
                 FunctionName = "Child",
                 Type = JobType.TimeJob,
                 RetryIntervals = [0],
@@ -823,396 +679,255 @@ public sealed class RetryBehaviorTests : TestBase
             }
         );
 
-        await handler.ExecuteTaskAsync(parent, isDue: false, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
 
         childInvoked.Should().BeTrue();
-        await internalManager
-            .Received()
+        await sut
+            .Manager.Received()
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.JobId == childId), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task execute_task_async_observes_pre_registration_durable_cancellation_before_user_code()
     {
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 0);
-        context.Type = JobType.TimeJob;
         var invoked = false;
-        context.CachedDelegate = (_, _, _) =>
-        {
-            invoked = true;
-            return Task.CompletedTask;
-        };
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            type: JobType.TimeJob,
+            cachedDelegate: (_, _, _) =>
+            {
+                invoked = true;
+                return Task.CompletedTask;
+            }
+        );
+        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(true));
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         invoked.Should().BeFalse();
-        context.Status.Should().Be(JobStatus.Cancelled);
-        await manager
-            .Received(1)
+        sut.Context.Status.Should().Be(JobStatus.Cancelled);
+        await sut
+            .Manager.Received(1)
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Cancelled), CancellationToken.None);
     }
 
-    [Fact]
-    public async Task execute_task_async_keeps_host_shutdown_distinct_from_durable_cancellation()
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    public async Task execute_task_async_keeps_host_shutdown_distinct_from_durable_cancellation_and_failure(
+        int retries,
+        bool linkedHandlerToken
+    )
     {
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 0);
-        context.Type = JobType.TimeJob;
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
-        {
-            started.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
-        };
-        using var hostStopping = new CancellationTokenSource();
-
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, hostStopping.Token);
-        await started.Task.Bounded();
-        await hostStopping.CancelAsync();
-        await execution.WaitAsync(AbortToken).Bounded();
-
-        context.Status.Should().Be(JobStatus.InProgress);
-        await manager
-            .DidNotReceive()
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Cancelled), CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task execute_task_async_does_not_retry_host_shutdown_when_the_row_has_budget_left()
-    {
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 3);
-        context.Type = JobType.TimeJob;
-        var invocations = 0;
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
-        {
-            Interlocked.Increment(ref invocations);
-            started.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
-        };
-        using var hostStopping = new CancellationTokenSource();
-
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, hostStopping.Token);
-        await started.Task.Bounded();
-        await hostStopping.CancelAsync();
-        await execution.WaitAsync(AbortToken).Bounded();
-
-        invocations.Should().Be(1);
-        context.RetryCount.Should().Be(0);
-        context.Status.Should().Be(JobStatus.InProgress);
-        await manager
-            .DidNotReceive()
-            .UpdateTickerAsync(
-                Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task execute_task_async_does_not_fail_the_row_when_shutdown_cancels_a_linked_handler_token()
-    {
-        // A handler that links its own timeout to the execution token surfaces the linked token on its
-        // cancellation, not the execution token; host shutdown must still be told apart from a failure, so the row
-        // is settled by its node-death policy rather than failed and reported as exhausted.
+        // Host shutdown must not mark the row Cancelled or Failed, must not retry even with budget left,
+        // and must still be recognized when the handler links its own timeout token to the execution token.
         var exhausted = new List<JobExhaustedContext>();
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 3,
-            retryOptions: _ExhaustionRecordingOptions(exhausted),
-            configureServices: services => services.AddSingleton(exceptionHandler)
-        );
-        context.Type = JobType.TimeJob;
         var invocations = 0;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
-        {
-            Interlocked.Increment(ref invocations);
-            using var handlerTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            handlerTimeout.CancelAfter(TimeSpan.FromHours(1));
-            started.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, handlerTimeout.Token);
-        };
+        var sut = _CreateFixture(
+            [0],
+            retries: retries,
+            retryOptions: _ExhaustionRecordingOptions(exhausted),
+            configureServices: services => services.AddSingleton(exceptionHandler),
+            type: JobType.TimeJob,
+            cachedDelegate: async (_, _, token) =>
+            {
+                Interlocked.Increment(ref invocations);
+                if (linkedHandlerToken)
+                {
+                    using var handlerTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    handlerTimeout.CancelAfter(TimeSpan.FromHours(1));
+                    started.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, handlerTimeout.Token);
+                }
+                else
+                {
+                    started.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+            }
+        );
         using var hostStopping = new CancellationTokenSource();
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, hostStopping.Token);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, hostStopping.Token);
         await started.Task.Bounded();
         await hostStopping.CancelAsync();
         await execution.WaitAsync(AbortToken).Bounded();
 
         invocations.Should().Be(1);
-        context.Status.Should().Be(JobStatus.InProgress);
+        sut.Context.RetryCount.Should().Be(0);
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
         exhausted.Should().BeEmpty();
-        await manager
-            .DidNotReceive()
+        await sut
+            .Manager.DidNotReceive()
+            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Cancelled), CancellationToken.None);
+        await sut
+            .Manager.DidNotReceive()
             .UpdateTickerAsync(
                 Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed),
                 Arg.Any<CancellationToken>()
             );
-        await exceptionHandler
-            .DidNotReceive()
-            .HandleExceptionAsync(
-                Arg.Any<Exception>(),
-                Arg.Any<Guid>(),
-                Arg.Any<JobType>(),
-                Arg.Any<CancellationToken>()
-            );
+        await exceptionHandler.DidNotReceiveWithAnyArgs().HandleExceptionAsync(default!, default, default, AbortToken);
     }
 
-    [Fact]
-    public async Task execute_task_async_cancels_the_row_when_durable_cancellation_cancels_a_linked_handler_token()
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(3, true)]
+    public async Task execute_task_async_observes_periodic_durable_cancellation_without_failing(
+        int retries,
+        bool linkedHandlerToken
+    )
     {
         var exhausted = new List<JobExhaustedContext>();
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 3,
-            retryOptions: _ExhaustionRecordingOptions(exhausted),
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
+        var (sut, timeProvider) = _CreatePeriodicCancellationFixture(
+            retries: retries,
+            retryOptions: _ExhaustionRecordingOptions(exhausted)
         );
-        context.Type = JobType.TimeJob;
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
+        sut.Context.CachedDelegate = async (_, _, token) =>
         {
-            using var handlerTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            started.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, handlerTimeout.Token);
+            if (linkedHandlerToken)
+            {
+                using var handlerTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, handlerTimeout.Token);
+            }
+            else
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
         };
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
         await started.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(2));
         await execution.WaitAsync(AbortToken).Bounded();
 
-        context.Status.Should().Be(JobStatus.Cancelled);
+        sut.Context.Status.Should().Be(JobStatus.Cancelled);
         exhausted.Should().BeEmpty();
-        await manager
-            .DidNotReceive()
+        await sut
+            .Manager.Received(2)
+            .IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>());
+        await sut
+            .Manager.DidNotReceive()
             .UpdateTickerAsync(
                 Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed),
                 Arg.Any<CancellationToken>()
             );
     }
 
-    [Fact]
-    public async Task execute_task_async_observes_durable_cancellation_on_the_configured_interval()
+    [Theory]
+    [InlineData(false, JobStatus.Succeeded)]
+    [InlineData(true, JobStatus.Failed)]
+    public async Task execute_task_async_preserves_an_uncooperative_handlers_natural_outcome(
+        bool throwFailure,
+        JobStatus expectedStatus
+    )
     {
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 0,
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
-        );
-        context.Type = JobType.TimeJob;
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
-        {
-            started.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
-        };
-
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
-        await started.Task.Bounded();
-        timeProvider.Advance(TimeSpan.FromSeconds(2));
-        await execution.WaitAsync(AbortToken).Bounded();
-
-        context.Status.Should().Be(JobStatus.Cancelled);
-        await manager.Received(2).IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task execute_task_async_preserves_an_uncooperative_handlers_natural_result()
-    {
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 0,
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
-        );
-        context.Type = JobType.TimeJob;
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
+        var (sut, timeProvider) = _CreatePeriodicCancellationFixture();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        context.CachedDelegate = async (_, _, token) =>
+        sut.Context.CachedDelegate = async (_, _, token) =>
         {
             await using var registration = token.Register(() => cancellationObserved.TrySetResult());
             started.TrySetResult();
-            await complete.Task.Bounded();
+            await release.Task.Bounded();
+            if (throwFailure)
+            {
+                throw new InvalidOperationException("natural failure after cancellation request");
+            }
         };
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
         await started.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(2));
         await cancellationObserved.Task.Bounded();
-        complete.TrySetResult();
+        release.TrySetResult();
         await execution.WaitAsync(AbortToken).Bounded();
 
-        context.Status.Should().Be(JobStatus.Succeeded);
-        await manager
-            .Received(1)
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Succeeded), CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task execute_task_async_preserves_an_uncooperative_handlers_natural_failure()
-    {
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 0,
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
-        );
-        context.Type = JobType.TimeJob;
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
-        {
-            await using var registration = token.Register(() => cancellationObserved.TrySetResult());
-            started.TrySetResult();
-            await fail.Task.Bounded();
-            throw new InvalidOperationException("natural failure after cancellation request");
-        };
-
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
-        await started.Task.Bounded();
-        timeProvider.Advance(TimeSpan.FromSeconds(2));
-        await cancellationObserved.Task.Bounded();
-        fail.TrySetResult();
-        await execution.WaitAsync(AbortToken).Bounded();
-
-        context.Status.Should().Be(JobStatus.Failed);
-        await manager
-            .Received(1)
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed), CancellationToken.None);
-        await manager
-            .DidNotReceive()
+        sut.Context.Status.Should().Be(expectedStatus);
+        await sut
+            .Manager.Received(1)
+            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == expectedStatus), CancellationToken.None);
+        await sut
+            .Manager.DidNotReceive()
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Cancelled), CancellationToken.None);
     }
 
     [Fact]
     public async Task execute_task_async_aborts_on_initial_observation_failure_and_allows_later_recovery_execution()
     {
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 0);
-        context.Type = JobType.TimeJob;
         var invoked = false;
-        context.CachedDelegate = (_, _, _) =>
-        {
-            invoked = true;
-            return Task.CompletedTask;
-        };
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            type: JobType.TimeJob,
+            cachedDelegate: (_, _, _) =>
+            {
+                invoked = true;
+                return Task.CompletedTask;
+            }
+        );
         var observationCount = 0;
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
+        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(_ =>
                 Interlocked.Increment(ref observationCount) == 1
                     ? Task.FromException<bool?>(new TimeoutException("store unavailable"))
                     : Task.FromResult<bool?>(false)
             );
 
-        await handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
 
         invoked.Should().BeFalse();
-        context.Status.Should().Be(JobStatus.InProgress);
-        await manager.DidNotReceive().UpdateTickerAsync(Arg.Any<JobExecutionState>(), CancellationToken.None);
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
+        await sut.Manager.DidNotReceive().UpdateTickerAsync(Arg.Any<JobExecutionState>(), CancellationToken.None);
 
-        await handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
 
         invoked.Should().BeTrue();
-        context.Status.Should().Be(JobStatus.Succeeded);
-        await manager
-            .Received(1)
+        sut.Context.Status.Should().Be(JobStatus.Succeeded);
+        await sut
+            .Manager.Received(1)
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Succeeded), CancellationToken.None);
     }
 
     [Fact]
     public async Task execute_task_async_retries_transient_periodic_observation_failures()
     {
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 0,
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
-        );
-        context.Type = JobType.TimeJob;
+        var (sut, timeProvider) = _CreatePeriodicCancellationFixture(stubCancellationSequence: false);
         var observationCount = 0;
         var transientFailureObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
+        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(_ =>
-            {
-                return Interlocked.Increment(ref observationCount) switch
+                Interlocked.Increment(ref observationCount) switch
                 {
                     1 => Task.FromResult<bool?>(false),
                     2 => _TransientFailure(),
                     _ => Task.FromResult<bool?>(true),
-                };
-            });
+                }
+            );
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, token) =>
+        sut.Context.CachedDelegate = async (_, _, token) =>
         {
             started.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
         };
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
         await started.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(2));
         await transientFailureObserved.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(2));
         await execution.WaitAsync(AbortToken).Bounded();
 
-        context.Status.Should().Be(JobStatus.Cancelled);
+        sut.Context.Status.Should().Be(JobStatus.Cancelled);
         Volatile.Read(ref observationCount).Should().Be(3);
 
         Task<bool?> _TransientFailure()
@@ -1225,41 +940,27 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_cancels_and_awaits_a_blocked_observation_before_disposal()
     {
-        var timeProvider = new FakeTimeProvider();
-        var schedulerOptions = new SchedulerOptionsBuilder
-        {
-            LeaseDuration = TimeSpan.FromMinutes(1),
-            LeaseRenewalInterval = TimeSpan.FromSeconds(10),
-            CancellationObservationInterval = TimeSpan.FromSeconds(2),
-        };
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [0],
-            retries: 0,
-            schedulerOptions: schedulerOptions,
-            timeProvider: timeProvider
-        );
-        context.Type = JobType.TimeJob;
+        var (sut, timeProvider) = _CreatePeriodicCancellationFixture(stubCancellationSequence: false);
         var observationCount = 0;
         var observationBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        manager
-            .IsTimeJobCancellationRequestedAsync(context.JobId, Arg.Any<CancellationToken>())
+        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(call => observeCancellationAsync(call.Arg<CancellationToken>()));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.CachedDelegate = async (_, _, _) =>
+        sut.Context.CachedDelegate = async (_, _, _) =>
         {
             started.TrySetResult();
             await complete.Task.Bounded();
         };
 
-        var execution = handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
         await started.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(2));
         await observationBlocked.Task.Bounded();
         complete.TrySetResult();
         await execution.WaitAsync(AbortToken).Bounded();
 
-        context.Status.Should().Be(JobStatus.Succeeded);
+        sut.Context.Status.Should().Be(JobStatus.Succeeded);
         Volatile.Read(ref observationCount).Should().Be(2);
 
         async Task<bool?> observeCancellationAsync(CancellationToken cancellationToken)
@@ -1275,158 +976,50 @@ public sealed class RetryBehaviorTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task execute_task_async_treats_foreign_operation_cancellation_as_failure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task execute_task_async_trips_cancel_on_loss_without_terminalizing_on_renewal_failure_or_deadline(
+        bool hangInsteadOfThrow
+    )
     {
-        var (handler, context, manager, _) = _SetupRetryTestFixture([0], retries: 0);
-        using var foreignCancellation = new CancellationTokenSource();
-        await foreignCancellation.CancelAsync();
-        context.CachedDelegate = (_, _, _) => throw new OperationCanceledException(foreignCancellation.Token);
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        context.Status.Should().Be(JobStatus.Failed);
-        await manager
-            .Received(1)
-            .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Failed), CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task execute_task_async_cancels_the_running_job_when_renewal_fails_with_a_db_outage()
-    {
-        // #463: a renewal that errors (DB unreachable) — or that cannot complete within the renewal cadence — must
-        // trip cancel-on-loss for the in-flight job, not fault the renewal loop silently and leave the job running
-        // while another node could reclaim the still-leased row.
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-
-        // The first renewal proves ownership at start; the next renewal throws, simulating a DB outage mid-job.
-        var renewalCalls = 0;
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                Interlocked.Increment(ref renewalCalls) == 1
-                    ? Task.FromResult(1)
-                    : Task.FromException<int>(new TimeoutException("simulated DB outage"))
-            );
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder
+        // #6/#463/#1: both a DB-outage throw and a hanging renewal whose per-cadence deadline elapses must trip
+        // cancel-on-loss for the in-flight job without writing a terminal status.
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
             {
                 LeaseDuration = TimeSpan.FromMinutes(5),
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             },
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry)
+            functionName: "LongJob",
+            cachedDelegate: static async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct)
         );
-
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "LongJob",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            // Runs until cancel-on-loss fires; the infinite delay observes the job token and throws on cancellation.
-            CachedDelegate = async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct),
-        };
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        // #1: a lease-loss cancellation must NOT write a terminal status — the row is left InProgress for the
-        // stalled-reclaim/OnNodeDeath sweep. So the job stops, LeaseLost is flagged, and no UpdateTicker write fires.
-        context.LeaseLost.Should().BeTrue();
-        context.Status.Should().NotBe(JobStatus.Cancelled);
-        renewalCalls.Should().BeGreaterThanOrEqualTo(2);
-        await internalManager
-            .DidNotReceive()
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task execute_task_async_renewal_deadline_elapsing_trips_cancel_on_loss_without_terminalizing()
-    {
-        // #6/#463: exercises the DEADLINE branch of _TryRenewLeaseAsync (the per-cadence timeout CTS firing while the
-        // renewal call hangs), distinct from the throw branch above. The blocking renewal is cancelled by the linked
-        // timeout token, the job is cancelled on loss, and no terminal status is written (#1).
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-
-        // The first renewal proves ownership at start; the next renewal hangs until its linked timeout token cancels.
         var renewalCalls = 0;
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(async call =>
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(async call =>
             {
                 if (Interlocked.Increment(ref renewalCalls) == 1)
                 {
                     return 1;
                 }
 
-                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                if (hangInsteadOfThrow)
+                {
+                    await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                    return 1;
+                }
 
-                return 1;
+                throw new TimeoutException("simulated DB outage");
             });
 
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder
-            {
-                LeaseDuration = TimeSpan.FromMinutes(5),
-                LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
-            },
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry)
-        );
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "LongJob",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct),
-        };
-
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        context.LeaseLost.Should().BeTrue();
+        sut.Context.LeaseLost.Should().BeTrue();
+        sut.Context.Status.Should().NotBe(JobStatus.Cancelled);
         renewalCalls.Should().BeGreaterThanOrEqualTo(2);
-        await internalManager
-            .DidNotReceive()
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
+        await sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
     }
 
     [Fact]
@@ -1435,59 +1028,34 @@ public sealed class RetryBehaviorTests : TestBase
         // The store can ignore cancellation and the app clock can stop after the first tick. The I/O deadline must
         // still cancel the job and let it exit while the renewal is pending.
         var timeProvider = new FakeTimeProvider();
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-
-        var renewalCalls = 0;
-        var blockedRenewal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Interlocked.Increment(ref renewalCalls) == 1 ? Task.FromResult(1) : blockedRenewal.Task);
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            timeProvider,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
             {
                 LeaseDuration = TimeSpan.FromMinutes(5),
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             },
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry)
-        );
-
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "LongJob",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = async (_, _, ct) =>
+            timeProvider: timeProvider,
+            functionName: "LongJob",
+            cachedDelegate: async (_, _, ct) =>
             {
                 started.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);
-            },
-        };
+            }
+        );
+
+        var renewalCalls = 0;
+        var blockedRenewal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Interlocked.Increment(ref renewalCalls) == 1 ? Task.FromResult(1) : blockedRenewal.Task
+            );
 
         // Cancelled on exit so a failing run does not leave the job parked for the rest of the suite.
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var execution = handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: runCts.Token);
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: runCts.Token);
 
         try
         {
@@ -1498,12 +1066,10 @@ public sealed class RetryBehaviorTests : TestBase
             timeProvider.Advance(TimeSpan.FromMilliseconds(100));
 
             await execution.Bounded();
-            context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
-            context.Status.Should().NotBe(JobStatus.Cancelled);
+            sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
+            sut.Context.Status.Should().NotBe(JobStatus.Cancelled);
             renewalCalls.Should().Be(2);
-            await internalManager
-                .DidNotReceive()
-                .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
+            await sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
         }
         finally
         {
@@ -1516,45 +1082,16 @@ public sealed class RetryBehaviorTests : TestBase
     [Fact]
     public async Task execute_task_async_does_not_terminalize_when_delegate_ignores_lease_loss_cancellation()
     {
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-        var renewalCalls = 0;
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult(Interlocked.Increment(ref renewalCalls) == 1 ? 1 : 0));
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder
+        var sut = _CreateFixture(
+            [],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
             {
                 LeaseDuration = TimeSpan.FromMinutes(5),
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(20),
             },
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry)
-        );
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "CancellationIgnoringJob",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = async (_, _, attemptToken) =>
+            functionName: "CancellationIgnoringJob",
+            cachedDelegate: static async (_, _, attemptToken) =>
             {
                 // Lease loss is flagged before the attempt token is cancelled; the job then carries on as if the
                 // cancellation had not happened.
@@ -1566,76 +1103,44 @@ public sealed class RetryBehaviorTests : TestBase
                 {
                     // Ignored on purpose: this is the job that ignores cancellation.
                 }
-            },
-        };
+            }
+        );
+        var renewalCalls = 0;
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ => Task.FromResult(Interlocked.Increment(ref renewalCalls) == 1 ? 1 : 0));
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        context.LeaseLost.Should().BeTrue();
-        context.Status.Should().Be(JobStatus.InProgress);
-        await internalManager
-            .DidNotReceive()
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
+        sut.Context.LeaseLost.Should().BeTrue();
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
+        await sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task execute_task_async_does_not_invoke_delegate_when_start_lease_check_loses_ownership()
     {
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-
         var logger = new CapturingLogger<JobsExecutionTaskHandler>();
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            logger,
-            new JobsFunctionTagBound(_EmptyRegistry)
-        );
-
         var invoked = false;
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "LostBeforeStart",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = (_, _, _) =>
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            logger: logger,
+            functionName: "LostBeforeStart",
+            cachedDelegate: (_, _, _) =>
             {
                 invoked = true;
-
                 return Task.CompletedTask;
-            },
-        };
+            }
+        );
+        sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         invoked.Should().BeFalse();
-        context.LeaseLost.Should().BeTrue();
-        context.Status.Should().Be(JobStatus.InProgress);
+        sut.Context.LeaseLost.Should().BeTrue();
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
         logger.Entries.Should().Contain(e => e.EventId == 3105);
-        await internalManager
-            .DidNotReceive()
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>());
+        await sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
     }
 
     [Fact]
@@ -1643,67 +1148,34 @@ public sealed class RetryBehaviorTests : TestBase
     {
         // With no identity to write under, a failed hand-back leaves the row for reclaim instead of failing it.
         var writes = new List<JobStatus>();
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        internalManager
-            .ReleaseInProgressAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<int>(new TimeoutException("store unreachable")));
-        internalManager
-            .UpdateTickerAsync(
+        var invoked = false;
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            ownerIdentity: Substitute.For<IJobsOwnerIdentity>(),
+            type: JobType.TimeJob,
+            status: JobStatus.Queued,
+            functionName: "UnknownMembership",
+            cachedDelegate: (_, _, _) =>
+            {
+                invoked = true;
+                return Task.CompletedTask;
+            }
+        );
+        sut.Context.ClaimOwner = "node-a@1";
+        sut.Manager.ReleaseInProgressAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<int>(new TimeoutException("store unreachable")));
+        sut.Manager.UpdateTickerAsync(
                 Arg.Do<JobExecutionState>(state => writes.Add(state.Status)),
                 Arg.Any<CancellationToken>()
             )
             .Returns(Task.FromResult(1));
-        services.AddSingleton(internalManager);
-        var serviceProvider = services.BuildServiceProvider();
 
-        // An identity that is not established yields no owner.
-        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(_EmptyRegistry),
-            ownerIdentity: ownerIdentity
-        );
-
-        var invoked = false;
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "UnknownMembership",
-            Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Queued,
-            ClaimOwner = "node-a@1",
-            CachedDelegate = (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            },
-        };
-
-        var execute = () => handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
+        var execute = () => sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
 
         await execute.Should().NotThrowAsync();
         invoked.Should().BeFalse();
-        context.Status.Should().Be(JobStatus.InProgress);
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
         writes.Should().BeEmpty();
     }
 
@@ -1715,10 +1187,9 @@ public sealed class RetryBehaviorTests : TestBase
         // A retry count that did not reach the store means this node can no longer vouch for the row: the run stops
         // as lease loss and the row stays non-terminal for reclaim, never Failed.
         var writes = new List<JobStatus>();
-        var (handler, context, manager, attempts) = _SetupRetryTestFixture([0], retries: 1);
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        var sut = _CreateFixture([0], retries: 1);
+        sut.Manager.UpdateTickerAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 var state = call.Arg<JobExecutionState>();
                 if (state.Status == JobStatus.InProgress && state.RetryCount == 1)
@@ -1732,55 +1203,53 @@ public sealed class RetryBehaviorTests : TestBase
                 return Task.FromResult(1);
             });
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        attempts.Should().ContainSingle();
-        context.LeaseLost.Should().BeTrue();
-        context.Status.Should().Be(JobStatus.InProgress);
+        sut.Attempts.Should().ContainSingle();
+        sut.Context.LeaseLost.Should().BeTrue();
+        sut.Context.Status.Should().Be(JobStatus.InProgress);
         writes.Should().NotContain(JobStatus.Failed);
     }
 
-    [Fact]
-    public async Task execute_task_async_runs_no_exception_callback_when_the_failed_write_is_fenced()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task execute_task_async_runs_no_exception_or_cancellation_callback_when_terminal_write_is_fenced(
+        bool cancelledPath
+    )
     {
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
+        var sut = _CreateFixture(
             [],
             retries: 0,
-            configureServices: services => services.AddSingleton(exceptionHandler)
+            configureServices: services => services.AddSingleton(exceptionHandler),
+            type: cancelledPath ? JobType.TimeJob : JobType.CronJobOccurrence,
+            cachedDelegate: cancelledPath
+                ? static async (_, _, token) => await Task.Delay(Timeout.InfiniteTimeSpan, token)
+                : null
         );
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(call.Arg<JobExecutionState>().Status == JobStatus.Failed ? 0 : 1));
+        if (cancelledPath)
+        {
+            sut.Manager.IsTimeJobCancellationRequestedAsync(default, AbortToken)
+                .ReturnsForAnyArgs(Task.FromResult<bool?>(true));
+            sut.Manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+        }
+        else
+        {
+            sut.Manager.UpdateTickerAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                    Task.FromResult(call.Arg<JobExecutionState>().Status == JobStatus.Failed ? 0 : 1)
+                );
+        }
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: !cancelledPath, cancellationToken: AbortToken);
 
-        context.LeaseLost.Should().BeTrue();
-        exceptionHandler.ReceivedCalls().Should().BeEmpty("a peer owns the row, so its outcome is not this run's");
-    }
+        if (cancelledPath)
+        {
+            sut.Context.Status.Should().Be(JobStatus.Cancelled);
+        }
 
-    [Fact]
-    public async Task execute_task_async_runs_no_cancellation_callback_when_the_cancelled_write_is_fenced()
-    {
-        var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
-        var (handler, context, manager, _) = _SetupRetryTestFixture(
-            [],
-            retries: 0,
-            configureServices: services => services.AddSingleton(exceptionHandler)
-        );
-        context.Type = JobType.TimeJob;
-        context.CachedDelegate = async (_, _, token) => await Task.Delay(Timeout.InfiniteTimeSpan, token);
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(true));
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-
-        await handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken);
-
-        context.Status.Should().Be(JobStatus.Cancelled);
-        context.LeaseLost.Should().BeTrue();
+        sut.Context.LeaseLost.Should().BeTrue();
         exceptionHandler.ReceivedCalls().Should().BeEmpty("a peer owns the row, so its outcome is not this run's");
     }
 
@@ -1790,56 +1259,20 @@ public sealed class RetryBehaviorTests : TestBase
         // #462: a job that completes successfully but whose completion write matches 0 rows (the row was reclaimed/
         // terminalized by a sweep after a stall) must log a reconciliation warning so operators don't treat the
         // recorded failure as real and re-trigger.
-        var services = new ServiceCollection();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var instrumentation = Substitute.For<IJobsInstrumentation>();
-        internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        services.AddSingleton(internalManager);
-        services.AddSingleton(instrumentation);
-        var serviceProvider = services.BuildServiceProvider();
-
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        internalManager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        // The completion write is fenced out (0 rows) — the row was already terminalized by a sweep.
-        internalManager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(0));
-
         var logger = new CapturingLogger<JobsExecutionTaskHandler>();
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            instrumentation,
-            internalManager,
-            _EmptyRegistry,
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            logger,
-            new JobsFunctionTagBound(_EmptyRegistry)
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            logger: logger,
+            functionName: "QuickJob",
+            cachedDelegate: static (_, _, _) => Task.CompletedTask
         );
+        // The completion write is fenced out (0 rows) — the row was already terminalized by a sweep.
+        sut.Manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
 
-        var context = new JobExecutionState
-        {
-            JobId = Guid.NewGuid(),
-            FunctionName = "QuickJob",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = [0],
-            Retries = 0,
-            RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = (_, _, _) => Task.CompletedTask, // succeeds immediately
-        };
+        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
-        await handler.ExecuteTaskAsync(context, isDue: true, cancellationToken: AbortToken);
-
-        context.Status.Should().Be(JobStatus.DueDone); // local outcome is success...
+        sut.Context.Status.Should().Be(JobStatus.DueDone); // local outcome is success...
         logger.Entries.Should().Contain(e => e.EventId == 3104); // ...but the fenced write is flagged for reconcile
     }
 
@@ -1849,15 +1282,9 @@ public sealed class RetryBehaviorTests : TestBase
         public List<(LogLevel Level, int EventId, string Message)> Entries { get; } = [];
 
         public IDisposable BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return NullScope.Instance;
-        }
+            where TState : notnull => NullScope.Instance;
 
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
+        public bool IsEnabled(LogLevel logLevel) => true;
 
         public void Log<TState>(
             LogLevel logLevel,
@@ -1865,10 +1292,7 @@ public sealed class RetryBehaviorTests : TestBase
             TState state,
             Exception? exception,
             Func<TState, Exception?, string> formatter
-        )
-        {
-            Entries.Add((logLevel, eventId.Id, formatter(state, exception)));
-        }
+        ) => Entries.Add((logLevel, eventId.Id, formatter(state, exception)));
 
         private sealed class NullScope : IDisposable
         {
@@ -1880,15 +1304,47 @@ public sealed class RetryBehaviorTests : TestBase
 
     private sealed record Attempt(DateTime Timestamp, int RetryCount);
 
-    // Helpers
-    private static (
-        JobsExecutionTaskHandler handler,
-        JobExecutionState context,
-        IInternalJobManager manager,
-        List<Attempt> attempts
-    ) _SetupRetryTestFixture(
-        int[] retryIntervals,
-        int retries,
+    private sealed record Fixture(
+        JobsExecutionTaskHandler Handler,
+        JobExecutionState Context,
+        IInternalJobManager Manager,
+        List<Attempt> Attempts
+    );
+
+    private (Fixture Fixture, FakeTimeProvider TimeProvider) _CreatePeriodicCancellationFixture(
+        int retries = 0,
+        JobsRetryOptions? retryOptions = null,
+        bool stubCancellationSequence = true
+    )
+    {
+        var timeProvider = new FakeTimeProvider();
+        var fixture = _CreateFixture(
+            [0],
+            retries: retries,
+            retryOptions: retryOptions,
+            schedulerOptions: new SchedulerOptionsBuilder
+            {
+                LeaseDuration = TimeSpan.FromMinutes(1),
+                LeaseRenewalInterval = TimeSpan.FromSeconds(10),
+                CancellationObservationInterval = TimeSpan.FromSeconds(2),
+            },
+            timeProvider: timeProvider,
+            type: JobType.TimeJob
+        );
+
+        if (stubCancellationSequence)
+        {
+            fixture
+                .Manager.IsTimeJobCancellationRequestedAsync(fixture.Context.JobId, Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
+        }
+
+        return (fixture, timeProvider);
+    }
+
+    private Fixture _CreateFixture(
+        int[]? retryIntervals = null,
+        int retries = 0,
         int? succeedOnRetryCount = null,
         JobsRetryOptions? retryOptions = null,
         Func<Exception>? exceptionFactory = null,
@@ -1896,70 +1352,78 @@ public sealed class RetryBehaviorTests : TestBase
         SchedulerOptionsBuilder? schedulerOptions = null,
         JobFunctionRegistry? functionRegistry = null,
         TimeProvider? timeProvider = null,
-        ILogger<JobsExecutionTaskHandler>? logger = null
+        ILogger<JobsExecutionTaskHandler>? logger = null,
+        IJobsOwnerIdentity? ownerIdentity = null,
+        JobType type = JobType.CronJobOccurrence,
+        JobStatus status = JobStatus.Idle,
+        string functionName = "TestFunction",
+        JobFunctionDelegate? cachedDelegate = null
     )
     {
         var services = new ServiceCollection();
         var internalManager = Substitute.For<IInternalJobManager>();
         var instrumentation = Substitute.For<IJobsInstrumentation>();
         internalManager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
+            .IsTimeJobCancellationRequestedAsync(default, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult<bool?>(false));
 
         // The renewal loop cancels the job when RenewLeaseAsync returns 0 (lease lost). NSubstitute defaults a
         // Task<int> to 0, so without this stub every retry test is one renewal interval away from a spurious
         // cancel-on-loss. Return 1 ("lease held") so these tests exercise retry timing, not lease loss.
-        internalManager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-        internalManager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
+        internalManager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        internalManager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
 
         services.AddSingleton(internalManager);
         services.AddSingleton(instrumentation);
         configureServices?.Invoke(services);
         var serviceProvider = services.BuildServiceProvider();
+        _serviceProviders.Add(serviceProvider);
 
+        var effectiveTimeProvider = timeProvider ?? TimeProvider.System;
+        var effectiveRegistry = functionRegistry ?? _EmptyRegistry;
         var handler = new JobsExecutionTaskHandler(
             serviceProvider,
-            timeProvider ?? TimeProvider.System,
+            effectiveTimeProvider,
             instrumentation,
             internalManager,
-            functionRegistry ?? _EmptyRegistry,
+            effectiveRegistry,
             new JobsExecutionCancellationRegistry(),
             schedulerOptions ?? new SchedulerOptionsBuilder(),
             logger ?? NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(functionRegistry ?? _EmptyRegistry),
-            retryOptions
+            new JobsFunctionTagBound(effectiveRegistry),
+            retryOptions: retryOptions,
+            ownerIdentity: ownerIdentity
         );
 
         var attempts = new List<Attempt>();
-
         var context = new JobExecutionState
         {
             JobId = Guid.NewGuid(),
-            FunctionName = "TestFunction",
-            Type = JobType.CronJobOccurrence,
-            ExecutionTime = DateTime.UtcNow,
-            RetryIntervals = retryIntervals,
+            FunctionName = functionName,
+            Type = type,
+            ExecutionTime = _BaseUtc,
+            RetryIntervals = retryIntervals ?? [0],
             Retries = retries,
             RetryCount = 0,
-            Status = JobStatus.Idle,
-            CachedDelegate = (sp, tctx, ct) =>
-            {
-                attempts.Add(new Attempt(DateTime.UtcNow, tctx.RetryCount));
+            Status = status,
+            CachedDelegate =
+                cachedDelegate
+                ?? (
+                    (_, tctx, _) =>
+                    {
+                        attempts.Add(new Attempt(effectiveTimeProvider.GetUtcNow().UtcDateTime, tctx.RetryCount));
 
-                if (succeedOnRetryCount.HasValue && tctx.RetryCount >= succeedOnRetryCount.Value)
-                {
-                    return Task.CompletedTask;
-                }
+                        if (succeedOnRetryCount.HasValue && tctx.RetryCount >= succeedOnRetryCount.Value)
+                        {
+                            return Task.CompletedTask;
+                        }
 
-                throw exceptionFactory?.Invoke() ?? new InvalidOperationException("Fail for retry test");
-            },
+                        throw exceptionFactory?.Invoke() ?? new InvalidOperationException("Fail for retry test");
+                    }
+                ),
         };
 
-        return (handler, context, internalManager, attempts);
+        return new Fixture(handler, context, internalManager, attempts);
     }
 
     private static JobsRetryOptions _ExhaustionRecordingOptions(List<JobExhaustedContext> exhausted)

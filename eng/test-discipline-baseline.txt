@@ -89,7 +89,6 @@ wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Execution/JobsLeaseLossL
 wall-clock 2 tests/Headless.Jobs.Composition.Tests.Unit/IdempotentEnqueueTests.cs
 wall-clock 9 tests/Headless.Jobs.Composition.Tests.Unit/Infrastructure/JobsQueryPredicateTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Instrumentation/JobsMetricsTests.cs
-wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/JobExecutionTaskHandlerTests.cs
 wall-clock 2 tests/Headless.Jobs.Composition.Tests.Unit/JobRunOwnershipTests.cs
 wall-clock 2 tests/Headless.Jobs.Composition.Tests.Unit/JobsAdmissionWorkItemTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsDispatcherTests.cs
@@ -107,12 +106,10 @@ real-wait 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsTaskSchedulerTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsTaskSchedulerTests.cs
 real-wait 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsTaskSchedulerWorkerPoolTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Managers/InternalJobsManagerContextDepthTests.cs
-wall-clock 3 tests/Headless.Jobs.Composition.Tests.Unit/Managers/InternalJobsManagerTests.cs
 wall-clock 4 tests/Headless.Jobs.Composition.Tests.Unit/MultiTenancy/JobsExecutionTaskHandlerTenancyTests.cs
 wall-clock 3 tests/Headless.Jobs.Composition.Tests.Unit/MultiTenancy/JobsTenancyChainPropagationTests.cs
-wall-clock 13 tests/Headless.Jobs.Composition.Tests.Unit/RetryBehaviorTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Transactions/JobsManagerChainAtomicTests.cs
-wall-clock 5 tests/Headless.Jobs.Composition.Tests.Unit/Transactions/JobsManagerCoordinatedRoutingTests.cs
+wall-clock 2 tests/Headless.Jobs.Composition.Tests.Unit/Transactions/JobsManagerCoordinatedRoutingTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Transactions/UnitOfWorkJobsAccessorTests.cs
 wall-clock 3 tests/Headless.Jobs.Composition.Tests.Unit/UnregisteredFunctionReleaseTests.cs
 wall-clock 6 tests/Headless.Jobs.EntityFramework.PostgreSql.Tests.Integration/PostgreSqlClaimStrategyTests.cs
@@ -185,7 +182,6 @@ real-wait 1 tests/Headless.Messaging.RabbitMq.Tests.Integration/RabbitMqBrokerFa
 wall-clock 2 tests/Headless.Messaging.RabbitMq.Tests.Integration/RabbitMqBrokerFaultTests.cs
 wall-clock 1 tests/Headless.Messaging.Redis.Tests.Integration/RedisRecoveryRetentionTests.cs
 wall-clock 1 tests/Headless.Messaging.Redis.Tests.Integration/RedisStreamWakeTests.cs
-wall-clock 2 tests/Headless.Messaging.Storage.InMemory.Tests.Unit/InMemoryDataStorageCoordinationTests.cs
 real-wait 1 tests/Headless.Messaging.Storage.InMemory.Tests.Unit/InMemoryDataStorageTests.cs
 wall-clock 2 tests/Headless.Messaging.Storage.InMemory.Tests.Unit/InMemoryDataStorageTests.cs
 wall-clock 3 tests/Headless.Messaging.Storage.InMemory.Tests.Unit/InMemoryInboxOperationPolicyTests.cs
@@ -216,8 +212,8 @@ wall-clock 1 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.ChangeM
 wall-clock 1 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.Contention.cs
 wall-clock 2 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.PublishedOperations.cs
 wall-clock 1 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.Scheduling.cs
-real-wait 2 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.cs
-wall-clock 14 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.cs
+real-wait 1 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.cs
+wall-clock 1 tests/Headless.Messaging.Tests.Harness/DataStorageTestsBase.cs
 real-wait 1 tests/Headless.Messaging.Tests.Harness/DeadOwnerReclaimConformanceTests.cs
 wall-clock 1 tests/Headless.Messaging.Tests.Harness/DeadOwnerReclaimConformanceTests.cs
 wall-clock 2 tests/Headless.Messaging.Tests.Harness/DeliverWithinRelayConformanceTests.cs

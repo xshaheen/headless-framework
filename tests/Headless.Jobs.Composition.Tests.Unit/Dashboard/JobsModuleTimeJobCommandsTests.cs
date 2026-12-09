@@ -57,20 +57,29 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
             );
     }
 
-    [Fact]
-    public async Task should_refuse_force_delete_with_cancel_first_when_no_cancel_was_requested()
+    [Theory]
+    [InlineData("jobs.force-delete", null, "Cancel first")]
+    [InlineData("jobs.edit", "2026-11-05T15:00:00Z", "Running — it can no longer be edited")]
+    public async Task should_refuse_disallowed_commands_on_a_running_job_without_cancel(
+        string commandId,
+        string? executionTime,
+        string expectedRefusal
+    )
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
         var (job, _) = await _StartAsync(node.Store, cancel: false);
+        var request = executionTime is not null
+            ? _Request(commandId, job, "executionTime", executionTime)
+            : _Request(commandId, job);
 
         // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, job), AbortToken);
-        var result = await node.Module.ExecuteAsync(_Request("jobs.force-delete", job), AbortToken);
+        var allowed = await _AllowedAsync(node, JobsViews.RunKind, job);
+        var result = await node.Module.ExecuteAsync(request, AbortToken);
 
         // then
-        _Reason(allowed, "jobs.force-delete").Should().Be("Cancel first");
-        result.Refusal.Should().Be("Cancel first");
+        _Reason(allowed, commandId).Should().Be(expectedRefusal);
+        result.Refusal.Should().Be(expectedRefusal);
         (await node.Store.GetJobRunAsync(job, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
     }
 
@@ -81,32 +90,13 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
         RowLeaseSnapshot lease = default;
         Guid job = default;
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                    {
-                        if (
-                            string.Equals(
-                                method,
-                                nameof(IJobsDashboardWriter.ForceDeleteTimeJobAsync),
-                                StringComparison.Ordinal
-                            )
-                        )
-                        {
-                            _CompleteAsync(store!, job, lease).GetAwaiter().GetResult();
-                        }
-
-                        return proceed();
-                    }
-                )
+        await using var node = _CreateInterceptedNode(
+            nameof(IJobsDashboardWriter.ForceDeleteTimeJobAsync),
+            () => _CompleteAsync(store!, job, lease).GetAwaiter().GetResult()
         );
         store = node.Store;
         (job, lease) = await _StartAsync(store, cancel: true);
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, job), AbortToken);
-        _Answer(allowed, "jobs.force-delete").Allowed.Should().BeTrue();
+        _Answer(await _AllowedAsync(node, JobsViews.RunKind, job), "jobs.force-delete").Allowed.Should().BeTrue();
 
         // when
         var result = await node.Module.ExecuteAsync(_Request("jobs.force-delete", job), AbortToken);
@@ -127,10 +117,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         await _AddOccurrencesAsync(node.Store, cronJob.Id, JobStatus.InProgress, 1);
 
         // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(
-            _Allowed(JobsViews.CronJobKind, cronJob.Id),
-            AbortToken
-        );
+        var allowed = await _AllowedAsync(node, JobsViews.CronJobKind, cronJob.Id);
         var result = await node.Module.ExecuteAsync(_Request("jobs.delete-cron", cronJob.Id), AbortToken);
 
         // then
@@ -167,36 +154,16 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given: no occurrence runs when the rules read the job, and one starts before the delete lands
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
         var cronJob = JobsModuleNode.CronJob();
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                    {
-                        if (
-                            string.Equals(
-                                method,
-                                nameof(IJobsDashboardWriter.DeleteCronJobAsync),
-                                StringComparison.Ordinal
-                            )
-                        )
-                        {
-                            _AddOccurrencesAsync(store!, cronJob.Id, JobStatus.InProgress, 1).GetAwaiter().GetResult();
-                        }
-
-                        return proceed();
-                    }
-                )
+        await using var node = _CreateInterceptedNode(
+            nameof(IJobsDashboardWriter.DeleteCronJobAsync),
+            () => _AddOccurrencesAsync(store!, cronJob.Id, JobStatus.InProgress, 1).GetAwaiter().GetResult()
         );
         store = node.Store;
         await store.InsertCronJobsAsync([cronJob], AbortToken);
         await _AddOccurrencesAsync(store, cronJob.Id, JobStatus.Succeeded, 3);
-        var allowed = await node.Module.GetAllowedCommandsAsync(
-            _Allowed(JobsViews.CronJobKind, cronJob.Id),
-            AbortToken
-        );
-        _Answer(allowed, "jobs.delete-cron").Allowed.Should().BeTrue();
+        _Answer(await _AllowedAsync(node, JobsViews.CronJobKind, cronJob.Id), "jobs.delete-cron")
+            .Allowed.Should()
+            .BeTrue();
 
         // when
         var result = await node.Module.ExecuteAsync(_Request("jobs.delete-cron", cronJob.Id), AbortToken);
@@ -219,14 +186,8 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         await node.Store.InsertCronJobsAsync([seeded, retired], AbortToken);
 
         // when
-        var seededAnswer = await node.Module.GetAllowedCommandsAsync(
-            _Allowed(JobsViews.CronJobKind, seeded.Id),
-            AbortToken
-        );
-        var retiredAnswer = await node.Module.GetAllowedCommandsAsync(
-            _Allowed(JobsViews.CronJobKind, retired.Id),
-            AbortToken
-        );
+        var seededAnswer = await _AllowedAsync(node, JobsViews.CronJobKind, seeded.Id);
+        var retiredAnswer = await _AllowedAsync(node, JobsViews.CronJobKind, retired.Id);
 
         // then
         _Reason(seededAnswer, "jobs.delete-cron").Should().Be("Defined in code");
@@ -247,14 +208,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
 
         // when
         var result = await node.Module.ExecuteAsync(
-            _Request(
-                "jobs.duplicate",
-                source.Id,
-                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                {
-                    ["executionTime"] = JsonSerializer.SerializeToElement("2026-11-05T13:00:00Z"),
-                }
-            ),
+            _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
             AbortToken
         );
 
@@ -304,16 +258,11 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
-        var root = JobsModuleNode.FailedJob(_time.GetUtcNow());
-        var step = JobsModuleNode.FailedJob(_time.GetUtcNow());
-        step.ExecutionTime = null;
-        step.RunCondition = RunCondition.OnSuccess;
-        root.Children.Add(step);
-        await node.Store.AddTimeJobsAsync([root], AbortToken);
+        var stepId = await _AddChainStepAsync(node.Store, failed: true);
 
         // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, step.Id), AbortToken);
-        var result = await node.Module.ExecuteAsync(_Request("jobs.duplicate", step.Id), AbortToken);
+        var allowed = await _AllowedAsync(node, JobsViews.RunKind, stepId);
+        var result = await node.Module.ExecuteAsync(_Request("jobs.duplicate", stepId), AbortToken);
 
         // then
         _Reason(allowed, "jobs.duplicate").Should().Be("Part of a chain — chains are not duplicated");
@@ -329,22 +278,6 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     }
 
     [Fact]
-    public async Task should_refuse_editing_a_running_job()
-    {
-        // given
-        await using var node = JobsModuleNode.Create(_time);
-        var (job, _) = await _StartAsync(node.Store, cancel: false);
-
-        // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, job), AbortToken);
-        var result = await node.Module.ExecuteAsync(_Edit(job, "2026-11-05T15:00:00Z"), AbortToken);
-
-        // then
-        _Reason(allowed, "jobs.edit").Should().Be("Running — it can no longer be edited");
-        result.Refusal.Should().Be("Running — it can no longer be edited");
-    }
-
-    [Fact]
     public async Task should_edit_the_execution_time_of_a_queued_job_and_keep_its_other_fields()
     {
         // given
@@ -357,8 +290,11 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         await node.Store.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, job.Id), AbortToken);
-        var result = await node.Module.ExecuteAsync(_Edit(job.Id, "2026-11-05T15:30:00+02:00"), AbortToken);
+        var allowed = await _AllowedAsync(node, JobsViews.RunKind, job.Id);
+        var result = await node.Module.ExecuteAsync(
+            _Request("jobs.edit", job.Id, "executionTime", "2026-11-05T15:30:00+02:00"),
+            AbortToken
+        );
 
         // then
         _Answer(allowed, "jobs.edit").Allowed.Should().BeTrue();
@@ -381,14 +317,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
 
         // when
         var result = await node.Module.ExecuteAsync(
-            _Request(
-                "jobs.edit",
-                job.Id,
-                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                {
-                    ["retryIntervals"] = JsonSerializer.SerializeToElement("[30, -5]"),
-                }
-            ),
+            _Request("jobs.edit", job.Id, "retryIntervals", "[30, -5]"),
             AbortToken
         );
 
@@ -429,7 +358,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         var run = await _SeedAsync(node.Store, shape);
 
         // when
-        var allowed = await node.Module.GetAllowedCommandsAsync(_Allowed(JobsViews.RunKind, run), AbortToken);
+        var allowed = await _AllowedAsync(node, JobsViews.RunKind, run);
 
         // then
         var answer = _Answer(allowed, commandId);
@@ -449,17 +378,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         await node.Store.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var result = await node.Module.ExecuteAsync(
-            _Request(
-                "jobs.edit",
-                job.Id,
-                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                {
-                    ["request"] = JsonSerializer.SerializeToElement("{}"),
-                }
-            ),
-            AbortToken
-        );
+        var result = await node.Module.ExecuteAsync(_Request("jobs.edit", job.Id, "request", "{}"), AbortToken);
 
         // then
         result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Failed);
@@ -467,62 +386,37 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!.Request.Should().Equal(1, 2, 3);
     }
 
-    [Fact]
-    public async Task should_edit_retries_sent_as_a_whole_number_with_a_fraction_part()
+    [Theory]
+    [InlineData("5.0", 0, 5, true)]
+    [InlineData("null", 2, 2, false)]
+    public async Task should_handle_fractional_and_null_retries_in_edit(
+        string retriesJson,
+        int initialRetries,
+        int expectedRetries,
+        bool assertDone
+    )
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.Retries = initialRetries;
         await node.Store.AddTimeJobsAsync([job], AbortToken);
-        using var retries = JsonDocument.Parse("5.0");
 
         // when
         var result = await node.Module.ExecuteAsync(
-            _Request(
-                "jobs.edit",
-                job.Id,
-                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                {
-                    ["retries"] = retries.RootElement.Clone(),
-                }
-            ),
+            _Request("jobs.edit", job.Id, "retries", _RawJson(retriesJson)),
             AbortToken
         );
 
         // then
         result.Refusal.Should().BeNull();
-        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
-        (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!.Retries.Should().Be(5);
-    }
+        if (assertDone)
+        {
+            result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        }
 
-    [Fact]
-    public async Task should_keep_the_stored_retries_when_an_edit_sends_retries_as_null()
-    {
-        // given
-        await using var node = JobsModuleNode.Create(_time);
-        var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
-        job.Retries = 2;
-        await node.Store.AddTimeJobsAsync([job], AbortToken);
-        using var retries = JsonDocument.Parse("null");
-
-        // when
-        var result = await node.Module.ExecuteAsync(
-            _Request(
-                "jobs.edit",
-                job.Id,
-                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                {
-                    ["retries"] = retries.RootElement.Clone(),
-                }
-            ),
-            AbortToken
-        );
-
-        // then
-        result.Refusal.Should().BeNull();
-        (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!.Retries.Should().Be(2);
+        (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!.Retries.Should().Be(expectedRetries);
     }
 
     [Fact]
@@ -558,6 +452,39 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
             .Select(command => command.GetProperty("disabledReason").GetString())
             .Should()
             .AllBe("Needs operate permission");
+    }
+
+    private JobsModuleNode _CreateInterceptedNode(string interceptedMethod, Action beforeProceed) =>
+        JobsModuleNode.Create(
+            _time,
+            backend: inner =>
+                InterceptedJobsDashboardBackend.Wrap(
+                    inner,
+                    (method, _, proceed) =>
+                    {
+                        if (string.Equals(method, interceptedMethod, StringComparison.Ordinal))
+                        {
+                            beforeProceed();
+                        }
+
+                        return proceed();
+                    }
+                )
+        );
+
+    private async Task<Guid> _AddChainStepAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        bool failed
+    )
+    {
+        var now = _time.GetUtcNow();
+        var root = failed ? JobsModuleNode.FailedJob(now) : JobsModuleNode.IdleJob(now);
+        var step = failed ? JobsModuleNode.FailedJob(now) : JobsModuleNode.IdleJob(now);
+        step.ExecutionTime = null;
+        step.RunCondition = RunCondition.OnSuccess;
+        root.Children.Add(step);
+        await store.AddTimeJobsAsync([root], AbortToken);
+        return step.Id;
     }
 
     private static async Task<JsonElement[]> _AllowedOverHttpAsync(
@@ -613,26 +540,17 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         switch (shape)
         {
             case "keyed":
-            {
-                var scheduled = await store.ScheduleKeyedTimeJobAsync(
-                    new JobKey("invoice-42"),
-                    JobsModuleNode.IdleJob(now),
-                    cancellationToken: AbortToken
-                );
-
-                return scheduled.RunId!.Value;
-            }
+                return (
+                    await store.ScheduleKeyedTimeJobAsync(
+                        new JobKey("invoice-42"),
+                        JobsModuleNode.IdleJob(now),
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .RunId!
+                    .Value;
             case "chain-step":
-            {
-                var root = JobsModuleNode.IdleJob(now);
-                var step = JobsModuleNode.IdleJob(now);
-                step.ExecutionTime = null;
-                step.RunCondition = RunCondition.OnSuccess;
-                root.Children.Add(step);
-                await store.AddTimeJobsAsync([root], AbortToken);
-
-                return step.Id;
-            }
+                return await _AddChainStepAsync(store, failed: false);
             case "claimed-idle":
             {
                 var job = JobsModuleNode.IdleJob(now);
@@ -641,7 +559,6 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                 var read = (await store.GetJobRunAsync(job.Id, AbortToken))!;
                 read.Status.Should().Be(JobStatus.Idle);
                 read.IsLeased.Should().BeTrue();
-
                 return job.Id;
             }
             case "occurrence":
@@ -649,7 +566,6 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                 var cronJob = JobsModuleNode.CronJob();
                 await store.InsertCronJobsAsync([cronJob], AbortToken);
                 await _AddOccurrencesAsync(store, cronJob.Id, JobStatus.Failed, 1);
-
                 return (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJob.Id, AbortToken))
                     .Single()
                     .Id;
@@ -662,7 +578,6 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                     ? JobStatus.Queued
                     : JobStatus.Idle;
                 await store.AddTimeJobsAsync([job], AbortToken);
-
                 return job.Id;
             }
             case "running":
@@ -672,7 +587,6 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                 var job = JobsModuleNode.FailedJob(now);
                 job.ContractVersion = "0";
                 await store.AddTimeJobsAsync([job], AbortToken);
-
                 return job.Id;
             }
             default:
@@ -722,6 +636,28 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         (await store.InsertCronJobOccurrencesAsync(occurrences, AbortToken)).Should().Be(count);
     }
 
+    private static Task<IReadOnlyList<DashboardCommandAvailability>> _AllowedAsync(
+        JobsModuleNode node,
+        string kind,
+        Guid id
+    ) =>
+        node.Module.GetAllowedCommandsAsync(
+            new DashboardAllowedCommandsRequest
+            {
+                Targets =
+                [
+                    new ObjectRef
+                    {
+                        Module = "jobs",
+                        Kind = kind,
+                        Id = id.ToString(),
+                    },
+                ],
+                User = _User,
+            },
+            AbortToken
+        );
+
     private static DashboardCommandAvailability _Answer(
         IReadOnlyList<DashboardCommandAvailability> answers,
         string commandId
@@ -730,30 +666,17 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     private static string? _Reason(IReadOnlyList<DashboardCommandAvailability> answers, string commandId) =>
         _Answer(answers, commandId).DisabledReason;
 
-    private static DashboardCommandRequest _Edit(Guid id, string executionTime) =>
-        _Request(
-            "jobs.edit",
-            id,
-            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-            {
-                ["executionTime"] = JsonSerializer.SerializeToElement(executionTime),
-            }
-        );
+    private static JsonElement _RawJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
 
-    private static DashboardAllowedCommandsRequest _Allowed(string kind, Guid id) =>
-        new()
-        {
-            Targets =
-            [
-                new ObjectRef
-                {
-                    Module = "jobs",
-                    Kind = kind,
-                    Id = id.ToString(),
-                },
-            ],
-            User = _User,
-        };
+    private static DashboardCommandRequest _Request(string commandId, Guid id, string argKey, string argValue) =>
+        _Request(commandId, id, argKey, JsonSerializer.SerializeToElement(argValue));
+
+    private static DashboardCommandRequest _Request(string commandId, Guid id, string argKey, JsonElement argValue) =>
+        _Request(commandId, id, new Dictionary<string, JsonElement>(StringComparer.Ordinal) { [argKey] = argValue });
 
     private static DashboardCommandRequest _Request(
         string commandId,

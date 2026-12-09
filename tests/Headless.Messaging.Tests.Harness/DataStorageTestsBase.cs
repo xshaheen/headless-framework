@@ -1,13 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using System.Security.Claims;
 using System.Text.Json;
 using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
+using Headless.Reliability;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Capabilities;
 using Tests.Guarantees;
 using MessagingHeaders = Headless.Messaging.Headers;
@@ -18,6 +20,9 @@ namespace Tests;
 [PublicAPI]
 public abstract partial class DataStorageTestsBase : TestBase
 {
+    private static readonly bool[] _BothDirections = [true, false];
+    private static readonly MessageLane[] _AllLanes = [MessageLane.Bus, MessageLane.Queue];
+
     /// <summary>
     /// The lease a test grants when it needs one that has already expired: a grant rejects a duration that is not
     /// positive, so the test grants this one and then waits several times its length.
@@ -262,41 +267,15 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var origin = CreateMessage($"inbox-{Guid.NewGuid():N}", "orders.created");
 
-        ValueTask<InboxAdmissionResult> admit() =>
-            storage.AdmitReceivedMessageAsync(
-                "orders.created",
-                "orders.consumer",
-                "v1",
-                new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = origin,
-                    Content = string.Empty,
-                    Lane = MessageLane.Bus,
-                },
-                cancellationToken: AbortToken
-            );
-
-        var first = await admit();
-        var duplicate = await admit();
+        var first = await _AdmitInboxAsync(storage, origin, consumerIdentity: "orders.consumer");
+        var duplicate = await _AdmitInboxAsync(storage, origin, consumerIdentity: "orders.consumer");
 
         first.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
         duplicate.Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
         duplicate.Message.StorageId.Should().Be(first.Message.StorageId);
         first.Message.InboxGeneration.Should().NotBeNull();
 
-        var originalAttempts = first.Message.InlineAttempts;
-        first.Message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                first.Message,
-                TimeSpan.FromMinutes(1),
-                originalAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, first.Message);
         first.Message.InboxAttemptFence.Should().NotBeNull();
 
         var stale = new MediumMessage
@@ -323,12 +302,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         first.Message.Lease.State.Should().Be(RowLeaseState.Active, "confirmation keeps the execution claim");
 
         var releaseStorage = storage.Should().BeAssignableTo<IGracefulLeaseReleaseStorage>().Subject;
-        var exactIdentity = new MessageLeaseIdentity(
-            first.Message.StorageId,
-            first.Message.Lease.Generation,
-            first.Message.Lane,
-            first.Message.InboxAttemptFence
-        );
+        var exactIdentity = _LeaseIdentity(first.Message, includeFence: true);
         (await releaseStorage.ReleaseReceivedLeaseAsync(exactIdentity with { InboxAttemptFence = null }, AbortToken))
             .Should()
             .BeFalse("an inbox lease cannot be released without its complete attempt fence");
@@ -345,25 +319,10 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeFalse("a stale attempt cannot release its successor");
         (await releaseStorage.ReleaseReceivedLeaseAsync(exactIdentity, AbortToken)).Should().BeTrue();
 
-        var previousAttempts = first.Message.InlineAttempts;
-        first.Message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                first.Message,
-                TimeSpan.FromMinutes(1),
-                previousAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-        var deferredIdentity = new MessageLeaseIdentity(
-            first.Message.StorageId,
-            first.Message.Lease.Generation,
-            first.Message.Lane,
-            first.Message.InboxAttemptFence
-        );
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, first.Message);
+        var deferredIdentity = _LeaseIdentity(first.Message, includeFence: true);
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
+        var deferDelay = TimeSpan.FromMinutes(5);
         (
             await deferralStorage.DeferReceivedRetryAsync(
                 new CircuitRetryDeferral(
@@ -371,7 +330,7 @@ public abstract partial class DataStorageTestsBase : TestBase
                     {
                         InboxAttemptFence = deferredIdentity.InboxAttemptFence! with { AttemptId = Guid.NewGuid() },
                     },
-                    TimeSpan.FromMinutes(5)
+                    deferDelay
                 ),
                 AbortToken
             )
@@ -380,7 +339,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeFalse("a stale attempt cannot defer its successor");
         (
             await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(deferredIdentity, TimeSpan.FromMinutes(5)),
+                new CircuitRetryDeferral(deferredIdentity, deferDelay),
                 AbortToken
             )
         )
@@ -454,8 +413,9 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var messageId = $"inbox-isolation-{Guid.NewGuid():N}";
 
-        static Message WithTenant(Message message, string? tenantId)
+        Message messageFor(string name, string? tenantId = null)
         {
+            var message = CreateMessage(messageId, name);
             if (tenantId is null)
             {
                 message.Headers.Remove(Headers.TenantId);
@@ -468,72 +428,23 @@ public abstract partial class DataStorageTestsBase : TestBase
             return message;
         }
 
-        var first = await _AdmitInboxAsync(storage, WithTenant(CreateMessage(messageId, "orders.created"), null));
-        var tenantA = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), "tenant-a")
-        );
-        var tenantB = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), "tenant-b")
-        );
-        var queue = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            lane: MessageLane.Queue
-        );
-        var contractV2 = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            contractVersion: "v2"
-        );
-        var consumerB = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            consumerIdentity: "orders.consumer-b"
-        );
-        var generationOne = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), null),
-            generation: 1
-        );
-        var contractCase = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "Orders.Created"), null)
-        );
-        var contractTrailingSpace = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created "), null)
-        );
-        var contractComposedUnicode = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.créated"), null)
-        );
-        var contractDecomposedUnicode = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.cre\u0301ated"), null)
-        );
-        var tenantlessDuplicate = await _AdmitInboxAsync(
-            storage,
-            WithTenant(CreateMessage(messageId, "orders.created"), "   ")
-        );
+        InboxAdmissionResult[] winners =
+        [
+            await _AdmitInboxAsync(storage, messageFor("orders.created")),
+            await _AdmitInboxAsync(storage, messageFor("orders.created", "tenant-a")),
+            await _AdmitInboxAsync(storage, messageFor("orders.created", "tenant-b")),
+            await _AdmitInboxAsync(storage, messageFor("orders.created"), lane: MessageLane.Queue),
+            await _AdmitInboxAsync(storage, messageFor("orders.created"), contractVersion: "v2"),
+            await _AdmitInboxAsync(storage, messageFor("orders.created"), consumerIdentity: "orders.consumer-b"),
+            await _AdmitInboxAsync(storage, messageFor("orders.created"), generation: 1),
+            await _AdmitInboxAsync(storage, messageFor("Orders.Created")),
+            await _AdmitInboxAsync(storage, messageFor("orders.created ")),
+            await _AdmitInboxAsync(storage, messageFor("orders.créated")),
+            await _AdmitInboxAsync(storage, messageFor("orders.cre\u0301ated")),
+        ];
+        var tenantlessDuplicate = await _AdmitInboxAsync(storage, messageFor("orders.created", "   "));
 
-        new[]
-        {
-            first,
-            tenantA,
-            tenantB,
-            queue,
-            contractV2,
-            consumerB,
-            generationOne,
-            contractCase,
-            contractTrailingSpace,
-            contractComposedUnicode,
-            contractDecomposedUnicode,
-        }
-            .Should()
-            .OnlyContain(result => result.Disposition == InboxAdmissionDisposition.Winner);
+        winners.Should().OnlyContain(result => result.Disposition == InboxAdmissionDisposition.Winner);
         tenantlessDuplicate.Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
     }
 
@@ -556,31 +467,33 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Disposition.Should()
             .Be(InboxAdmissionDisposition.Winner);
 
-        Func<Task> oversizedName = async () =>
-            await _AdmitInboxAsync(storage, CreateMessage($"name-{Guid.NewGuid():N}", new string('n', 201)));
-        Func<Task> oversizedConsumer = async () =>
-            await _AdmitInboxAsync(
-                storage,
-                CreateMessage($"consumer-{Guid.NewGuid():N}", "orders.created"),
-                consumerIdentity: new string('c', 201)
-            );
-        Func<Task> oversizedVersion = async () =>
-            await _AdmitInboxAsync(
-                storage,
-                CreateMessage($"version-{Guid.NewGuid():N}", "orders.created"),
-                contractVersion: new string('v', 101)
-            );
-        Func<Task> oversizedMessageId = async () =>
-            await _AdmitInboxAsync(storage, CreateMessage(new string('m', 201), "orders.created"));
         var oversizedTenant = CreateMessage($"tenant-{Guid.NewGuid():N}", "orders.created");
         oversizedTenant.Headers[Headers.TenantId] = new string('t', 201);
-        Func<Task> oversizedTenantAct = async () => await _AdmitInboxAsync(storage, oversizedTenant);
 
-        await oversizedName.Should().ThrowAsync<ArgumentException>();
-        await oversizedConsumer.Should().ThrowAsync<ArgumentException>();
-        await oversizedVersion.Should().ThrowAsync<ArgumentException>();
-        await oversizedMessageId.Should().ThrowAsync<ArgumentException>();
-        await oversizedTenantAct.Should().ThrowAsync<ArgumentException>();
+        Func<Task>[] oversized =
+        [
+            async () =>
+                _ = await _AdmitInboxAsync(storage, CreateMessage($"name-{Guid.NewGuid():N}", new string('n', 201))),
+            async () =>
+                _ = await _AdmitInboxAsync(
+                    storage,
+                    CreateMessage($"consumer-{Guid.NewGuid():N}", "orders.created"),
+                    consumerIdentity: new string('c', 201)
+                ),
+            async () =>
+                _ = await _AdmitInboxAsync(
+                    storage,
+                    CreateMessage($"version-{Guid.NewGuid():N}", "orders.created"),
+                    contractVersion: new string('v', 101)
+                ),
+            async () => _ = await _AdmitInboxAsync(storage, CreateMessage(new string('m', 201), "orders.created")),
+            async () => _ = await _AdmitInboxAsync(storage, oversizedTenant),
+        ];
+
+        foreach (var act in oversized)
+        {
+            await act.Should().ThrowAsync<ArgumentException>();
+        }
     }
 
     [Guarantee("MSG-INBOX-02")]
@@ -591,31 +504,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         var origin = CreateMessage($"inbox-terminal-{Guid.NewGuid():N}", "orders.created");
         var admitted = await _AdmitInboxAsync(storage, origin);
 
-        admitted.Message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                admitted.Message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts: 0,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                admitted.Message,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        await _CompleteInboxForReplayAsync(storage, admitted.Message);
 
         var redelivery = await _AdmitInboxAsync(storage, origin);
 
@@ -632,10 +521,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             storage,
             CreateMessage($"inbox-operations-{Guid.NewGuid():N}", "orders.created")
         );
-        admitted.Message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(admitted.Message, TimeSpan.FromMinutes(1), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, admitted.Message);
         // The terminal shape a consumer's fail rule (or spent budget) leaves behind after three delayed retries.
         admitted.Message.Retries = 3;
         (
@@ -653,10 +539,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Should()
             .BeTrue();
 
-        var principal = new ClaimsPrincipal(
-            new ClaimsIdentity([new Claim(ClaimTypes.Name, "operator-a")], authenticationType: "test")
-        );
-        var authorization = new OperatorAuthorizationContext(principal);
+        var authorization = _Operator("operator-a");
         var operationId = Guid.NewGuid();
         var incarnation = admitted.Message.InboxGeneration!.IncarnationId;
         var request = new InboxOperationRequest(
@@ -711,28 +594,12 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var origin = CreateMessage($"inbox-poison-retention-{Guid.NewGuid():N}", "orders.created");
         var retention = TimeSpan.FromMinutes(17);
-        var admitted = await storage.AdmitReceivedMessageAsync(
-            origin.Name,
-            "orders.consumer-a",
-            "v1",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = origin,
-                Content = string.Empty,
-                Lane = lane,
-            },
-            inboxRetention: retention,
-            cancellationToken: AbortToken
-        );
-        admitted.Message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(admitted.Message, TimeSpan.FromMinutes(1), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        var admitted = await _AdmitInboxAsync(storage, origin, lane: lane, inboxRetention: retention);
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, admitted.Message);
         await PreparePoisonInboxRecoveryAsync(admitted.Message.StorageId, AbortToken);
         var before = await ReadInboxPoisonStateAsync(admitted.Message.StorageId, AbortToken);
         before.AttemptId.Should().NotBeNull();
-        Func<Task> nonterminalRedelivery = async () => await _AdmitInboxAsync(storage, origin, lane: lane);
+        Func<Task> nonterminalRedelivery = async () => _ = await _AdmitInboxAsync(storage, origin, lane: lane);
         await nonterminalRedelivery.Should().ThrowAsync<JsonException>();
 
         var picked = await storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken);
@@ -752,19 +619,11 @@ public abstract partial class DataStorageTestsBase : TestBase
         duplicate.ShouldDispatch.Should().BeFalse();
         duplicate.Message.StorageId.Should().Be(admitted.Message.StorageId);
         duplicate.Message.Content.Should().Be("not-json");
-        await storage.DeleteExpiresAsync(
-            GetTableNames().GetReceivedTableName(),
-            DateTimeOffset.UtcNow,
-            cancellationToken: AbortToken
-        );
+        await storage.DeleteExpiresAsync(GetTableNames().GetReceivedTableName(), _Now(), cancellationToken: AbortToken);
         (await ReadInboxPoisonStateAsync(admitted.Message.StorageId, AbortToken)).Content.Should().Be("not-json");
 
         await ExpirePoisonInboxAsync(admitted.Message.StorageId, AbortToken);
-        await storage.DeleteExpiresAsync(
-            GetTableNames().GetReceivedTableName(),
-            DateTimeOffset.UtcNow,
-            cancellationToken: AbortToken
-        );
+        await storage.DeleteExpiresAsync(GetTableNames().GetReceivedTableName(), _Now(), cancellationToken: AbortToken);
         var readmitted = await _AdmitInboxAsync(storage, origin, lane: lane);
         readmitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
         readmitted
@@ -781,9 +640,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var operations = storage.GetInboxOperationsApi();
         var origin = CreateMessage($"inbox-lifecycles-{Guid.NewGuid():N}", "orders.created");
-        var authorization = new OperatorAuthorizationContext(
-            new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "lifecycle-operator")], "test"))
-        );
+        var authorization = _Operator("lifecycle-operator");
         var firstRoot = await _AdmitInboxAsync(storage, origin, lane: lane, generation: rootGeneration);
         await _CompleteInboxForReplayAsync(storage, firstRoot.Message);
         var firstRequest = new InboxOperationRequest(
@@ -880,12 +737,25 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Be(firstChild.ChildIncarnationId);
     }
 
-    private static async Task _CompleteInboxForReplayAsync(IDataStorage storage, MediumMessage message)
+    private static async Task _LeaseAndReserveNextInlineAttemptAsync(IDataStorage storage, MediumMessage message)
     {
+        var originalAttempts = message.InlineAttempts;
         message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(1), 0, AbortToken))
+        (
+            await storage.LeaseReceiveAndReserveAttemptAsync(
+                message,
+                TimeSpan.FromMinutes(1),
+                originalAttempts,
+                AbortToken
+            )
+        )
             .Should()
             .BeTrue();
+    }
+
+    private static async Task _CompleteInboxForReplayAsync(IDataStorage storage, MediumMessage message)
+    {
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, message);
         (
             await storage.ChangeReceiveRetryStateAsync(
                 message,
@@ -908,21 +778,17 @@ public abstract partial class DataStorageTestsBase : TestBase
         string consumerIdentity = "orders.consumer-a",
         string contractVersion = "v1",
         MessageLane lane = MessageLane.Bus,
-        long generation = 0
+        long generation = 0,
+        TimeSpan? inboxRetention = null
     )
     {
         return storage.AdmitReceivedMessageAsync(
             origin.Name,
             consumerIdentity,
             contractVersion,
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = origin,
-                Content = string.Empty,
-                Lane = lane,
-            },
+            _CreateEnvelope(origin, lane),
             generation,
+            inboxRetention: inboxRetention,
             cancellationToken: AbortToken
         );
     }
@@ -935,40 +801,25 @@ public abstract partial class DataStorageTestsBase : TestBase
     public async Task should_round_trip_routing_affinity_through_storage_and_retry(bool received, string? key)
     {
         var storage = GetStorage();
+        var published = !received;
         var origin = CreateMessage();
         if (key is not null)
         {
             origin.Headers[MessagingHeaders.RoutingAffinityKey] = key;
         }
 
-        var stored = received
-            ? await storage.StoreReceivedMessageAsync("affinity", "affinity-group", origin, AbortToken)
-            : await storage.StoreMessageAsync("affinity", origin, cancellationToken: AbortToken);
+        var stored = await _StoreMessageAsync(storage, published, "affinity", origin, "affinity-group");
         stored.Origin.Headers["retry-probe"] = "preserved";
-        if (received)
-        {
-            await storage.ChangeReceiveStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                cancellationToken: AbortToken
-            );
-        }
-        else
-        {
-            await storage.ChangePublishStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                cancellationToken: AbortToken
-            );
-        }
+        await _ChangeMessageStateAsync(
+            storage,
+            published,
+            stored,
+            StatusName.Failed,
+            MessageContentWrite.Refresh,
+            RetryDelay.Exactly(TimeSpan.Zero)
+        );
 
-        var reloaded = received
-            ? await storage.GetMonitoringApi().GetReceivedMessageAsync(stored.StorageId, AbortToken)
-            : await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
+        var reloaded = await _GetPersistedMessageAsync(storage, published, stored.StorageId);
         reloaded.Should().NotBeNull();
         reloaded!.RoutingAffinityKey.Should().Be(key);
         var fromContent = GetSerializer().Deserialize(reloaded.Content)!;
@@ -977,16 +828,18 @@ public abstract partial class DataStorageTestsBase : TestBase
         fromContent.Headers["retry-probe"].Should().Be("preserved");
     }
 
-    [Fact]
-    public virtual async Task should_store_published_message()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_store_message(bool published)
     {
         // given
         var storage = GetStorage();
         var message = CreateMessage();
-        const string messageName = "test-published-message";
+        var messageName = published ? "test-published-message" : "test-received-message";
 
         // when
-        var result = await storage.StoreMessageAsync(messageName, message, cancellationToken: AbortToken);
+        var result = await _StoreMessageAsync(storage, published, messageName, message, "test-group");
 
         // then
         result.Should().NotBeNull();
@@ -1005,17 +858,9 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         var storage = GetStorage();
         var publishAt = TimeProvider.GetUtcNow().AddMinutes(30);
-        var envelope = new MediumMessage
-        {
-            StorageId = Guid.Empty,
-            Origin = CreateMessage(),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-        };
-
         var stored = await storage.StoreScheduledMessageAsync(
             "scheduled-atomic-state",
-            envelope,
+            _CreateEnvelope(),
             publishAt,
             cancellationToken: AbortToken
         );
@@ -1068,22 +913,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
 
         var storage = GetStorage();
-        var legacyIntents = new[] { (MessageLane.Bus, Value: (short)0), (MessageLane.Queue, Value: (short)1) };
+        (MessageLane Lane, short Value)[] legacyIntents = [(MessageLane.Bus, 0), (MessageLane.Queue, 1)];
 
         foreach (var (lane, value) in legacyIntents)
         {
-            var envelope = new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = lane,
-            };
-
             // when
             var result = await storage.StoreMessageAsync(
                 $"test-published-message-{lane}",
-                envelope,
+                _CreateEnvelope(lane: lane),
                 cancellationToken: AbortToken
             );
 
@@ -1107,28 +944,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
 
         var storage = GetStorage();
-        await storage.StoreMessageAsync(
-            "intent-filter",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-            },
-            cancellationToken: AbortToken
-        );
-        await storage.StoreMessageAsync(
-            "intent-filter",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Queue,
-            },
-            cancellationToken: AbortToken
-        );
+        foreach (var lane in _AllLanes)
+        {
+            await storage.StoreMessageAsync(
+                "intent-filter",
+                _CreateEnvelope(lane: lane),
+                cancellationToken: AbortToken
+            );
+        }
 
         // when
         var page = await storage
@@ -1150,59 +973,24 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Fact]
-    public virtual async Task should_store_received_message()
-    {
-        // given
-        var storage = GetStorage();
-        var message = CreateMessage();
-        const string messageName = "test-received-message";
-        const string consumerIdentity = "test-group";
-
-        // when
-        var result = await storage.StoreReceivedMessageAsync(messageName, consumerIdentity, message, AbortToken);
-
-        // then
-        result.Should().NotBeNull();
-        result.StorageId.Should().NotBe(Guid.Empty);
-        result.Origin.Should().BeSameAs(message);
-    }
-
-    [Fact]
     public virtual async Task should_store_received_bus_and_queue_rows_with_same_identity()
     {
         // given
         var storage = GetStorage();
         var messageId = $"same-identity-{Guid.NewGuid():N}";
-        var bus = CreateMessage(messageId);
-        var queue = CreateMessage(messageId);
         const string messageName = "test-received-message";
         const string consumerIdentity = "test-group";
 
         // when
-        await storage.StoreReceivedMessageAsync(
-            messageName,
-            consumerIdentity,
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = bus,
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-            },
-            AbortToken
-        );
-        await storage.StoreReceivedMessageAsync(
-            messageName,
-            consumerIdentity,
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = queue,
-                Content = string.Empty,
-                Lane = MessageLane.Queue,
-            },
-            AbortToken
-        );
+        foreach (var lane in _AllLanes)
+        {
+            await storage.StoreReceivedMessageAsync(
+                messageName,
+                consumerIdentity,
+                _CreateEnvelope(CreateMessage(messageId), lane),
+                AbortToken
+            );
+        }
 
         // then
         var rowCount = await CountReceivedMessagesByIdentityAsync(messageId, consumerIdentity, AbortToken);
@@ -1259,8 +1047,8 @@ public abstract partial class DataStorageTestsBase : TestBase
         var content = serializer.Serialize(message);
 
         // when
-        var act = async () =>
-            await storage.StoreReceivedExceptionMessageAsync(
+        Func<Task> act = async () =>
+            _ = await storage.StoreReceivedExceptionMessageAsync(
                 messageName,
                 consumerIdentity,
                 content,
@@ -1271,24 +1059,25 @@ public abstract partial class DataStorageTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
-    [Fact]
-    public virtual async Task should_change_publish_state()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_change_message_state(bool published)
     {
         // given
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync("state-test", message, cancellationToken: AbortToken);
-
+        var storedMessage = await _StoreMessageAsync(storage, published, "state-test", consumerIdentity: "group");
         var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(5));
         var nextRetryAt = _Now().Add(retryDelay.Delay);
 
         // when — transition to Failed with a future NextRetryAt so the row stays mutable and the
         // state transition can be read back through the monitoring API.
-        var result = await storage.ChangePublishStateAsync(
+        var result = await _ChangeMessageStateAsync(
+            storage,
+            published,
             storedMessage,
             StatusName.Failed,
-            retryDelay: retryDelay,
-            cancellationToken: AbortToken
+            retryDelay: retryDelay
         );
 
         // then — the storage write must succeed and the persisted row must reflect the new state.
@@ -1296,49 +1085,11 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         if (Capabilities.SupportsMonitoringApi)
         {
-            var roundTripped = await storage
-                .GetMonitoringApi()
-                .GetPublishedMessageAsync(storedMessage.StorageId, AbortToken);
+            var roundTripped = await _GetPersistedMessageAsync(storage, published, storedMessage.StorageId);
             roundTripped.Should().NotBeNull("the row must persist after a successful state change");
             roundTripped!
                 .NextRetryAt.Should()
-                .NotBeNull("NextRetryAt must be persisted by ChangePublishStateAsync")
-                .And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
-        }
-    }
-
-    [Fact]
-    public virtual async Task should_change_receive_state()
-    {
-        // given
-        var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreReceivedMessageAsync("state-test", "group", message, AbortToken);
-
-        var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(5));
-        var nextRetryAt = _Now().Add(retryDelay.Delay);
-
-        // when — transition to Failed with a future NextRetryAt so the row stays mutable and the
-        // state transition can be read back through the monitoring API.
-        var result = await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: retryDelay,
-            cancellationToken: AbortToken
-        );
-
-        // then — the storage write must succeed and the persisted row must reflect the new state.
-        result.Should().BeTrue("the state transition must succeed against a fresh, non-terminal row");
-
-        if (Capabilities.SupportsMonitoringApi)
-        {
-            var roundTripped = await storage
-                .GetMonitoringApi()
-                .GetReceivedMessageAsync(storedMessage.StorageId, AbortToken);
-            roundTripped.Should().NotBeNull("the row must persist after a successful state change");
-            roundTripped!
-                .NextRetryAt.Should()
-                .NotBeNull("NextRetryAt must be persisted by ChangeReceiveStateAsync")
+                .NotBeNull("NextRetryAt must be persisted by state transition")
                 .And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
         }
     }
@@ -1354,35 +1105,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
 
         var storage = GetStorage();
-        var message = published
-            ? await storage.StoreMessageAsync("retry-delay-later-due", CreateMessage(), cancellationToken: AbortToken)
-            : await storage.StoreReceivedMessageAsync(
-                "retry-delay-later-due",
-                "retry-delay-later-due-group",
-                CreateMessage(),
-                AbortToken
-            );
+        var message = await _StoreMessageAsync(storage, published, "retry-delay-later-due");
 
         async Task<DateTimeOffset> scheduleAsync(RetryDelay retryDelay)
         {
-            var changed = published
-                ? await storage.ChangePublishStateAsync(
-                    message,
-                    StatusName.Failed,
-                    retryDelay: retryDelay,
-                    cancellationToken: AbortToken
-                )
-                : await storage.ChangeReceiveStateAsync(
-                    message,
-                    StatusName.Failed,
-                    retryDelay: retryDelay,
-                    cancellationToken: AbortToken
-                );
-            changed.Should().BeTrue();
-            var persisted = published
-                ? await storage.GetMonitoringApi().GetPublishedMessageAsync(message.StorageId, AbortToken)
-                : await storage.GetMonitoringApi().GetReceivedMessageAsync(message.StorageId, AbortToken);
-
+            (await _ChangeMessageStateAsync(storage, published, message, StatusName.Failed, retryDelay: retryDelay))
+                .Should()
+                .BeTrue();
+            var persisted = await _GetPersistedMessageAsync(storage, published, message.StorageId);
             return persisted!.NextRetryAt!.Value;
         }
 
@@ -1398,164 +1128,82 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeBefore(scheduled, "Exactly replaces a later due time");
     }
 
-    [Fact]
-    public virtual Task should_preserve_persisted_envelope_when_published_transition_declares_preserve()
-    {
-        return _ShouldPreservePersistedEnvelopeAsync(received: false);
-    }
-
-    [Fact]
-    public virtual Task should_preserve_persisted_envelope_when_received_transition_declares_preserve()
-    {
-        return _ShouldPreservePersistedEnvelopeAsync(received: true);
-    }
-
-    [Fact]
-    public virtual Task should_refresh_persisted_envelope_when_published_transition_declares_refresh()
-    {
-        return _ShouldRefreshPersistedEnvelopeAsync(received: false);
-    }
-
-    [Fact]
-    public virtual Task should_refresh_persisted_envelope_when_received_transition_declares_refresh()
-    {
-        return _ShouldRefreshPersistedEnvelopeAsync(received: true);
-    }
-
     /// <summary>
-    /// <see cref="MessageContentWrite.Preserve"/> promises the stored envelope is left alone. A caller that
-    /// mutated its own <c>Origin</c> without asking for a rewrite must therefore see none of that mutation in
-    /// the row — the providers that persist serialized bytes get this for free, so this pins the providers
-    /// that keep a live envelope to the same contract.
+    /// <see cref="MessageContentWrite.Preserve"/> leaves the stored envelope untouched even when the caller mutated
+    /// <c>Origin</c>; <see cref="MessageContentWrite.Refresh"/> persists that mutation and re-syncs <c>Content</c>.
     /// </summary>
-    private async Task _ShouldPreservePersistedEnvelopeAsync(bool received)
+    [Theory]
+    [InlineData(true, MessageContentWrite.Preserve)]
+    [InlineData(false, MessageContentWrite.Preserve)]
+    [InlineData(true, MessageContentWrite.Refresh)]
+    [InlineData(false, MessageContentWrite.Refresh)]
+    public virtual async Task should_respect_content_write_mode_on_state_transition(
+        bool published,
+        MessageContentWrite contentWrite
+    )
     {
         if (!Capabilities.SupportsMonitoringApi)
         {
             Assert.Skip("Storage does not expose the monitoring API needed to read the persisted envelope back");
         }
 
-        // given — a stored row and the exact envelope bytes storage holds for it
+        var isRefresh = contentWrite == MessageContentWrite.Refresh;
         var storage = GetStorage();
-        var stored = received
-            ? await storage.StoreReceivedMessageAsync(
-                "content-preserve",
-                "content-preserve-group",
-                CreateMessage(),
-                AbortToken
-            )
-            : await storage.StoreMessageAsync("content-preserve", CreateMessage(), cancellationToken: AbortToken);
-
+        var name = isRefresh ? "content-refresh" : "content-preserve";
+        var stored = await _StoreMessageAsync(storage, published, name);
         var persistedContent = stored.Content;
 
-        // when — the caller stamps its envelope the way the failure paths do, but declares Preserve
-        stored.Origin.AddOrUpdateException(new InvalidOperationException("preserve-probe"));
-        var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(5));
-        var nextRetryAt = _Now().Add(retryDelay.Delay);
-        var changed = received
-            ? await storage.ChangeReceiveStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay,
-                cancellationToken: AbortToken
-            )
-            : await storage.ChangePublishStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Preserve,
-                retryDelay: retryDelay,
-                cancellationToken: AbortToken
-            );
-
-        // then — the transition landed, but the unwritten mutation never reached the row
-        changed.Should().BeTrue("the transition must succeed against a fresh, non-terminal row");
-
-        var roundTripped = received
-            ? await storage.GetMonitoringApi().GetReceivedMessageAsync(stored.StorageId, AbortToken)
-            : await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
-
-        roundTripped.Should().NotBeNull("the row must persist after a successful state change");
-        roundTripped!
-            .NextRetryAt.Should()
-            .NotBeNull("the state transition must still be persisted")
-            .And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
-        roundTripped.Content.Should().Be(persistedContent, "Preserve must leave the stored envelope byte-identical");
-        roundTripped
-            .Origin.Headers.Should()
-            .NotContainKey(
-                MessagingHeaders.Exception,
-                "a mutation the caller never asked storage to write must not leak into the row"
-            );
-    }
-
-    /// <summary>
-    /// <see cref="MessageContentWrite.Refresh"/> is what the failure paths use after stamping the exception
-    /// onto <c>Origin</c>. It must push that mutation all the way into the row and re-sync the caller's
-    /// <c>Content</c>, so the next pickup reads an envelope that agrees with its own bytes.
-    /// </summary>
-    private async Task _ShouldRefreshPersistedEnvelopeAsync(bool received)
-    {
-        if (!Capabilities.SupportsMonitoringApi)
-        {
-            Assert.Skip("Storage does not expose the monitoring API needed to read the persisted envelope back");
-        }
-
-        // given — a stored row and the exact envelope bytes storage holds for it
-        var storage = GetStorage();
-        var stored = received
-            ? await storage.StoreReceivedMessageAsync(
-                "content-refresh",
-                "content-refresh-group",
-                CreateMessage(),
-                AbortToken
-            )
-            : await storage.StoreMessageAsync("content-refresh", CreateMessage(), cancellationToken: AbortToken);
-
-        var persistedContent = stored.Content;
-
-        // when — the caller stamps the exception onto Origin and declares Refresh, as the failure paths do
-        stored.Origin.AddOrUpdateException(new InvalidOperationException("refresh-probe"));
+        stored.Origin.AddOrUpdateException(
+            new InvalidOperationException(isRefresh ? "refresh-probe" : "preserve-probe")
+        );
         var expectedContent = GetSerializer().Serialize(stored.Origin);
         var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(5));
         var nextRetryAt = _Now().Add(retryDelay.Delay);
-        var changed = received
-            ? await storage.ChangeReceiveStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay,
-                cancellationToken: AbortToken
-            )
-            : await storage.ChangePublishStateAsync(
-                stored,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay: retryDelay,
-                cancellationToken: AbortToken
-            );
+        var changed = await _ChangeMessageStateAsync(
+            storage,
+            published,
+            stored,
+            StatusName.Failed,
+            contentWrite,
+            retryDelay
+        );
 
-        // then — the mutated envelope is what storage now holds, on the row and on the caller's copy
         changed.Should().BeTrue("the transition must succeed against a fresh, non-terminal row");
-        expectedContent
-            .Should()
-            .NotBe(persistedContent, "the probe must actually change the envelope, or this test proves nothing");
-        stored.Content.Should().Be(expectedContent, "Refresh must re-sync the caller's Content with its Origin");
-
-        var roundTripped = received
-            ? await storage.GetMonitoringApi().GetReceivedMessageAsync(stored.StorageId, AbortToken)
-            : await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
-
+        var roundTripped = await _GetPersistedMessageAsync(storage, published, stored.StorageId);
         roundTripped.Should().NotBeNull("the row must persist after a successful state change");
-        roundTripped!.Content.Should().Be(expectedContent, "Refresh must persist the mutated envelope");
-        roundTripped
-            .Origin.Headers.Should()
-            .ContainKey(
-                MessagingHeaders.Exception,
-                "the persisted Origin must agree with the Content that Refresh just wrote"
-            )
-            .WhoseValue.Should()
-            .Be(nameof(InvalidOperationException));
+
+        if (isRefresh)
+        {
+            expectedContent
+                .Should()
+                .NotBe(persistedContent, "the probe must actually change the envelope, or this test proves nothing");
+            stored.Content.Should().Be(expectedContent, "Refresh must re-sync the caller's Content with its Origin");
+            roundTripped!.Content.Should().Be(expectedContent, "Refresh must persist the mutated envelope");
+            roundTripped
+                .Origin.Headers.Should()
+                .ContainKey(
+                    MessagingHeaders.Exception,
+                    "the persisted Origin must agree with the Content that Refresh just wrote"
+                )
+                .WhoseValue.Should()
+                .Be(nameof(InvalidOperationException));
+        }
+        else
+        {
+            roundTripped!
+                .NextRetryAt.Should()
+                .NotBeNull("the state transition must still be persisted")
+                .And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
+            roundTripped
+                .Content.Should()
+                .Be(persistedContent, "Preserve must leave the stored envelope byte-identical");
+            roundTripped
+                .Origin.Headers.Should()
+                .NotContainKey(
+                    MessagingHeaders.Exception,
+                    "a mutation the caller never asked storage to write must not leak into the row"
+                );
+        }
     }
 
     [Fact]
@@ -1569,8 +1217,11 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // given
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync("delayed-test", message, cancellationToken: AbortToken);
+        var storedMessage = await storage.StoreMessageAsync(
+            "delayed-test",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
 
         // when
         var act = async () => await storage.ChangePublishStateToDelayedAsync([storedMessage], AbortToken);
@@ -1649,52 +1300,127 @@ public abstract partial class DataStorageTestsBase : TestBase
         await act.Should().NotThrowAsync("missing rows must be skipped, not faulted on");
     }
 
-    [Fact]
-    public virtual async Task should_get_published_messages_of_need_retry()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_get_messages_of_need_retry(bool published)
     {
-        // given
-        var storage = GetStorage();
-        // when
-        var result = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
+        var result = await _PickUpRetriesAsync(GetStorage(), published);
 
-        // then
         result.Should().NotBeNull();
     }
 
-    [Fact]
-    public virtual async Task should_get_received_messages_of_need_retry()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_claim_retry_messages_by_lane_and_apply_batch_per_lane(bool published)
     {
-        // given
+        const int batchSize = 2;
+        var storage = CreateStorageWithRetryBatchSize(batchSize);
+        if (storage is null)
+        {
+            Assert.Skip("Storage does not expose a configurable retry-batch test seam");
+            return;
+        }
+
+        foreach (var lane in _AllLanes)
+        {
+            for (var index = 0; index < batchSize + 1; index++)
+            {
+                var name = published ? $"lane-batch-published-{lane}-{index}" : $"lane-batch-received-{lane}-{index}";
+                await _StoreFailedMessageAsync(
+                    storage,
+                    published,
+                    name,
+                    consumerIdentity: $"lane-batch-group-{lane}-{index}",
+                    lane: lane
+                );
+            }
+        }
+
+        foreach (var lane in _AllLanes)
+        {
+            var firstClaim = (await _PickUpLaneRetriesAsync(storage, published, lane)).ToList();
+            firstClaim.Should().HaveCount(batchSize);
+            firstClaim.Should().OnlyContain(message => (short)message.Lane == (short)lane);
+        }
+
+        foreach (var lane in _AllLanes)
+        {
+            var secondClaim = (await _PickUpLaneRetriesAsync(storage, published, lane)).ToList();
+            ((short)secondClaim.Should().ContainSingle().Which.Lane).Should().Be((short)lane);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_preserve_unsupported_lane_without_starving_retry(bool published)
+    {
+        const short unsupportedLane = 99;
         var storage = GetStorage();
-        // when
-        var result = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
+        var invalidId = await SeedUnsupportedLaneRetryRowAsync(
+            storage,
+            published,
+            unsupportedLane,
+            _Now().AddMinutes(-2),
+            AbortToken
+        );
+        if (invalidId is null)
+        {
+            Assert.Skip("Storage does not expose an authoritative raw retry-row test seam");
+            return;
+        }
 
-        // then
-        result.Should().NotBeNull();
-    }
+        Task<MediumMessage> storeHealthyAsync(MessageLane lane) =>
+            _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? $"unsupported-lane-published-{lane}" : $"unsupported-lane-received-{lane}",
+                origin: CreateMessage($"healthy-{published}-{lane}-{Guid.NewGuid():N}"),
+                consumerIdentity: $"unsupported-lane-group-{lane}",
+                lane: lane
+            );
 
-    [Fact]
-    public virtual Task should_claim_published_retry_messages_by_lane_and_apply_batch_per_lane()
-    {
-        return _ShouldClaimRetryMessagesByLaneAsync(published: true);
-    }
+        var stateBeforeClaim = await GetPersistedPoisonRetryStateAsync(storage, published, invalidId.Value, AbortToken);
+        stateBeforeClaim.Should().NotBeNull();
 
-    [Fact]
-    public virtual Task should_claim_received_retry_messages_by_lane_and_apply_batch_per_lane()
-    {
-        return _ShouldClaimRetryMessagesByLaneAsync(published: false);
-    }
+        var busMessage = await storeHealthyAsync(MessageLane.Bus);
+        var queueMessage = await storeHealthyAsync(MessageLane.Queue);
 
-    [Fact]
-    public virtual Task should_preserve_unsupported_lane_without_starving_published_retry()
-    {
-        return _ShouldPreserveUnsupportedLaneWithoutStarvingRetryAsync(published: true);
-    }
+        var busClaim = (await _PickUpLaneRetriesAsync(storage, published, MessageLane.Bus)).ToList();
+        busClaim.Should().ContainSingle(message => message.StorageId == busMessage.StorageId);
+        busClaim.Should().NotContain(message => message.StorageId == queueMessage.StorageId);
+        busClaim.Should().NotContain(message => message.StorageId == invalidId.Value);
+        (await GetPersistedPoisonRetryStateAsync(storage, published, invalidId.Value, AbortToken))
+            .Should()
+            .Be(stateBeforeClaim);
 
-    [Fact]
-    public virtual Task should_preserve_unsupported_lane_without_starving_received_retry()
-    {
-        return _ShouldPreserveUnsupportedLaneWithoutStarvingRetryAsync(published: false);
+        var expectedType = published ? MessageType.Publish : MessageType.Subscribe;
+        var unknownPage = await storage
+            .GetMonitoringApi()
+            .GetUnknownLaneMessagesAsync(
+                new UnknownLaneMessageQuery
+                {
+                    MessageType = expectedType,
+                    CurrentPage = 0,
+                    PageSize = 500,
+                },
+                AbortToken
+            );
+        unknownPage.Index.Should().Be(0);
+        unknownPage.Size.Should().Be(200);
+        var unknownView = unknownPage.Items.Should().ContainSingle().Subject;
+        unknownView.StorageId.Should().Be(invalidId.Value);
+        unknownView.MessageType.Should().Be(expectedType);
+        unknownView.RawLane.Should().Be(unsupportedLane);
+
+        var queueClaim = (await _PickUpLaneRetriesAsync(storage, published, MessageLane.Queue)).ToList();
+        queueClaim.Should().ContainSingle(message => message.StorageId == queueMessage.StorageId);
+        queueClaim.Should().NotContain(message => message.StorageId == invalidId.Value);
+        (await GetPersistedPoisonRetryStateAsync(storage, published, invalidId.Value, AbortToken))
+            .Should()
+            .Be(stateBeforeClaim);
     }
 
     [Guarantee("MSG-STORE-03")]
@@ -1709,9 +1435,8 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // given
         var storage = GetStorage();
-        var tableNames = GetTableNames();
-        var tableName = tableNames.GetPublishedTableName();
-        var timeout = DateTimeOffset.UtcNow.AddMinutes(-10);
+        var tableName = GetTableNames().GetPublishedTableName();
+        var timeout = _Now().AddMinutes(-10);
 
         // when
         var deletedCount = await storage.DeleteExpiresAsync(tableName, timeout, 100, AbortToken);
@@ -1733,100 +1458,44 @@ public abstract partial class DataStorageTestsBase : TestBase
         // Expiration cleanup must only delete Failed/Succeeded rows once NextRetryAt is cleared.
         var storage = GetStorage();
         var tableNames = GetTableNames();
-        var expiredAt = DateTimeOffset.UtcNow.AddMinutes(-10);
-        var cleanupCutoff = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var now = _Now();
+        var expiredAt = now.AddMinutes(-10);
+        var cleanupCutoff = now.AddMinutes(-1);
         var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(10));
-        var nextRetryAt = _Now().Add(retryDelay.Delay);
+        var nextRetryAt = now.Add(retryDelay.Delay);
 
-        var published = await storage.StoreMessageAsync(
-            "retry-expiration-published",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        published.ExpiresAt = expiredAt;
+        foreach (var published in _BothDirections)
+        {
+            var stored = await _StoreMessageAsync(
+                storage,
+                published,
+                published ? "retry-expiration-published" : "retry-expiration-received",
+                consumerIdentity: "retry-expiration-group"
+            );
+            stored.ExpiresAt = expiredAt;
+            (await _ChangeMessageStateAsync(storage, published, stored, StatusName.Failed, retryDelay: retryDelay))
+                .Should()
+                .BeTrue();
 
-        var publishedChanged = await storage.ChangePublishStateAsync(
-            published,
-            StatusName.Failed,
-            retryDelay: retryDelay,
-            cancellationToken: AbortToken
-        );
-        publishedChanged.Should().BeTrue();
+            var tableName = published ? tableNames.GetPublishedTableName() : tableNames.GetReceivedTableName();
+            (await storage.DeleteExpiresAsync(tableName, cleanupCutoff, 100, AbortToken)).Should().Be(0);
 
-        var received = await storage.StoreReceivedMessageAsync(
-            "retry-expiration-received",
-            "retry-expiration-group",
-            CreateMessage(),
-            AbortToken
-        );
-        received.ExpiresAt = expiredAt;
-
-        var receivedChanged = await storage.ChangeReceiveStateAsync(
-            received,
-            StatusName.Failed,
-            retryDelay: retryDelay,
-            cancellationToken: AbortToken
-        );
-        receivedChanged.Should().BeTrue();
-
-        // when
-        var deletedPublished = await storage.DeleteExpiresAsync(
-            tableNames.GetPublishedTableName(),
-            cleanupCutoff,
-            100,
-            AbortToken
-        );
-        var deletedReceived = await storage.DeleteExpiresAsync(
-            tableNames.GetReceivedTableName(),
-            cleanupCutoff,
-            100,
-            AbortToken
-        );
-
-        // then
-        deletedPublished.Should().Be(0);
-        deletedReceived.Should().Be(0);
-
-        var persistedPublished = await storage
-            .GetMonitoringApi()
-            .GetPublishedMessageAsync(published.StorageId, AbortToken);
-        persistedPublished.Should().NotBeNull();
-        persistedPublished!.NextRetryAt.Should().NotBeNull().And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
-
-        var persistedReceived = await storage
-            .GetMonitoringApi()
-            .GetReceivedMessageAsync(received.StorageId, AbortToken);
-        persistedReceived.Should().NotBeNull();
-        persistedReceived!.NextRetryAt.Should().NotBeNull().And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
+            var persisted = await _GetPersistedMessageAsync(storage, published, stored.StorageId);
+            persisted.Should().NotBeNull();
+            persisted!.NextRetryAt.Should().NotBeNull().And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
+        }
     }
 
-    [Fact]
-    public virtual async Task should_delete_published_message()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_delete_message(bool published)
     {
-        // given
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync("delete-test", message, cancellationToken: AbortToken);
+        var storedMessage = await _StoreMessageAsync(storage, published, "delete-test", consumerIdentity: "group");
 
-        // when
-        var deletedCount = await storage.DeletePublishedMessageAsync(storedMessage.StorageId, AbortToken);
+        var deletedCount = await _DeleteMessageAsync(storage, published, storedMessage.StorageId);
 
-        // then
-        deletedCount.Should().Be(1);
-    }
-
-    [Fact]
-    public virtual async Task should_delete_received_message()
-    {
-        // given
-        var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreReceivedMessageAsync("delete-test", "group", message, AbortToken);
-
-        // when
-        var deletedCount = await storage.DeleteReceivedMessageAsync(storedMessage.StorageId, AbortToken);
-
-        // then
         deletedCount.Should().Be(1);
     }
 
@@ -1868,10 +1537,9 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Range(0, 20)
             .Select(async i =>
             {
-                var message = CreateMessage();
                 var result = await storage.StoreMessageAsync(
                     $"concurrent-messageName-{i}",
-                    message,
+                    CreateMessage(),
                     cancellationToken: AbortToken
                 );
                 results.Add(result);
@@ -1895,7 +1563,7 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // given
         var storage = GetStorage();
-        var scheduledMessages = new List<MediumMessage>();
+        List<MediumMessage> scheduledMessages = [];
 
         // when
         await storage.ScheduleMessagesOfDelayedAsync(
@@ -1922,39 +1590,9 @@ public abstract partial class DataStorageTestsBase : TestBase
             return;
         }
 
-        var now = TimeProvider.GetUtcNow();
-        var later = await storage.StoreMessageAsync(
-            "delayed-claim-later",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-                ExpiresAt = now.AddSeconds(30),
-            },
-            cancellationToken: AbortToken
-        );
-        var earlier = await storage.StoreMessageAsync(
-            "delayed-claim-earlier",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-                ExpiresAt = now.AddSeconds(20),
-            },
-            cancellationToken: AbortToken
-        );
-        later.ExpiresAt = now.AddSeconds(30);
-        earlier.ExpiresAt = now.AddSeconds(20);
-        (await storage.ChangePublishStateAsync(later, StatusName.Delayed, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
-        (await storage.ChangePublishStateAsync(earlier, StatusName.Delayed, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var now = _Now();
+        var later = await _StoreDelayedMessageAsync(storage, "delayed-claim-later", now.AddSeconds(30));
+        var earlier = await _StoreDelayedMessageAsync(storage, "delayed-claim-earlier", now.AddSeconds(20));
 
         var claimed = await claimStorage.ClaimDelayedMessagesAsync(AbortToken);
 
@@ -1982,23 +1620,8 @@ public abstract partial class DataStorageTestsBase : TestBase
             return;
         }
 
-        var expiresAt = TimeProvider.GetUtcNow().AddSeconds(30);
-        var stored = await storage.StoreMessageAsync(
-            "delayed-claim-short-timeout",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-                ExpiresAt = expiresAt,
-            },
-            cancellationToken: AbortToken
-        );
-        stored.ExpiresAt = expiresAt;
-        (await storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var expiresAt = _Now().AddSeconds(30);
+        var stored = await _StoreDelayedMessageAsync(storage, "delayed-claim-short-timeout", expiresAt);
 
         var claimed = await claimStorage.ClaimDelayedMessagesAsync(AbortToken);
 
@@ -2032,23 +1655,11 @@ public abstract partial class DataStorageTestsBase : TestBase
             return;
         }
 
-        var expiresAt = TimeProvider.GetUtcNow().AddSeconds(30);
-        var stored = await storage.StoreMessageAsync(
+        var stored = await _StoreDelayedMessageAsync(
+            storage,
             "delayed-claim-flush-clears-lease",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-                ExpiresAt = expiresAt,
-            },
-            cancellationToken: AbortToken
+            _Now().AddSeconds(30)
         );
-        stored.ExpiresAt = expiresAt;
-        (await storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
 
         // Claim it — stamps a future-dated ownership lease and moves it to Queued.
         var claimed = await claimStorage.ClaimDelayedMessagesAsync(AbortToken);
@@ -2079,27 +1690,15 @@ public abstract partial class DataStorageTestsBase : TestBase
         }
 
         const int messageCount = 8;
-        var now = TimeProvider.GetUtcNow();
-        var storageIds = new HashSet<Guid>();
+        var now = _Now();
+        HashSet<Guid> storageIds = [];
         for (var index = 0; index < messageCount; index++)
         {
-            var expiresAt = now.AddSeconds(10 + index);
-            var stored = await storage.StoreMessageAsync(
+            var stored = await _StoreDelayedMessageAsync(
+                storage,
                 $"concurrent-delayed-claim-{index}",
-                new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = CreateMessage(),
-                    Content = string.Empty,
-                    Lane = MessageLane.Bus,
-                    ExpiresAt = expiresAt,
-                },
-                cancellationToken: AbortToken
+                now.AddSeconds(10 + index)
             );
-            stored.ExpiresAt = expiresAt;
-            (await storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
-                .Should()
-                .BeTrue();
             storageIds.Add(stored.StorageId);
         }
 
@@ -2135,8 +1734,11 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         // given
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync("state-transition", message, cancellationToken: AbortToken);
+        var storedMessage = await storage.StoreMessageAsync(
+            "state-transition",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
 
         // when - transition through states
         await storage.ChangePublishStateAsync(storedMessage, StatusName.Scheduled, cancellationToken: AbortToken);
@@ -2149,18 +1751,9 @@ public abstract partial class DataStorageTestsBase : TestBase
     [Fact]
     public virtual async Task should_handle_failed_message_state()
     {
-        // given
+        // given, when
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync("failed-state", message, cancellationToken: AbortToken);
-
-        // when
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
+        var storedMessage = await _StoreFailedMessageAsync(storage, published: true, "failed-state");
 
         // then — the failed message should appear in retry results once its scheduled retry time is due.
         var retriable = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
@@ -2173,30 +1766,28 @@ public abstract partial class DataStorageTestsBase : TestBase
     // -------------------------------------------------------------------------
 
     [Guarantee("MSG-RETRY-01")]
-    [Fact]
-    public virtual async Task should_not_return_published_message_with_failed_status_and_null_next_retry_at()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, 3600)]
+    [InlineData(false, null)]
+    [InlineData(false, 3600)]
+    public virtual async Task should_not_return_failed_message_when_not_due(bool published, int? delaySeconds)
     {
-        // given — a Failed message with NextRetryAt = NULL represents a permanent failure
-        // (Stop classification). It must NOT be returned by the retry-pickup query.
+        // given — Failed with NextRetryAt = NULL (Stop classification) or in the future must NOT be picked up.
         var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "failed-null-next-retry",
-            message,
-            cancellationToken: AbortToken
-        );
+        var name = delaySeconds is null ? "failed-null-next-retry" : "failed-future-next-retry";
+        var retryDelay = delaySeconds is { } seconds
+            ? RetryDelay.Exactly(TimeSpan.FromSeconds(seconds))
+            : (RetryDelay?)null;
+        var storedMessage = await _StoreMessageAsync(storage, published, name, consumerIdentity: "test-group");
 
         // when
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: null,
-            cancellationToken: AbortToken
-        );
+        await _ChangeMessageStateAsync(storage, published, storedMessage, StatusName.Failed, retryDelay: retryDelay);
 
         // then
-        var retriable = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
-        retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
+        (await _PickUpRetriesAsync(storage, published))
+            .Should()
+            .NotContain(m => m.StorageId == storedMessage.StorageId);
     }
 
     [Guarantee("MSG-STORE-01")]
@@ -2208,10 +1799,9 @@ public abstract partial class DataStorageTestsBase : TestBase
         // relay sweep can both attempt the same row in a narrow window, so once one of them seals
         // it, the row must reject any late state change AND never be returned by the retry pickup.
         var storage = GetStorage();
-        var message = CreateMessage();
         var storedMessage = await storage.StoreMessageAsync(
             "succeeded-terminal-seal",
-            message,
+            CreateMessage(),
             cancellationToken: AbortToken
         );
 
@@ -2240,182 +1830,56 @@ public abstract partial class DataStorageTestsBase : TestBase
 
     [Guarantee("MSG-RETRY-01")]
     [Fact]
-    public virtual async Task should_not_return_published_message_with_future_next_retry_at()
-    {
-        // given — a Failed message scheduled for the future must NOT be returned until its
-        // retry time is due (the query predicate is NextRetryAt <= now()).
-        var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "failed-future-next-retry",
-            message,
-            cancellationToken: AbortToken
-        );
-
-        // when
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.FromHours(1)),
-            cancellationToken: AbortToken
-        );
-
-        // then
-        var retriable = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
-        retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
-    }
-
-    [Guarantee("MSG-RETRY-01")]
-    [Fact]
-    public virtual async Task should_not_return_received_message_with_failed_status_and_null_next_retry_at()
-    {
-        // given — a Failed received message with NextRetryAt = NULL must NOT be returned.
-        var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
-            "failed-null-next-retry",
-            "test-group",
-            message,
-            AbortToken
-        );
-
-        // when
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: null,
-            cancellationToken: AbortToken
-        );
-
-        // then
-        var retriable = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-        retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
-    }
+    public virtual Task should_not_return_leased_published_message_until_lease_expires() =>
+        _ShouldNotReturnLeasedMessageUntilLeaseExpiresAsync(published: true);
 
     [Fact]
-    public virtual async Task should_not_return_received_message_with_future_next_retry_at()
-    {
-        // given — a Failed received message scheduled for the future must NOT be returned
-        // until its retry time is due.
-        var storage = GetStorage();
-        var message = CreateMessage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
-            "failed-future-next-retry",
-            "test-group",
-            message,
-            AbortToken
-        );
+    public virtual Task should_not_return_leased_received_message_until_lease_expires() =>
+        _ShouldNotReturnLeasedMessageUntilLeaseExpiresAsync(published: false);
 
-        // when
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.FromHours(1)),
-            cancellationToken: AbortToken
-        );
-
-        // then
-        var retriable = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-        retriable.Should().NotContain(m => m.StorageId == storedMessage.StorageId);
-    }
-
-    [Guarantee("MSG-RETRY-01")]
-    [Fact]
-    public virtual async Task should_not_return_leased_published_message_until_lease_expires()
+    private async Task _ShouldNotReturnLeasedMessageUntilLeaseExpiresAsync(bool published)
     {
         // Verifies the lease/pickup contract:
         //   1. A live lease excludes the row from retry pickup.
         //   2. After the lease window elapses, the row is eligible again.
-        //
-        // The lease-contention guard from PR #254 review #15 rejects an attempt to overwrite an
-        // active lease with a past timestamp — so the old "negative-timestamp trick" no longer
-        // works. The test instead writes a short real-clock lease and waits for it to expire,
-        // matching how production code would observe lease expiry.
+        // The lease-contention guard rejects overwriting an active lease with a past timestamp, so the test writes
+        // a short lease and elapses past it, matching how production code observes lease expiry.
         var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "leased-published",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
+        var storedMessage = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            published ? "leased-published" : "leased-received",
+            consumerIdentity: "test-group"
         );
 
         var leaseWindow = TimeSpan.FromMilliseconds(500);
-        var leased = await storage.LeasePublishAsync(storedMessage, leaseWindow, AbortToken);
-
-        leased.Should().BeTrue();
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
+        (await _LeaseAsync(storage, published, storedMessage, leaseWindow)).Should().BeTrue();
+        (await _PickUpRetriesAsync(storage, published))
             .Should()
             .NotContain(m => m.StorageId == storedMessage.StorageId);
 
         await _ElapseAsync(leaseWindow + TimeSpan.FromMilliseconds(250));
 
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == storedMessage.StorageId);
-    }
-
-    [Fact]
-    public virtual async Task should_not_return_leased_received_message_until_lease_expires()
-    {
-        // Asymmetric coverage parity with the published-lease test above. See that method for
-        // the rationale behind the short real-clock lease window.
-        var storage = GetStorage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
-            "leased-received",
-            "test-group",
-            CreateMessage(),
-            AbortToken
-        );
-
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-
-        var leaseWindow = TimeSpan.FromMilliseconds(500);
-        var leased = await storage.LeaseReceiveAsync(storedMessage, leaseWindow, AbortToken);
-
-        leased.Should().BeTrue();
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == storedMessage.StorageId);
-
-        await _ElapseAsync(leaseWindow + TimeSpan.FromMilliseconds(250));
-
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == storedMessage.StorageId);
+        (await _PickUpRetriesAsync(storage, published)).Should().Contain(m => m.StorageId == storedMessage.StorageId);
     }
 
     [Guarantee("MSG-LEASE-03")]
-    [Fact]
-    public virtual async Task should_use_database_clock_when_reclaiming_published_retry_lease()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_use_database_clock_when_reclaiming_retry_lease(bool published)
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
-
         var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "db-clock-published-retry",
-            CreateMessage(),
-            cancellationToken: AbortToken
+        var storedMessage = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            published ? "db-clock-published-retry" : "db-clock-received-retry",
+            consumerIdentity: "db-clock-group"
         );
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-        (await storage.LeasePublishAsync(storedMessage, TimeSpan.FromMinutes(30), AbortToken)).Should().BeTrue();
+        (await _LeaseAsync(storage, published, storedMessage, TimeSpan.FromMinutes(30))).Should().BeTrue();
 
-        (await fastClockStorage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
+        (await _PickUpRetriesAsync(fastClockStorage, published))
             .Should()
             .NotContain(m => m.StorageId == storedMessage.StorageId);
     }
@@ -2423,42 +1887,22 @@ public abstract partial class DataStorageTestsBase : TestBase
     public virtual async Task should_stamp_fresh_dispatch_lease_from_database_clock(bool published, bool reserveAttempt)
     {
         var skewedStorage = _CreateRelationalClockSkewStorage();
-        var databaseTimeBefore = await GetDatabaseUtcNowAsync(AbortToken);
-        if (databaseTimeBefore is null)
-        {
-            Assert.Skip("Storage does not expose a relational database-clock test seam");
-        }
+        var databaseTimeBeforeUtc = await _GetDatabaseUtcNowOrSkipAsync();
 
         var storage = GetStorage();
-        var message = published
-            ? await storage.StoreMessageAsync("db-clock-dispatch-lease", CreateMessage(), cancellationToken: AbortToken)
-            : await storage.StoreReceivedMessageAsync(
-                "db-clock-dispatch-lease",
-                "db-clock-dispatch-group",
-                CreateMessage(),
-                AbortToken
-            );
+        var message = await _StoreMessageAsync(
+            storage,
+            published,
+            "db-clock-dispatch-lease",
+            consumerIdentity: "db-clock-dispatch-group"
+        );
         var originalOwner = NodeMembership.SetIdentity($"database-clock-{published}-{reserveAttempt}");
         var leaseDuration = TimeSpan.FromSeconds(5);
         message.InlineAttempts = reserveAttempt ? 1 : 0;
 
-        var acquired = (published, reserveAttempt) switch
-        {
-            (true, false) => await skewedStorage.LeasePublishAsync(message, leaseDuration, AbortToken),
-            (true, true) => await skewedStorage.LeasePublishAndReserveAttemptAsync(
-                message,
-                leaseDuration,
-                originalInlineAttempts: 0,
-                AbortToken
-            ),
-            (false, false) => await skewedStorage.LeaseReceiveAsync(message, leaseDuration, AbortToken),
-            (false, true) => await skewedStorage.LeaseReceiveAndReserveAttemptAsync(
-                message,
-                leaseDuration,
-                originalInlineAttempts: 0,
-                AbortToken
-            ),
-        };
+        var acquired = reserveAttempt
+            ? await _LeaseAndReserveAsync(skewedStorage, published, message, leaseDuration, originalInlineAttempts: 0)
+            : await _LeaseAsync(skewedStorage, published, message, leaseDuration);
 
         var databaseTimeAfter = await GetDatabaseUtcNowAsync(AbortToken);
         var persisted = await GetPersistedLeaseIdentityAsync(published, message.StorageId, AbortToken);
@@ -2466,10 +1910,6 @@ public abstract partial class DataStorageTestsBase : TestBase
         databaseTimeAfter.Should().NotBeNull();
         persisted.Should().NotBeNull();
         var persistedLease = persisted!.Value;
-        var databaseTimeBeforeUtc = new DateTimeOffset(
-            DateTime.SpecifyKind(databaseTimeBefore.Value, DateTimeKind.Utc),
-            TimeSpan.Zero
-        );
         var databaseTimeAfterUtc = new DateTimeOffset(
             DateTime.SpecifyKind(databaseTimeAfter!.Value, DateTimeKind.Utc),
             TimeSpan.Zero
@@ -2485,35 +1925,9 @@ public abstract partial class DataStorageTestsBase : TestBase
             .And.BeOnOrBefore(databaseTimeAfterUtc.Add(leaseDuration));
 
         NodeMembership.SetIdentity("database-clock-contender");
-        var reacquired = published
-            ? await skewedStorage.LeasePublishAsync(message, leaseDuration, AbortToken)
-            : await skewedStorage.LeaseReceiveAsync(message, leaseDuration, AbortToken);
-        reacquired.Should().BeFalse("the database-authored lease is still active");
-    }
-
-    [Fact]
-    public virtual async Task should_use_database_clock_when_reclaiming_received_retry_lease()
-    {
-        var fastClockStorage = _CreateRelationalClockSkewStorage();
-
-        var storage = GetStorage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
-            "db-clock-received-retry",
-            "db-clock-group",
-            CreateMessage(),
-            AbortToken
-        );
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-        (await storage.LeaseReceiveAsync(storedMessage, TimeSpan.FromMinutes(30), AbortToken)).Should().BeTrue();
-
-        (await fastClockStorage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
+        (await _LeaseAsync(skewedStorage, published, message, leaseDuration))
             .Should()
-            .NotContain(m => m.StorageId == storedMessage.StorageId);
+            .BeFalse("the database-authored lease is still active");
     }
 
     [Fact]
@@ -2523,17 +1937,7 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         var deadOwner = NodeMembership.SetIdentity("db-clock-dead-owner");
         var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "db-clock-dead-owner-reclaim",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
+        var storedMessage = await _StoreFailedMessageAsync(storage, published: true, "db-clock-dead-owner-reclaim");
         (await storage.LeasePublishAsync(storedMessage, TimeSpan.FromMinutes(30), AbortToken)).Should().BeTrue();
 
         (await fastClockStorage.ReclaimDeadPublishedOwnersAsync([NodeMembership.OwnerTag(deadOwner)], AbortToken))
@@ -2550,109 +1954,43 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         var fastClockStorage = _CreateRelationalClockSkewStorage();
         var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "db-clock-retry-stamp",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        await storage.ChangePublishStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
+        var storedMessage = await _StoreFailedMessageAsync(storage, published: true, "db-clock-retry-stamp");
 
-        var claimed = (await fastClockStorage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(m => m.StorageId == storedMessage.StorageId)
-            .Subject;
-
-        claimed
-            .Lease.ExpiresAt.Should()
-            .BeAfter(DateTimeOffset.UtcNow)
-            .And.BeBefore(DateTimeOffset.UtcNow.AddMinutes(10));
+        var claimed = await _ClaimSingleRetryAsync(fastClockStorage, published: true, storedMessage.StorageId);
+        var now = _Now();
+        claimed.Lease.ExpiresAt.Should().BeAfter(now).And.BeBefore(now.AddMinutes(10));
     }
 
     [Guarantee("MSG-LEASE-03")]
-    [Fact]
-    public virtual async Task should_decide_published_retry_due_on_database_clock()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_decide_retry_due_on_database_clock(bool published)
     {
         // The application clocks are an hour off the database's in both directions; only the database clock decides.
-        var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
+        var lateClockStorage = _CreateRelationalSchedulingClockStorage();
         var fastClockStorage = _CreateRelationalClockSkewStorage();
         var storage = GetStorage();
-        var due = await storage.StoreMessageAsync(
-            "db-clock-due-published",
-            CreateMessage(),
-            cancellationToken: AbortToken
+        var suffix = published ? "published" : "received";
+        var due = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            $"db-clock-due-{suffix}",
+            consumerIdentity: "db-clock-group"
         );
-        var notDue = await storage.StoreMessageAsync(
-            "db-clock-not-due-published",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        await storage.ChangePublishStateAsync(
-            due,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-        await storage.ChangePublishStateAsync(
-            notDue,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(30)),
-            cancellationToken: AbortToken
+        var notDue = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            $"db-clock-not-due-{suffix}",
+            RetryDelay.Exactly(TimeSpan.FromMinutes(30)),
+            consumerIdentity: "db-clock-group"
         );
 
         // The behind clock claims first: a claim leases what it returns, so the other would take the due row.
-        (await lateClockStorage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
+        (await _PickUpRetriesAsync(lateClockStorage, published))
             .Should()
             .Contain(m => m.StorageId == due.StorageId, "an application clock running behind must not hold it back");
-        (await fastClockStorage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .NotContain(
-                m => m.StorageId == notDue.StorageId,
-                "an application clock running ahead must not make it due"
-            );
-    }
-
-    [Guarantee("MSG-LEASE-03")]
-    [Fact]
-    public virtual async Task should_decide_received_retry_due_on_database_clock()
-    {
-        var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
-        var fastClockStorage = _CreateRelationalClockSkewStorage();
-        var storage = GetStorage();
-        var due = await storage.StoreReceivedMessageAsync(
-            "db-clock-due-received",
-            "db-clock-group",
-            CreateMessage(),
-            AbortToken
-        );
-        var notDue = await storage.StoreReceivedMessageAsync(
-            "db-clock-not-due-received",
-            "db-clock-group",
-            CreateMessage(),
-            AbortToken
-        );
-        await storage.ChangeReceiveStateAsync(
-            due,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-        await storage.ChangeReceiveStateAsync(
-            notDue,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(30)),
-            cancellationToken: AbortToken
-        );
-
-        // The behind clock claims first: a claim leases what it returns, so the other would take the due row.
-        (await lateClockStorage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == due.StorageId, "an application clock running behind must not hold it back");
-        (await fastClockStorage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
+        (await _PickUpRetriesAsync(fastClockStorage, published))
             .Should()
             .NotContain(
                 m => m.StorageId == notDue.StorageId,
@@ -2670,45 +2008,35 @@ public abstract partial class DataStorageTestsBase : TestBase
         bool applicationClockAhead
     )
     {
-        var skew = applicationClockAhead ? TimeSpan.FromHours(1) : TimeSpan.FromHours(-1);
-        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.Add(skew));
-        var skewedStorage = CreateStorageWithTimeProvider(clock);
-        if (skewedStorage is null)
-        {
-            Assert.Skip("Storage does not expose a relational clock-skew test seam");
-        }
+        var skewedStorage = _CreateSkewedStorage(
+            applicationClockAhead ? TimeSpan.FromHours(1) : TimeSpan.FromHours(-1),
+            "Storage does not expose a relational clock-skew test seam"
+        );
 
         var storage = GetStorage();
-        var message = published
-            ? await storage.StoreMessageAsync("db-clock-core-retry", CreateMessage(), cancellationToken: AbortToken)
-            : await storage.StoreReceivedMessageAsync(
-                "db-clock-core-retry",
-                "db-clock-core-retry-group",
-                CreateMessage(),
-                AbortToken
-            );
-        var leased = published
-            ? await skewedStorage.LeasePublishAsync(message, TimeSpan.FromMinutes(1), AbortToken)
-            : await skewedStorage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken);
-        leased.Should().BeTrue();
+        var message = await _StoreMessageAsync(
+            storage,
+            published,
+            "db-clock-core-retry",
+            consumerIdentity: "db-clock-core-retry-group"
+        );
+        (await _LeaseAsync(skewedStorage, published, message, TimeSpan.FromMinutes(1))).Should().BeTrue();
 
         // The inline budget is spent, so Core hands the row to the persisted-retry processor after the delay. A publish
         // takes it from the host retry strategy; a consume takes it from the consumer's failure policy.
         var policy = new MessagingOptions().RetryPolicy;
         var retryDelay = TimeSpan.FromSeconds(3);
         var state = published
-            ? Headless.Messaging.Retry.RetryHelper.ResolveNextState(
-                Headless.Messaging.Retry.MessagingRetryDecision.Continue(retryDelay),
+            ? RetryHelper.ResolveNextState(
+                MessagingRetryDecision.Continue(retryDelay),
                 inlineRetries: policy.RetryStrategy.MaxRetryAttempts,
                 policy
             )
-            : Headless.Messaging.Retry.RetryHelper.ResolveNextState(
-                Headless.Messaging.Retry.MessagingRetryDecision.Continue(retryDelay),
+            : RetryHelper.ResolveNextState(
+                MessagingRetryDecision.Continue(retryDelay),
                 retries: message.Retries,
                 inlineRetries: 0,
-                new Headless.Messaging.Retry.ConsumeRetryBudget(
-                    new Headless.Reliability.FailurePolicyBuilder().Delayed(1, retryDelay, retryDelay).Build()
-                ),
+                new ConsumeRetryBudget(new FailurePolicyBuilder().Delayed(1, retryDelay, retryDelay).Build()),
                 policy.InitialDispatchGrace
             );
         state.IsInlineRetryInFlight.Should().BeFalse();
@@ -2716,34 +2044,20 @@ public abstract partial class DataStorageTestsBase : TestBase
         message.Retries++;
 
         var databaseTimeBefore = await _GetDatabaseUtcNowOrSkipAsync();
-        var changed = published
-            ? await skewedStorage.ChangePublishRetryStateAsync(
-                message,
-                state.NextStatus,
-                MessageContentWrite.Preserve,
-                state.NextRetry,
-                keepLease: false,
-                originalRetries,
-                originalInlineAttempts: message.InlineAttempts,
-                AbortToken
-            )
-            : await skewedStorage.ChangeReceiveRetryStateAsync(
-                message,
-                state.NextStatus,
-                MessageContentWrite.Preserve,
-                state.NextRetry,
-                keepLease: false,
-                originalRetries,
-                originalInlineAttempts: message.InlineAttempts,
-                AbortToken
-            );
+        var changed = await _ChangeRetryStateAsync(
+            skewedStorage,
+            published,
+            message,
+            state.NextStatus,
+            MessageContentWrite.Preserve,
+            state.NextRetry,
+            originalRetries,
+            message.InlineAttempts
+        );
         var databaseTimeAfter = await _GetDatabaseUtcNowOrSkipAsync();
         changed.Should().BeTrue();
 
-        var monitoring = storage.GetMonitoringApi();
-        var persisted = published
-            ? await monitoring.GetPublishedMessageAsync(message.StorageId, AbortToken)
-            : await monitoring.GetReceivedMessageAsync(message.StorageId, AbortToken);
+        var persisted = await _GetPersistedMessageAsync(storage, published, message.StorageId);
         persisted.Should().NotBeNull();
         persisted!
             .NextRetryAt.Should()
@@ -2754,10 +2068,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .Should()
             .NotContain(m => m.StorageId == message.StorageId, "the delay has not elapsed on the database");
 
-        await Task.Delay(
-            persisted.NextRetryAt!.Value - databaseTimeBefore + TimeSpan.FromMilliseconds(250),
-            AbortToken
-        );
+        await _ElapseAsync(persisted.NextRetryAt!.Value - databaseTimeBefore + TimeSpan.FromMilliseconds(250));
 
         (await _PickUpRetriesAsync(skewedStorage, published))
             .Should()
@@ -2769,10 +2080,8 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         // given — a consumer that waits 1, 2, then (capped) 3 minutes. Each failed delayed attempt persists its delay
         // as a duration that the store adds to its own clock, so NextRetryAt - storage now is the policy delay.
-        var policy = new Headless.Reliability.FailurePolicyBuilder()
-            .Delayed(4, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3))
-            .Build();
-        var budget = new Headless.Messaging.Retry.ConsumeRetryBudget(policy);
+        var policy = new FailurePolicyBuilder().Delayed(4, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3)).Build();
+        var budget = new ConsumeRetryBudget(policy);
         var grace = new MessagingOptions().RetryPolicy.InitialDispatchGrace;
         var storage = GetStorage();
         var message = await storage.StoreReceivedMessageAsync(
@@ -2782,14 +2091,14 @@ public abstract partial class DataStorageTestsBase : TestBase
             AbortToken
         );
         var monitoring = storage.GetMonitoringApi();
-        var observed = new List<TimeSpan>();
+        List<TimeSpan> observed = [];
 
         for (var n = 1; n <= 4; n++)
         {
             (await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
             var expected = policy.GetDelayedRetryBaseDelay(n);
-            var state = Headless.Messaging.Retry.RetryHelper.ResolveNextState(
-                Headless.Messaging.Retry.MessagingRetryDecision.Continue(expected),
+            var state = RetryHelper.ResolveNextState(
+                MessagingRetryDecision.Continue(expected),
                 retries: message.Retries,
                 inlineRetries: 0,
                 budget,
@@ -2837,12 +2146,8 @@ public abstract partial class DataStorageTestsBase : TestBase
             : TimeProvider.GetUtcNow();
     }
 
-    private static async Task<IEnumerable<MediumMessage>> _PickUpRetriesAsync(IDataStorage storage, bool published)
-    {
-        return published
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-    }
+    private static Task<IEnumerable<MediumMessage>> _PickUpRetriesAsync(IDataStorage storage, bool published) =>
+        _PickUpLaneRetriesAsync(storage, published, MessageLane.Bus).AsTask();
 
     private async Task<DateTimeOffset> _GetDatabaseUtcNowOrSkipAsync()
     {
@@ -2861,33 +2166,30 @@ public abstract partial class DataStorageTestsBase : TestBase
     [InlineData(false)]
     public virtual async Task should_stamp_initial_dispatch_grace_from_database_clock(bool published)
     {
-        var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
-        var before = DateTimeOffset.UtcNow;
+        var lateClockStorage = _CreateRelationalSchedulingClockStorage();
+        var before = _Now();
 
-        var stored = published
-            ? await lateClockStorage.StoreMessageAsync("db-clock-grace", CreateMessage(), cancellationToken: AbortToken)
-            : await lateClockStorage.StoreReceivedMessageAsync(
-                "db-clock-grace",
-                "db-clock-grace-group",
-                CreateMessage(),
-                AbortToken
-            );
+        var stored = await _StoreMessageAsync(
+            lateClockStorage,
+            published,
+            "db-clock-grace",
+            consumerIdentity: "db-clock-grace-group"
+        );
 
         // The container clock and the test host clock agree to well within a minute; the skew is an hour.
         stored.Added.Should().BeCloseTo(before, TimeSpan.FromMinutes(1));
         stored.NextRetryAt.Should().NotBeNull();
         (stored.NextRetryAt!.Value - stored.Added).Should().Be(new MessagingOptions().RetryPolicy.InitialDispatchGrace);
-        var pickedUp = published
-            ? await lateClockStorage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await lateClockStorage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-        pickedUp.Should().NotContain(m => m.StorageId == stored.StorageId, "the grace has not elapsed on the database");
+        (await _PickUpRetriesAsync(lateClockStorage, published))
+            .Should()
+            .NotContain(m => m.StorageId == stored.StorageId, "the grace has not elapsed on the database");
     }
 
     [Guarantee("MSG-RETRY-08")]
     [Fact]
     public virtual async Task should_decide_delayed_message_due_on_database_clock()
     {
-        var lateClockStorage = _CreateRelationalSchedulingClockStorage().Storage;
+        var lateClockStorage = _CreateRelationalSchedulingClockStorage();
         var fastClockStorage = _CreateRelationalClockSkewStorage();
         if (
             lateClockStorage is not IDelayedMessageClaimStorage lateClaimer
@@ -2898,18 +2200,19 @@ public abstract partial class DataStorageTestsBase : TestBase
             return;
         }
 
+        var now = _Now();
         var notDue = await fastClockStorage.StoreScheduledMessageAsync(
             "db-clock-delayed-not-due",
-            _CreateScheduledEnvelope(),
-            DateTimeOffset.UtcNow.AddMinutes(30),
+            _CreateEnvelope(),
+            now.AddMinutes(30),
             cancellationToken: AbortToken
         );
         // Ninety seconds out: past the one-minute window that stores a message as Queued for its publisher, inside
         // the two-minute window the delayed claim looks ahead.
         var due = await lateClockStorage.StoreScheduledMessageAsync(
             "db-clock-delayed-due",
-            _CreateScheduledEnvelope(),
-            DateTimeOffset.UtcNow.AddSeconds(90),
+            _CreateEnvelope(),
+            now.AddSeconds(90),
             cancellationToken: AbortToken
         );
 
@@ -2925,34 +2228,17 @@ public abstract partial class DataStorageTestsBase : TestBase
             );
     }
 
-    private MediumMessage _CreateScheduledEnvelope()
-    {
-        return new MediumMessage
-        {
-            StorageId = Guid.Empty,
-            Origin = CreateMessage(),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-        };
-    }
-
     [Fact]
     public virtual async Task should_return_unstored_snapshot_when_redelivery_hits_active_receive_lease()
     {
         var storage = GetStorage();
         var message = CreateMessage();
-        var storedMessage = await storage.StoreReceivedMessageAsync(
+        var storedMessage = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
             "active-lease-redelivery",
-            "test-group",
-            message,
-            AbortToken
-        );
-
-        await storage.ChangeReceiveStateAsync(
-            storedMessage,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
+            origin: message,
+            consumerIdentity: "test-group"
         );
         var leased = await storage.LeaseReceiveAsync(storedMessage, TimeSpan.FromMinutes(5), AbortToken);
         var beforeRedelivery = Capabilities.SupportsMonitoringApi
@@ -3061,10 +2347,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     /// <summary>Runs one failed attempt on a stored row and persists it for a retry after <paramref name="delay"/>.</summary>
     private static async Task _FailReceivedAttemptAsync(IDataStorage storage, MediumMessage message, RetryDelay delay)
     {
-        message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(1), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveNextInlineAttemptAsync(storage, message);
 
         message.Retries++;
         message.ExceptionInfo = _RedeliveryFailure;
@@ -3084,55 +2367,41 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeTrue();
     }
 
-    [Fact]
-    public virtual async Task should_reclaim_published_retry_row_owned_by_dead_node()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_reclaim_retry_row_owned_by_dead_node(bool published)
     {
         var storage = GetStorage();
-        var deadOwner = NodeMembership.SetIdentity("dead-published-owner");
-        var deadOwned = await _StoreFailedPublishedMessageAsync("dead-owned-published");
-        var deadLease = await storage.LeasePublishAsync(deadOwned, TimeSpan.FromHours(1), AbortToken);
-        deadLease.Should().BeTrue("the dead-owned row must be actively leased before reclaim runs");
+        var suffix = published ? "published" : "received";
+        var deadOwner = NodeMembership.SetIdentity($"dead-{suffix}-owner");
+        var deadOwned = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            $"dead-owned-{suffix}",
+            consumerIdentity: "dead-group"
+        );
+        (await _LeaseAsync(storage, published, deadOwned, _FutureLease()))
+            .Should()
+            .BeTrue("the dead-owned row must be actively leased before reclaim runs");
 
-        var liveOwner = NodeMembership.SetIdentity("live-published-owner");
-        var liveOwned = await _StoreFailedPublishedMessageAsync("live-owned-published");
-        var liveLease = await storage.LeasePublishAsync(liveOwned, TimeSpan.FromHours(1), AbortToken);
-        liveLease.Should().BeTrue("the live-owned row must be actively leased before reclaim runs");
+        var liveOwner = NodeMembership.SetIdentity($"live-{suffix}-owner");
+        var liveOwned = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            $"live-owned-{suffix}",
+            consumerIdentity: "live-group"
+        );
+        (await _LeaseAsync(storage, published, liveOwned, _FutureLease()))
+            .Should()
+            .BeTrue("the live-owned row must be actively leased before reclaim runs");
 
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
+        (await _PickUpRetriesAsync(storage, published))
             .Should()
             .NotContain(m => m.StorageId == deadOwned.StorageId || m.StorageId == liveOwned.StorageId);
 
-        var reclaimed = await storage.ReclaimDeadPublishedOwnersAsync([NodeMembership.OwnerTag(deadOwner)], AbortToken);
-
-        reclaimed.Should().Be(1);
-        var retriable = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)).ToList();
-        retriable.Should().Contain(m => m.StorageId == deadOwned.StorageId);
-        retriable.Should().NotContain(m => m.StorageId == liveOwned.StorageId);
-        NodeMembership.OwnerTag(deadOwner).Should().NotBe(NodeMembership.OwnerTag(liveOwner));
-    }
-
-    [Fact]
-    public virtual async Task should_reclaim_received_retry_row_owned_by_dead_node()
-    {
-        var storage = GetStorage();
-        var deadOwner = NodeMembership.SetIdentity("dead-received-owner");
-        var deadOwned = await _StoreFailedReceivedMessageAsync("dead-owned-received", "dead-group");
-        var deadLease = await storage.LeaseReceiveAsync(deadOwned, TimeSpan.FromHours(1), AbortToken);
-        deadLease.Should().BeTrue("the dead-owned row must be actively leased before reclaim runs");
-
-        var liveOwner = NodeMembership.SetIdentity("live-received-owner");
-        var liveOwned = await _StoreFailedReceivedMessageAsync("live-owned-received", "live-group");
-        var liveLease = await storage.LeaseReceiveAsync(liveOwned, TimeSpan.FromHours(1), AbortToken);
-        liveLease.Should().BeTrue("the live-owned row must be actively leased before reclaim runs");
-
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == deadOwned.StorageId || m.StorageId == liveOwned.StorageId);
-
-        var reclaimed = await storage.ReclaimDeadReceivedOwnersAsync([NodeMembership.OwnerTag(deadOwner)], AbortToken);
-
-        reclaimed.Should().Be(1);
-        var retriable = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).ToList();
+        (await _ReclaimDeadOwnersAsync(storage, published, [NodeMembership.OwnerTag(deadOwner)])).Should().Be(1);
+        var retriable = (await _PickUpRetriesAsync(storage, published)).ToList();
         retriable.Should().Contain(m => m.StorageId == deadOwned.StorageId);
         retriable.Should().NotContain(m => m.StorageId == liveOwned.StorageId);
         NodeMembership.OwnerTag(deadOwner).Should().NotBe(NodeMembership.OwnerTag(liveOwner));
@@ -3147,8 +2416,8 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         NodeMembership.ClusterName = "billing";
         var identity = NodeMembership.SetIdentity("shared-host", incarnation: 3);
-        var otherClusterOwned = await _StoreFailedPublishedMessageAsync("other-cluster-published");
-        (await storage.LeasePublishAsync(otherClusterOwned, TimeSpan.FromHours(1), AbortToken)).Should().BeTrue();
+        var otherClusterOwned = await _StoreFailedMessageAsync(storage, published: true, "other-cluster-published");
+        (await storage.LeasePublishAsync(otherClusterOwned, _FutureLease(), AbortToken)).Should().BeTrue();
         var otherClusterTag = NodeMembership.OwnerTag(identity);
 
         NodeMembership.ClusterName = "orders";
@@ -3168,67 +2437,62 @@ public abstract partial class DataStorageTestsBase : TestBase
         var owner = NodeMembership.SetIdentity("claim-owner", incarnation: 7);
         var expectedOwner = NodeMembership.OwnerTag(owner);
 
-        var published = await _StoreFailedPublishedMessageAsync("claim-owner-published");
-        var claimedPublished = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(m => m.StorageId == published.StorageId)
-            .Subject;
+        foreach (var published in _BothDirections)
+        {
+            var stored = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "claim-owner-published" : "claim-owner-received",
+                consumerIdentity: "claim-group"
+            );
+            var claimed = await _ClaimSingleRetryAsync(storage, published, stored.StorageId);
 
-        claimedPublished.Lease.Holder.Should().Be(expectedOwner);
-        claimedPublished.Lease.State.Should().Be(RowLeaseState.Active);
-
-        var received = await _StoreFailedReceivedMessageAsync("claim-owner-received", "claim-group");
-        var claimedReceived = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(m => m.StorageId == received.StorageId)
-            .Subject;
-
-        claimedReceived.Lease.Holder.Should().Be(expectedOwner);
-        claimedReceived.Lease.State.Should().Be(RowLeaseState.Active);
+            claimed.Lease.Holder.Should().Be(expectedOwner);
+            claimed.Lease.State.Should().Be(RowLeaseState.Active);
+        }
     }
 
     [Guarantee("MSG-SHUT-01")]
-    [Fact]
-    public virtual async Task should_release_only_exact_published_retry_lease_generation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_release_only_exact_retry_lease_generation(bool published)
     {
         var storage = GetStorage();
         var releaseStorage = storage.Should().BeAssignableTo<IGracefulLeaseReleaseStorage>().Subject;
-        NodeMembership.SetIdentity("graceful-published-owner");
-        var stored = await _StoreFailedPublishedMessageAsync("graceful-release-published");
-        var claimed = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
-        var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
+        var suffix = published ? "published" : "received";
+        NodeMembership.SetIdentity($"graceful-{suffix}-owner");
+        var stored = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            $"graceful-release-{suffix}",
+            consumerIdentity: "graceful-group"
+        );
+        var claimed = await _ClaimSingleRetryAsync(storage, published, stored.StorageId);
+        var identity = _LeaseIdentity(claimed);
 
-        (
-            await releaseStorage.ReleasePublishedLeaseAsync(
-                identity with
-                {
-                    Generation = identity.Generation - 1,
-                },
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (
-            await releaseStorage.ReleasePublishedLeaseAsync(
-                identity with
-                {
-                    Generation = identity.Generation + 1,
-                },
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (await releaseStorage.ReleasePublishedLeaseAsync(identity with { Lane = MessageLane.Queue }, AbortToken))
-            .Should()
-            .BeFalse();
-        (await releaseStorage.ReleasePublishedLeaseAsync(identity, AbortToken)).Should().BeTrue();
+        MessageLeaseIdentity[] mismatches =
+        [
+            identity with
+            {
+                Generation = identity.Generation - 1,
+            },
+            identity with
+            {
+                Generation = identity.Generation + 1,
+            },
+            identity with
+            {
+                Lane = MessageLane.Queue,
+            },
+        ];
+        foreach (var mismatch in mismatches)
+        {
+            (await _ReleaseLeaseAsync(releaseStorage, published, mismatch)).Should().BeFalse();
+        }
 
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
+        (await _ReleaseLeaseAsync(releaseStorage, published, identity)).Should().BeTrue();
+        (await _PickUpRetriesAsync(storage, published))
             .Should()
             .ContainSingle(message => message.StorageId == stored.StorageId);
     }
@@ -3245,12 +2509,9 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given — node A holds an unleased copy of the row (a committed hand-off), and node B then claims it.
         var storage = GetStorage();
         NodeMembership.SetIdentity("flush-handoff-owner");
-        var handOff = await _StoreFailedPublishedMessageAsync("flush-handoff");
+        var handOff = await _StoreFailedMessageAsync(storage, published: true, "flush-handoff");
         NodeMembership.SetIdentity("flush-claim-owner");
-        var claimed = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == handOff.StorageId)
-            .Subject;
+        var claimed = await _ClaimSingleRetryAsync(storage, published: true, handOff.StorageId);
 
         // when — A shuts down and flushes the copy it holds while B is mid-send.
         NodeMembership.SetIdentity("flush-handoff-owner");
@@ -3267,15 +2528,13 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         NodeMembership.SetIdentity("flush-claim-owner");
         (
-            await storage.ChangePublishRetryStateAsync(
+            await _ChangeRetryStateAsync(
+                storage,
+                published: true,
                 claimed,
                 StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
                 originalRetries: claimed.Retries,
-                originalInlineAttempts: claimed.InlineAttempts,
-                AbortToken
+                originalInlineAttempts: claimed.InlineAttempts
             )
         )
             .Should()
@@ -3293,11 +2552,8 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given — this node claimed the row and still holds that exact lease.
         var storage = GetStorage();
         NodeMembership.SetIdentity("flush-own-owner");
-        var stored = await _StoreFailedPublishedMessageAsync("flush-own");
-        var claimed = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
+        var stored = await _StoreFailedMessageAsync(storage, published: true, "flush-own");
+        var claimed = await _ClaimSingleRetryAsync(storage, published: true, stored.StorageId);
 
         // a copy recorded on the other lane names a different row identity, so it must not reset this one
         var otherLane = _CopyMessage(claimed);
@@ -3319,52 +2575,6 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeTrue("the flush releases the lease this node held");
     }
 
-    [Guarantee("MSG-SHUT-01")]
-    [Fact]
-    public virtual async Task should_release_only_exact_received_retry_lease_generation()
-    {
-        var storage = GetStorage();
-        var releaseStorage = storage.Should().BeAssignableTo<IGracefulLeaseReleaseStorage>().Subject;
-        NodeMembership.SetIdentity("graceful-received-owner");
-        var stored = await _StoreFailedReceivedMessageAsync("graceful-release-received", "graceful-group");
-        var claimed = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
-        var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
-
-        (
-            await releaseStorage.ReleaseReceivedLeaseAsync(
-                identity with
-                {
-                    Generation = identity.Generation - 1,
-                },
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (
-            await releaseStorage.ReleaseReceivedLeaseAsync(
-                identity with
-                {
-                    Generation = identity.Generation + 1,
-                },
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (await releaseStorage.ReleaseReceivedLeaseAsync(identity with { Lane = MessageLane.Queue }, AbortToken))
-            .Should()
-            .BeFalse();
-        (await releaseStorage.ReleaseReceivedLeaseAsync(identity, AbortToken)).Should().BeTrue();
-
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId);
-    }
-
     [Guarantee("MSG-CB-04")]
     [Fact]
     public virtual async Task should_atomically_defer_only_exact_live_received_retry_lease_generation()
@@ -3372,48 +2582,43 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
         NodeMembership.SetIdentity("circuit-deferral-owner");
-        var stored = await _StoreFailedReceivedMessageAsync("circuit-deferral", "circuit-deferral-group");
-        var claimed = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
-        var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
+        var stored = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
+            "circuit-deferral",
+            consumerIdentity: "circuit-deferral-group"
+        );
+        var claimed = await _ClaimSingleRetryAsync(storage, published: false, stored.StorageId);
+        var identity = _LeaseIdentity(claimed);
         var deferDelay = TimeSpan.FromMinutes(5);
         var before = await storage.GetMonitoringApi().GetReceivedMessageAsync(claimed.StorageId, AbortToken);
         before.Should().NotBeNull();
 
-        (
-            await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity with { StorageId = Guid.NewGuid() }, deferDelay),
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (
-            await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity with { Generation = identity.Generation - 1 }, deferDelay),
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (
-            await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity with { Generation = identity.Generation + 1 }, deferDelay),
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-        (
-            await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity with { Lane = MessageLane.Queue }, deferDelay),
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
+        MessageLeaseIdentity[] mismatches =
+        [
+            identity with
+            {
+                StorageId = Guid.NewGuid(),
+            },
+            identity with
+            {
+                Generation = identity.Generation - 1,
+            },
+            identity with
+            {
+                Generation = identity.Generation + 1,
+            },
+            identity with
+            {
+                Lane = MessageLane.Queue,
+            },
+        ];
+        foreach (var mismatch in mismatches)
+        {
+            (await deferralStorage.DeferReceivedRetryAsync(new CircuitRetryDeferral(mismatch, deferDelay), AbortToken))
+                .Should()
+                .BeFalse();
+        }
 
         var afterStaleAttempts = await storage
             .GetMonitoringApi()
@@ -3452,16 +2657,17 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         var storage = GetStorage();
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
-        var stored = await _StoreFailedReceivedMessageAsync("circuit-deferral-null-owner", "null-owner-group");
-        var claimed = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
-        var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
+        var stored = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
+            "circuit-deferral-null-owner",
+            consumerIdentity: "null-owner-group"
+        );
+        var claimed = await _ClaimSingleRetryAsync(storage, published: false, stored.StorageId);
 
         (
             await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity, TimeSpan.FromMinutes(5)),
+                new CircuitRetryDeferral(_LeaseIdentity(claimed), TimeSpan.FromMinutes(5)),
                 AbortToken
             )
         )
@@ -3476,14 +2682,18 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
         NodeMembership.SetIdentity("circuit-deferral-expired-owner");
-        var stored = await _StoreFailedReceivedMessageAsync("circuit-deferral-expired", "expired-group");
+        var stored = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
+            "circuit-deferral-expired",
+            consumerIdentity: "expired-group"
+        );
         (await storage.LeaseReceiveAsync(stored, _ShortLease, AbortToken)).Should().BeTrue();
         await _ElapseAsync(_ShortLease * 5);
-        var identity = new MessageLeaseIdentity(stored.StorageId, stored.Lease.Generation, stored.Lane);
 
         (
             await deferralStorage.DeferReceivedRetryAsync(
-                new CircuitRetryDeferral(identity, TimeSpan.FromMinutes(5)),
+                new CircuitRetryDeferral(_LeaseIdentity(stored), TimeSpan.FromMinutes(5)),
                 AbortToken
             )
         )
@@ -3498,12 +2708,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
         NodeMembership.SetIdentity("circuit-deferral-terminal-owner");
-        var stored = await _StoreFailedReceivedMessageAsync("circuit-deferral-terminal", "terminal-group");
-        var claimed = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == stored.StorageId)
-            .Subject;
-        var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
+        var stored = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
+            "circuit-deferral-terminal",
+            consumerIdentity: "terminal-group"
+        );
+        var claimed = await _ClaimSingleRetryAsync(storage, published: false, stored.StorageId);
+        var identity = _LeaseIdentity(claimed);
         (
             await storage.ChangeReceiveStateAsync(
                 claimed,
@@ -3551,54 +2763,27 @@ public abstract partial class DataStorageTestsBase : TestBase
         var deferralStorage = storage.Should().BeAssignableTo<ICircuitRetryDeferralStorage>().Subject;
         NodeMembership.SetIdentity("batch-fairness-owner");
 
-        var openRows = new List<MediumMessage>();
-
+        HashSet<Guid> openRowIds = [];
         for (var index = 0; index < batchSize; index++)
         {
-            var envelope = new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-            };
-            var stored = await storage.StoreReceivedMessageAsync(
+            // Strictly increasing due times, all before the healthy row's: the open group leads the claim order.
+            var stored = await _StoreFailedMessageAsync(
+                storage,
+                published: false,
                 $"batch-fairness-open-{index}",
-                "batch-fairness-open-group",
-                envelope,
-                AbortToken
+                RetryDelay.Exactly(TimeSpan.FromMilliseconds(index)),
+                consumerIdentity: "batch-fairness-open-group"
             );
-            await storage.ChangeReceiveStateAsync(
-                stored,
-                StatusName.Failed,
-                // Strictly increasing due times, all before the healthy row's: the open group leads the claim order.
-                retryDelay: RetryDelay.Exactly(TimeSpan.FromMilliseconds(index)),
-                cancellationToken: AbortToken
-            );
-            openRows.Add(stored);
+            openRowIds.Add(stored.StorageId);
         }
 
-        var openRowIds = openRows.Select(message => message.StorageId).ToHashSet();
-
-        var healthyEnvelope = new MediumMessage
-        {
-            StorageId = Guid.Empty,
-            Origin = CreateMessage(),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-        };
-        var healthyStored = await storage.StoreReceivedMessageAsync(
-            "batch-fairness-healthy",
-            "batch-fairness-healthy-group",
-            healthyEnvelope,
-            AbortToken
-        );
         // Due, but sorts after every open-group row under the claim query's ORDER BY NextRetryAt, Id.
-        await storage.ChangeReceiveStateAsync(
-            healthyStored,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.FromMilliseconds(batchSize)),
-            cancellationToken: AbortToken
+        var healthyStored = await _StoreFailedMessageAsync(
+            storage,
+            published: false,
+            "batch-fairness-healthy",
+            RetryDelay.Exactly(TimeSpan.FromMilliseconds(batchSize)),
+            consumerIdentity: "batch-fairness-healthy-group"
         );
         await _ElapseAsync(TimeSpan.FromMilliseconds(100));
 
@@ -3617,10 +2802,9 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         foreach (var claimed in firstClaim)
         {
-            var identity = new MessageLeaseIdentity(claimed.StorageId, claimed.Lease.Generation, claimed.Lane);
             (
                 await deferralStorage.DeferReceivedRetryAsync(
-                    new CircuitRetryDeferral(identity, TimeSpan.FromMinutes(10)),
+                    new CircuitRetryDeferral(_LeaseIdentity(claimed), TimeSpan.FromMinutes(10)),
                     AbortToken
                 )
             )
@@ -3642,99 +2826,51 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var releaseStorage = storage.Should().BeAssignableTo<IGracefulLeaseReleaseStorage>().Subject;
         NodeMembership.SetIdentity("graceful-terminal-owner");
-        var storedPublished = await _StoreFailedPublishedMessageAsync("graceful-terminal-published");
-        var claimedPublished = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == storedPublished.StorageId)
-            .Subject;
-        var publishedIdentity = new MessageLeaseIdentity(
-            claimedPublished.StorageId,
-            claimedPublished.Lease.Generation,
-            claimedPublished.Lane
-        );
-        (
-            await storage.ChangePublishRetryStateAsync(
-                claimedPublished,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: claimedPublished.Retries,
-                originalInlineAttempts: claimedPublished.InlineAttempts,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
 
-        if (Capabilities.SupportsMonitoringApi)
+        foreach (var published in _BothDirections)
         {
-            var roundTripped = await storage
-                .GetMonitoringApi()
-                .GetPublishedMessageAsync(claimedPublished.StorageId, AbortToken);
-            roundTripped.Should().NotBeNull();
-            roundTripped!
-                .Lease.State.Should()
-                .NotBe(RowLeaseState.Active, "the successful retry transition must clear its lease");
+            var stored = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "graceful-terminal-published" : "graceful-terminal-received",
+                consumerIdentity: "graceful-terminal-group"
+            );
+            var claimed = await _ClaimSingleRetryAsync(storage, published, stored.StorageId);
+            var identity = _LeaseIdentity(claimed);
+            (
+                await _ChangeRetryStateAsync(
+                    storage,
+                    published,
+                    claimed,
+                    StatusName.Succeeded,
+                    originalRetries: claimed.Retries,
+                    originalInlineAttempts: claimed.InlineAttempts
+                )
+            )
+                .Should()
+                .BeTrue();
+
+            if (Capabilities.SupportsMonitoringApi)
+            {
+                var roundTripped = await _GetPersistedMessageAsync(storage, published, claimed.StorageId);
+                roundTripped.Should().NotBeNull();
+                roundTripped!
+                    .Lease.State.Should()
+                    .NotBe(RowLeaseState.Active, "the successful retry transition must clear its lease");
+            }
+
+            (await _ReleaseLeaseAsync(releaseStorage, published, identity))
+                .Should()
+                .BeFalse("graceful release must never rewrite a terminal row");
         }
 
-        (await releaseStorage.ReleasePublishedLeaseAsync(publishedIdentity, AbortToken))
-            .Should()
-            .BeFalse("graceful release must never rewrite a terminal row");
-
-        var storedReceived = await _StoreFailedReceivedMessageAsync(
-            "graceful-terminal-received",
-            "graceful-terminal-group"
+        var storedTerminal = await _StoreFailedMessageAsync(
+            storage,
+            published: true,
+            "graceful-terminal-preserved-lease"
         );
-        var claimedReceived = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == storedReceived.StorageId)
-            .Subject;
-        var receivedIdentity = new MessageLeaseIdentity(
-            claimedReceived.StorageId,
-            claimedReceived.Lease.Generation,
-            claimedReceived.Lane
-        );
-        (
-            await storage.ChangeReceiveRetryStateAsync(
-                claimedReceived,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                retryDelay: null,
-                keepLease: false,
-                originalRetries: claimedReceived.Retries,
-                originalInlineAttempts: claimedReceived.InlineAttempts,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        if (Capabilities.SupportsMonitoringApi)
-        {
-            var roundTripped = await storage
-                .GetMonitoringApi()
-                .GetReceivedMessageAsync(claimedReceived.StorageId, AbortToken);
-            roundTripped.Should().NotBeNull();
-            roundTripped!
-                .Lease.State.Should()
-                .NotBe(RowLeaseState.Active, "the successful retry transition must clear its lease");
-        }
-
-        (await releaseStorage.ReleaseReceivedLeaseAsync(receivedIdentity, AbortToken))
-            .Should()
-            .BeFalse("graceful release must never rewrite a terminal row");
-
-        var storedTerminal = await _StoreFailedPublishedMessageAsync("graceful-terminal-preserved-lease");
-        var claimedTerminal = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .ContainSingle(message => message.StorageId == storedTerminal.StorageId)
-            .Subject;
-        var terminalIdentity = new MessageLeaseIdentity(
-            claimedTerminal.StorageId,
-            claimedTerminal.Lease.Generation,
-            claimedTerminal.Lane
-        );
+        var claimedTerminal = await _ClaimSingleRetryAsync(storage, published: true, storedTerminal.StorageId);
+        var terminalIdentity = _LeaseIdentity(claimedTerminal);
         (
             await storage.ChangePublishStateAsync(
                 claimedTerminal,
@@ -3758,15 +2894,13 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var releaseStorage = storage.Should().BeAssignableTo<IGracefulLeaseReleaseStorage>().Subject;
         NodeMembership.SetIdentity("graceful-batch-owner");
-        var first = await _StoreFailedPublishedMessageAsync("graceful-batch-published-1");
-        var second = await _StoreFailedPublishedMessageAsync("graceful-batch-published-2");
+        var first = await _StoreFailedMessageAsync(storage, published: true, "graceful-batch-published-1");
+        var second = await _StoreFailedMessageAsync(storage, published: true, "graceful-batch-published-2");
         var claimed = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
             .Where(message => message.StorageId == first.StorageId || message.StorageId == second.StorageId)
             .ToArray();
         claimed.Should().HaveCount(2);
-        var identities = claimed
-            .Select(message => new MessageLeaseIdentity(message.StorageId, message.Lease.Generation, message.Lane))
-            .ToArray();
+        var identities = claimed.Select(message => _LeaseIdentity(message)).ToArray();
 
         var released = await releaseStorage.ReleasePublishedLeasesAsync(
             [identities[0] with { Generation = identities[0].Generation - 1 }, .. identities],
@@ -3788,36 +2922,43 @@ public abstract partial class DataStorageTestsBase : TestBase
         // The crashed incarnation (@7) is the dead owner; the restarted incarnation (@8) is live.
         // Reclaiming the dead set must fence the restart: @8's rows stay untouched.
         var deadOwner = NodeMembership.SetIdentity("restart-node", incarnation: 7);
-        var oldPublished = await _StoreFailedPublishedMessageAsync("old-incarnation-published");
-        (await storage.LeasePublishAsync(oldPublished, _FutureLease(), AbortToken)).Should().BeTrue();
-        var oldReceived = await _StoreFailedReceivedMessageAsync("old-incarnation-received", "old-incarnation-group");
-        (await storage.LeaseReceiveAsync(oldReceived, _FutureLease(), AbortToken)).Should().BeTrue();
+        Dictionary<bool, MediumMessage> oldRows = [];
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "old-incarnation-published" : "old-incarnation-received",
+                consumerIdentity: "old-incarnation-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
+            oldRows[published] = row;
+        }
 
         var liveOwner = NodeMembership.SetIdentity("restart-node", incarnation: 8);
-        var livePublished = await _StoreFailedPublishedMessageAsync("live-incarnation-published");
-        (await storage.LeasePublishAsync(livePublished, _FutureLease(), AbortToken)).Should().BeTrue();
-        var liveReceived = await _StoreFailedReceivedMessageAsync(
-            "live-incarnation-received",
-            "live-incarnation-group"
-        );
-        (await storage.LeaseReceiveAsync(liveReceived, _FutureLease(), AbortToken)).Should().BeTrue();
+        Dictionary<bool, MediumMessage> liveRows = [];
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "live-incarnation-published" : "live-incarnation-received",
+                consumerIdentity: "live-incarnation-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
+            liveRows[published] = row;
+        }
 
         NodeMembership.OwnerTag(deadOwner).Should().NotBe(NodeMembership.OwnerTag(liveOwner));
-        var deadOwners = new[] { NodeMembership.OwnerTag(deadOwner) };
+        string[] deadOwners = [NodeMembership.OwnerTag(deadOwner)];
 
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        var publishedRetriable = (
-            await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-        ).ToList();
-        publishedRetriable.Should().Contain(m => m.StorageId == oldPublished.StorageId);
-        publishedRetriable.Should().NotContain(m => m.StorageId == livePublished.StorageId);
-
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        var receivedRetriable = (
-            await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)
-        ).ToList();
-        receivedRetriable.Should().Contain(m => m.StorageId == oldReceived.StorageId);
-        receivedRetriable.Should().NotContain(m => m.StorageId == liveReceived.StorageId);
+        foreach (var published in _BothDirections)
+        {
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(1);
+            var retriable = (await _PickUpRetriesAsync(storage, published)).ToList();
+            retriable.Should().Contain(m => m.StorageId == oldRows[published].StorageId);
+            retriable.Should().NotContain(m => m.StorageId == liveRows[published].StorageId);
+        }
     }
 
     [Fact]
@@ -3825,93 +2966,77 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         var storage = GetStorage();
         var deadOwner = NodeMembership.SetIdentity("terminal-dead-owner");
-        var published = await _StoreFailedPublishedMessageAsync("terminal-published");
-        (await storage.LeasePublishAsync(published, _FutureLease(), AbortToken)).Should().BeTrue();
-        (
-            await storage.ChangePublishStateAsync(
-                published,
-                StatusName.Failed,
-                retryDelay: null,
-                keepLease: true,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        var received = await _StoreFailedReceivedMessageAsync("terminal-received", "terminal-group");
-        (await storage.LeaseReceiveAsync(received, _FutureLease(), AbortToken)).Should().BeTrue();
-        (
-            await storage.ChangeReceiveStateAsync(
-                received,
-                StatusName.Failed,
-                retryDelay: null,
-                keepLease: true,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        var deadOwners = new[] { NodeMembership.OwnerTag(deadOwner) };
+        string[] deadOwners = [NodeMembership.OwnerTag(deadOwner)];
 
         // A terminal row owned by a dead owner is matched by the owner clause but excluded by the
         // terminal-row guard, so reclaim leaves it alone.
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken))
-            .Should()
-            .Be(0);
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == published.StorageId);
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "terminal-published" : "terminal-received",
+                consumerIdentity: "terminal-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
+            (
+                await _ChangeMessageStateAsync(
+                    storage,
+                    published,
+                    row,
+                    StatusName.Failed,
+                    retryDelay: null,
+                    keepLease: true
+                )
+            )
+                .Should()
+                .BeTrue();
 
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(0);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == received.StorageId);
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(0);
+            (await _PickUpRetriesAsync(storage, published)).Should().NotContain(m => m.StorageId == row.StorageId);
+        }
     }
 
     [Fact]
     public virtual async Task should_be_inert_when_no_dead_owners_passed()
     {
         var storage = GetStorage();
-        var published = await _StoreFailedPublishedMessageAsync("owner-null-published");
-        (await storage.LeasePublishAsync(published, _FutureLease(), AbortToken)).Should().BeTrue();
-        var received = await _StoreFailedReceivedMessageAsync("owner-null-received", "owner-null-group");
-        (await storage.LeaseReceiveAsync(received, _FutureLease(), AbortToken)).Should().BeTrue();
 
-        (await storage.ReclaimDeadPublishedOwnersAsync([], AbortToken)).Should().Be(0);
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == published.StorageId);
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "owner-null-published" : "owner-null-received",
+                consumerIdentity: "owner-null-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
 
-        (await storage.ReclaimDeadReceivedOwnersAsync([], AbortToken)).Should().Be(0);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == received.StorageId);
+            (await _ReclaimDeadOwnersAsync(storage, published, [])).Should().Be(0);
+            (await _PickUpRetriesAsync(storage, published)).Should().NotContain(m => m.StorageId == row.StorageId);
+        }
     }
 
     [Fact]
     public virtual async Task should_not_reclaim_rows_with_null_owner()
     {
         var storage = GetStorage();
-        // NodeMembership.Identity is null by default — rows get Owner=NULL when leased
-        var published = await _StoreFailedPublishedMessageAsync("null-owner-guard-published");
-        (await storage.LeasePublishAsync(published, _FutureLease(), AbortToken)).Should().BeTrue();
-        var received = await _StoreFailedReceivedMessageAsync("null-owner-guard-received", "null-owner-guard-group");
-        (await storage.LeaseReceiveAsync(received, _FutureLease(), AbortToken)).Should().BeTrue();
 
-        // Non-empty list bypasses early-exit guard; WHERE Owner IS NOT NULL must filter null-Owner rows
-        (await storage.ReclaimDeadPublishedOwnersAsync(["dead-owner-x"], AbortToken))
-            .Should()
-            .Be(0);
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == published.StorageId);
+        // NodeMembership.Identity is null by default — rows get Owner=NULL when leased.
+        // Non-empty list bypasses early-exit guard; WHERE Owner IS NOT NULL must filter null-Owner rows.
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "null-owner-guard-published" : "null-owner-guard-received",
+                consumerIdentity: "null-owner-guard-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
 
-        (await storage.ReclaimDeadReceivedOwnersAsync(["dead-owner-x"], AbortToken)).Should().Be(0);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .NotContain(m => m.StorageId == received.StorageId);
+            (await _ReclaimDeadOwnersAsync(storage, published, ["dead-owner-x"])).Should().Be(0);
+            (await _PickUpRetriesAsync(storage, published)).Should().NotContain(m => m.StorageId == row.StorageId);
+        }
     }
 
     [Guarantee("MSG-COORD-02")]
@@ -3920,24 +3045,22 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         var storage = GetStorage();
         var deadOwner = NodeMembership.SetIdentity("idempotent-dead-owner");
-        var published = await _StoreFailedPublishedMessageAsync("idempotent-published");
-        (await storage.LeasePublishAsync(published, _FutureLease(), AbortToken)).Should().BeTrue();
-        var received = await _StoreFailedReceivedMessageAsync("idempotent-received", "idempotent-group");
-        (await storage.LeaseReceiveAsync(received, _FutureLease(), AbortToken)).Should().BeTrue();
+        string[] deadOwners = [NodeMembership.OwnerTag(deadOwner)];
 
-        var deadOwners = new[] { NodeMembership.OwnerTag(deadOwner) };
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "idempotent-published" : "idempotent-received",
+                consumerIdentity: "idempotent-group"
+            );
+            (await _LeaseAsync(storage, published, row, _FutureLease())).Should().BeTrue();
 
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)).Should().Be(0);
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == published.StorageId);
-
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(0);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == received.StorageId);
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(1);
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(0);
+            (await _PickUpRetriesAsync(storage, published)).Should().Contain(m => m.StorageId == row.StorageId);
+        }
     }
 
     [Fact]
@@ -3947,24 +3070,30 @@ public abstract partial class DataStorageTestsBase : TestBase
         // generation is fenced off even when the lease ran out before the reclaim reached it.
         var storage = GetStorage();
         var deadOwner = NodeMembership.SetIdentity("expired-lease-dead-owner");
-        var published = await _StoreFailedPublishedMessageAsync("expired-lease-published");
-        (await storage.LeasePublishAsync(published, _ShortLease, AbortToken)).Should().BeTrue();
-        var received = await _StoreFailedReceivedMessageAsync("expired-lease-received", "expired-lease-group");
-        (await storage.LeaseReceiveAsync(received, _ShortLease, AbortToken)).Should().BeTrue();
+        string[] deadOwners = [NodeMembership.OwnerTag(deadOwner)];
+        Dictionary<bool, MediumMessage> rows = [];
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "expired-lease-published" : "expired-lease-received",
+                consumerIdentity: "expired-lease-group"
+            );
+            (await _LeaseAsync(storage, published, row, _ShortLease)).Should().BeTrue();
+            rows[published] = row;
+        }
+
         await _ElapseAsync(_ShortLease * 5);
 
-        var deadOwners = new[] { NodeMembership.OwnerTag(deadOwner) };
-
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-
-        // Either way the rows stay retriable through normal pickup.
-        (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == published.StorageId);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
-            .Should()
-            .Contain(m => m.StorageId == received.StorageId);
+        foreach (var published in _BothDirections)
+        {
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(1);
+            // Either way the rows stay retriable through normal pickup.
+            (await _PickUpRetriesAsync(storage, published))
+                .Should()
+                .Contain(m => m.StorageId == rows[published].StorageId);
+        }
     }
 
     [Fact]
@@ -3975,16 +3104,20 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         NodeMembership.ClusterName = new string('c', CoordinationOptions.ClusterNameMaxLength);
         var deadOwner = NodeMembership.SetIdentity(new string('n', NodeId.MaxLength), long.MaxValue);
-        var deadOwners = new[] { NodeMembership.OwnerTag(deadOwner) };
+        string[] deadOwners = [NodeMembership.OwnerTag(deadOwner)];
         deadOwners[0].Should().HaveLength(NodeOwnerTag.MaxLength);
-        var published = await _StoreFailedPublishedMessageAsync("longest-tag-published");
-        var received = await _StoreFailedReceivedMessageAsync("longest-tag-received", "longest-tag-group");
 
-        (await storage.LeasePublishAsync(published, _ShortLease, AbortToken)).Should().BeTrue();
-        (await storage.LeaseReceiveAsync(received, _ShortLease, AbortToken)).Should().BeTrue();
-
-        (await storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
-        (await storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken)).Should().Be(1);
+        foreach (var published in _BothDirections)
+        {
+            var row = await _StoreFailedMessageAsync(
+                storage,
+                published,
+                published ? "longest-tag-published" : "longest-tag-received",
+                consumerIdentity: "longest-tag-group"
+            );
+            (await _LeaseAsync(storage, published, row, _ShortLease)).Should().BeTrue();
+            (await _ReclaimDeadOwnersAsync(storage, published, deadOwners)).Should().Be(1);
+        }
     }
 
     [Guarantee("MSG-STORE-02")]
@@ -4020,25 +3153,28 @@ public abstract partial class DataStorageTestsBase : TestBase
             Enumerable
                 .Range(0, concurrency)
                 .Select(_ =>
-                    Task.Run(async () =>
-                    {
-                        var localCopy = new MediumMessage
+                    Task.Run(
+                        async () =>
                         {
-                            StorageId = storedMessage.StorageId,
-                            Origin = storedMessage.Origin,
-                            Content = storedMessage.Content,
-                            Lane = MessageLane.Bus,
-                            Retries = 1,
-                        };
-                        var ok = await storage.ChangeReceiveStateAsync(
-                            localCopy,
-                            StatusName.Failed,
-                            retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(10)),
-                            originalRetries: 0,
-                            cancellationToken: AbortToken
-                        );
-                        bag.Add(ok);
-                    })
+                            var localCopy = new MediumMessage
+                            {
+                                StorageId = storedMessage.StorageId,
+                                Origin = storedMessage.Origin,
+                                Content = storedMessage.Content,
+                                Lane = MessageLane.Bus,
+                                Retries = 1,
+                            };
+                            var ok = await storage.ChangeReceiveStateAsync(
+                                localCopy,
+                                StatusName.Failed,
+                                retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(10)),
+                                originalRetries: 0,
+                                cancellationToken: AbortToken
+                            );
+                            bag.Add(ok);
+                        },
+                        AbortToken
+                    )
                 )
         );
 
@@ -4159,29 +3295,96 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Guarantee("MSG-LEASE-01")]
-    [Fact]
-    public virtual Task should_reject_stale_published_lease_generation_writes()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_reject_stale_lease_generation_writes(bool published)
     {
-        return _ShouldRejectStaleLeaseGenerationWritesAsync(received: false);
+        var storage = GetStorage();
+        var stale = await _StoreFailedMessageAsync(
+            storage,
+            published,
+            published ? "stale-generation-published" : "stale-generation-received",
+            consumerIdentity: "stale-generation-group"
+        );
+
+        NodeMembership.SetIdentity("stale-generation-owner-a");
+        (await _LeaseAsync(storage, published, stale, _ShortLease)).Should().BeTrue();
+        await _ElapseAsync(_ShortLease * 5);
+
+        var successor = _CopyMessage(stale);
+        NodeMembership.SetIdentity("stale-generation-owner-b");
+        (await _LeaseAsync(storage, published, successor, TimeSpan.FromMinutes(5))).Should().BeTrue();
+        successor.Lease.Generation.Should().BeGreaterThan(stale.Lease.Generation);
+
+        stale.InlineAttempts = 1;
+        (await _ReserveAttemptAsync(storage, published, stale, originalInlineAttempts: 0))
+            .Should()
+            .BeFalse("a prior lease generation must not reserve under its successor's lease");
+
+        (StatusName State, RetryDelay? RetryDelay)[] transitions =
+        [
+            (StatusName.Succeeded, null),
+            (StatusName.Failed, null),
+            (StatusName.Failed, RetryDelay.Exactly(TimeSpan.FromMinutes(1))),
+        ];
+        foreach (var (state, retryDelay) in transitions)
+        {
+            // Refresh mirrors the production failure paths these fencing scenarios model, and exercises the
+            // wider SQL variant that also carries the Content assignment.
+            (
+                await _ChangeRetryStateAsync(
+                    storage,
+                    published,
+                    stale,
+                    state,
+                    MessageContentWrite.Refresh,
+                    retryDelay,
+                    originalRetries: 0,
+                    originalInlineAttempts: 0
+                )
+            )
+                .Should()
+                .BeFalse("a prior lease generation must not write after successor acquisition");
+        }
     }
 
-    [Guarantee("MSG-LEASE-01")]
-    [Fact]
-    public virtual Task should_reject_stale_received_lease_generation_writes()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_allow_fenced_writes_with_fast_application_clock(bool published)
     {
-        return _ShouldRejectStaleLeaseGenerationWritesAsync(received: true);
-    }
+        var storage = _CreateRelationalClockSkewStorage();
+        var message = await _StoreMessageAsync(
+            storage,
+            published,
+            published ? "fast-clock-fenced-published" : "fast-clock-fenced-received",
+            consumerIdentity: "fast-clock-fenced-group"
+        );
 
-    [Fact]
-    public virtual Task should_allow_published_fenced_writes_with_fast_application_clock()
-    {
-        return _ShouldAllowFencedWritesWithFastApplicationClockAsync(received: false);
-    }
+        NodeMembership.SetIdentity("fast-clock-fenced-owner");
+        (await _LeaseAsync(storage, published, message, TimeSpan.FromMinutes(5))).Should().BeTrue();
 
-    [Fact]
-    public virtual Task should_allow_received_fenced_writes_with_fast_application_clock()
-    {
-        return _ShouldAllowFencedWritesWithFastApplicationClockAsync(received: true);
+        message.InlineAttempts = 1;
+        (await _ReserveAttemptAsync(storage, published, message, originalInlineAttempts: 0))
+            .Should()
+            .BeTrue("the active database-clock lease must accept its owner's reservation");
+
+        message.Retries = 1;
+        (
+            await _ChangeRetryStateAsync(
+                storage,
+                published,
+                message,
+                StatusName.Failed,
+                MessageContentWrite.Refresh,
+                RetryDelay.Exactly(TimeSpan.FromMinutes(1)),
+                originalRetries: 0,
+                originalInlineAttempts: 1
+            )
+        )
+            .Should()
+            .BeTrue("application clock skew must not reject the active owner's fenced state write");
     }
 
     [Guarantee("MSG-STORE-01")]
@@ -4189,9 +3392,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     public virtual async Task should_report_false_when_received_exception_message_is_already_terminal()
     {
         var storage = GetStorage();
-        var serializer = GetSerializer();
-        var message = CreateMessage();
-        var content = serializer.Serialize(message);
+        var content = GetSerializer().Serialize(CreateMessage());
 
         var first = await storage.StoreReceivedExceptionMessageAsync(
             "poisoned",
@@ -4212,36 +3413,27 @@ public abstract partial class DataStorageTestsBase : TestBase
         second.Should().BeFalse();
     }
 
-    [Fact]
-    public virtual async Task should_keep_received_exception_rows_apart_when_message_ids_differ_by_trailing_space()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_keep_received_exception_rows_apart_when_identity_field_differs_by_trailing_space(
+        bool padMessageId
+    )
     {
-        var messageId = $"padded-{Guid.NewGuid():N}";
+        var messageId = $"{(padMessageId ? "padded" : "padded-consumer")}-{Guid.NewGuid():N}";
         const string consumerIdentity = "padded-group";
+        var paddedMessageId = padMessageId ? messageId + " " : messageId;
+        var paddedConsumer = padMessageId ? consumerIdentity : consumerIdentity + " ";
 
         var bare = await _StorePoisonAsync(messageId, consumerIdentity);
-        var padded = await _StorePoisonAsync(messageId + " ", consumerIdentity);
-        var paddedAgain = await _StorePoisonAsync(messageId + " ", consumerIdentity);
-
-        bare.Should().BeTrue();
-        padded.Should().BeTrue("a message id that differs only by a trailing space names a different message");
-        paddedAgain.Should().BeFalse("a redelivery of the padded message still finds its own terminal row");
-    }
-
-    [Fact]
-    public virtual async Task should_keep_received_exception_rows_apart_when_consumer_identities_differ_by_trailing_space()
-    {
-        var messageId = $"padded-consumer-{Guid.NewGuid():N}";
-        const string consumerIdentity = "padded-group";
-
-        var bare = await _StorePoisonAsync(messageId, consumerIdentity);
-        var padded = await _StorePoisonAsync(messageId, consumerIdentity + " ");
-        var paddedAgain = await _StorePoisonAsync(messageId, consumerIdentity + " ");
+        var padded = await _StorePoisonAsync(paddedMessageId, paddedConsumer);
+        var paddedAgain = await _StorePoisonAsync(paddedMessageId, paddedConsumer);
         var bareAgain = await _StorePoisonAsync(messageId, consumerIdentity);
 
         bare.Should().BeTrue();
-        padded.Should().BeTrue("a consumer identity that differs only by a trailing space names a different consumer");
-        paddedAgain.Should().BeFalse("a redelivery to the padded consumer still finds its own terminal row");
-        bareAgain.Should().BeFalse("a redelivery to the bare consumer still finds its own terminal row");
+        padded.Should().BeTrue("a trailing space in the identity key names a different row");
+        paddedAgain.Should().BeFalse("a redelivery of the padded key still finds its own terminal row");
+        bareAgain.Should().BeFalse("a redelivery of the bare key still finds its own terminal row");
     }
 
     [Fact]
@@ -4335,63 +3527,29 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         // Fan-out concurrency test for StoreReceivedExceptionMessageAsync's upsert identity
         // (Version, MessageId, Group). N parallel writers for the SAME message must collapse
-        // to exactly one row. The last writer's exceptionInfo must win (the upsert is an
-        // unconditional overwrite when the existing row is non-terminal — the terminal-row
-        // guard only blocks updates against Succeeded/Failed-NULL rows; the first call here
-        // creates a Failed/NULL row, so subsequent storm writes hit the terminal guard and
-        // return false. We assert the row-count invariant and that exception info matches one
-        // of the contributors — see the comment in the InMemory provider on upsert semantics).
-        // Pre-warm the thread pool so a CI box with a low default min-thread count does not
-        // starve the workers and produce a false-failure "lock starvation suspected" within the
-        // 30s wall-clock budget. Without this, 64 Task.Run callbacks can sit in the global queue
-        // for seconds before the threadpool grows.
-        ThreadPool.SetMinThreads(
-            Math.Max(64, Environment.ProcessorCount * 2),
-            Math.Max(64, Environment.ProcessorCount * 2)
-        );
-
+        // to exactly one row; the first creates a Failed/NULL row so all losers observe the
+        // terminal guard and return false.
         var storage = GetStorage();
-        var serializer = GetSerializer();
-        var message = CreateMessage($"storm-{Guid.NewGuid():N}");
-        var content = serializer.Serialize(message);
+        var content = GetSerializer().Serialize(CreateMessage($"storm-{Guid.NewGuid():N}"));
         const string consumerIdentity = "storm-group";
         const int concurrency = 64;
 
-        using var startGate = new ManualResetEventSlim(false);
         var results = new ConcurrentBag<bool>();
+        await _RunBarrierStormAsync(
+            concurrency,
+            async index =>
+            {
+                var ok = await storage.StoreReceivedExceptionMessageAsync(
+                    "redelivery-storm",
+                    consumerIdentity,
+                    content,
+                    $"writer-{index}",
+                    AbortToken
+                );
+                results.Add(ok);
+            }
+        );
 
-        var workers = Enumerable
-            .Range(0, concurrency)
-            .Select(index =>
-                Task.Run(async () =>
-                {
-                    startGate.Wait(AbortToken);
-                    var ok = await storage.StoreReceivedExceptionMessageAsync(
-                        "redelivery-storm",
-                        consumerIdentity,
-                        content,
-                        $"writer-{index}",
-                        AbortToken
-                    );
-                    results.Add(ok);
-                })
-            )
-            .ToArray();
-
-        // Release every worker at the same instant so the test exercises the contended path,
-        // not the trivial sequential one.
-        startGate.Set();
-
-        // Hard timeout — if the secondary-index path regresses to an O(N) scan inside an
-        // exclusive lock the storm would either deadlock or take orders of magnitude longer
-        // than 30 seconds. Failing fast surfaces the regression: a storm that outlives the
-        // 30 s bound fails here with a TimeoutException naming it.
-        await Task.WhenAll(workers).Bounded();
-
-        // Exactly one writer should report true (the inserter); all others observe the existing
-        // terminal-NULL row and return false. The single-row invariant is then verified via a
-        // direct identity probe — calling StoreReceivedExceptionMessageAsync again with new
-        // exception info must also return false because the row is now terminal.
         results.Count(x => x).Should().Be(1, "exactly one concurrent upsert must insert the row");
         results.Count(x => !x).Should().Be(concurrency - 1, "all losers must observe the existing terminal row");
 
@@ -4408,67 +3566,41 @@ public abstract partial class DataStorageTestsBase : TestBase
     [Fact]
     public virtual async Task should_handle_concurrent_first_insert_storm_per_consumer_identity()
     {
-        // Guards against the duplicate-row bug on the StoreReceivedExceptionMessageAsync path: a
-        // SELECT-then-INSERT pattern lets concurrent first-inserts both fall through. Each storm must
-        // converge on exactly one row for its (message ID, consumer identity) key without surfacing a raw
-        // 23505 sqlstate / 2627 unique-violation, and a second consumer identity receiving the same message
-        // ID keeps its own row.
-        // Pre-warm the thread pool so a CI box with low default min-threads does not starve the
-        // workers and produce a false "lock starvation" timeout.
-        ThreadPool.SetMinThreads(
-            Math.Max(64, Environment.ProcessorCount * 2),
-            Math.Max(64, Environment.ProcessorCount * 2)
-        );
-
+        // Guards against duplicate-row races on StoreReceivedExceptionMessageAsync: each storm must
+        // converge on one row per (message ID, consumer identity) without surfacing a raw unique violation.
         var storage = GetStorage();
         var serializer = GetSerializer();
         const int concurrency = 32;
         var messageId = $"first-insert-storm-{Guid.NewGuid():N}";
 
-        await runFirstInsertStormAsync("billing.invoice-projection");
-        await runFirstInsertStormAsync("orders.fulfillment");
-
-        return;
-
-        async Task runFirstInsertStormAsync(string consumerIdentity)
+        string[] consumers = ["billing.invoice-projection", "orders.fulfillment"];
+        foreach (var consumerIdentity in consumers)
         {
-            var message = CreateMessage(messageId);
-            var content = serializer.Serialize(message);
-
-            using var startGate = new ManualResetEventSlim(initialState: false);
+            var content = serializer.Serialize(CreateMessage(messageId));
             var results = new ConcurrentBag<bool>();
             var exceptions = new ConcurrentBag<Exception>();
 
-            var workers = Enumerable
-                .Range(0, concurrency)
-                .Select(index =>
-                    Task.Run(async () =>
+            await _RunBarrierStormAsync(
+                concurrency,
+                async index =>
+                {
+                    try
                     {
-                        try
-                        {
-                            startGate.Wait(AbortToken);
-                            var ok = await storage.StoreReceivedExceptionMessageAsync(
-                                "first-insert-storm",
-                                consumerIdentity,
-                                content,
-                                $"writer-{index}",
-                                AbortToken
-                            );
-                            results.Add(ok);
-                        }
-                        catch (Exception ex)
-                        {
-                            exceptions.Add(ex);
-                        }
-                    })
-                )
-                .ToArray();
-
-            startGate.Set();
-
-            // A storm that outlives the 30 s bound fails with a TimeoutException naming it: lock starvation or a
-            // deadlock is suspected.
-            await Task.WhenAll(workers).Bounded();
+                        var ok = await storage.StoreReceivedExceptionMessageAsync(
+                            "first-insert-storm",
+                            consumerIdentity,
+                            content,
+                            $"writer-{index}",
+                            AbortToken
+                        );
+                        results.Add(ok);
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Add(ex);
+                    }
+                }
+            );
 
             exceptions
                 .Should()
@@ -4500,63 +3632,37 @@ public abstract partial class DataStorageTestsBase : TestBase
     [Fact]
     public virtual async Task should_handle_concurrent_store_received_message_with_same_identity()
     {
-        // StoreReceivedMessageAsync (the non-exception path) must also serialize
-        // through the same identity check that StoreReceivedExceptionMessageAsync uses. Previously
-        // the InMemory provider's non-exception path performed an unconditional insert + index
-        // overwrite, so two concurrent calls with the same (Version, MessageId, ConsumerIdentity) produced
-        // duplicate rows that both showed up in GetReceivedMessagesOfNeedRetryAsync — running the
-        // consume executor twice. The SQL providers enforce uniqueness via the DB constraint;
-        // this test exercises the InMemory parity path as well as the PG/SqlServer DB paths.
-        ThreadPool.SetMinThreads(
-            Math.Max(64, Environment.ProcessorCount * 2),
-            Math.Max(64, Environment.ProcessorCount * 2)
-        );
-
+        // StoreReceivedMessageAsync must serialize through the same identity check as
+        // StoreReceivedExceptionMessageAsync so concurrent inserts converge on one row per consumer.
         var storage = GetStorage();
         const int concurrency = 32;
-
         var messageId = $"store-received-storm-{Guid.NewGuid():N}";
 
-        await runStoreReceivedStormAsync("billing.invoice-projection");
-        await runStoreReceivedStormAsync("orders.fulfillment");
-
-        return;
-
-        async Task runStoreReceivedStormAsync(string consumerIdentity)
+        string[] consumers = ["billing.invoice-projection", "orders.fulfillment"];
+        foreach (var consumerIdentity in consumers)
         {
             var sharedMessage = CreateMessage(messageId);
-
-            using var startGate = new ManualResetEventSlim(initialState: false);
             var exceptions = new ConcurrentBag<Exception>();
 
-            var workers = Enumerable
-                .Range(0, concurrency)
-                .Select(_ =>
-                    Task.Run(async () =>
+            await _RunBarrierStormAsync(
+                concurrency,
+                async _ =>
+                {
+                    try
                     {
-                        try
-                        {
-                            startGate.Wait(AbortToken);
-                            await storage.StoreReceivedMessageAsync(
-                                "store-received-storm",
-                                consumerIdentity,
-                                sharedMessage,
-                                AbortToken
-                            );
-                        }
-                        catch (Exception ex)
-                        {
-                            exceptions.Add(ex);
-                        }
-                    })
-                )
-                .ToArray();
-
-            startGate.Set();
-
-            // A storm that outlives the 30 s bound fails with a TimeoutException naming it: lock starvation or a
-            // deadlock is suspected.
-            await Task.WhenAll(workers).Bounded();
+                        await storage.StoreReceivedMessageAsync(
+                            "store-received-storm",
+                            consumerIdentity,
+                            sharedMessage,
+                            AbortToken
+                        );
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Add(ex);
+                    }
+                }
+            );
 
             exceptions
                 .Should()
@@ -4589,10 +3695,10 @@ public abstract partial class DataStorageTestsBase : TestBase
             );
         }
 
-        var fakeClock = TimeProvider as Microsoft.Extensions.Time.Testing.FakeTimeProvider;
-        if (fakeClock is null)
+        if (TimeProvider is not FakeTimeProvider fakeClock)
         {
             Assert.Skip("TimeProvider override is not a FakeTimeProvider — cannot advance the clock for this test.");
+            return;
         }
 
         // given — fresh published row carries NextRetryAt = Added + InitialDispatchGrace
@@ -4609,7 +3715,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             );
 
         // when — advance past the grace window.
-        fakeClock!.Advance(TimeSpan.FromMinutes(2));
+        fakeClock.Advance(TimeSpan.FromMinutes(2));
 
         // then — the row is now eligible for pickup.
         var afterGrace = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)).ToList();
@@ -4630,31 +3736,8 @@ public abstract partial class DataStorageTestsBase : TestBase
         // exhausted, so a claim filter on Retries would strand it forever, never exhausted and never purged.
         var storage = GetStorage();
 
-        var atLimit = await storage.StoreMessageAsync(
-            "max-retries-test-pub",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        atLimit.Retries = 4;
-        await storage.ChangePublishStateAsync(
-            atLimit,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
-
-        var aboveLimit = await storage.StoreMessageAsync(
-            "above-retries-test-pub",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
-        aboveLimit.Retries = 6;
-        await storage.ChangePublishStateAsync(
-            aboveLimit,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
-        );
+        var atLimit = await _StoreFailedMessageAsync(storage, published: true, "max-retries-test-pub", retries: 4);
+        var aboveLimit = await _StoreFailedMessageAsync(storage, published: true, "above-retries-test-pub", retries: 6);
 
         // when
         var retriable = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)).ToList();
@@ -4672,23 +3755,19 @@ public abstract partial class DataStorageTestsBase : TestBase
         // clip it at the publish cap, so a consumer with 20 delayed retries is still picked up for retry 16 and beyond.
         // Each scenario uses a distinct message (and therefore a distinct MessageId) so the (MessageId, Group) upsert
         // identity on the received table does not collapse the cases into a single row.
-        var aboveCapReceived = new List<MediumMessage>();
-        foreach (var retries in new[] { 5, 16, 20 })
+        List<MediumMessage> aboveCapReceived = [];
+        int[] receivedRetryCounts = [5, 16, 20];
+        foreach (var retries in receivedRetryCounts)
         {
-            var received = await storage.StoreReceivedMessageAsync(
-                $"uncapped-retries-test-recv-{retries}",
-                "group",
-                CreateMessage(),
-                AbortToken
+            aboveCapReceived.Add(
+                await _StoreFailedMessageAsync(
+                    storage,
+                    published: false,
+                    $"uncapped-retries-test-recv-{retries}",
+                    consumerIdentity: "group",
+                    retries: retries
+                )
             );
-            received.Retries = retries;
-            await storage.ChangeReceiveStateAsync(
-                received,
-                StatusName.Failed,
-                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                cancellationToken: AbortToken
-            );
-            aboveCapReceived.Add(received);
         }
 
         var retriableReceived = (
@@ -4738,358 +3817,241 @@ public abstract partial class DataStorageTestsBase : TestBase
         receivedRow!.StatusName.Should().Be(StatusName.Succeeded);
     }
 
-    private async Task<MediumMessage> _StoreFailedPublishedMessageAsync(string name)
-    {
-        var storage = GetStorage();
-        var stored = await storage.StoreMessageAsync(name, CreateMessage(), cancellationToken: AbortToken);
+    private static MediumMessage _CreateEnvelope(
+        Message? origin = null,
+        MessageLane lane = MessageLane.Bus,
+        DateTimeOffset? expiresAt = null
+    ) =>
+        new()
+        {
+            StorageId = Guid.Empty,
+            Origin = origin ?? CreateMessage(),
+            Content = string.Empty,
+            Lane = lane,
+            ExpiresAt = expiresAt,
+        };
 
-        await storage.ChangePublishStateAsync(
+    private static ValueTask<MediumMessage> _StoreMessageAsync(
+        IDataStorage storage,
+        bool published,
+        string name,
+        Message? origin = null,
+        string? consumerIdentity = null,
+        MessageLane lane = MessageLane.Bus
+    )
+    {
+        var envelope = _CreateEnvelope(origin, lane);
+        return published
+            ? storage.StoreMessageAsync(name, envelope, cancellationToken: AbortToken)
+            : storage.StoreReceivedMessageAsync(name, consumerIdentity ?? $"{name}-group", envelope, AbortToken);
+    }
+
+    private static async Task<MediumMessage> _StoreFailedMessageAsync(
+        IDataStorage storage,
+        bool published,
+        string name,
+        RetryDelay? retryDelay = null,
+        Message? origin = null,
+        string? consumerIdentity = null,
+        MessageLane lane = MessageLane.Bus,
+        int retries = 0
+    )
+    {
+        var stored = await _StoreMessageAsync(storage, published, name, origin, consumerIdentity, lane);
+        stored.Retries = retries;
+        await _ChangeMessageStateAsync(
+            storage,
+            published,
             stored,
             StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-            cancellationToken: AbortToken
+            retryDelay: retryDelay ?? RetryDelay.Exactly(TimeSpan.Zero)
         );
-
         return stored;
     }
 
-    private async Task _ShouldPreserveUnsupportedLaneWithoutStarvingRetryAsync(bool published)
+    private static async Task<MediumMessage> _StoreDelayedMessageAsync(
+        IDataStorage storage,
+        string name,
+        DateTimeOffset expiresAt
+    )
     {
-        const short unsupportedLane = 99;
-        var storage = GetStorage();
-        var now = _Now();
-        var invalidId = await SeedUnsupportedLaneRetryRowAsync(
-            storage,
-            published,
-            unsupportedLane,
-            now.AddMinutes(-2),
-            AbortToken
-        );
-        if (invalidId is null)
-        {
-            Assert.Skip("Storage does not expose an authoritative raw retry-row test seam");
-            return;
-        }
-
-        async Task<MediumMessage> storeHealthyAsync(MessageLane lane)
-        {
-            var envelope = new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage($"healthy-{published}-{lane}-{Guid.NewGuid():N}"),
-                Content = string.Empty,
-                Lane = lane,
-            };
-            var stored = published
-                ? await storage.StoreMessageAsync(
-                    $"unsupported-lane-published-{lane}",
-                    envelope,
-                    cancellationToken: AbortToken
-                )
-                : await storage.StoreReceivedMessageAsync(
-                    $"unsupported-lane-received-{lane}",
-                    $"unsupported-lane-group-{lane}",
-                    envelope,
-                    AbortToken
-                );
-
-            if (published)
-            {
-                await storage.ChangePublishStateAsync(
-                    stored,
-                    StatusName.Failed,
-                    retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                    cancellationToken: AbortToken
-                );
-            }
-            else
-            {
-                await storage.ChangeReceiveStateAsync(
-                    stored,
-                    StatusName.Failed,
-                    retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                    cancellationToken: AbortToken
-                );
-            }
-
-            return stored;
-        }
-
-        var stateBeforeClaim = await GetPersistedPoisonRetryStateAsync(storage, published, invalidId.Value, AbortToken);
-        stateBeforeClaim.Should().NotBeNull();
-
-        var busMessage = await storeHealthyAsync(MessageLane.Bus);
-        var queueMessage = await storeHealthyAsync(MessageLane.Queue);
-
-        var busClaim = (
-            published
-                ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-                : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)
-        ).ToList();
-
-        busClaim.Should().ContainSingle(message => message.StorageId == busMessage.StorageId);
-        busClaim.Should().NotContain(message => message.StorageId == queueMessage.StorageId);
-        busClaim.Should().NotContain(message => message.StorageId == invalidId.Value);
-
-        var stateAfterBusClaim = await GetPersistedPoisonRetryStateAsync(
-            storage,
-            published,
-            invalidId.Value,
-            AbortToken
-        );
-        stateAfterBusClaim.Should().Be(stateBeforeClaim);
-
-        var unknownPage = await storage
-            .GetMonitoringApi()
-            .GetUnknownLaneMessagesAsync(
-                new UnknownLaneMessageQuery
-                {
-                    MessageType = published ? MessageType.Publish : MessageType.Subscribe,
-                    CurrentPage = 0,
-                    PageSize = 500,
-                },
-                AbortToken
-            );
-        unknownPage.Index.Should().Be(0);
-        unknownPage.Size.Should().Be(200);
-        unknownPage.Items.Should().ContainSingle();
-        var unknownView = unknownPage.Items.Single();
-        unknownView.StorageId.Should().Be(invalidId.Value);
-        unknownView.MessageType.Should().Be(published ? MessageType.Publish : MessageType.Subscribe);
-        unknownView.RawLane.Should().Be(unsupportedLane);
-
-        var queueClaim = (
-            published
-                ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Queue, AbortToken)
-                : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)
-        ).ToList();
-        queueClaim.Should().ContainSingle(message => message.StorageId == queueMessage.StorageId);
-        queueClaim.Should().NotContain(message => message.StorageId == invalidId.Value);
-
-        var stateAfterQueueClaim = await GetPersistedPoisonRetryStateAsync(
-            storage,
-            published,
-            invalidId.Value,
-            AbortToken
-        );
-        stateAfterQueueClaim.Should().Be(stateBeforeClaim);
-    }
-
-    private async Task _ShouldClaimRetryMessagesByLaneAsync(bool published)
-    {
-        const int batchSize = 2;
-        var storage = CreateStorageWithRetryBatchSize(batchSize);
-        if (storage is null)
-        {
-            Assert.Skip("Storage does not expose a configurable retry-batch test seam");
-            return;
-        }
-
-        foreach (var lane in new[] { MessageLane.Bus, MessageLane.Queue })
-        {
-            for (var index = 0; index < batchSize + 1; index++)
-            {
-                var envelope = new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = CreateMessage(),
-                    Content = string.Empty,
-                    Lane = lane,
-                };
-                var stored = published
-                    ? await storage.StoreMessageAsync(
-                        $"lane-batch-published-{lane}-{index}",
-                        envelope,
-                        cancellationToken: AbortToken
-                    )
-                    : await storage.StoreReceivedMessageAsync(
-                        $"lane-batch-received-{lane}-{index}",
-                        $"lane-batch-group-{lane}-{index}",
-                        envelope,
-                        AbortToken
-                    );
-
-                if (published)
-                {
-                    await storage.ChangePublishStateAsync(
-                        stored,
-                        StatusName.Failed,
-                        retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                        cancellationToken: AbortToken
-                    );
-                }
-                else
-                {
-                    await storage.ChangeReceiveStateAsync(
-                        stored,
-                        StatusName.Failed,
-                        retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                        cancellationToken: AbortToken
-                    );
-                }
-            }
-        }
-
-        foreach (var lane in new[] { MessageLane.Bus, MessageLane.Queue })
-        {
-            var firstClaim = (
-                published
-                    ? await storage.GetPublishedMessagesOfNeedRetryAsync(lane, AbortToken)
-                    : await storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken)
-            ).ToList();
-
-            firstClaim.Should().HaveCount(batchSize);
-            firstClaim.Should().OnlyContain(message => (short)message.Lane == (short)lane);
-        }
-
-        foreach (var lane in new[] { MessageLane.Bus, MessageLane.Queue })
-        {
-            var secondClaim = (
-                published
-                    ? await storage.GetPublishedMessagesOfNeedRetryAsync(lane, AbortToken)
-                    : await storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken)
-            ).ToList();
-
-            ((short)secondClaim.Should().ContainSingle().Which.Lane).Should().Be((short)lane);
-        }
-    }
-
-    private async Task<MediumMessage> _StoreFailedReceivedMessageAsync(string name, string consumerIdentity)
-    {
-        var storage = GetStorage();
-        var stored = await storage.StoreReceivedMessageAsync(name, consumerIdentity, CreateMessage(), AbortToken);
-
-        await storage.ChangeReceiveStateAsync(
-            stored,
-            StatusName.Failed,
-            retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
+        var stored = await storage.StoreMessageAsync(
+            name,
+            _CreateEnvelope(expiresAt: expiresAt),
             cancellationToken: AbortToken
         );
-
+        stored.ExpiresAt = expiresAt;
+        (await storage.ChangePublishStateAsync(stored, StatusName.Delayed, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
         return stored;
     }
 
-    private async Task _ShouldRejectStaleLeaseGenerationWritesAsync(bool received)
-    {
-        var storage = GetStorage();
-        var stale = received
-            ? await _StoreFailedReceivedMessageAsync("stale-generation-received", "stale-generation-group")
-            : await _StoreFailedPublishedMessageAsync("stale-generation-published");
-
-        NodeMembership.SetIdentity("stale-generation-owner-a");
-        var leaseA = received
-            ? await storage.LeaseReceiveAsync(stale, _ShortLease, AbortToken)
-            : await storage.LeasePublishAsync(stale, _ShortLease, AbortToken);
-        leaseA.Should().BeTrue();
-        await _ElapseAsync(_ShortLease * 5);
-
-        var successor = _CopyMessage(stale);
-        NodeMembership.SetIdentity("stale-generation-owner-b");
-        var leaseB = received
-            ? await storage.LeaseReceiveAsync(successor, TimeSpan.FromMinutes(5), AbortToken)
-            : await storage.LeasePublishAsync(successor, TimeSpan.FromMinutes(5), AbortToken);
-        leaseB.Should().BeTrue();
-        successor.Lease.Generation.Should().BeGreaterThan(stale.Lease.Generation);
-
-        stale.InlineAttempts = 1;
-        var reserved = received
-            ? await storage.ReserveReceiveAttemptAsync(stale, originalInlineAttempts: 0, AbortToken)
-            : await storage.ReservePublishAttemptAsync(stale, originalInlineAttempts: 0, AbortToken);
-        reserved.Should().BeFalse("a prior lease generation must not reserve under its successor's lease");
-
-        foreach (
-            var (state, retryDelay) in new[]
-            {
-                (StatusName.Succeeded, (RetryDelay?)null),
-                (StatusName.Failed, (RetryDelay?)null),
-                (StatusName.Failed, RetryDelay.Exactly(TimeSpan.FromMinutes(1))),
-            }
-        )
-        {
-            // Refresh mirrors the production failure paths these fencing scenarios model, and exercises the
-            // wider SQL variant that also carries the Content assignment.
-            var changed = received
-                ? await storage.ChangeReceiveRetryStateAsync(
-                    stale,
-                    state,
-                    MessageContentWrite.Refresh,
-                    retryDelay,
-                    keepLease: false,
-                    originalRetries: 0,
-                    originalInlineAttempts: 0,
-                    AbortToken
-                )
-                : await storage.ChangePublishRetryStateAsync(
-                    stale,
-                    state,
-                    MessageContentWrite.Refresh,
-                    retryDelay,
-                    keepLease: false,
-                    originalRetries: 0,
-                    originalInlineAttempts: 0,
-                    AbortToken
-                );
-
-            changed.Should().BeFalse("a prior lease generation must not write after successor acquisition");
-        }
-    }
-
-    private async Task _ShouldAllowFencedWritesWithFastApplicationClockAsync(bool received)
-    {
-        var storage = _CreateRelationalClockSkewStorage();
-        var message = received
-            ? await storage.StoreReceivedMessageAsync(
-                "fast-clock-fenced-received",
-                "fast-clock-fenced-group",
-                CreateMessage(),
-                AbortToken
+    private static ValueTask<bool> _ChangeMessageStateAsync(
+        IDataStorage storage,
+        bool published,
+        MediumMessage message,
+        StatusName state,
+        MessageContentWrite contentWrite = MessageContentWrite.Preserve,
+        RetryDelay? retryDelay = null,
+        bool keepLease = false
+    ) =>
+        published
+            ? storage.ChangePublishStateAsync(
+                message,
+                state,
+                contentWrite,
+                retryDelay: retryDelay,
+                keepLease: keepLease,
+                cancellationToken: AbortToken
             )
-            : await storage.StoreMessageAsync(
-                "fast-clock-fenced-published",
-                CreateMessage(),
+            : storage.ChangeReceiveStateAsync(
+                message,
+                state,
+                contentWrite,
+                retryDelay,
+                keepLease,
                 cancellationToken: AbortToken
             );
 
-        NodeMembership.SetIdentity("fast-clock-fenced-owner");
-        var leased = received
-            ? await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(5), AbortToken)
-            : await storage.LeasePublishAsync(message, TimeSpan.FromMinutes(5), AbortToken);
-        leased.Should().BeTrue();
-
-        message.InlineAttempts = 1;
-        var reserved = received
-            ? await storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken)
-            : await storage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
-        reserved.Should().BeTrue("the active database-clock lease must accept its owner's reservation");
-
-        message.Retries = 1;
-        var changed = received
-            ? await storage.ChangeReceiveRetryStateAsync(
+    private static ValueTask<bool> _ChangeRetryStateAsync(
+        IDataStorage storage,
+        bool published,
+        MediumMessage message,
+        StatusName state,
+        MessageContentWrite contentWrite = MessageContentWrite.Preserve,
+        RetryDelay? retryDelay = null,
+        int originalRetries = 0,
+        int originalInlineAttempts = 0
+    ) =>
+        published
+            ? storage.ChangePublishRetryStateAsync(
                 message,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(1)),
+                state,
+                contentWrite,
+                retryDelay,
                 keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
+                originalRetries,
+                originalInlineAttempts,
                 AbortToken
             )
-            : await storage.ChangePublishRetryStateAsync(
+            : storage.ChangeReceiveRetryStateAsync(
                 message,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                retryDelay: RetryDelay.Exactly(TimeSpan.FromMinutes(1)),
+                state,
+                contentWrite,
+                retryDelay,
                 keepLease: false,
-                originalRetries: 0,
-                originalInlineAttempts: 1,
+                originalRetries,
+                originalInlineAttempts,
                 AbortToken
             );
-        changed.Should().BeTrue("application clock skew must not reject the active owner's fenced state write");
+
+    private static ValueTask<MediumMessage?> _GetPersistedMessageAsync(
+        IDataStorage storage,
+        bool published,
+        Guid storageId
+    )
+    {
+        var monitoring = storage.GetMonitoringApi();
+        return published
+            ? monitoring.GetPublishedMessageAsync(storageId, AbortToken)
+            : monitoring.GetReceivedMessageAsync(storageId, AbortToken);
     }
 
-    private static MediumMessage _CopyMessage(MediumMessage message)
+    private static ValueTask<IEnumerable<MediumMessage>> _PickUpLaneRetriesAsync(
+        IDataStorage storage,
+        bool published,
+        MessageLane lane
+    ) =>
+        published
+            ? storage.GetPublishedMessagesOfNeedRetryAsync(lane, AbortToken)
+            : storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken);
+
+    private static async Task<MediumMessage> _ClaimSingleRetryAsync(
+        IDataStorage storage,
+        bool published,
+        Guid storageId
+    ) =>
+        (await _PickUpRetriesAsync(storage, published))
+            .Should()
+            .ContainSingle(message => message.StorageId == storageId)
+            .Subject;
+
+    private static ValueTask<bool> _ReserveAttemptAsync(
+        IDataStorage storage,
+        bool published,
+        MediumMessage message,
+        int originalInlineAttempts
+    ) =>
+        published
+            ? storage.ReservePublishAttemptAsync(message, originalInlineAttempts, AbortToken)
+            : storage.ReserveReceiveAttemptAsync(message, originalInlineAttempts, AbortToken);
+
+    private static ValueTask<bool> _LeaseAndReserveAsync(
+        IDataStorage storage,
+        bool published,
+        MediumMessage message,
+        TimeSpan lease,
+        int originalInlineAttempts
+    ) =>
+        published
+            ? storage.LeasePublishAndReserveAttemptAsync(message, lease, originalInlineAttempts, AbortToken)
+            : storage.LeaseReceiveAndReserveAttemptAsync(message, lease, originalInlineAttempts, AbortToken);
+
+    private static ValueTask<int> _ReclaimDeadOwnersAsync(
+        IDataStorage storage,
+        bool published,
+        IReadOnlyCollection<string> deadOwners
+    ) =>
+        published
+            ? storage.ReclaimDeadPublishedOwnersAsync(deadOwners, AbortToken)
+            : storage.ReclaimDeadReceivedOwnersAsync(deadOwners, AbortToken);
+
+    private static ValueTask<bool> _ReleaseLeaseAsync(
+        IGracefulLeaseReleaseStorage storage,
+        bool published,
+        MessageLeaseIdentity identity
+    ) =>
+        published
+            ? storage.ReleasePublishedLeaseAsync(identity, AbortToken)
+            : storage.ReleaseReceivedLeaseAsync(identity, AbortToken);
+
+    private static ValueTask<int> _DeleteMessageAsync(IDataStorage storage, bool published, Guid storageId) =>
+        published
+            ? storage.DeletePublishedMessageAsync(storageId, AbortToken)
+            : storage.DeleteReceivedMessageAsync(storageId, AbortToken);
+
+    private static MessageLeaseIdentity _LeaseIdentity(MediumMessage message, bool includeFence = false) =>
+        new(message.StorageId, message.Lease.Generation, message.Lane, includeFence ? message.InboxAttemptFence : null);
+
+    private static async Task _RunBarrierStormAsync(int concurrency, Func<int, Task> action)
     {
-        return new()
+        // Pre-warm the thread pool so a CI box with low default min-threads does not starve workers
+        // and produce a false "lock starvation" timeout under the 30s Bounded() budget.
+        var minThreads = Math.Max(64, Environment.ProcessorCount * 2);
+        ThreadPool.SetMinThreads(minThreads, minThreads);
+
+        using var startGate = new ManualResetEventSlim(initialState: false);
+        var workers = Enumerable
+            .Range(0, concurrency)
+            .Select(index =>
+                Task.Run(
+                    async () =>
+                    {
+                        startGate.Wait(AbortToken);
+                        await action(index);
+                    },
+                    AbortToken
+                )
+            )
+            .ToArray();
+
+        startGate.Set();
+        await Task.WhenAll(workers).Bounded();
+    }
+
+    private static MediumMessage _CopyMessage(MediumMessage message) =>
+        new()
         {
             StorageId = message.StorageId,
             Origin = message.Origin,
@@ -5103,12 +4065,11 @@ public abstract partial class DataStorageTestsBase : TestBase
             InlineAttempts = message.InlineAttempts,
             ExceptionInfo = message.ExceptionInfo,
         };
-    }
 
     /// <summary>Lets <paramref name="elapsed"/> pass on the storage's clock: advances a fake clock, or waits out a real one.</summary>
     private async Task _ElapseAsync(TimeSpan elapsed)
     {
-        if (TimeProvider is Microsoft.Extensions.Time.Testing.FakeTimeProvider fakeClock)
+        if (TimeProvider is FakeTimeProvider fakeClock)
         {
             fakeClock.Advance(elapsed);
             return;
@@ -5117,47 +4078,25 @@ public abstract partial class DataStorageTestsBase : TestBase
         await Task.Delay(elapsed, AbortToken);
     }
 
-    private DateTimeOffset _Now()
-    {
-        return TimeProvider.GetUtcNow();
-    }
+    private DateTimeOffset _Now() => TimeProvider.GetUtcNow();
 
     /// <summary>Lease duration long enough that the lease stays live for the whole test.</summary>
-    private static TimeSpan _FutureLease()
-    {
-        return TimeSpan.FromHours(1);
-    }
+    private static TimeSpan _FutureLease() => TimeSpan.FromHours(1);
 
-    private DateTimeOffset _FutureLeaseUntil()
+    private IDataStorage _CreateSkewedStorage(TimeSpan skew, string skipMessage)
     {
-        return _Now().Add(_FutureLease());
-    }
-
-    private IDataStorage _CreateRelationalClockSkewStorage()
-    {
-        var storage = CreateStorageWithTimeProvider(
-            new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(1))
-        );
+        var storage = CreateStorageWithTimeProvider(new FakeTimeProvider(_Now().Add(skew)));
         if (storage is null)
         {
-            Assert.Skip("Storage does not expose a relational clock-skew test seam");
+            Assert.Skip(skipMessage);
         }
 
         return storage;
     }
 
-    private (
-        IDataStorage Storage,
-        Microsoft.Extensions.Time.Testing.FakeTimeProvider Clock
-    ) _CreateRelationalSchedulingClockStorage()
-    {
-        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(-1));
-        var storage = CreateStorageWithTimeProvider(clock);
-        if (storage is null)
-        {
-            Assert.Skip("Storage does not expose a relational scheduling-clock test seam");
-        }
+    private IDataStorage _CreateRelationalClockSkewStorage() =>
+        _CreateSkewedStorage(TimeSpan.FromHours(1), "Storage does not expose a relational clock-skew test seam");
 
-        return (storage, clock);
-    }
+    private IDataStorage _CreateRelationalSchedulingClockStorage() =>
+        _CreateSkewedStorage(TimeSpan.FromHours(-1), "Storage does not expose a relational scheduling-clock test seam");
 }
