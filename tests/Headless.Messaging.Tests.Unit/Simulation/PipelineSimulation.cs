@@ -620,7 +620,8 @@ internal static class PipelineHosts
     /// until they finish and write their outcomes. A test whose handler is held open passes
     /// <paramref name="awaitHandedOffWork"/> as <see langword="false"/> and waits on what it needs. A sequential
     /// consumer's row goes to its sequencer instead, which this wait does not cover; see
-    /// <see cref="RunRetryPickupsUntilAsync"/>. A published row that never failed is the exception too: its pickup hands it
+    /// <see cref="RunRetryPickupsUntilAsync"/>. It must not: a test that holds a sequencer's success write on the simulated
+    /// clock can move the clock only after this returns. A published row that never failed is the exception too: its pickup hands it
     /// to the publish channel, so wait on the send itself.
     /// </para>
     /// </remarks>
