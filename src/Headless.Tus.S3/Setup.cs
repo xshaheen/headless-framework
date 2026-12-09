@@ -48,7 +48,7 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(configuration);
-                _AddStoreCore(services);
+                _AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
             });
 
             return setup;
@@ -64,7 +64,7 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(setupAction);
-                _AddStoreCore(services);
+                _AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
             });
 
             return setup;
@@ -80,14 +80,89 @@ public static class SetupTusS3
             setup.RegisterStore<TusS3Store>(services =>
             {
                 services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(setupAction);
-                _AddStoreCore(services);
+                _AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
+            });
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Uses <see cref="TusS3Store"/> backed by Cloudflare R2, constructing an internal R2-tuned
+        /// <see cref="IAmazonS3"/> client without registering an ambient <see cref="IAmazonS3"/> in DI and forcing
+        /// <see cref="TusS3Provider.R2"/>.
+        /// </summary>
+        /// <param name="configuration">The configuration section to bind <see cref="TusCloudflareR2StoreOptions"/> from.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks>
+        /// The internal client configures path-style addressing, authentication region <c>auto</c>, and
+        /// <c>WHEN_REQUIRED</c> checksums. R2 buckets are treated as out-of-band infrastructure:
+        /// <c>resources provision</c> verifies bucket existence without calling <c>PutBucket</c>, and
+        /// <c>resources delete</c> purges store objects without calling <c>DeleteBucket</c>.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
+        public HeadlessTusSetupBuilder UseCloudflareR2(IConfiguration configuration)
+        {
+            Argument.IsNotNull(configuration);
+
+            setup.RegisterStore<TusS3Store>(services =>
+            {
+                services.Configure<TusCloudflareR2StoreOptions, TusCloudflareR2StoreOptionsValidator>(configuration);
+                _AddCloudflareR2Core(services);
+            });
+
+            return setup;
+        }
+
+        /// <inheritdoc cref="UseCloudflareR2(HeadlessTusSetupBuilder, IConfiguration)"/>
+        /// <param name="setupAction">Delegate configuring <see cref="TusCloudflareR2StoreOptions"/>.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="setupAction"/> is <see langword="null"/>.</exception>
+        public HeadlessTusSetupBuilder UseCloudflareR2(Action<TusCloudflareR2StoreOptions> setupAction)
+        {
+            Argument.IsNotNull(setupAction);
+
+            setup.RegisterStore<TusS3Store>(services =>
+            {
+                services.Configure<TusCloudflareR2StoreOptions, TusCloudflareR2StoreOptionsValidator>(setupAction);
+                _AddCloudflareR2Core(services);
+            });
+
+            return setup;
+        }
+
+        /// <inheritdoc cref="UseCloudflareR2(HeadlessTusSetupBuilder, IConfiguration)"/>
+        /// <param name="setupAction">Delegate configuring <see cref="TusCloudflareR2StoreOptions"/> with access to the service provider.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="setupAction"/> is <see langword="null"/>.</exception>
+        public HeadlessTusSetupBuilder UseCloudflareR2(
+            Action<TusCloudflareR2StoreOptions, IServiceProvider> setupAction
+        )
+        {
+            Argument.IsNotNull(setupAction);
+
+            setup.RegisterStore<TusS3Store>(services =>
+            {
+                services.Configure<TusCloudflareR2StoreOptions, TusCloudflareR2StoreOptionsValidator>(setupAction);
+                _AddCloudflareR2Core(services);
             });
 
             return setup;
         }
     }
 
-    private static void _AddStoreCore(IServiceCollection services)
+    private static void _AddCloudflareR2Core(IServiceCollection services)
+    {
+        services
+            .AddOptions<TusS3StoreOptions, TusS3StoreOptionsValidator>()
+            .Configure<IOptions<TusCloudflareR2StoreOptions>>(static (target, source) => source.Value.CopyTo(target))
+            .PostConfigure(static options => options.Provider = TusS3Provider.R2);
+
+        services.TryAddSingleton(static provider =>
+            TusR2S3ClientHolder.Create(provider.GetRequiredService<IOptions<TusCloudflareR2StoreOptions>>().Value)
+        );
+
+        _AddStoreCore(services, static provider => provider.GetRequiredService<TusR2S3ClientHolder>().Client);
+    }
+
+    private static void _AddStoreCore(IServiceCollection services, Func<IServiceProvider, IAmazonS3> resolveS3)
     {
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<ITusS3ObjectHeadersProvider, DefaultTusS3ObjectHeadersProvider>();
@@ -95,7 +170,7 @@ public static class SetupTusS3
         services.AddHttpContextAccessor();
 
         services.AddSingleton(provider => new TusS3Store(
-            provider.GetRequiredService<IAmazonS3>(),
+            resolveS3(provider),
             provider.GetRequiredService<IOptions<TusS3StoreOptions>>().Value,
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads apart once the application's
             // tenancy setup scopes uploads by tenant.
@@ -107,8 +182,8 @@ public static class SetupTusS3
             provider.GetService<IHttpContextAccessor>()
         ));
 
-        services.AddResourceProvisioner(static provider => new TusS3BucketProvisioner(
-            provider.GetRequiredService<IAmazonS3>(),
+        services.AddResourceProvisioner(provider => new TusS3BucketProvisioner(
+            resolveS3(provider),
             provider.GetRequiredService<IOptions<TusS3StoreOptions>>().Value,
             provider.GetService<ILoggerFactory>()
         ));
