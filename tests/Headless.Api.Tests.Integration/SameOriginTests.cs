@@ -300,36 +300,6 @@ public sealed class SameOriginTests : TestBase
     }
 
     [Fact]
-    public async Task should_pass_an_opaque_origin_only_when_the_browser_marks_the_post_same_origin()
-    {
-        // given
-        await using var app = await _CreateAppAsync(application =>
-            application.MapPost("/write", _Ok).RequireSameOrigin()
-        );
-        using var client = _CreateClient(app);
-
-        // when - a no-referrer page posting to itself, and a sandboxed frame on another site
-        using var ownPage = await _SendAsync(
-            client,
-            HttpMethod.Post,
-            "/write",
-            origin: "null",
-            fetchSite: "same-origin"
-        );
-        using var sandboxed = await _SendAsync(
-            client,
-            HttpMethod.Post,
-            "/write",
-            origin: "null",
-            fetchSite: "cross-site"
-        );
-
-        // then
-        ownPage.StatusCode.Should().Be(HttpStatusCode.OK);
-        await _ShouldBeRefusedAsync(sandboxed);
-    }
-
-    [Fact]
     public async Task should_pass_a_cross_site_post_to_an_endpoint_exempted_inside_a_guarded_group()
     {
         // given
@@ -447,6 +417,36 @@ public sealed class SameOriginTests : TestBase
         // then
         await _ShouldBeRefusedAsync(guarded);
         plain.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_let_a_derived_controller_attribute_win_over_its_base_controller_in_both_directions()
+    {
+        // given - MVC lists a derived controller's attributes before its base's
+        await using var app = await _CreateAppAsync(application => application.MapControllers());
+        using var client = _CreateClient(app);
+
+        // when
+        using var guarded = await _SendCrossSitePostAsync(client, "/same-origin-derived-guarded/write");
+        using var exempted = await _SendCrossSitePostAsync(client, "/same-origin-derived-exempted/write");
+
+        // then
+        await _ShouldBeRefusedAsync(guarded);
+        exempted.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_let_an_overriding_action_attribute_win_over_the_overridden_action()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application => application.MapControllers());
+        using var client = _CreateClient(app);
+
+        // when
+        using var overridden = await _SendCrossSitePostAsync(client, "/same-origin-override/callback");
+
+        // then
+        await _ShouldBeRefusedAsync(overridden);
     }
 
     private static IResult _Ok() => Results.Ok(new { Value = "ok" });
@@ -599,4 +599,43 @@ public sealed class SameOriginOpenController : ControllerBase
     [HttpPost("strict")]
     [RequireSameOrigin]
     public IActionResult Strict() => Ok(new { Value = "ok" });
+}
+
+[AllowCrossOrigin]
+public abstract class SameOriginExemptedBaseController : ControllerBase
+{
+    [HttpPost("write")]
+    public IActionResult Write() => Ok(new { Value = "ok" });
+}
+
+[ApiController]
+[Route("same-origin-derived-guarded")]
+[RequireSameOrigin]
+public sealed class SameOriginDerivedGuardedController : SameOriginExemptedBaseController;
+
+[RequireSameOrigin]
+public abstract class SameOriginGuardedBaseController : ControllerBase
+{
+    [HttpPost("write")]
+    public IActionResult Write() => Ok(new { Value = "ok" });
+}
+
+[ApiController]
+[Route("same-origin-derived-exempted")]
+[AllowCrossOrigin]
+public sealed class SameOriginDerivedExemptedController : SameOriginGuardedBaseController;
+
+public abstract class SameOriginCallbackBaseController : ControllerBase
+{
+    [HttpPost("callback")]
+    [AllowCrossOrigin]
+    public virtual IActionResult Callback() => Ok(new { Value = "ok" });
+}
+
+[ApiController]
+[Route("same-origin-override")]
+public sealed class SameOriginOverrideController : SameOriginCallbackBaseController
+{
+    [RequireSameOrigin]
+    public override IActionResult Callback() => Ok(new { Value = "ok" });
 }

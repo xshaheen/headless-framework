@@ -102,6 +102,20 @@ public sealed class SameOriginRequestTests : TestBase
         SameOriginRequest.IsAllowed(request, MissingOriginPolicy.Allow).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("null", "https://evil.example")]
+    [InlineData("null", "null")]
+    public void should_refuse_a_repeated_origin_even_when_the_first_is_opaque_and_marked_same_origin(
+        string first,
+        string second
+    )
+    {
+        var request = _Request("POST", "https", "app.example.com", fetchSite: "same-origin");
+        request.Headers.Origin = new([first, second]);
+
+        SameOriginRequest.IsAllowed(request).Should().BeFalse();
+    }
+
     [Fact]
     public void should_refuse_an_opaque_origin_when_any_fetch_marker_is_not_same_origin()
     {

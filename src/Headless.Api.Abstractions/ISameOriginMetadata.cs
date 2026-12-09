@@ -8,10 +8,11 @@ namespace Headless.Api;
 /// add it.
 /// </summary>
 /// <remarks>
-/// When an endpoint carries several, or an <see cref="IAllowCrossOriginMetadata"/> beside it, an attribute on the MVC
-/// action or its controller wins over a convention, and among the rest the last one added, the most specific, wins. A
-/// guard attribute counts only on an MVC action, where MVC runs it as a filter: on a Minimal API handler it neither
-/// guards nor changes a convention's policy.
+/// When an endpoint carries several, or an <see cref="IAllowCrossOriginMetadata"/> beside it, an attribute declared on
+/// the MVC action or its controller wins over a convention. Among attributes the nearest declaration wins (an action
+/// over its controller, a derived controller over its base), and among conventions the last one added wins (an
+/// endpoint's over its group's). A guard attribute counts only on an MVC action, where MVC runs it as a filter: on a
+/// Minimal API handler it neither guards nor changes a convention's policy.
 /// </remarks>
 public interface ISameOriginMetadata
 {
