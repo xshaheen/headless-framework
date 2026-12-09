@@ -13,10 +13,11 @@ public static class IfMatchContextExtensions
     /// <see cref="IfMatchRequiredException"/> when it sent none.
     /// </summary>
     /// <remarks>
-    /// Use it in place of <c>ifMatch.EntityTag!</c>. A request without a tag then answers 428
-    /// <c>g:if_match_required</c> instead of failing with a <see cref="NullReferenceException"/>, including on an
-    /// endpoint that does not carry <see cref="RequireIfMatchAttribute"/>, and on a create-only request
-    /// (<see cref="IIfMatchContext.IsCreateOnly"/>), which carries no tag.
+    /// Use it in place of <c>ifMatch.EntityTag!</c>: a request without a tag then answers 428
+    /// <c>g:if_match_required</c> instead of failing with a <see cref="NullReferenceException"/>. Only the filters that
+    /// <see cref="RequireIfMatchAttribute"/> adds fill the context, so call it on such an endpoint: on any other endpoint
+    /// it answers 428 for every request, one that sends <c>If-Match</c> included. A create-only request
+    /// (<see cref="IIfMatchContext.IsCreateOnly"/>) carries no tag, so check that flag first.
     /// </remarks>
     /// <param name="context">The current request's <c>If-Match</c> context.</param>
     /// <returns>The supplied strong entity tag.</returns>
