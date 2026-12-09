@@ -6,6 +6,7 @@ using Headless.Checks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -135,7 +136,8 @@ public static class EndpointPermissionAssertions
 
         if (_FindVoidedPolicy(metadata) is { } voided)
         {
-            return $"[AllowAnonymous] from an outer scope voids {voided}; anonymous callers reach it";
+            return $"[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids {voided}; "
+                + "anonymous callers reach it";
         }
 
         if (
@@ -232,12 +234,62 @@ public static class EndpointPermissionAssertions
             return [.. metadata];
         }
 
+        var attributes = metadata.Skip(attributesStart).Take(action.EndpointMetadata.Count).ToArray();
+
         return
         [
             .. metadata.Take(attributesStart),
             .. metadata.Skip(actionIndex + 1),
-            .. metadata.Skip(attributesStart).Take(action.EndpointMetadata.Count),
+            .. action is ControllerActionDescriptor controllerAction
+                ? _InDeclarationOrder(controllerAction, attributes)
+                : attributes,
         ];
+    }
+
+    // Reflection lists an inherited attribute after the derived type's own, so an [AllowAnonymous] on a base controller
+    // would read as nearer than the derived controller's [Authorize]. Each attribute takes the rank of the innermost
+    // declaration level that declares an equal attribute, most-base controller type first and the action method last,
+    // and a stable sort puts the farther levels first. An item no level declares, such as metadata an application-model
+    // convention added, keeps the rank of the item before it.
+    private static IEnumerable<object> _InDeclarationOrder(ControllerActionDescriptor action, object[] attributes)
+    {
+        var levels = new List<object[]>();
+
+        for (var type = action.ControllerTypeInfo.AsType(); type is not null; type = type.BaseType)
+        {
+            levels.Insert(0, type.GetCustomAttributes(inherit: false));
+        }
+
+        var baseMethod = action.MethodInfo.GetBaseDefinition();
+
+        if (baseMethod != action.MethodInfo)
+        {
+            levels.Add(baseMethod.GetCustomAttributes(inherit: false));
+        }
+
+        levels.Add(action.MethodInfo.GetCustomAttributes(inherit: false));
+
+        var controllerLevel = levels.Count - (baseMethod != action.MethodInfo ? 3 : 2);
+        var ranks = new int[attributes.Length];
+        var previous = controllerLevel;
+
+        for (var i = 0; i < attributes.Length; i++)
+        {
+            var rank = previous;
+
+            for (var level = levels.Count - 1; level >= 0; level--)
+            {
+                if (levels[level].Any(declared => declared.Equals(attributes[i])))
+                {
+                    rank = level;
+                    break;
+                }
+            }
+
+            ranks[i] = previous = rank;
+        }
+
+        return Enumerable.Range(0, attributes.Length).OrderBy(i => ranks[i]).Select(i => attributes[i]);
     }
 
     private static string _Describe(Endpoint endpoint)

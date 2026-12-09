@@ -71,8 +71,14 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [InlineData("unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
     [InlineData("anonymous-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
     [InlineData("attached-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
-    [InlineData("anonymous-group", "[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'")]
-    [InlineData("anonymous-then-permission", "[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'")]
+    [InlineData(
+        "anonymous-group",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
+    )]
+    [InlineData(
+        "anonymous-then-permission",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
+    )]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -117,6 +123,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [InlineData("anonymous-controller", "GET /mvc/anonymous (")]
     [InlineData("anonymous-map-controllers", "GET /mvc/permission (")]
     [InlineData("anonymous-group-map-controllers", "GET /mvc/permission (")]
+    [InlineData("anonymous-base-controller", "GET /mvc/derived (")]
+    [InlineData("anonymous-controller-over-authorized-base", null)]
     [InlineData("anonymous-action-in-authorized-map-controllers", null)]
     public async Task should_apply_allow_anonymous_by_scope_on_controller_actions(string shape, string? failingEndpoint)
     {
@@ -125,6 +133,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             controllers: shape switch
             {
                 "anonymous-controller" => [typeof(AnonymousControllerWithPermissionAction)],
+                "anonymous-base-controller" => [typeof(PermissionOverAnonymousBaseController)],
+                "anonymous-controller-over-authorized-base" => [typeof(AnonymousOverPermissionBaseController)],
                 "anonymous-map-controllers" or "anonymous-group-map-controllers" =>
                 [
                     typeof(PermissionActionController),
@@ -155,7 +165,9 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             .Which.Message.Should()
             .Contain("1 endpoint(s) declare none")
             .And.Contain(failingEndpoint)
-            .And.Contain("[AllowAnonymous] from an outer scope voids policy 'Orders.Edit'");
+            .And.Contain(
+                "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
+            );
     }
 
     [Fact]
@@ -353,6 +365,28 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpGet]
         [Authorize(_Permission)]
         public string Get() => "anonymous";
+    }
+
+    [AllowAnonymous]
+    public abstract class AnonymousBaseController : ControllerBase;
+
+    [Route("mvc/derived")]
+    [Authorize(_Permission)]
+    public sealed class PermissionOverAnonymousBaseController : AnonymousBaseController
+    {
+        [HttpGet]
+        public string Get() => "derived";
+    }
+
+    [Authorize(_Permission)]
+    public abstract class PermissionBaseController : ControllerBase;
+
+    [Route("mvc/derived-open")]
+    [AllowAnonymous]
+    public sealed class AnonymousOverPermissionBaseController : PermissionBaseController
+    {
+        [HttpGet]
+        public string Get() => "derived-open";
     }
 
     [Route("mvc/permission")]
