@@ -45,6 +45,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Page a list query with `ToIndexPageAsync(index, size, ct)` or `ToIndexPageAsync(request, ct)`, and give an optional query-string page a default before the call. There is no overload that takes a nullable index, size, or request. The overloads that take no page input read every row: `ToIndexPageAsync(ct)`, `ToIndexPageAsync(orderBy, ascending, ct)`, and `ToIndexPageAsync(orderBy, ascending, selector, ct)`. Call them only on a query you have already bounded. `IDataGridRequest.Page` is required for the same reason.
 - Load a soft-deleted row with `IgnoreNotDeletedFilter()`, then call `Restore(...)` or set `IsDeleted = false`. The soft-delete filter hides it otherwise.
 - Put `IDeleteAudit` on the root of an inheritance hierarchy. EF Core filters only hierarchy roots, so a derived-only `IDeleteAudit` type is never filtered and `IgnoreNotDeletedFilter()` changes nothing. Model building logs the `HeadlessDerivedDeleteAuditNotFiltered` warning naming the type and its root. If the root must stay hard-deleted, filter `IsDeleted` yourself in each query on the derived set.
+- Name your own query filter on an `IDeleteAudit` root anything but `HeadlessQueryFilters.NotDeletedFilter`, for example `entity.HasQueryFilter("ActiveOnly", x => x.IsActive)`. EF Core applies every named filter, so yours and the soft-delete filter both apply. A filter of your own under that name fails the model build with `InvalidOperationException` naming the entity, because the soft-delete filter would otherwise replace it.
 - Model suspension as your own domain state with your own filter. The framework has no suspension audit or filter.
 - Make a navigation to a filtered principal optional, or bypass the filter on that query. A required navigation becomes an inner join and drops the dependent row too.
 - Declare tenant ownership of a third-party root with `IsTenantOwned()` after `base.OnModelCreating(modelBuilder)`. `IMultiTenant` is the default ownership signal, and `IsNotTenantOwned()` excludes a root.
@@ -107,7 +108,7 @@ Plain EF registrations (`AddDbContext<TDbContext>()`, `AddDbContextFactory<TDbCo
 | `IsTenantOwned()` roots, or `IMultiTenant` by default | `HeadlessQueryFilters.MultiTenancyFilter` | `IgnoreMultiTenancyFilter()` |
 | `IDeleteAudit` roots | `HeadlessQueryFilters.NotDeletedFilter` | `IgnoreNotDeletedFilter()` |
 
-The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`). Your own filters stay in place. A bypass applies to one `IQueryable<T>` chain and writes a `[SECURITY AUDIT]` trace through `Debug.WriteLine` with the caller member and file.
+The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`). Your own filters under other names stay in place. A filter of your own named `NotDeletedFilter` on an `IDeleteAudit` root fails the model build. A bypass applies to one `IQueryable<T>` chain and writes a `[SECURITY AUDIT]` trace through `Debug.WriteLine` with the caller member and file.
 
 `ExecuteUpdate(...)` and `ExecuteDelete(...)` apply the same filters, so bulk operations are tenant-scoped by default. They skip `SaveChanges`, so they skip the write guard and the tenant concurrency predicates.
 
