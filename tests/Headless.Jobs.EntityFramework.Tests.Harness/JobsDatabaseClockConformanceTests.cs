@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -71,218 +70,202 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task lease_renewal_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("clock-renew", timeProvider: _NodeAhead, leaseDuration: _LeaseDuration);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync(
+            "clock-renew",
+            timeProvider: _NodeAhead,
+            leaseDuration: _LeaseDuration,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-renew-time" };
+        await persistence.AddTimeJobsAsync([timeJob], ct);
+        var acquired = (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-            var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-renew-time" };
-            await persistence.AddTimeJobsAsync([timeJob], ct);
-            var acquired = (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct))
-                .Should()
-                .ContainSingle()
-                .Subject;
+        var cronId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "clock-renew-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            DateTime.UtcNow,
+            ct
+        );
+        var acquiredOccurrence = (await persistence.AcquireImmediateCronOccurrencesAsync([occurrenceId], ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-            var cronId = Guid.NewGuid();
-            var occurrenceId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "clock-renew-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
-            await fixture.SeedCronOccurrenceAsync(
-                occurrenceId,
-                cronId,
-                (int)JobStatus.Idle,
-                ownerId: null,
-                NodeDeathPolicy.Retry,
-                lockedUntil: null,
-                DateTime.UtcNow,
+        // Still live, but a minute from the end, so only a renewal that really wrote can reach the window below.
+        var shortened = DateTimeOffset.UtcNow.AddMinutes(1);
+        await fixture.OverwriteLeaseAsync(
+            fixture.QualifiedTimeJobsTable,
+            timeJob.Id,
+            acquired.Lease with
+            {
+                ExpiresAt = shortened,
+            },
+            ct
+        );
+        await fixture.OverwriteLeaseAsync(
+            fixture.QualifiedCronJobOccurrencesTable,
+            occurrenceId,
+            acquiredOccurrence.Lease with
+            {
+                ExpiresAt = shortened,
+            },
+            ct
+        );
+
+        var storeBefore = await fixture.ReadStoreUtcNowAsync(ct);
+        (
+            await persistence.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation),
+                acquired.Lease.Holder!,
                 ct
-            );
-            var acquiredOccurrence = (await persistence.AcquireImmediateCronOccurrencesAsync([occurrenceId], ct))
-                .Should()
-                .ContainSingle()
-                .Subject;
-
-            // Still live, but a minute from the end, so only a renewal that really wrote can reach the window below.
-            var shortened = DateTimeOffset.UtcNow.AddMinutes(1);
-            await fixture.OverwriteLeaseAsync(
-                fixture.QualifiedTimeJobsTable,
-                timeJob.Id,
-                acquired.Lease with
-                {
-                    ExpiresAt = shortened,
-                },
-                ct
-            );
-            await fixture.OverwriteLeaseAsync(
-                fixture.QualifiedCronJobOccurrencesTable,
-                occurrenceId,
-                acquiredOccurrence.Lease with
-                {
-                    ExpiresAt = shortened,
-                },
-                ct
-            );
-
-            var storeBefore = await _StoreUtcNowAsync(ct);
-            (
-                await persistence.RenewTimeJobLeaseAsync(
-                    JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation),
-                    acquired.Lease.Holder!,
-                    ct
-                )
             )
-                .Should()
-                .Be(1);
-            (
-                await persistence.RenewCronJobOccurrenceLeaseAsync(
-                    JobsLeaseTables.CronOccurrence(occurrenceId, acquiredOccurrence.Lease.Generation),
-                    acquiredOccurrence.Lease.Holder!,
-                    ct
-                )
+        )
+            .Should()
+            .Be(1);
+        (
+            await persistence.RenewCronJobOccurrenceLeaseAsync(
+                JobsLeaseTables.CronOccurrence(occurrenceId, acquiredOccurrence.Lease.Generation),
+                acquiredOccurrence.Lease.Holder!,
+                ct
             )
-                .Should()
-                .Be(1);
-            var storeAfter = await _StoreUtcNowAsync(ct);
+        )
+            .Should()
+            .Be(1);
+        var storeAfter = await fixture.ReadStoreUtcNowAsync(ct);
 
-            _AssertExpiresFromTheStoreClock(
-                (await fixture.ReadTimeJobClaimTimestampsAsync(timeJob.Id, ct)).ExpiresAt,
-                storeBefore,
-                storeAfter,
-                "renewed time job"
-            );
-            _AssertExpiresFromTheStoreClock(
-                (await fixture.ReadCronOccurrenceClaimTimestampsAsync(occurrenceId, ct)).ExpiresAt,
-                storeBefore,
-                storeAfter,
-                "renewed cron occurrence"
-            );
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        _AssertExpiresFromTheStoreClock(
+            (await fixture.ReadTimeJobClaimTimestampsAsync(timeJob.Id, ct)).ExpiresAt,
+            storeBefore,
+            storeAfter,
+            "renewed time job"
+        );
+        _AssertExpiresFromTheStoreClock(
+            (await fixture.ReadCronOccurrenceClaimTimestampsAsync(occurrenceId, ct)).ExpiresAt,
+            storeBefore,
+            storeAfter,
+            "renewed cron occurrence"
+        );
     }
 
     private async Task _AssertClaimsUseTheDatabaseClockAsync(bool useNativeClaims, CancellationToken ct)
     {
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(
-            useNativeClaims ? "clock-claim-native" : "clock-claim-generic",
+        var path = useNativeClaims ? "native" : "generic";
+        await using var host = await fixture.StartHostAsync(
+            $"clock-claim-{path}",
             timeProvider: _NodeAhead,
             leaseDuration: _LeaseDuration,
-            useNativeClaims: useNativeClaims
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
         );
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-        var path = useNativeClaims ? "native" : "generic";
+        var persistence = host.Persistence;
 
-        try
+        // Due in five minutes by the store, five minutes overdue by this node: the claim must refuse it.
+        var notDue = new TimeJobEntity
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            Id = Guid.NewGuid(),
+            Function = "clock-not-due",
+            ExecutionTime = DateTime.UtcNow.AddMinutes(5),
+        };
+        await persistence.AddTimeJobsAsync([notDue], ct);
+        var storedNotDue = (await persistence.GetTimeJobByIdAsync(notDue.Id, ct))!;
+        (await persistence.QueueTimeJobsAsync([storedNotDue], ct).ToArrayAsync(ct))
+            .Should()
+            .BeEmpty("the store decides due-ness, and by its clock the row is not due ({0} claim)", path);
 
-            // Due in five minutes by the store, five minutes overdue by this node: the claim must refuse it.
-            var notDue = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "clock-not-due",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(5),
-            };
-            await persistence.AddTimeJobsAsync([notDue], ct);
-            var storedNotDue = (await persistence.GetTimeJobByIdAsync(notDue.Id, ct))!;
-            (await persistence.QueueTimeJobsAsync([storedNotDue], ct).ToArrayAsync(ct))
-                .Should()
-                .BeEmpty("the store decides due-ness, and by its clock the row is not due ({0} claim)", path);
+        var scheduled = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "clock-scheduled",
+            ExecutionTime = DateTime.UtcNow,
+        };
+        var timedOut = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "clock-timed-out",
+            ExecutionTime = DateTime.UtcNow.AddMinutes(-5),
+        };
+        var immediate = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-immediate" };
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "clock-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
 
-            var scheduled = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "clock-scheduled",
-                ExecutionTime = DateTime.UtcNow,
-            };
-            var timedOut = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "clock-timed-out",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-5),
-            };
-            var immediate = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-immediate" };
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "clock-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var storeBefore = await fixture.ReadStoreUtcNowAsync(ct);
 
-            var storeBefore = await _StoreUtcNowAsync(ct);
+        await persistence.AddTimeJobsAsync([scheduled], ct);
+        var storedScheduled = (await persistence.GetTimeJobByIdAsync(scheduled.Id, ct))!;
+        (await persistence.QueueTimeJobsAsync([storedScheduled], ct).ToArrayAsync(ct))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(scheduled.Id);
 
-            await persistence.AddTimeJobsAsync([scheduled], ct);
-            var storedScheduled = (await persistence.GetTimeJobByIdAsync(scheduled.Id, ct))!;
-            (await persistence.QueueTimeJobsAsync([storedScheduled], ct).ToArrayAsync(ct))
-                .Should()
-                .ContainSingle()
-                .Which.Id.Should()
-                .Be(scheduled.Id);
+        await persistence.AddTimeJobsAsync([timedOut], ct);
+        (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(timedOut.Id);
 
-            await persistence.AddTimeJobsAsync([timedOut], ct);
-            (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
-                .Should()
-                .ContainSingle()
-                .Which.Id.Should()
-                .Be(timedOut.Id);
+        await persistence.AddTimeJobsAsync([immediate], ct);
+        (await persistence.AcquireImmediateTimeJobsAsync([immediate.Id], ct)).Should().ContainSingle();
 
-            await persistence.AddTimeJobsAsync([immediate], ct);
-            (await persistence.AcquireImmediateTimeJobsAsync([immediate.Id], ct)).Should().ContainSingle();
+        var occurrence = (
+            await persistence
+                .QueueCronJobOccurrencesAsync(
+                    (
+                        DateTime.UtcNow.AddMinutes(1),
+                        [
+                            new JobManagerDispatchContext(cronId)
+                            {
+                                FunctionName = "clock-cron",
+                                Expression = "* * * * *",
+                            },
+                        ]
+                    ),
+                    ct
+                )
+                .ToArrayAsync(ct)
+        )
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-            var occurrence = (
-                await persistence
-                    .QueueCronJobOccurrencesAsync(
-                        (
-                            DateTime.UtcNow.AddMinutes(1),
-                            [
-                                new JobManagerDispatchContext(cronId)
-                                {
-                                    FunctionName = "clock-cron",
-                                    Expression = "* * * * *",
-                                },
-                            ]
-                        ),
-                        ct
-                    )
-                    .ToArrayAsync(ct)
-            )
-                .Should()
-                .ContainSingle()
-                .Subject;
+        var storeAfter = await fixture.ReadStoreUtcNowAsync(ct);
 
-            var storeAfter = await _StoreUtcNowAsync(ct);
+        (Guid Id, string Name)[] timeJobClaims =
+        [
+            (scheduled.Id, "scheduled claim"),
+            (timedOut.Id, "timed-out claim"),
+            (immediate.Id, "immediate acquire"),
+        ];
 
-            (Guid Id, string Name)[] timeJobClaims =
-            [
-                (scheduled.Id, "scheduled claim"),
-                (timedOut.Id, "timed-out claim"),
-                (immediate.Id, "immediate acquire"),
-            ];
-
-            foreach (var (id, name) in timeJobClaims)
-            {
-                _AssertExpiresFromTheStoreClock(
-                    (await fixture.ReadTimeJobClaimTimestampsAsync(id, ct)).ExpiresAt,
-                    storeBefore,
-                    storeAfter,
-                    $"{name} ({path})"
-                );
-            }
-
+        foreach (var (id, name) in timeJobClaims)
+        {
             _AssertExpiresFromTheStoreClock(
-                (await fixture.ReadCronOccurrenceClaimTimestampsAsync(occurrence.Id, ct)).ExpiresAt,
+                (await fixture.ReadTimeJobClaimTimestampsAsync(id, ct)).ExpiresAt,
                 storeBefore,
                 storeAfter,
-                $"cron occurrence claim ({path})"
+                $"{name} ({path})"
             );
         }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+
+        _AssertExpiresFromTheStoreClock(
+            (await fixture.ReadCronOccurrenceClaimTimestampsAsync(occurrence.Id, ct)).ExpiresAt,
+            storeBefore,
+            storeAfter,
+            $"cron occurrence claim ({path})"
+        );
     }
 
     // A lease the node stamped from its own clock would land ten minutes past this window.
@@ -308,27 +291,9 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             );
     }
 
-    private async Task<DateTime> _StoreUtcNowAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {fixture.UtcNowSqlExpression};";
-
-        return await command.ExecuteScalarAsync(cancellationToken) switch
-        {
-            DateTimeOffset instant => instant.UtcDateTime,
-            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
-            _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
-        };
-    }
-
     private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow()
-        {
-            return DateTimeOffset.UtcNow.Add(offset);
-        }
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
     }
 
     /// <summary>
@@ -340,83 +305,72 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task intercepted_host_keeps_its_owner_identity_across_a_heartbeat_stall()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var clock = new StallingTimeProvider();
-        using var host = fixture.BuildInterceptedHost("clock-stall", new LeaseSqlCapture(), _LeaseDuration, clock);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartInterceptedHostAsync(
+            "clock-stall",
+            new LeaseSqlCapture(),
+            _LeaseDuration,
+            clock,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        // A two-second stall: what a busy container or a starved thread pool can impose on one heartbeat.
+        // Waiting out three heartbeat intervals lets the loop observe it.
+        clock.Stall(TimeSpan.FromSeconds(2));
+        await Task.Delay(3 * JobsCoordinationFixtureExtensions.SteadyHeartbeatInterval, ct);
 
-            // A two-second stall: what a busy container or a starved thread pool can impose on one heartbeat.
-            // Waiting out three heartbeat intervals lets the loop observe it.
-            clock.Stall(TimeSpan.FromSeconds(2));
-            await Task.Delay(3 * JobsCoordinationFixtureExtensions.SteadyHeartbeatInterval, ct);
+        var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-stall-time" };
+        await persistence.AddTimeJobsAsync([timeJob], ct);
 
-            var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-stall-time" };
-            await persistence.AddTimeJobsAsync([timeJob], ct);
-
-            (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct)).Should().ContainSingle();
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct)).Should().ContainSingle();
     }
 
     [Fact]
     public virtual async Task reclaim_and_release_sweep_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var capture = new LeaseSqlCapture();
-        using var host = fixture.BuildInterceptedHost("clock-sweep", capture, _LeaseDuration);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartInterceptedHostAsync(
+            "clock-sweep",
+            capture,
+            _LeaseDuration,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-sweep-time" };
+        await persistence.AddTimeJobsAsync([timeJob], ct);
+        var acquired = (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-            var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-sweep-time" };
-            await persistence.AddTimeJobsAsync([timeJob], ct);
-            var acquired = (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct))
-                .Should()
-                .ContainSingle()
-                .Subject;
+        capture.Clear();
 
-            capture.Clear();
+        // The sweeps below are the statements that DO run inside an explicit transaction. They may read the
+        // lease and end it; they may never write a deadline. That is the invariant the
+        // shared assertion enforces — a deadline write here would be anchored to transaction-open.
+        await persistence.ReclaimStalledTimeJobsAsync(ct);
+        await persistence.ReclaimStalledCronJobOccurrencesAsync(ct);
+        await persistence.ReleaseDeadNodeTimeJobResourcesAsync("dead-node@1", ct);
+        await persistence.ReleaseDeadNodeOccurrenceResourcesAsync("dead-node@1", ct);
+        await persistence.ReleaseAcquiredTimeJobsAsync(
+            [JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation)],
+            acquired.Lease.Holder!,
+            ct
+        );
+        await persistence.ReleaseAcquiredCronJobOccurrencesAsync(
+            [JobsLeaseTables.CronOccurrence(Guid.NewGuid(), 1)],
+            acquired.Lease.Holder!,
+            ct
+        );
 
-            // The sweeps below are the statements that DO run inside an explicit transaction. They may read the
-            // lease and end it; they may never write a deadline. That is the invariant the
-            // shared assertion enforces — a deadline write here would be anchored to transaction-open.
-            await persistence.ReclaimStalledTimeJobsAsync(ct);
-            await persistence.ReclaimStalledCronJobOccurrencesAsync(ct);
-            await persistence.ReleaseDeadNodeTimeJobResourcesAsync("dead-node@1", ct);
-            await persistence.ReleaseDeadNodeOccurrenceResourcesAsync("dead-node@1", ct);
-            await persistence.ReleaseAcquiredTimeJobsAsync(
-                [JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation)],
-                acquired.Lease.Holder!,
-                ct
-            );
-            await persistence.ReleaseAcquiredCronJobOccurrencesAsync(
-                [JobsLeaseTables.CronOccurrence(Guid.NewGuid(), 1)],
-                acquired.Lease.Holder!,
-                ct
-            );
-
-            _AssertDatabaseOwnsTheLeaseClock(capture, expectDeadlineWrites: false, expectPredicates: true);
-            capture
-                .Statements.SelectMany(LeaseSqlAnalysis.LeaseDeadlineWrites)
-                .Should()
-                .BeEmpty("a sweep runs in an explicit transaction and must never stamp a lease deadline");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        _AssertDatabaseOwnsTheLeaseClock(capture, expectDeadlineWrites: false, expectPredicates: true);
+        capture
+            .Statements.SelectMany(LeaseSqlAnalysis.LeaseDeadlineWrites)
+            .Should()
+            .BeEmpty("a sweep runs in an explicit transaction and must never stamp a lease deadline");
     }
 
     /// <summary>
@@ -430,149 +384,125 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task schedule_advance_sql_is_owned_by_the_database_clock()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var capture = new LeaseSqlCapture();
-        using var host = fixture.BuildInterceptedHost("clock-advance", capture, _LeaseDuration);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartInterceptedHostAsync(
+            "clock-advance",
+            capture,
+            _LeaseDuration,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        // Seeded due five minutes ago per the STORE's clock, so the due-ness arm has to be satisfied by the
+        // database rather than by whatever this process believes the time is.
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(
+            cronId,
+            "clock-advance-cron",
+            "* * * * *",
+            NodeDeathPolicy.Retry,
+            ct,
+            reconciledThroughOffsetSeconds: -600,
+            nextDueOffsetSeconds: -300
+        );
+        var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
 
-            // Seeded due five minutes ago per the STORE's clock, so the due-ness arm has to be satisfied by the
-            // database rather than by whatever this process believes the time is.
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(
-                cronId,
-                "clock-advance-cron",
-                "* * * * *",
-                NodeDeathPolicy.Retry,
-                ct,
-                reconciledThroughOffsetSeconds: -600,
-                nextDueOffsetSeconds: -300
-            );
-            var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
+        capture.Clear();
 
-            capture.Clear();
+        var advanced = await persistence.AdvanceCronScheduleAsync(
+            _Advance(cronId, seeded, requireProjectionDue: false),
+            ct
+        );
 
-            var advanced = await persistence.AdvanceCronScheduleAsync(
-                new CronScheduleAdvance
-                {
-                    CronJobId = cronId,
-                    ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                    ObservedNextDueUtc = seeded.NextDueUtc,
-                    ExpectedScheduleRevision = 0L,
-                    ReconciledThroughUtc = seeded.NextDueUtc,
-                    NextDueUtc = seeded.NextDueUtc.AddMinutes(1),
-                    RequireProjectionDue = false,
-                },
-                ct
-            );
+        // An affected count of 1 is what proves the captured SQL is the live advance path rather than a shape we
+        // merely rehearsed.
+        advanced.Should().NotBeNull();
 
-            // An affected count of 1 is what proves the captured SQL is the live advance path rather than a shape we
-            // merely rehearsed.
-            advanced.Should().NotBeNull();
+        // Scope to the schedule-position statements. Background sweeps on the TimeJobs lease run concurrently and
+        // legitimately inside explicit transactions (they release leases, never stamp deadlines), so asserting over
+        // every captured statement would indict unrelated work and flake on whichever sweep happened to land in
+        // the window.
+        var statements = capture
+            .Statements.Where(statement => LeaseSqlAnalysis.TouchesSchedulePositionColumn(statement.Sql))
+            .ToArray();
+        statements.Should().NotBeEmpty("the advance must have put at least one statement on the wire");
 
-            // Scope to the schedule-position statements. Background sweeps on the TimeJobs lease run concurrently and
-            // legitimately inside explicit transactions (they release leases, never stamp deadlines), so asserting over
-            // every captured statement would indict unrelated work and flake on whichever sweep happened to land in
-            // the window.
-            var statements = capture
-                .Statements.Where(statement => LeaseSqlAnalysis.TouchesSchedulePositionColumn(statement.Sql))
-                .ToArray();
-            statements.Should().NotBeEmpty("the advance must have put at least one statement on the wire");
-
-            statements
-                .Should()
-                .AllSatisfy(statement =>
-                    statement
-                        .InExplicitTransaction.Should()
-                        .BeFalse(
-                            "the advance and its read-back must run in autocommit: PostgreSQL freezes now() at "
-                                + "transaction-open, so inside a transaction the store instant this returns would be "
-                                + "stale by the transaction's age. Statement: {0}",
-                            statement.Sql
-                        )
-                );
-
-            // The read-back is what carries the store's clock to the caller, so it must ask the server rather than
-            // bind an instant this node computed.
-            statements
-                .Should()
-                .Contain(
-                    statement => statement.Sql.Contains(fixture.EfTranslatedDatabaseClockSql, StringComparison.Ordinal),
-                    "the store instant returned to the caller must be read from the provider's server clock"
-                );
-
-            // Now drive the due-ness arm and assert the comparison itself belongs to the database.
-            capture.Clear();
-            var afterAdvance = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-
-            await persistence.AdvanceCronScheduleAsync(
-                new CronScheduleAdvance
-                {
-                    CronJobId = cronId,
-                    ObservedReconciledThroughUtc = afterAdvance.ReconciledThroughUtc,
-                    ObservedNextDueUtc = afterAdvance.NextDueUtc,
-                    ExpectedScheduleRevision = 0L,
-                    ReconciledThroughUtc = afterAdvance.NextDueUtc,
-                    NextDueUtc = afterAdvance.NextDueUtc.AddMinutes(1),
-                    RequireProjectionDue = true,
-                },
-                ct
-            );
-
-            var duePredicates = capture
-                .Statements.SelectMany(statement =>
-                    LeaseSqlAnalysis.ProjectionDuePredicates(statement).Select(fragment => (statement, fragment))
-                )
-                .ToArray();
-
-            duePredicates
-                .Should()
-                .NotBeEmpty("the due-ness arm was requested, so a projection comparison must be on the wire");
-
-            foreach (var (statement, predicate) in duePredicates)
-            {
-                predicate
-                    .TemporalParameters.Should()
-                    .BeEmpty(
-                        "the due-ness comparison in '{0}' must be made by the database, but it binds the timestamp "
-                            + "parameter(s) {1} — the advancing node's clock cannot decide what is due. Statement: {2}",
-                        predicate.Fragment,
-                        string.Join(", ", predicate.TemporalParameters.Select(name => _Describe(statement, name))),
+        statements
+            .Should()
+            .AllSatisfy(statement =>
+                statement
+                    .InExplicitTransaction.Should()
+                    .BeFalse(
+                        "the advance and its read-back must run in autocommit: PostgreSQL freezes now() at "
+                            + "transaction-open, so inside a transaction the store instant this returns would be "
+                            + "stale by the transaction's age. Statement: {0}",
                         statement.Sql
-                    );
+                    )
+            );
 
-                predicate
-                    .Fragment.Should()
-                    .Contain(
-                        fixture.EfTranslatedDatabaseClockSql,
-                        "due-ness must be evaluated against the provider's server clock"
-                    );
-            }
-        }
-        finally
+        // The read-back is what carries the store's clock to the caller, so it must ask the server rather than
+        // bind an instant this node computed.
+        statements
+            .Should()
+            .Contain(
+                statement => statement.Sql.Contains(fixture.EfTranslatedDatabaseClockSql, StringComparison.Ordinal),
+                "the store instant returned to the caller must be read from the provider's server clock"
+            );
+
+        // Now drive the due-ness arm and assert the comparison itself belongs to the database.
+        capture.Clear();
+        var afterAdvance = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
+
+        await persistence.AdvanceCronScheduleAsync(_Advance(cronId, afterAdvance, requireProjectionDue: true), ct);
+
+        var duePredicates = capture
+            .Statements.SelectMany(statement =>
+                LeaseSqlAnalysis.ProjectionDuePredicates(statement).Select(fragment => (statement, fragment))
+            )
+            .ToArray();
+
+        duePredicates
+            .Should()
+            .NotBeEmpty("the due-ness arm was requested, so a projection comparison must be on the wire");
+
+        foreach (var (statement, predicate) in duePredicates)
         {
-            await host.StopAsync(ct);
+            _AssertDatabaseClockFragment(
+                statement,
+                predicate,
+                fixture.EfTranslatedDatabaseClockSql,
+                "due-ness comparison",
+                "the advancing node's clock cannot decide what is due",
+                "due-ness must be evaluated against the provider's server clock"
+            );
         }
     }
+
+    private static CronScheduleAdvance _Advance(
+        Guid cronId,
+        CronSchedulePosition observed,
+        bool requireProjectionDue
+    ) =>
+        new()
+        {
+            CronJobId = cronId,
+            ObservedReconciledThroughUtc = observed.ReconciledThroughUtc,
+            ObservedNextDueUtc = observed.NextDueUtc,
+            ExpectedScheduleRevision = 0L,
+            ReconciledThroughUtc = observed.NextDueUtc,
+            NextDueUtc = observed.NextDueUtc.AddMinutes(1),
+            RequireProjectionDue = requireProjectionDue,
+        };
 
     /// <summary>The system clock, except that elapsed-time measurements can be made to jump forward.</summary>
     private sealed class StallingTimeProvider : TimeProvider
     {
         private long _stallTicks;
 
-        public void Stall(TimeSpan duration)
-        {
+        public void Stall(TimeSpan duration) =>
             Interlocked.Add(ref _stallTicks, (long)(duration.TotalSeconds * TimestampFrequency));
-        }
 
-        public override long GetTimestamp()
-        {
-            return System.GetTimestamp() + Interlocked.Read(ref _stallTicks);
-        }
+        public override long GetTimestamp() => System.GetTimestamp() + Interlocked.Read(ref _stallTicks);
     }
 
     private void _AssertDatabaseOwnsTheLeaseClock(
@@ -592,24 +522,14 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             foreach (var write in LeaseSqlAnalysis.LeaseDeadlineWrites(statement))
             {
                 deadlineWrites++;
-
-                write
-                    .TemporalParameters.Should()
-                    .BeEmpty(
-                        "the lease deadline in '{0}' must be computed by the database, but it binds the timestamp "
-                            + "parameter(s) {1} — an app clock is back in ownership math. Statement: {2}",
-                        write.Fragment,
-                        string.Join(", ", write.TemporalParameters.Select(name => _Describe(statement, name))),
-                        statement.Sql
-                    );
-
-                write
-                    .Fragment.Should()
-                    .Contain(
-                        fixture.LeaseDatabaseClockSql,
-                        "the lease deadline must be stamped from the provider's server clock"
-                    );
-
+                _AssertDatabaseClockFragment(
+                    statement,
+                    write,
+                    fixture.LeaseDatabaseClockSql,
+                    "lease deadline",
+                    "an app clock is back in ownership math",
+                    "the lease deadline must be stamped from the provider's server clock"
+                );
                 statement
                     .InExplicitTransaction.Should()
                     .BeFalse(
@@ -623,24 +543,14 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             foreach (var predicate in LeaseSqlAnalysis.LeasePredicates(statement))
             {
                 predicates++;
-
-                predicate
-                    .TemporalParameters.Should()
-                    .BeEmpty(
-                        "the lease-expiry comparison in '{0}' must be made by the database, but it binds the "
-                            + "timestamp parameter(s) {1} — a remote node's clock cannot decide ownership. "
-                            + "Statement: {2}",
-                        predicate.Fragment,
-                        string.Join(", ", predicate.TemporalParameters.Select(name => _Describe(statement, name))),
-                        statement.Sql
-                    );
-
-                predicate
-                    .Fragment.Should()
-                    .Contain(
-                        fixture.LeaseDatabaseClockSql,
-                        "lease expiry must be evaluated against the provider's server clock"
-                    );
+                _AssertDatabaseClockFragment(
+                    statement,
+                    predicate,
+                    fixture.LeaseDatabaseClockSql,
+                    "lease-expiry comparison",
+                    "a remote node's clock cannot decide ownership",
+                    "lease expiry must be evaluated against the provider's server clock"
+                );
             }
         }
 
@@ -653,6 +563,28 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             predicates.Should().BePositive("the driven path is supposed to compare a lease deadline");
         }
+    }
+
+    private static void _AssertDatabaseClockFragment(
+        CapturedSqlStatement statement,
+        LeaseSqlFragment fragment,
+        string expectedClockSql,
+        string clauseKind,
+        string appClockReason,
+        string clockReason
+    )
+    {
+        fragment
+            .TemporalParameters.Should()
+            .BeEmpty(
+                "the {0} in '{1}' must be owned by the database, but it binds the timestamp parameter(s) {2} — {3}. Statement: {4}",
+                clauseKind,
+                fragment.Fragment,
+                string.Join(", ", fragment.TemporalParameters.Select(name => _Describe(statement, name))),
+                appClockReason,
+                statement.Sql
+            );
+        fragment.Fragment.Should().Contain(expectedClockSql, clockReason);
     }
 
     private static string _Describe(CapturedSqlStatement statement, string name) =>
@@ -864,37 +796,23 @@ public static partial class LeaseSqlAnalysis
         "END",
     ];
 
-    public static bool TouchesLeaseColumn(string sql)
-    {
-        return LeaseColumn.IsMatch(sql);
-    }
+    public static bool TouchesLeaseColumn(string sql) => LeaseColumn.IsMatch(sql);
 
     /// <summary>Whether the statement mentions the dispatch projection — the cron scheduling counterpart of the lease.</summary>
-    public static bool TouchesSchedulePositionColumn(string sql)
-    {
-        return ProjectionColumn.IsMatch(sql);
-    }
+    public static bool TouchesSchedulePositionColumn(string sql) => ProjectionColumn.IsMatch(sql);
 
     /// <summary>Assignments of a lease deadline: <c>LeaseExpiresAt = &lt;expression&gt;</c>, excluding a write of NULL.</summary>
-    public static IEnumerable<LeaseSqlFragment> LeaseDeadlineWrites(CapturedSqlStatement statement)
-    {
-        return _Clauses(statement, LeaseColumn)
+    public static IEnumerable<LeaseSqlFragment> LeaseDeadlineWrites(CapturedSqlStatement statement) =>
+        _Clauses(statement, LeaseColumn)
             .Where(clause =>
                 string.Equals(clause.Operator, "=", StringComparison.Ordinal)
                 && !string.Equals(clause.Fragment.Trim(), "NULL", StringComparison.OrdinalIgnoreCase)
             )
-            .Select(clause => clause.Fragment)
-            .Select(fragment => _Describe(fragment, statement));
-    }
+            .Select(clause => _Describe(clause.Fragment, statement));
 
     /// <summary>Ownership comparisons: <c>LeaseExpiresAt &lt;= &lt;clock&gt;</c> and friends. <c>IS NULL</c> tests carry no clock and are skipped.</summary>
-    public static IEnumerable<LeaseSqlFragment> LeasePredicates(CapturedSqlStatement statement)
-    {
-        return _Clauses(statement, LeaseColumn)
-            .Where(clause => !string.Equals(clause.Operator, "=", StringComparison.Ordinal))
-            .Select(clause => clause.Fragment)
-            .Select(fragment => _Describe(fragment, statement));
-    }
+    public static IEnumerable<LeaseSqlFragment> LeasePredicates(CapturedSqlStatement statement) =>
+        _Predicates(statement, LeaseColumn);
 
     /// <summary>
     /// Due-ness comparisons on the dispatch projection: <c>NextDueUtc &lt;= &lt;clock&gt;</c>. Deliberately excludes the
@@ -902,13 +820,13 @@ public static partial class LeaseSqlAnalysis
     /// — deriving a fire time from a cron expression is tz-database authority, not store authority. It is the
     /// COMPARISON that must belong to the store.
     /// </summary>
-    public static IEnumerable<LeaseSqlFragment> ProjectionDuePredicates(CapturedSqlStatement statement)
-    {
-        return _Clauses(statement, ProjectionColumn)
+    public static IEnumerable<LeaseSqlFragment> ProjectionDuePredicates(CapturedSqlStatement statement) =>
+        _Predicates(statement, ProjectionColumn);
+
+    private static IEnumerable<LeaseSqlFragment> _Predicates(CapturedSqlStatement statement, Regex column) =>
+        _Clauses(statement, column)
             .Where(clause => !string.Equals(clause.Operator, "=", StringComparison.Ordinal))
-            .Select(clause => clause.Fragment)
-            .Select(fragment => _Describe(fragment, statement));
-    }
+            .Select(clause => _Describe(clause.Fragment, statement));
 
     private static LeaseSqlFragment _Describe(string fragment, CapturedSqlStatement statement)
     {

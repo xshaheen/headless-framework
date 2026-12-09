@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -13,68 +12,47 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData("call")]
     public virtual async Task independently_configured_schedulers_preserve_policy_across_restart(string source)
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
+        Task<StartedJobsHost> openHostAsync(string nodeId, int variant, bool resetAndCreate) =>
+            Fixture.StartHostAsync(
+                nodeId,
+                resetDatabase: resetAndCreate,
+                createSchema: resetAndCreate,
+                start: false,
+                configureJobs: options =>
+                    JobsKeyedPolicyScenarios.Configure<CoordinatedFacadeRequest>(
+                        options,
+                        variant,
+                        source,
+                        JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName
+                    ),
+                cancellationToken: AbortToken
+            );
+
         var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "invoice-42");
-        using (
-            var first = Fixture.BuildHost(
-                "policy-a",
-                configureJobs: options =>
-                    JobsKeyedPolicyScenarios.Configure<CoordinatedFacadeRequest>(
-                        options,
-                        0,
-                        source,
-                        JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName
-                    )
-            )
-        )
-        using (
-            var second = Fixture.BuildHost(
-                "policy-b",
-                configureJobs: options =>
-                    JobsKeyedPolicyScenarios.Configure<CoordinatedFacadeRequest>(
-                        options,
-                        1,
-                        source,
-                        JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName
-                    )
-            )
-        )
+        await using (var first = await openHostAsync("policy-a", 0, resetAndCreate: true))
+        await using (var second = await openHostAsync("policy-b", 1, resetAndCreate: false))
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(first, AbortToken);
             await JobsKeyedPolicyScenarios.RunAsync(
-                first.Services.GetRequiredService<IJobScheduler>(),
-                second.Services.GetRequiredService<IJobScheduler>(),
-                first.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
+                first.Scheduler,
+                second.Scheduler,
+                first.Persistence,
                 request,
                 source,
                 AbortToken
             );
         }
 
-        using var restarted = Fixture.BuildHost(
-            "policy-restarted",
-            configureJobs: options =>
-                JobsKeyedPolicyScenarios.Configure<CoordinatedFacadeRequest>(
-                    options,
-                    0,
-                    source,
-                    JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName
-                )
+        await using var restarted = await openHostAsync("policy-restarted", 0, resetAndCreate: false);
+        var result = await restarted.Scheduler.ScheduleKeyedAsync(
+            new JobKey($"{source}-winner-0"),
+            request,
+            new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            source is "call" ? JobsKeyedPolicyScenarios.Policy(0) : null,
+            AbortToken
         );
-        var result = await restarted
-            .Services.GetRequiredService<IJobScheduler>()
-            .ScheduleKeyedAsync(
-                new JobKey($"{source}-winner-0"),
-                request,
-                new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
-                string.Equals(source, "call", StringComparison.Ordinal) ? JobsKeyedPolicyScenarios.Policy(0) : null,
-                AbortToken
-            );
         result.Disposition.Should().Be(JobScheduleDisposition.Existing);
         result.Generation.Should().Be(2);
-        var row = await restarted
-            .Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            .GetTimeJobByIdAsync(result.RunId!.Value, AbortToken);
+        var row = await restarted.Persistence.GetTimeJobByIdAsync(result.RunId!.Value, AbortToken);
         JobsKeyedPolicyScenarios.AssertPolicy(row!, JobsKeyedPolicyScenarios.Policy(1));
     }
 }

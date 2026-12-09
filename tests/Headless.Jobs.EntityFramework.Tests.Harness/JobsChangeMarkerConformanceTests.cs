@@ -1,12 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -25,53 +22,34 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     #region Stamp
 
     [Fact]
-    public virtual async Task completion_write_stamps_the_database_clock_and_raises_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task completion_write_stamps_the_database_clock_and_raises_the_marker() =>
+        _RunAsync(
             "change-completion",
             async (store, owner, ct) =>
             {
-                var id = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    id,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
+                var id = await _SeedRunningTimeJobAsync(owner, ct);
                 var seeded = await _TimeJobMarkerAsync(id, ct);
-                var before = await _ReadStoreClockAsync(ct);
+                var before = await fixture.ReadStoreUtcNowAsync(ct);
 
                 (await store.UpdateTimeJobAsync(_State(id, owner).SetProperty(x => x.Status, JobStatus.Succeeded), ct))
                     .Should()
                     .Be(1);
 
-                var after = await _ReadStoreClockAsync(ct);
+                var after = await fixture.ReadStoreUtcNowAsync(ct);
                 var stamped = await _TimeJobMarkerAsync(id, ct);
                 stamped.Should().BeAfter(seeded);
                 stamped.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task back_to_back_writes_to_one_row_produce_strictly_increasing_markers()
-    {
-        await _RunAsync(
+    public virtual Task back_to_back_writes_to_one_row_produce_strictly_increasing_markers() =>
+        _RunAsync(
             "change-same-tick",
             async (store, owner, ct) =>
             {
-                var id = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    id,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
-                var markers = new List<DateTime> { await _TimeJobMarkerAsync(id, ct) };
+                var id = await _SeedRunningTimeJobAsync(owner, ct);
+                List<DateTime> markers = [await _TimeJobMarkerAsync(id, ct)];
 
                 for (var i = 1; i <= 5; i++)
                 {
@@ -84,24 +62,14 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 markers.Should().BeInAscendingOrder().And.OnlyHaveUniqueItems();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task write_after_the_clock_steps_back_still_raises_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task write_after_the_clock_steps_back_still_raises_the_marker() =>
+        _RunAsync(
             "change-clock-back",
             async (store, owner, ct) =>
             {
-                var id = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    id,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
+                var id = await _SeedRunningTimeJobAsync(owner, ct);
                 // A marker an hour ahead of the store clock stands for a clock that stepped back after the last write.
                 await _WriteMarkerAsync(fixture.QualifiedTimeJobsTable, id, DateTime.UtcNow.AddHours(1), ct);
                 var previous = await _TimeJobMarkerAsync(id, ct);
@@ -115,21 +83,19 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (stamped - previous).Should().BeLessThan(TimeSpan.FromMilliseconds(1));
             }
         );
-    }
 
     [Fact]
-    public virtual async Task time_job_add_and_claims_stamp_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task time_job_add_and_claims_stamp_the_marker() =>
+        _RunAsync(
             "change-claim",
             async (store, _, ct) =>
             {
-                var before = await _ReadStoreClockAsync(ct);
+                var before = await fixture.ReadStoreUtcNowAsync(ct);
                 var scheduled = _TimeJob(DateTime.UtcNow);
                 var immediate = _TimeJob(executionTime: null);
                 (await store.AddTimeJobsAsync([scheduled, immediate], ct)).Should().Be(2);
                 var added = await _TimeJobMarkerAsync(scheduled.Id, ct);
-                added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await _ReadStoreClockAsync(ct));
+                added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
                 var immediateAdded = await _TimeJobMarkerAsync(immediate.Id, ct);
 
                 var candidates = (await store.GetEarliestTimeJobsAsync(ct)).Jobs;
@@ -142,18 +108,16 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (await _TimeJobMarkerAsync(immediate.Id, ct)).Should().BeAfter(immediateAdded, "the immediate claim");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task cron_occurrence_claims_stamp_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task cron_occurrence_claims_stamp_the_marker() =>
+        _RunAsync(
             "change-cron-claim",
             async (store, _, ct) =>
             {
                 var cronId = Guid.NewGuid();
                 await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", NodeDeathPolicy.Retry, ct);
-                var before = await _ReadStoreClockAsync(ct);
+                var before = await fixture.ReadStoreUtcNowAsync(ct);
 
                 var created = await store
                     .QueueCronJobOccurrencesAsync(
@@ -171,7 +135,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     )
                     .ToArrayAsync(ct);
                 var createdMarker = await _OccurrenceMarkerAsync(created.Should().ContainSingle().Subject.Id, ct);
-                createdMarker.Should().BeOnOrAfter(before).And.BeOnOrBefore(await _ReadStoreClockAsync(ct));
+                createdMarker.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
 
                 var idle = Guid.NewGuid();
                 await fixture.SeedCronOccurrenceAsync(
@@ -190,25 +154,14 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (await _OccurrenceMarkerAsync(idle, ct)).Should().BeAfter(seeded);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task progress_writes_stamp_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task progress_writes_stamp_the_marker() =>
+        _RunAsync(
             "change-progress",
             async (store, owner, ct) =>
             {
-                var lease = DateTime.UtcNow.AddMinutes(5);
-                var timeJob = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    timeJob,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: lease
-                );
+                var timeJob = await _SeedRunningTimeJobAsync(owner, ct);
                 var (cronId, occurrence) = await _SeedRunningOccurrenceAsync(owner, ct);
                 var timeJobSeeded = await _TimeJobMarkerAsync(timeJob, ct);
                 var occurrenceSeeded = await _OccurrenceMarkerAsync(occurrence, ct);
@@ -231,33 +184,15 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 cronId.Should().NotBeEmpty();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task retry_success_and_failure_writes_stamp_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task retry_success_and_failure_writes_stamp_the_marker() =>
+        _RunAsync(
             "change-outcomes",
             async (store, owner, ct) =>
             {
-                var retried = Guid.NewGuid();
-                var succeeded = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    retried,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
-                await fixture.SeedTimeJobAsync(
-                    succeeded,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
+                var retried = await _SeedRunningTimeJobAsync(owner, ct);
+                var succeeded = await _SeedRunningTimeJobAsync(owner, ct);
                 var (_, failed) = await _SeedRunningOccurrenceAsync(owner, ct);
                 var retriedSeeded = await _TimeJobMarkerAsync(retried, ct);
                 var succeededSeeded = await _TimeJobMarkerAsync(succeeded, ct);
@@ -284,27 +219,17 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (await _OccurrenceMarkerAsync(failed, ct)).Should().BeAfter(failedSeeded, "the failure write");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task cancel_and_requeue_stamp_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task cancel_and_requeue_stamp_the_marker() =>
+        _RunAsync(
             "change-cancel-requeue",
             async (store, owner, ct) =>
             {
                 var idle = Guid.NewGuid();
-                var running = Guid.NewGuid();
                 var failed = Guid.NewGuid();
                 await fixture.SeedTimeJobAsync(idle, _Function, (int)JobStatus.Idle, ownerId: null, ct);
-                await fixture.SeedTimeJobAsync(
-                    running,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
+                var running = await _SeedRunningTimeJobAsync(owner, ct);
                 await fixture.SeedTimeJobAsync(failed, _Function, (int)JobStatus.Failed, ownerId: null, ct);
                 var cronId = Guid.NewGuid();
                 await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", NodeDeathPolicy.Retry, ct);
@@ -344,12 +269,10 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     .BeAfter(seeded[failedOccurrence], "requeuing an occurrence");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task deleting_a_child_stamps_the_surviving_parent()
-    {
-        await _RunAsync(
+    public virtual Task deleting_a_child_stamps_the_surviving_parent() =>
+        _RunAsync(
             "change-delete-child",
             async (store, _, ct) =>
             {
@@ -365,12 +288,10 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (await _TimeJobMarkerAsync(parent.Id, ct)).Should().BeAfter(seeded);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task editing_a_time_job_stamps_the_marker()
-    {
-        await _RunAsync(
+    public virtual Task editing_a_time_job_stamps_the_marker() =>
+        _RunAsync(
             "change-edit",
             async (store, _, ct) =>
             {
@@ -387,16 +308,14 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 (await _TimeJobMarkerAsync(job.Id, ct)).Should().BeAfter(seeded);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task cron_add_pause_and_resume_stamp_the_definition_marker()
-    {
-        await _RunAsync(
+    public virtual Task cron_add_pause_and_resume_stamp_the_definition_marker() =>
+        _RunAsync(
             "change-cron-definition",
             async (store, _, ct) =>
             {
-                var before = await _ReadStoreClockAsync(ct);
+                var before = await fixture.ReadStoreUtcNowAsync(ct);
                 var definition = new CronJobEntity
                 {
                     Id = Guid.NewGuid(),
@@ -406,7 +325,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 };
                 (await store.InsertCronJobsAsync([definition], ct)).Should().Be(1);
                 var added = await _CronJobMarkerAsync(definition.Id, ct);
-                added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await _ReadStoreClockAsync(ct));
+                added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
 
                 var paused = await store.PauseCronJobAsync(definition.Id, DateTimeOffset.UtcNow, ct);
                 paused.Should().NotBeNull();
@@ -432,21 +351,19 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     .BeAfter(pausedMarker, "resuming the definition");
             }
         );
-    }
 
     #endregion
 
     #region Read
 
     [Fact]
-    public virtual async Task change_read_returns_rows_in_marker_order_with_the_next_cursor()
-    {
-        await _RunAsync(
+    public virtual Task change_read_returns_rows_in_marker_order_with_the_next_cursor() =>
+        _RunAsync(
             "change-read-order",
             async (store, _, ct) =>
             {
                 var cursor = await store.GetChangeStartCursorAsync(ct);
-                var jobs = new[] { _TimeJob(null), _TimeJob(null), _TimeJob(null) };
+                TimeJobEntity[] jobs = [_TimeJob(null), _TimeJob(null), _TimeJob(null)];
                 foreach (var job in jobs)
                 {
                     (await store.AddTimeJobsAsync([job], ct)).Should().Be(1);
@@ -473,33 +390,15 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     .BeEmpty("nothing changed since the last read and no overlap window was asked for");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task writes_committed_out_of_stamp_order_are_both_read()
-    {
-        await _RunAsync(
+    public virtual Task writes_committed_out_of_stamp_order_are_both_read() =>
+        _RunAsync(
             "change-read-out-of-order",
             async (store, owner, ct) =>
             {
-                var early = _TimeJob(null);
-                var late = _TimeJob(null);
-                await fixture.SeedTimeJobAsync(
-                    early.Id,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
-                await fixture.SeedTimeJobAsync(
-                    late.Id,
-                    _Function,
-                    (int)JobStatus.InProgress,
-                    owner,
-                    ct,
-                    lockedUntil: DateTime.UtcNow.AddMinutes(10)
-                );
+                var earlyId = await _SeedRunningTimeJobAsync(owner, ct);
+                var lateId = await _SeedRunningTimeJobAsync(owner, ct);
                 var cursor = await store.GetChangeStartCursorAsync(ct);
                 var seen = new HashSet<Guid>();
 
@@ -514,11 +413,11 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                         command.CommandText = fixture.Sql(
                             $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ChangedAt\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;"
                         );
-                        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", early.Id);
+                        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", earlyId);
                         (await command.ExecuteNonQueryAsync(ct)).Should().Be(1);
                     }
 
-                    (await store.UpdateTimeJobAsync(_State(late.Id, owner).SetProperty(x => x.RetryCount, 1), ct))
+                    (await store.UpdateTimeJobAsync(_State(lateId, owner).SetProperty(x => x.RetryCount, 1), ct))
                         .Should()
                         .Be(1);
 
@@ -532,22 +431,20 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     cursor = first.Cursor;
                 }
 
-                for (var read = 0; read < 5 && !seen.IsSupersetOf([early.Id, late.Id]); read++)
+                for (var read = 0; read < 5 && !seen.IsSupersetOf([earlyId, lateId]); read++)
                 {
                     var page = await store.ReadChangesAsync(cursor, pageSize: 10, _WideOverlap, ct);
                     seen.UnionWith(page.Changes.Select(x => x.Id));
                     cursor = page.Cursor;
                 }
 
-                seen.Should().Contain([early.Id, late.Id]);
+                seen.Should().Contain([earlyId, lateId]);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_burst_larger_than_a_page_inside_the_overlap_does_not_hide_a_later_write()
-    {
-        await _RunAsync(
+    public virtual Task a_burst_larger_than_a_page_inside_the_overlap_does_not_hide_a_later_write() =>
+        _RunAsync(
             "change-read-burst",
             async (store, _, ct) =>
             {
@@ -575,22 +472,20 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 reads.Should().BeLessThanOrEqualTo(3);
             }
         );
-    }
 
     [Fact]
     public virtual async Task enlisted_time_job_held_open_past_the_window_reaches_another_nodes_change_read()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var writerHost = fixture.BuildCoordinatedEnqueueHost<JobsDbContext>("change-enlisted-writer");
-        using var readerHost = fixture.BuildHost("change-enlisted-reader");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(writerHost, ct);
-        await writerHost.StartAsync(ct);
-        await readerHost.StartAsync(ct);
+        await using var writerHost = await fixture.StartCoordinatedEnqueueHostAsync(
+            "change-enlisted-writer",
+            cancellationToken: ct
+        );
+        await using var readerHost = await fixture.StartPeerHostAsync("change-enlisted-reader", ct);
 
         using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var overlap = TimeSpan.FromMilliseconds(300);
-        var reader = _Store(readerHost);
+        var reader = readerHost.Persistence;
         var enlisted = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
@@ -656,7 +551,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
 
                     // real-wait: the overlap window is measured on the database's change-stamp clock, so the enlisted row's stamp has to age past it while another write moves the readers on; no host clock moves the database's
                     await Task.Delay(overlap * 3, innerCt);
-                    (await _Store(readerHost).AddTimeJobsAsync([autonomous], innerCt)).Should().Be(1);
+                    (await reader.AddTimeJobsAsync([autonomous], innerCt)).Should().Be(1);
                     // A store that locks rows on read blocks the reader on this open transaction, so the reader may
                     // never see the autonomous write before the commit: the wait is best effort, and the assertion
                     // that matters is the one after the commit.
@@ -680,8 +575,6 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         {
             await readerStop.CancelAsync();
             await readLoop.ContinueWith(static _ => { }, TaskScheduler.Default);
-            await readerHost.StopAsync(ct);
-            await writerHost.StopAsync(ct);
         }
     }
 
@@ -695,19 +588,22 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     )
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(nodeId);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync(nodeId, ct);
+        await scenario(host.Persistence, host.OwnerTag, ct);
+    }
 
-        try
-        {
-            await scenario(_Store(host), _Owner(host), ct);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+    private async Task<Guid> _SeedRunningTimeJobAsync(string owner, CancellationToken cancellationToken)
+    {
+        var id = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(
+            id,
+            _Function,
+            (int)JobStatus.InProgress,
+            owner,
+            cancellationToken,
+            lockedUntil: DateTime.UtcNow.AddMinutes(10)
+        );
+        return id;
     }
 
     private async Task<(Guid CronId, Guid OccurrenceId)> _SeedRunningOccurrenceAsync(
@@ -732,26 +628,22 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         return (cronId, occurrence);
     }
 
-    private static TimeJobEntity _TimeJob(DateTime? executionTime)
-    {
-        return new TimeJobEntity
+    private static TimeJobEntity _TimeJob(DateTime? executionTime) =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = _Function,
             ExecutionTime = executionTime,
         };
-    }
 
-    private static JobExecutionState _State(Guid id, string owner)
-    {
-        return new JobExecutionState
+    private static JobExecutionState _State(Guid id, string owner) =>
+        new()
         {
             FunctionName = _Function,
             JobId = id,
             ClaimOwner = owner,
             ClaimGeneration = 1,
         };
-    }
 
     private Task<DateTime> _TimeJobMarkerAsync(Guid id, CancellationToken cancellationToken) =>
         _ReadMarkerAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
@@ -762,47 +654,26 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     private Task<DateTime> _OccurrenceMarkerAsync(Guid id, CancellationToken cancellationToken) =>
         _ReadMarkerAsync(fixture.QualifiedCronJobOccurrencesTable, id, cancellationToken);
 
-    private async Task<DateTime> _ReadMarkerAsync(string table, Guid id, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql($"SELECT \"ChangedAt\" FROM {table} WHERE \"Id\" = @id;");
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
+    private Task<DateTime> _ReadMarkerAsync(string table, Guid id, CancellationToken cancellationToken) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT \"ChangedAt\" FROM {table} WHERE \"Id\" = @id;",
+            static (reader, _) => Task.FromResult(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc)),
+            $"Row {id} not found in {table}.",
+            cancellationToken,
+            ("@id", id)
+        );
 
-        var value = await command.ExecuteScalarAsync(cancellationToken);
-
-        return value is DateTime changedAt
-            ? DateTime.SpecifyKind(changedAt, DateTimeKind.Utc)
-            : throw new InvalidOperationException($"Row {id} not found in {table}.");
-    }
-
-    private async Task _WriteMarkerAsync(string table, Guid id, DateTime value, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql($"UPDATE {table} SET \"ChangedAt\" = @value WHERE \"Id\" = @id;");
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@value", value);
-        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
-    }
-
-    private async Task<DateTime> _ReadStoreClockAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {fixture.UtcNowSqlExpression};";
-        var value = (DateTime)(await command.ExecuteScalarAsync(cancellationToken))!;
-
-        return DateTime.SpecifyKind(value, DateTimeKind.Utc);
-    }
-
-    private static string _Owner(IHost host) => host.Services.GetRequiredService<INodeMembership>().GetOwnerTag()!;
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private async Task _WriteMarkerAsync(string table, Guid id, DateTime value, CancellationToken cancellationToken) =>
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {table} SET \"ChangedAt\" = @value WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@id", id),
+                ("@value", value)
+            )
+        )
+            .Should()
+            .Be(1);
 
     #endregion
 }

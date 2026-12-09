@@ -3,6 +3,7 @@
 using System.Security.Claims;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -23,8 +24,7 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_bound_concurrent_history_deletions_and_preserve_references()
     {
         await using var provider = _CreateProvider(CreateHistoryClock());
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         for (var i = 0; i < 4; i++)
         {
             await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
@@ -53,17 +53,12 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_reclaim_operator_history_without_releasing_hold()
     {
         await using var provider = _CreateProvider(CreateHistoryClock());
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
-        var message = await _AdmitAsync(storage, MessageLane.Bus);
-        await _LeaseAsync(storage, message);
-        (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var message = await _AdmitSucceededAsync(storage, MessageLane.Bus);
         var operations = storage.GetInboxOperationsApi();
         var request = _Request(message.InboxGeneration!.IncarnationId, StatusName.Succeeded);
-        (await operations.HoldAsync(request, AbortToken)).Outcome.Should().Be(InboxOperationOutcome.Applied);
+        await _AssertOutcomeAsync(operations.HoldAsync(request, AbortToken), InboxOperationOutcome.Applied);
         await AgeHistoryAsync(provider, TimeSpan.FromDays(31));
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 10, AbortToken)).Should().Be(0);
@@ -84,20 +79,18 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         var evaluated = await operations.HoldAsync(request, AbortToken);
         evaluated.IsReplay.Should().BeFalse();
         evaluated.Outcome.Should().Be(InboxOperationOutcome.StateConflict);
-        var rows = await operations.QueryAsync(
-            new InboxGenerationQuery { IncarnationId = request.ExpectedIncarnationId },
-            _Authorization(),
-            AbortToken
-        );
-        rows.Items.Should().ContainSingle().Which.IsHeld.Should().BeTrue();
+        (await _QueryGenerationAsync(operations, request.ExpectedIncarnationId))
+            .Items.Should()
+            .ContainSingle()
+            .Which.IsHeld.Should()
+            .BeTrue();
     }
 
     [Fact]
     public async Task should_skip_pinned_receipt_before_applying_history_batch_limit()
     {
         await using var provider = _CreateProvider(CreateHistoryClock());
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var operations = storage.GetInboxOperationsApi();
         var pinned = _Request(Guid.NewGuid(), StatusName.Succeeded);
         await operations.HoldAsync(pinned, AbortToken);
@@ -109,9 +102,10 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
-        (await operations.HoldAsync(pinned with { Reason = "conflicting reuse" }, AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.OperationConflict);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(pinned with { Reason = "conflicting reuse" }, AbortToken),
+            InboxOperationOutcome.OperationConflict
+        );
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
         (await operations.HoldAsync(collectible, AbortToken)).IsReplay.Should().BeFalse();
         (await operations.HoldAsync(pinned, AbortToken)).IsReplay.Should().BeTrue();
@@ -127,14 +121,9 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     {
         await using var provider = _CreateProvider(CreateHistoryClock());
         var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
-        var message = await _AdmitAsync(storage, MessageLane.Bus);
-        await _LeaseAsync(storage, message);
-        (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var message = await _AdmitSucceededAsync(storage, MessageLane.Bus);
         await ExpireGenerationAsync(provider, message.StorageId);
         (await storage.DeleteExpiresAsync(tableNames.GetReceivedTableName(), DateTimeOffset.MaxValue, 10, AbortToken))
             .Should()
@@ -160,8 +149,7 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_cancel_history_storage_operations()
     {
         await using var provider = _CreateProvider(CreateHistoryClock());
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
         var snapshot = async () => await storage.GetInboxHistoryRetentionCutoffsAsync(cancelled.Token);
@@ -180,18 +168,19 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_preserve_operation_outcomes_through_inbox_lifecycle(MessageLane lane, bool orphaned)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var operations = storage.GetInboxOperationsApi();
         var message = await _AdmitAsync(storage, lane);
         var incarnation = message.InboxGeneration!.IncarnationId;
 
-        (await operations.HoldAsync(_Request(Guid.NewGuid(), StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.NotFound);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(Guid.NewGuid(), StatusName.Failed), AbortToken),
+            InboxOperationOutcome.NotFound
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
         await _LeaseAsync(storage, message);
         if (orphaned)
         {
@@ -202,10 +191,10 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
             await _LeaseAsync(storage, message);
         }
 
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active);
-
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Active
+        );
         (
             await storage.ChangeReceiveStateAsync(
                 message,
@@ -216,51 +205,61 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         )
             .Should()
             .BeTrue();
-        (await operations.ForceReprocessAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active, "scheduled retries remain active even when orphaned");
+        await _AssertOutcomeAsync(
+            operations.ForceReprocessAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.Active,
+            "scheduled retries remain active even when orphaned"
+        );
 
         await _LeaseAsync(storage, message);
         (await storage.ChangeReceiveStateAsync(message, StatusName.Failed, cancellationToken: AbortToken))
             .Should()
             .BeTrue();
-        var terminal = await operations.QueryAsync(
-            new InboxGenerationQuery { IncarnationId = incarnation },
-            _Authorization(),
-            AbortToken
+        (await _QueryGenerationAsync(operations, incarnation))
+            .Items.Should()
+            .ContainSingle()
+            .Which.IsOrphaned.Should()
+            .Be(orphaned);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Succeeded), AbortToken),
+            InboxOperationOutcome.StateConflict
         );
-        terminal.Items.Should().ContainSingle().Which.IsOrphaned.Should().Be(orphaned);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Succeeded), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.PurgeAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Held);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.Held
+        );
 
         var replay = await operations.ForceReprocessAsync(_Request(incarnation, StatusName.Failed), AbortToken);
         replay.Outcome.Should().Be(InboxOperationOutcome.Applied, "a hold currently blocks purge, not force-reprocess");
         replay.ChildGeneration.Should().Be(1);
-        (await operations.ForceReprocessAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.PurgeAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.NotFound);
+        await _AssertOutcomeAsync(
+            operations.ForceReprocessAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
+        await _AssertOutcomeAsync(
+            operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.NotFound
+        );
     }
 
     [Theory]
@@ -269,21 +268,18 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_reject_generation_overflow_without_blocking_hold(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane, long.MaxValue);
-        await _LeaseAsync(storage, message);
-        (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var message = await _AdmitSucceededAsync(storage, lane, long.MaxValue);
         var operations = storage.GetInboxOperationsApi();
         var incarnation = message.InboxGeneration!.IncarnationId;
-        (await operations.ForceReprocessAsync(_Request(incarnation, StatusName.Succeeded), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Succeeded), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
+        await _AssertOutcomeAsync(
+            operations.ForceReprocessAsync(_Request(incarnation, StatusName.Succeeded), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Succeeded), AbortToken),
+            InboxOperationOutcome.Applied
+        );
     }
 
     [Theory]
@@ -292,17 +288,15 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_hold_unclaimed_scheduled_orphan(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var message = await _AdmitOrphanAsync(storage, lane);
 
-        var result = await storage
-            .GetInboxOperationsApi()
-            .HoldAsync(_Request(message.InboxGeneration!.IncarnationId, StatusName.Scheduled), AbortToken);
-
-        result.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        await _AssertOutcomeAsync(
+            storage
+                .GetInboxOperationsApi()
+                .HoldAsync(_Request(message.InboxGeneration!.IncarnationId, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Applied
+        );
     }
 
     [Theory]
@@ -311,35 +305,39 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_release_and_purge_unclaimed_orphan_with_scheduled_retry(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var message = await _AdmitOrphanAsync(storage, lane);
         var operations = storage.GetInboxOperationsApi();
         var incarnation = message.InboxGeneration!.IncarnationId;
 
-        (await operations.HoldAsync(_Request(Guid.NewGuid(), StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.NotFound);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.StateConflict);
-        (await operations.ForceReprocessAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active);
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Held);
-        (await operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(Guid.NewGuid(), StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.NotFound
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Failed), AbortToken),
+            InboxOperationOutcome.StateConflict
+        );
+        await _AssertOutcomeAsync(
+            operations.ForceReprocessAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Active
+        );
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Held
+        );
+        await _AssertOutcomeAsync(
+            operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Applied
+        );
         (
             await storage.LeaseReceiveAndReserveAttemptAsync(
                 message,
@@ -361,40 +359,37 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_block_orphan_operations_during_live_claim(MessageLane lane, bool held)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var message = await _AdmitOrphanAsync(storage, lane);
         var operations = storage.GetInboxOperationsApi();
         var incarnation = message.InboxGeneration!.IncarnationId;
         if (held)
         {
-            (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-                .Outcome.Should()
-                .Be(InboxOperationOutcome.Applied);
+            await _AssertOutcomeAsync(
+                operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+                InboxOperationOutcome.Applied
+            );
         }
 
         await _LeaseAsync(storage, message);
 
-        (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active);
-        (await operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active);
-        (await operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Active);
+        await _AssertOutcomeAsync(
+            operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Active
+        );
+        await _AssertOutcomeAsync(
+            operations.ReleaseHoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Active
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(incarnation, StatusName.Scheduled), AbortToken),
+            InboxOperationOutcome.Active
+        );
         (await storage.ConfirmReceivedInboxRoutableAsync(message, AbortToken)).Should().BeTrue();
         (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
             .Should()
             .BeTrue();
-        var result = await operations.QueryAsync(
-            new InboxGenerationQuery { IncarnationId = incarnation },
-            _Authorization(),
-            AbortToken
-        );
+        var result = await _QueryGenerationAsync(operations, incarnation);
         result.Items.Should().ContainSingle().Which.IsHeld.Should().Be(held);
         result.Items.Single().IsOrphaned.Should().BeFalse();
     }
@@ -405,13 +400,10 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_allow_exactly_one_recovery_claim_or_purge(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         for (var iteration = 0; iteration < 12; iteration++)
         {
-            var message = await _AdmitAsync(storage, lane);
-            await _LeaseAsync(storage, message);
-            (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+            var message = await _AdmitOrphanAsync(storage, lane);
             var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var claim = Task.Run(
                 async () =>
@@ -452,13 +444,7 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         var purged = await purge.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
         purged.Outcome.Should().Be(claimed ? InboxOperationOutcome.Active : InboxOperationOutcome.Applied);
         (await storage.ConfirmReceivedInboxRoutableAsync(message, AbortToken)).Should().Be(claimed);
-        var rows = await storage
-            .GetInboxOperationsApi()
-            .QueryAsync(
-                new InboxGenerationQuery { IncarnationId = message.InboxGeneration!.IncarnationId },
-                _Authorization(),
-                AbortToken
-            );
+        var rows = await _QueryGenerationAsync(storage.GetInboxOperationsApi(), message.InboxGeneration!.IncarnationId);
         rows.Items.Should().HaveCount(claimed ? 1 : 0);
     }
 
@@ -466,28 +452,65 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
     public async Task should_preserve_receipt_creation_time_and_replay_after_generation_purge()
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, MessageLane.Bus);
-        await _LeaseAsync(storage, message);
-        (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var message = await _AdmitSucceededAsync(storage, MessageLane.Bus);
         var operations = storage.GetInboxOperationsApi();
         var request = _Request(message.InboxGeneration!.IncarnationId, StatusName.Succeeded);
         var original = await operations.HoldAsync(request, AbortToken);
         original.Outcome.Should().Be(InboxOperationOutcome.Applied);
-        (await operations.ReleaseHoldAsync(_Request(request.ExpectedIncarnationId, StatusName.Succeeded), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
-        (await operations.PurgeAsync(_Request(request.ExpectedIncarnationId, StatusName.Succeeded), AbortToken))
-            .Outcome.Should()
-            .Be(InboxOperationOutcome.Applied);
+        await _AssertOutcomeAsync(
+            operations.ReleaseHoldAsync(_Request(request.ExpectedIncarnationId, StatusName.Succeeded), AbortToken),
+            InboxOperationOutcome.Applied
+        );
+        await _AssertOutcomeAsync(
+            operations.PurgeAsync(_Request(request.ExpectedIncarnationId, StatusName.Succeeded), AbortToken),
+            InboxOperationOutcome.Applied
+        );
 
         var replay = await operations.HoldAsync(request, AbortToken);
         replay.Should().Be(original with { IsReplay = true });
         replay.CreatedAt.Should().Be(original.CreatedAt);
     }
+
+    private static async Task<IDataStorage> _InitStorageAsync(ServiceProvider provider)
+    {
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        return provider.GetRequiredService<IDataStorage>();
+    }
+
+    private static async Task<MediumMessage> _AdmitSucceededAsync(
+        IDataStorage storage,
+        MessageLane lane,
+        long generation = 0
+    )
+    {
+        var message = await _AdmitAsync(storage, lane, generation);
+        await _LeaseAsync(storage, message);
+        (await storage.ChangeReceiveStateAsync(message, StatusName.Succeeded, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        return message;
+    }
+
+    private static async Task<MediumMessage> _AdmitOrphanAsync(IDataStorage storage, MessageLane lane)
+    {
+        var message = await _AdmitAsync(storage, lane);
+        await _LeaseAsync(storage, message);
+        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        return message;
+    }
+
+    private static ValueTask<IndexPage<InboxGenerationView>> _QueryGenerationAsync(
+        IInboxOperationsApi operations,
+        Guid incarnationId
+    ) =>
+        operations.QueryAsync(new InboxGenerationQuery { IncarnationId = incarnationId }, _Authorization(), AbortToken);
+
+    private static async Task _AssertOutcomeAsync(
+        ValueTask<InboxOperationResult> operation,
+        InboxOperationOutcome expected,
+        string because = ""
+    ) => (await operation).Outcome.Should().Be(expected, because);
 
     protected ServiceProvider _CreateProvider(TimeProvider? timeProvider = null)
     {

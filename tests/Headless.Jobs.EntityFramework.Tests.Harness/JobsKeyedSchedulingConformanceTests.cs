@@ -9,8 +9,6 @@ using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -24,26 +22,25 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     [Fact]
     public virtual async Task keyed_provider_operation_matrix_survives_restart()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using (var host = fixture.BuildHost("keyed-matrix"))
+        await using (
+            var host = await fixture.StartHostAsync("keyed-matrix", start: false, cancellationToken: AbortToken)
+        )
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Persistence;
             await JobsKeyedSchedulingScenarios.RunAsync(store, AbortToken);
-            await using var parentMapping = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken);
+            var contextFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+            await using var parentMapping = await contextFactory.CreateDbContextAsync(AbortToken);
             await JobsKeyedSchedulingScenarios.RunParentAttachmentRejectionsAsync(
                 store,
-                host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>(),
+                host.TimeJobs,
                 (job, parentId) => parentMapping.Entry(job).Property(row => row.ParentId).CurrentValue = parentId,
                 AbortToken
             );
             var claim = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
+                contextFactory,
                 host.Services.GetRequiredService<TimeProvider>(),
                 host.Services.GetRequiredService<IGuidGenerator>(),
-                new FixedOwnerIdentity(),
+                new HarnessFixedOwnerIdentity("keyed-tests@1"),
                 host.Services.GetRequiredService<SchedulerOptionsBuilder>()
             );
             await JobsKeyedSchedulingScenarios.RunClaimRacesAsync(
@@ -60,15 +57,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
                 JobsKeyedSchedulingScenarios.Candidate(),
                 cancellationToken: AbortToken
             );
-            await using var context = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken);
+            await using var context = await contextFactory.CreateDbContextAsync(AbortToken);
             await context
                 .Set<TimeJobEntity>()
                 .Where(row => row.Id == unknown.RunId)
                 .ExecuteUpdateAsync(setter => setter.SetProperty(row => row.FingerprintAlgorithm, "v99"), AbortToken);
-            var observe = async () =>
-                await store.ScheduleKeyedTimeJobAsync(
+            var observe = () =>
+                store.ScheduleKeyedTimeJobAsync(
                     unknownKey,
                     JobsKeyedSchedulingScenarios.Candidate(),
                     cancellationToken: AbortToken
@@ -79,9 +74,12 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
                 .Be(JobScheduleDisposition.Replaced);
         }
 
-        using var restarted = fixture.BuildHost("keyed-restarted");
-        var reopened = restarted.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var result = await reopened.ScheduleKeyedTimeJobAsync(
+        await using var restarted = await fixture.StartPeerHostAsync(
+            "keyed-restarted",
+            start: false,
+            cancellationToken: AbortToken
+        );
+        var result = await restarted.Persistence.ScheduleKeyedTimeJobAsync(
             new JobKey("invoice-42"),
             JobsKeyedSchedulingScenarios.Candidate(),
             cancellationToken: AbortToken
@@ -95,23 +93,22 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     public virtual async Task keyed_constraints_follow_custom_column_mappings()
     {
         await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = fixture.BuildMappedHost<RenamedKeyedJobsDbContext>(
-            "keyed-mapped",
-            HeadlessStorageDefaults.Schema
+        await using var host = new StartedJobsHost(
+            fixture.BuildMappedHost<RenamedKeyedJobsDbContext>("keyed-mapped", HeadlessStorageDefaults.Schema),
+            started: false
         );
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RenamedKeyedJobsDbContext>(host.Host, AbortToken);
         await using var context = await host
             .Services.GetRequiredService<IDbContextFactory<RenamedKeyedJobsDbContext>>()
             .CreateDbContextAsync(AbortToken);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RenamedKeyedJobsDbContext>(host, AbortToken);
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        await JobsKeyedSchedulingScenarios.RunAsync(store, AbortToken);
+        await JobsKeyedSchedulingScenarios.RunAsync(host.Persistence, AbortToken);
         var retained = await context
             .Set<TimeJobEntity>()
             .AsNoTracking()
             .FirstAsync(row => row.BusinessKey != null, AbortToken);
-        var clearFingerprint = async () =>
-            await context
+        var clearFingerprint = () =>
+            context
                 .Set<TimeJobEntity>()
                 .Where(row => row.Id == retained.Id)
                 .ExecuteUpdateAsync(
@@ -124,137 +121,30 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     [Fact]
     public virtual async Task fresh_schema_enforces_keyed_metadata_and_scoped_uniqueness()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = fixture.BuildHost("keyed-schema");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        await _AssertKeyedSchemaConstraintsAsync(store, factory);
-    }
-
-    private static async Task _AssertKeyedSchemaConstraintsAsync<TContext>(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        IDbContextFactory<TContext> factory
-    )
-        where TContext : DbContext
-    {
-        var parent = JobsKeyedSchedulingScenarios.Candidate();
-        await store.AddTimeJobsAsync([parent], AbortToken);
-
-        foreach (var tenant in new[] { null, "tenant-a" })
-        {
-            var candidate = JobsKeyedSchedulingScenarios.Candidate();
-            candidate.TenantId = tenant;
-            var key = new JobKey("schema-deadline");
-            var first = await store.ScheduleKeyedTimeJobAsync(key, candidate, cancellationToken: AbortToken);
-            var replacement = JobsKeyedSchedulingScenarios.Candidate([4]);
-            replacement.TenantId = tenant;
-            var current = await store.ScheduleKeyedTimeJobAsync(key, replacement, 1, AbortToken);
-            first.Disposition.Should().Be(JobScheduleDisposition.Created);
-            current.Disposition.Should().Be(JobScheduleDisposition.Replaced);
-            var currentId = current.RunId!.Value;
-
-            // Direct EF writes bypass the Jobs API, proving the actual database constraints independently.
-            foreach (
-                var property in new[]
-                {
-                    nameof(TimeJobEntity.BusinessKey),
-                    nameof(TimeJobEntity.IntentFingerprint),
-                    nameof(TimeJobEntity.FingerprintAlgorithm),
-                    nameof(TimeJobEntity.Generation),
-                    nameof(TimeJobEntity.IsCurrentGeneration),
-                }
-            )
-            {
-                await assertRejectedUpdate(currentId, property, null);
-            }
-
-            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.Generation), 0L);
-            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.Generation), -1L);
-            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.ParentId), parent.Id);
-            await assertRejectedUpdate(
-                currentId,
-                nameof(TimeJobEntity.RunCondition),
-                Headless.Jobs.RunCondition.OnSuccess
-            );
-
-            // A different generation isolates the current-key index from the generation-history index.
-            await assertRejectedDuplicate(currentId, 3L);
-            await assertRejectedDuplicate(first.RunId!.Value, 1L);
-            await using var observed = await factory.CreateDbContextAsync(AbortToken);
-            var rows = await observed
-                .Set<TimeJobEntity>()
-                .Where(row => row.BusinessKey == key.Value && row.TenantId == tenant)
-                .OrderBy(row => row.Generation)
-                .ToListAsync(AbortToken);
-            rows.Select(row => row.Generation).Should().Equal(1L, 2L);
-            rows.Count(row => row.IsCurrentGeneration == true).Should().Be(1);
-        }
-
-        async Task assertRejectedUpdate(Guid id, string property, object? value)
-        {
-            await using var context = await factory.CreateDbContextAsync(AbortToken);
-            var row = await context.Set<TimeJobEntity>().SingleAsync(row => row.Id == id, AbortToken);
-            context.Entry(row).Property(property).CurrentValue = value;
-            var write = () => context.SaveChangesAsync(AbortToken);
-            var failure = await write.Should().ThrowAsync<DbUpdateException>();
-            failure.Which.InnerException.Should().BeAssignableTo<DbException>();
-        }
-
-        async Task assertRejectedDuplicate(Guid id, long generation)
-        {
-            await using var context = await factory.CreateDbContextAsync(AbortToken);
-            var row = await context.Set<TimeJobEntity>().AsNoTracking().SingleAsync(row => row.Id == id, AbortToken);
-            row.Id = Guid.NewGuid();
-            context.Add(row);
-            context.Entry(row).Property(nameof(TimeJobEntity.Generation)).CurrentValue = generation;
-            var write = () => context.SaveChangesAsync(AbortToken);
-            var failure = await write.Should().ThrowAsync<DbUpdateException>();
-            failure.Which.InnerException.Should().BeAssignableTo<DbException>();
-        }
+        await using var host = await fixture.StartHostAsync(
+            "keyed-schema",
+            start: false,
+            cancellationToken: AbortToken
+        );
+        await _AssertKeyedSchemaConstraintsAsync(
+            host.Persistence,
+            host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+        );
     }
 
     [Fact]
-    public virtual async Task manual_job_configuration_requires_explicit_ordinal_scope()
-    {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = _BuildManualHost<DirectJobsDbContext>();
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<DirectJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        var creator = (RelationalDatabaseCreator)context.GetService<IDatabaseCreator>();
-        await creator.CreateTablesAsync(AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        await store.AddTimeJobsAsync([JobsKeyedSchedulingScenarios.Candidate()], AbortToken);
-        var schedule = async () =>
-            await store.ScheduleKeyedTimeJobAsync(
-                new JobKey("manual"),
-                JobsKeyedSchedulingScenarios.Candidate(),
-                cancellationToken: AbortToken
-            );
-        await schedule.Should().ThrowAsync<InvalidOperationException>().WithMessage("*collation*");
-        var cancel = async () =>
-            await store.CancelKeyedTimeJobAsync(new JobKeyScope("deadline"), new JobKey("manual"), 1, AbortToken);
-        await cancel.Should().ThrowAsync<InvalidOperationException>().WithMessage("*collation*");
-        (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
-    }
+    public virtual Task manual_job_configuration_requires_explicit_ordinal_scope() =>
+        _AssertManualConfigurationRejectedAsync<DirectJobsDbContext>("manual", "*collation*");
 
     [Fact]
     public virtual async Task coordinated_manual_nonordinal_model_rejects_keyed_operations_before_middleware()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
         var probe = new JobsScheduleMiddlewareProbe();
-        using var host = _BuildManualHost<DirectJobsDbContext>(probe);
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<DirectJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        var creator = (RelationalDatabaseCreator)context.GetService<IDatabaseCreator>();
-        await creator.CreateTablesAsync(AbortToken);
+        await using var host = await _CreateManualHostAsync<DirectJobsDbContext>(probe);
         await fixture.CreateProbeTableAsync(AbortToken);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
         var ordinary = JobsKeyedSchedulingScenarios.Candidate();
         ordinary.Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName;
-        await manager.AddAsync(ordinary, AbortToken);
+        await host.TimeJobs.AddAsync(ordinary, AbortToken);
         probe.Calls.Should().Be(1);
 
         await fixture.RunCoordinatedTransactionAsync(
@@ -288,6 +178,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
             AbortToken
         );
 
+        await using var context = await host
+            .Services.GetRequiredService<IDbContextFactory<DirectJobsDbContext>>()
+            .CreateDbContextAsync(AbortToken);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(2);
         (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
         (await context.Set<TimeJobEntity>().AnyAsync(row => row.BusinessKey != null, AbortToken)).Should().BeFalse();
@@ -296,53 +189,26 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     [Fact]
     public virtual async Task manual_keyed_constraints_follow_custom_column_mappings()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = _BuildManualHost<OrdinalJobsDbContext>();
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<OrdinalJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        var creator = (RelationalDatabaseCreator)context.GetService<IDatabaseCreator>();
-        await creator.CreateTablesAsync(AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        await JobsKeyedSchedulingScenarios.RunAsync(store, AbortToken);
+        await using var host = await _CreateManualHostAsync<OrdinalJobsDbContext>();
+        await JobsKeyedSchedulingScenarios.RunAsync(host.Persistence, AbortToken);
         await _AssertKeyedSchemaConstraintsAsync(
-            store,
+            host.Persistence,
             host.Services.GetRequiredService<IDbContextFactory<OrdinalJobsDbContext>>()
         );
     }
 
     [Fact]
-    public virtual async Task manual_keyed_configuration_requires_finalization()
-    {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = _BuildManualHost<UnfinalizedJobsDbContext>();
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<UnfinalizedJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        var creator = (RelationalDatabaseCreator)context.GetService<IDatabaseCreator>();
-        await creator.CreateTablesAsync(AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        await store.AddTimeJobsAsync([JobsKeyedSchedulingScenarios.Candidate()], AbortToken);
-        var schedule = () =>
-            store.ScheduleKeyedTimeJobAsync(
-                new JobKey("unfinalized"),
-                JobsKeyedSchedulingScenarios.Candidate(),
-                cancellationToken: AbortToken
-            );
-        await schedule.Should().ThrowAsync<InvalidOperationException>().WithMessage("*FinalizeJobsModel*");
-        var cancel = () =>
-            store.CancelKeyedTimeJobAsync(new JobKeyScope("deadline"), new JobKey("unfinalized"), 1, AbortToken);
-        await cancel.Should().ThrowAsync<InvalidOperationException>().WithMessage("*FinalizeJobsModel*");
-        (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
-    }
+    public virtual Task manual_keyed_configuration_requires_finalization() =>
+        _AssertManualConfigurationRejectedAsync<UnfinalizedJobsDbContext>("unfinalized", "*FinalizeJobsModel*");
 
     [Fact]
     public virtual async Task coordinated_add_rejects_retained_keyed_parent_before_batch_effects()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        using var host = fixture.BuildCoordinatedEnqueueHost("keyed-parent-guard");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "keyed-parent-guard",
+            cancellationToken: AbortToken
+        );
+        var store = host.Persistence;
         var key = new JobKey("coordinated-parent");
         var first = await store.ScheduleKeyedTimeJobAsync(
             key,
@@ -358,7 +224,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         await using var parentMapping = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(AbortToken);
-        foreach (var parentId in new[] { first.RunId!.Value, second.RunId!.Value })
+        Guid[] parentIds = [first.RunId!.Value, second.RunId!.Value];
+        foreach (var parentId in parentIds)
         {
             var child = JobsKeyedSchedulingScenarios.Candidate();
             parentMapping.Entry(child).Property(row => row.ParentId).CurrentValue = parentId;
@@ -368,8 +235,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
                 async (_, _, connection, transaction, ct) =>
                 {
                     var relational = new FixedRelationalResource(connection, transaction);
-                    var write = async () =>
-                        await ((ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)store).WriteTimeJobsAsync(
+                    var write = () =>
+                        ((ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)store).WriteTimeJobsAsync(
                             [unrelated, child],
                             seeder: null,
                             relational,
@@ -384,9 +251,123 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         }
     }
 
-    private IHost _BuildManualHost<TContext>(JobsScheduleMiddlewareProbe? scheduleProbe = null)
+    private async Task _AssertManualConfigurationRejectedAsync<TContext>(string keyValue, string expectedMessage)
         where TContext : DbContext
     {
+        await using var host = await _CreateManualHostAsync<TContext>();
+        var store = host.Persistence;
+        await store.AddTimeJobsAsync([JobsKeyedSchedulingScenarios.Candidate()], AbortToken);
+        var schedule = () =>
+            store.ScheduleKeyedTimeJobAsync(
+                new JobKey(keyValue),
+                JobsKeyedSchedulingScenarios.Candidate(),
+                cancellationToken: AbortToken
+            );
+        await schedule.Should().ThrowAsync<InvalidOperationException>().WithMessage(expectedMessage);
+        var cancel = () =>
+            store.CancelKeyedTimeJobAsync(new JobKeyScope("deadline"), new JobKey(keyValue), 1, AbortToken);
+        await cancel.Should().ThrowAsync<InvalidOperationException>().WithMessage(expectedMessage);
+        await using var context = await host
+            .Services.GetRequiredService<IDbContextFactory<TContext>>()
+            .CreateDbContextAsync(AbortToken);
+        (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(1);
+    }
+
+    private static async Task _AssertKeyedSchemaConstraintsAsync<TContext>(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IDbContextFactory<TContext> factory
+    )
+        where TContext : DbContext
+    {
+        var parent = JobsKeyedSchedulingScenarios.Candidate();
+        await store.AddTimeJobsAsync([parent], AbortToken);
+
+        string?[] tenants = [null, "tenant-a"];
+        string[] requiredProperties =
+        [
+            nameof(TimeJobEntity.BusinessKey),
+            nameof(TimeJobEntity.IntentFingerprint),
+            nameof(TimeJobEntity.FingerprintAlgorithm),
+            nameof(TimeJobEntity.Generation),
+            nameof(TimeJobEntity.IsCurrentGeneration),
+        ];
+
+        foreach (var tenant in tenants)
+        {
+            var candidate = JobsKeyedSchedulingScenarios.Candidate();
+            candidate.TenantId = tenant;
+            var key = new JobKey("schema-deadline");
+            var first = await store.ScheduleKeyedTimeJobAsync(key, candidate, cancellationToken: AbortToken);
+            var replacement = JobsKeyedSchedulingScenarios.Candidate([4]);
+            replacement.TenantId = tenant;
+            var current = await store.ScheduleKeyedTimeJobAsync(key, replacement, 1, AbortToken);
+            first.Disposition.Should().Be(JobScheduleDisposition.Created);
+            current.Disposition.Should().Be(JobScheduleDisposition.Replaced);
+            var currentId = current.RunId!.Value;
+
+            // Direct EF writes bypass the Jobs API, proving the actual database constraints independently.
+            foreach (var property in requiredProperties)
+            {
+                await assertRejectedUpdate(currentId, property, null);
+            }
+
+            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.Generation), 0L);
+            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.Generation), -1L);
+            await assertRejectedUpdate(currentId, nameof(TimeJobEntity.ParentId), parent.Id);
+            await assertRejectedUpdate(
+                currentId,
+                nameof(TimeJobEntity.RunCondition),
+                Headless.Jobs.RunCondition.OnSuccess
+            );
+
+            // A different generation isolates the current-key index from the generation-history index.
+            await assertRejectedDuplicate(currentId, 3L);
+            await assertRejectedDuplicate(first.RunId!.Value, 1L);
+            await using var observed = await factory.CreateDbContextAsync(AbortToken);
+            var rows = await observed
+                .Set<TimeJobEntity>()
+                .Where(row => row.BusinessKey == key.Value && row.TenantId == tenant)
+                .OrderBy(row => row.Generation)
+                .ToListAsync(AbortToken);
+            rows.Select(row => row.Generation).Should().Equal(1L, 2L);
+            rows.Count(row => row.IsCurrentGeneration == true).Should().Be(1);
+        }
+
+        async Task assertRejectedWrite(Func<TContext, Task> prepare)
+        {
+            await using var context = await factory.CreateDbContextAsync(AbortToken);
+            await prepare(context);
+            var write = () => context.SaveChangesAsync(AbortToken);
+            var failure = await write.Should().ThrowAsync<DbUpdateException>();
+            failure.Which.InnerException.Should().BeAssignableTo<DbException>();
+        }
+
+        Task assertRejectedUpdate(Guid id, string property, object? value) =>
+            assertRejectedWrite(async context =>
+            {
+                var row = await context.Set<TimeJobEntity>().SingleAsync(row => row.Id == id, AbortToken);
+                context.Entry(row).Property(property).CurrentValue = value;
+            });
+
+        Task assertRejectedDuplicate(Guid id, long generation) =>
+            assertRejectedWrite(async context =>
+            {
+                var row = await context
+                    .Set<TimeJobEntity>()
+                    .AsNoTracking()
+                    .SingleAsync(row => row.Id == id, AbortToken);
+                row.Id = Guid.NewGuid();
+                context.Add(row);
+                context.Entry(row).Property(nameof(TimeJobEntity.Generation)).CurrentValue = generation;
+            });
+    }
+
+    private async Task<StartedJobsHost> _CreateManualHostAsync<TContext>(
+        JobsScheduleMiddlewareProbe? scheduleProbe = null
+    )
+        where TContext : DbContext
+    {
+        await fixture.ResetDatabaseAsync(AbortToken);
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddHeadlessCoordination(fixture.ConfigureCoordination);
         builder.Services.AddDbContext<TContext>(fixture.ConfigureStore);
@@ -405,52 +386,63 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         }
 
         builder.Services.AddDeployStepsOnStartup();
-        return builder.Build();
+        var host = new StartedJobsHost(builder.Build(), started: false);
+        try
+        {
+            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<TContext>(host.Host, AbortToken);
+            return host;
+        }
+        catch
+        {
+            await host.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static string _OrdinalCollation(string? providerName) =>
+        string.Equals(providerName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
+            ? "Latin1_General_100_BIN2"
+            : "C";
+
+    private static void _ApplyJobsConfigurations(
+        ModelBuilder modelBuilder,
+        string? providerName,
+        string? collation = null
+    )
+    {
+        var naming = HeadlessStorageNaming.ForProvider(providerName);
+        modelBuilder.ApplyConfiguration(
+            new TimeJobConfigurations<TimeJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
+        );
+        modelBuilder.ApplyConfiguration(
+            new CronJobConfigurations<CronJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
+        );
+        modelBuilder.ApplyConfiguration(
+            new CronJobOccurrenceConfigurations<CronJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
+        );
+    }
+
+    private static void _RenameKeyedColumns(ModelBuilder modelBuilder)
+    {
+        var row = modelBuilder.Entity<TimeJobEntity>();
+        row.Property(job => job.BusinessKey).HasColumnName("business_key");
+        row.Property(job => job.IntentFingerprint).HasColumnName("intent_hash");
+        row.Property(job => job.FingerprintAlgorithm).HasColumnName("hash_algorithm");
+        row.Property(job => job.Generation).HasColumnName("key_generation");
+        row.Property(job => job.IsCurrentGeneration).HasColumnName("is_current");
+        row.Property(job => job.TenantId).HasColumnName("tenant_key");
+        row.Property(job => job.Function).HasColumnName("function_key");
+        row.Property(job => job.ParentId).HasColumnName("parent_key");
+        row.Property(job => job.RunCondition).HasColumnName("run_condition");
     }
 
     private sealed class OrdinalJobsDbContext(DbContextOptions<OrdinalJobsDbContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            var collation = string.Equals(
-                Database.ProviderName,
-                "Microsoft.EntityFrameworkCore.SqlServer",
-                StringComparison.Ordinal
-            )
-                ? "Latin1_General_100_BIN2"
-                : "C";
-            modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName),
-                    collation
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName),
-                    collation
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName),
-                    collation
-                )
-            );
-            var row = modelBuilder.Entity<TimeJobEntity>();
-            row.ToTable("consumer_time_jobs", "consumer_jobs");
-            row.Property(job => job.BusinessKey).HasColumnName("business_key");
-            row.Property(job => job.IntentFingerprint).HasColumnName("intent_hash");
-            row.Property(job => job.FingerprintAlgorithm).HasColumnName("hash_algorithm");
-            row.Property(job => job.Generation).HasColumnName("key_generation");
-            row.Property(job => job.IsCurrentGeneration).HasColumnName("is_current");
-            row.Property(job => job.TenantId).HasColumnName("tenant_key");
-            row.Property(job => job.Function).HasColumnName("function_key");
-            row.Property(job => job.ParentId).HasColumnName("parent_key");
-            row.Property(job => job.RunCondition).HasColumnName("run_condition");
+            _ApplyJobsConfigurations(modelBuilder, Database.ProviderName, _OrdinalCollation(Database.ProviderName));
+            modelBuilder.Entity<TimeJobEntity>().ToTable("consumer_time_jobs", "consumer_jobs");
+            _RenameKeyedColumns(modelBuilder);
             modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
         }
     }
@@ -460,33 +452,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.UseCollation(
-                string.Equals(
-                    Database.ProviderName,
-                    "Microsoft.EntityFrameworkCore.SqlServer",
-                    StringComparison.Ordinal
-                )
-                    ? "Latin1_General_100_BIN2"
-                    : "C"
-            );
-            modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
+            modelBuilder.UseCollation(_OrdinalCollation(Database.ProviderName));
+            _ApplyJobsConfigurations(modelBuilder, Database.ProviderName);
         }
     }
 
@@ -494,24 +461,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>(
-                    HeadlessStorageDefaults.Schema,
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
-            );
+            _ApplyJobsConfigurations(modelBuilder, Database.ProviderName);
             modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
         }
     }
@@ -522,29 +472,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
-            var row = modelBuilder.Entity<TimeJobEntity>();
-            row.Property(job => job.BusinessKey).HasColumnName("business_key");
-            row.Property(job => job.IntentFingerprint).HasColumnName("intent_hash");
-            row.Property(job => job.FingerprintAlgorithm).HasColumnName("hash_algorithm");
-            row.Property(job => job.Generation).HasColumnName("key_generation");
-            row.Property(job => job.IsCurrentGeneration).HasColumnName("is_current");
-            row.Property(job => job.TenantId).HasColumnName("tenant_key");
-            row.Property(job => job.Function).HasColumnName("function_key");
-            row.Property(job => job.ParentId).HasColumnName("parent_key");
-            row.Property(job => job.RunCondition).HasColumnName("run_condition");
+            _RenameKeyedColumns(modelBuilder);
         }
-    }
-
-    private sealed class FixedOwnerIdentity : IJobsOwnerIdentity
-    {
-        public string DisplayOwner => "keyed-tests@1";
-
-        public bool TryGetStampOwner([NotNullWhen(true)] out string? stampOwner)
-        {
-            stampOwner = DisplayOwner;
-            return true;
-        }
-
-        public CancellationToken MembershipLostToken => CancellationToken.None;
     }
 }

@@ -2,7 +2,6 @@
 
 using Headless.Jobs;
 using Headless.UnitOfWork;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -22,7 +21,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                     async (_, _, connection, transaction, ct) =>
                     {
                         await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                        await _ScheduleRecurringAsync(host.Services.GetRequiredService<IJobScheduler>(), ct);
+                        await _ScheduleRecurringAsync(host.Scheduler, ct);
                         throw new InjectedFailureException();
                     },
                     AbortToken
@@ -57,19 +56,10 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                     },
                     AbortToken
                 );
-            if (commit)
-            {
-                await operation();
-            }
-            else
-            {
-                await operation.Should().ThrowAsync<InjectedFailureException>();
-            }
-
+            await _RunCommitOrRollbackAsync(operation, commit);
             (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(commit ? 2 : 0);
             (await fixture.CountCronJobsAsync(AbortToken)).Should().Be(commit ? 1 : 0);
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var persisted = await store.GetCronJobByIdAsync(definitionId, AbortToken);
+            var persisted = await host.Persistence.GetCronJobByIdAsync(definitionId, AbortToken);
             if (!commit)
             {
                 persisted.Should().BeNull();
@@ -80,12 +70,10 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             persisted!.Expression.Should().Be(_RecurringExpression);
         });
 
-    private static Task<Guid> _ScheduleRecurringAsync(IJobScheduler scheduler, CancellationToken cancellationToken)
-    {
-        return scheduler.ScheduleRecurringAsync(
+    private static Task<Guid> _ScheduleRecurringAsync(IJobScheduler scheduler, CancellationToken cancellationToken) =>
+        scheduler.ScheduleRecurringAsync(
             new CoordinatedFacadeRequest(Guid.Empty, "recurring"),
             _RecurringExpression,
             cancellationToken
         );
-    }
 }

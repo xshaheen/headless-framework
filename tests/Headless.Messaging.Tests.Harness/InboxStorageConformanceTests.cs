@@ -19,21 +19,8 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_defer_orphan_and_release_ownership_without_consuming_failure_retries(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var envelope = _CreateMessage(lane);
-        var winner = (await _AdmitAsync(storage, envelope)).Message;
-        var previousAttempts = winner.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                winner,
-                TimeSpan.FromMinutes(5),
-                previousAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var (envelope, winner) = await _AdmitAndLeaseAsync(storage, lane);
         var retries = winner.Retries;
         var before = DateTimeOffset.UtcNow;
 
@@ -52,14 +39,8 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_require_every_fence_component_for_orphan_deferral_and_confirmation(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var envelope = _CreateMessage(lane);
-        var message = (await _AdmitAsync(storage, envelope)).Message;
-        message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var (envelope, message) = await _AdmitAndLeaseAsync(storage, lane);
         var fence = message.InboxAttemptFence!;
         foreach (var invalidFence in _InvalidFences(fence).Values)
         {
@@ -82,10 +63,7 @@ public abstract class InboxStorageConformanceTests : TestBase
             .BeFalse("deferral released this attempt");
 
         var deferred = (await _AdmitAsync(storage, envelope)).Message;
-        var attempts = deferred.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(deferred, TimeSpan.FromMinutes(5), attempts, AbortToken))
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveAsync(storage, deferred);
         var nextFence = deferred.InboxAttemptFence!;
         nextFence.AttemptId.Should().NotBe(fence.AttemptId);
         deferred.InboxGeneration.Should().Be(message.InboxGeneration);
@@ -95,10 +73,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         var repeated = (await _AdmitAsync(storage, envelope)).Message;
         repeated.Lease.State.Should().NotBe(RowLeaseState.Active);
         repeated.NextRetryAt.Should().BeOnOrAfter(message.NextRetryAt!.Value);
-        attempts = repeated.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(repeated, TimeSpan.FromMinutes(5), attempts, AbortToken))
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveAsync(storage, repeated);
         (await storage.ConfirmReceivedInboxRoutableAsync(repeated, AbortToken)).Should().BeTrue();
         var recovered = (await _AdmitAsync(storage, envelope)).Message;
         recovered.IsInboxOrphaned.Should().BeFalse();
@@ -116,48 +91,20 @@ public abstract class InboxStorageConformanceTests : TestBase
             options.RetryBatchSize = 1;
             options.OrphanProbeBatchSize = 2;
         });
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var orphanIds = new List<Guid>();
+        var storage = await _InitStorageAsync(provider);
+        List<Guid> orphanIds = [];
         Guid ordinaryId = default;
         for (var i = 0; i < 5; i++)
         {
-            var message = (await _AdmitAsync(storage, _CreateMessage(lane))).Message;
-            message.InlineAttempts++;
-            (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), 0, AbortToken))
-                .Should()
-                .BeTrue();
+            var id = await _SeedDueInboxRowAsync(storage, lane, "orders.consumer", orphaned: i < 4);
             if (i < 4)
             {
-                // Deferral releases the claim; re-lease so the due-time mutation below runs under a live fence.
-                (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken))
-                    .Should()
-                    .BeTrue();
-                var deferredAttempts = message.InlineAttempts++;
-                (
-                    await storage.LeaseReceiveAndReserveAttemptAsync(
-                        message,
-                        TimeSpan.FromMinutes(5),
-                        deferredAttempts,
-                        AbortToken
-                    )
-                )
-                    .Should()
-                    .BeTrue();
-                orphanIds.Add(message.StorageId);
+                orphanIds.Add(id);
             }
             else
             {
-                ordinaryId = message.StorageId;
+                ordinaryId = id;
             }
-
-            var identity = new MessageLeaseIdentity(
-                message.StorageId,
-                message.Lease.Generation,
-                lane,
-                message.InboxAttemptFence
-            );
-            (await _MutateLeaseAsync(storage, "defer", identity, TimeSpan.Zero)).Should().BeTrue();
         }
 
         var ordinary = (await storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken)).ToList();
@@ -179,8 +126,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         // given - due inbox retries, due inbox orphans, and due non-inbox retries for two consumers that two
         // ConsumeOnly hosts split between them
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         const string orders = "orders.consumer";
         const string billing = "billing.consumer";
         var ordersRetry = await _SeedDueInboxRowAsync(storage, lane, orders, orphaned: false);
@@ -214,8 +160,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     {
         // given
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var retry = await _SeedDueInboxRowAsync(storage, lane, "orders.consumer", orphaned: false);
         var orphan = await _SeedDueInboxRowAsync(storage, lane, "orders.consumer", orphaned: true);
 
@@ -246,24 +191,11 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_require_complete_inbox_fence_for_release_and_deferral(string operation, MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var envelope = _CreateMessage(lane);
-        var winner = (await _AdmitAsync(storage, envelope)).Message;
-        var previousAttempts = winner.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                winner,
-                TimeSpan.FromMinutes(5),
-                previousAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var (envelope, winner) = await _AdmitAndLeaseAsync(storage, lane);
         var fence = winner.InboxAttemptFence!;
         fence.Should().NotBeNull();
-        var identity = new MessageLeaseIdentity(winner.StorageId, winner.Lease.Generation, lane, fence);
+        var identity = _LeaseIdentity(winner, lane);
         // Longer than the dispatch lease, so a deferred row's due time lands past the lease it replaced.
         var deferDelay = TimeSpan.FromHours(1);
         foreach (var invalidFence in _InvalidFences(fence).Values)
@@ -320,14 +252,8 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_require_complete_inbox_fence_before_reserving_attempt(MessageLane lane, string field)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var envelope = _CreateMessage(lane);
-        var message = (await _AdmitAsync(storage, envelope)).Message;
-        message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var (envelope, message) = await _AdmitAndLeaseAsync(storage, lane);
         var fence = message.InboxAttemptFence!;
         var originalAttempts = message.InlineAttempts++;
         message.InboxAttemptFence = _InvalidFences(fence)[field];
@@ -354,14 +280,8 @@ public abstract class InboxStorageConformanceTests : TestBase
     )
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var envelope = _CreateMessage(lane);
-        var message = (await _AdmitAsync(storage, envelope)).Message;
-        message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), 0, AbortToken))
-            .Should()
-            .BeTrue();
+        var storage = await _InitStorageAsync(provider);
+        var (envelope, message) = await _AdmitAndLeaseAsync(storage, lane);
         var originalFence = message.InboxAttemptFence!;
 
         for (var attempt = 0; attempt < 2; attempt++)
@@ -381,12 +301,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         }
 
         // The identity the attempt holds after its reservations, not the claim-time one, releases or defers the row.
-        var heldLease = new MessageLeaseIdentity(
-            message.StorageId,
-            message.Lease.Generation,
-            lane,
-            message.InboxAttemptFence
-        );
+        var heldLease = _LeaseIdentity(message, lane);
         (await _MutateLeaseAsync(storage, recoverThroughPickup ? "defer" : "release", heldLease, TimeSpan.Zero))
             .Should()
             .BeTrue();
@@ -399,17 +314,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         }
         else
         {
-            var originalAttempts = successor.InlineAttempts++;
-            (
-                await storage.LeaseReceiveAndReserveAttemptAsync(
-                    successor,
-                    TimeSpan.FromMinutes(5),
-                    originalAttempts,
-                    AbortToken
-                )
-            )
-                .Should()
-                .BeTrue();
+            await _LeaseAndReserveAsync(storage, successor);
         }
 
         var successorFence = successor.InboxAttemptFence!;
@@ -496,8 +401,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_accept_identity_length_boundaries_and_normalize_blank_tenants(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var message = _CreateMessage(lane);
         message.Origin.Headers[Headers.MessageId] = new string('i', MessageOptions.MessageIdMaxLength);
         var name = new string('n', 200);
@@ -531,8 +435,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     public async Task should_report_the_winner_generation_as_a_duplicate_reads_it_back(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
+        var storage = await _InitStorageAsync(provider);
         var envelope = _CreateMessage(lane);
 
         var winner = await _AdmitAsync(storage, envelope);
@@ -556,13 +459,45 @@ public abstract class InboxStorageConformanceTests : TestBase
         services.AddHeadlessMessaging(setup =>
         {
             ConfigureStorage(setup);
-            if (configure is not null)
-            {
-                configure(setup.Options);
-            }
+            configure?.Invoke(setup.Options);
         });
         return services.BuildServiceProvider();
     }
+
+    private static async Task<IDataStorage> _InitStorageAsync(ServiceProvider provider)
+    {
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        return provider.GetRequiredService<IDataStorage>();
+    }
+
+    private static async Task<(MediumMessage Envelope, MediumMessage Message)> _AdmitAndLeaseAsync(
+        IDataStorage storage,
+        MessageLane lane
+    )
+    {
+        var envelope = _CreateMessage(lane);
+        var message = (await _AdmitAsync(storage, envelope)).Message;
+        await _LeaseAndReserveAsync(storage, message);
+        return (envelope, message);
+    }
+
+    private static async Task _LeaseAndReserveAsync(IDataStorage storage, MediumMessage message)
+    {
+        var previousAttempts = message.InlineAttempts++;
+        (
+            await storage.LeaseReceiveAndReserveAttemptAsync(
+                message,
+                TimeSpan.FromMinutes(5),
+                previousAttempts,
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+    }
+
+    private static MessageLeaseIdentity _LeaseIdentity(MediumMessage message, MessageLane lane) =>
+        new(message.StorageId, message.Lease.Generation, lane, message.InboxAttemptFence);
 
     private static MediumMessage _CreateMessage(MessageLane lane) =>
         new()
@@ -613,30 +548,17 @@ public abstract class InboxStorageConformanceTests : TestBase
                 cancellationToken: AbortToken
             )
         ).Message;
-        var attempts = message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), attempts, AbortToken))
-            .Should()
-            .BeTrue();
+        await _LeaseAndReserveAsync(storage, message);
         if (orphaned)
         {
             // Orphan deferral releases the claim; re-lease so the due-time mutation below runs under a live fence.
             (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken))
                 .Should()
                 .BeTrue();
-            attempts = message.InlineAttempts++;
-            (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), attempts, AbortToken))
-                .Should()
-                .BeTrue();
+            await _LeaseAndReserveAsync(storage, message);
         }
 
-        var identity = new MessageLeaseIdentity(
-            message.StorageId,
-            message.Lease.Generation,
-            lane,
-            message.InboxAttemptFence
-        );
-        (await _MutateLeaseAsync(storage, "defer", identity, TimeSpan.Zero)).Should().BeTrue();
-
+        (await _MutateLeaseAsync(storage, "defer", _LeaseIdentity(message, lane), TimeSpan.Zero)).Should().BeTrue();
         return message.StorageId;
     }
 

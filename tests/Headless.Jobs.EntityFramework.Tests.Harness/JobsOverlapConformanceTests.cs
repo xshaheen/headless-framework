@@ -3,134 +3,84 @@
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
 /// <summary>
-/// Cross-provider conformance for the cron overlap policy. The in-memory suite proves the rule; this proves it holds
-/// inside a relational provider's materialization transaction, where the definition row lock is what makes the
-/// "is an earlier occurrence unfinished?" read and the occurrence write one decision.
+/// Cross-provider conformance for the cron overlap policy inside a relational provider's materialization transaction,
+/// where the definition row lock makes the unfinished-earlier-occurrence read and the occurrence write one decision.
 /// </summary>
 public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
     private const string _OverlapReason = "Skipped by overlap policy: an earlier occurrence was still unfinished";
 
-    /// <summary>Skip records the due occurrence as skipped while an earlier one is in progress.</summary>
-    [Fact]
-    public virtual async Task skip_records_the_due_occurrence_as_skipped_while_an_earlier_one_is_in_progress()
+    [Theory]
+    [InlineData(
+        CronOverlapPolicy.Skip,
+        JobStatus.InProgress,
+        CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap
+    )]
+    [InlineData(CronOverlapPolicy.Skip, JobStatus.Idle, CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap)]
+    [InlineData(CronOverlapPolicy.Skip, JobStatus.Succeeded, CronScheduleMaterializationOutcome.OccurrenceCreated)]
+    [InlineData(CronOverlapPolicy.Allow, JobStatus.InProgress, CronScheduleMaterializationOutcome.OccurrenceCreated)]
+    public virtual async Task materialization_enforces_overlap_policy_against_earlier_occurrence_state(
+        CronOverlapPolicy policy,
+        JobStatus earlierStatus,
+        CronScheduleMaterializationOutcome expectedOutcome
+    )
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-skip");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-
+        await using var host = await fixture.StartHostAsync("overlap-policy", start: false, cancellationToken: ct);
         var cronId = Guid.NewGuid();
-        var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-skip", CronOverlapPolicy.Skip, ct);
-        await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
+        var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-policy", policy, ct);
+        await _SeedEarlierAsync(cronId, seeded, earlierStatus, ct);
 
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
-
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
-        var skipped = (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Single(x =>
-            x.Id == result.OccurrenceId
+        var result = await host.Persistence.MaterializeCronScheduleOccurrenceAsync(
+            _Materialization(cronId, seeded),
+            ct
         );
-        skipped.Status.Should().Be(JobStatus.Skipped);
-        skipped.SkippedReason.Should().Be(_OverlapReason);
-        skipped.Disposition.Should().Be(CronOccurrenceDisposition.Accounted, "the skipped instant must never replay");
 
-        var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-        position
-            .ReconciledThroughUtc.Should()
-            .BeCloseTo(seeded.NextDueUtc, TimeSpan.FromMicroseconds(1), "the schedule moves past a skipped instant");
+        result.Outcome.Should().Be(expectedOutcome);
+        var materialized = (
+            await host.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)
+        ).Single(x => x.Id == result.OccurrenceId);
+        if (expectedOutcome == CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap)
+        {
+            materialized.Status.Should().Be(JobStatus.Skipped);
+            materialized.SkippedReason.Should().Be(_OverlapReason);
+            materialized
+                .Disposition.Should()
+                .Be(CronOccurrenceDisposition.Accounted, "the skipped instant must never replay");
+            (await fixture.ReadCronSchedulePositionAsync(cronId, ct))
+                .ReconciledThroughUtc.Should()
+                .BeCloseTo(
+                    seeded.NextDueUtc,
+                    TimeSpan.FromMicroseconds(1),
+                    "the schedule moves past a skipped instant"
+                );
+        }
+        else
+        {
+            materialized.Status.Should().Be(JobStatus.Idle);
+        }
     }
 
-    /// <summary>
-    /// A retry waiting to re-run after its node died is the same unfinished run, so it blocks the next instant too.
-    /// </summary>
-    [Fact]
-    public virtual async Task skip_treats_an_idle_retry_as_unfinished()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-retry");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-
-        var cronId = Guid.NewGuid();
-        var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-retry", CronOverlapPolicy.Skip, ct);
-        await _SeedEarlierAsync(cronId, seeded, JobStatus.Idle, ct);
-
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
-
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
-    }
-
-    /// <summary>A finished earlier occurrence does not block the due one.</summary>
-    [Fact]
-    public virtual async Task skip_materializes_normally_once_the_earlier_occurrence_finished()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-finished");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-
-        var cronId = Guid.NewGuid();
-        var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-finished", CronOverlapPolicy.Skip, ct);
-        await _SeedEarlierAsync(cronId, seeded, JobStatus.Succeeded, ct);
-
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
-
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceCreated);
-        (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct))
-            .Single(x => x.Id == result.OccurrenceId)
-            .Status.Should()
-            .Be(JobStatus.Idle);
-    }
-
-    /// <summary>Allow keeps the historical behavior and materializes alongside an in-progress occurrence.</summary>
-    [Fact]
-    public virtual async Task allow_materializes_alongside_an_in_progress_occurrence()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-allow");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-
-        var cronId = Guid.NewGuid();
-        var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-allow", CronOverlapPolicy.Allow, ct);
-        await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
-
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
-
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceCreated);
-    }
-
-    /// <summary>
-    /// Two nodes materializing the same due instant against an unfinished occurrence produce exactly one skipped row
-    /// and no live one: the loser loses the position fence, never re-decides overlap on its own.
-    /// </summary>
+    /// <summary>Two racing nodes produce one skipped row and no live one: the loser loses the position fence.</summary>
     [Fact]
     public virtual async Task concurrent_nodes_record_one_skipped_occurrence_and_no_live_one()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var nodeA = fixture.BuildHost("overlap-race-a");
-        using var nodeB = fixture.BuildHost("overlap-race-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(nodeA, ct);
+        await using var nodeA = await fixture.StartHostAsync("overlap-race-a", start: false, cancellationToken: ct);
+        await using var nodeB = await fixture.StartPeerHostAsync("overlap-race-b", start: false, cancellationToken: ct);
 
         var cronId = Guid.NewGuid();
         var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-race", CronOverlapPolicy.Skip, ct);
         await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
 
         var results = await Task.WhenAll(
-            _Persistence(nodeA).MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct),
-            _Persistence(nodeB).MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct)
+            nodeA.Persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct),
+            nodeB.Persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct)
         );
 
         results
@@ -141,24 +91,18 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
                 CronScheduleMaterializationOutcome.LostFence,
             ]);
 
-        var atInstant = (await _Persistence(nodeA).GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Where(
+        var atInstant = (await nodeA.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Where(
             x => x.ExecutionTime != seeded.ReconciledThroughUtc
         );
         atInstant.Should().ContainSingle().Which.Status.Should().Be(JobStatus.Skipped);
     }
 
-    /// <summary>
-    /// A recovery run that would overlap an execution started before the outage is recorded as skipped, and the
-    /// execution itself is left untouched.
-    /// </summary>
+    /// <summary>A recovery run that would overlap an unfinished execution is recorded as skipped, leaving the execution untouched.</summary>
     [Fact]
     public virtual async Task recovery_skips_its_run_while_an_execution_from_before_the_outage_is_unfinished()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-recovery");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("overlap-recovery", start: false, cancellationToken: ct);
 
         var cronId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(
@@ -174,13 +118,13 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         var seeded = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
         var runningId = await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
 
-        var result = await persistence.ApplyCronRecoveryAsync(_Recovery(cronId, seeded), ct);
+        var result = await host.Persistence.ApplyCronRecoveryAsync(_Recovery(cronId, seeded), ct);
 
         result.Should().NotBeNull();
         result!.CoalescedRun.Should().BeNull();
         result.OverlapSkippedRun.Should().NotBeNull();
 
-        var occurrences = await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct);
+        var occurrences = await host.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct);
         var skippedRun = occurrences.Single(x => x.Id == result.OverlapSkippedRun!.Id);
         skippedRun.Status.Should().Be(JobStatus.Skipped);
         skippedRun.SkippedReason.Should().Be(_OverlapReason);
@@ -188,18 +132,12 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         occurrences.Single(x => x.Id == runningId).Status.Should().Be(JobStatus.InProgress, "never touched");
     }
 
-    /// <summary>
-    /// The seeded value lands on a created definition, and a runtime override survives the next startup
-    /// reconciliation — the same authority rule the missed-run policy follows.
-    /// </summary>
+    /// <summary>The seeded value lands at creation, and a runtime override survives the next startup reconciliation.</summary>
     [Fact]
     public virtual async Task seeding_applies_the_overlap_policy_only_at_creation()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-seed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("overlap-seed", start: false, cancellationToken: ct);
         var seed = CronSeedDefinition.ForCronFunction(
             JobsSeedId.DefaultOwner,
             "overlap-seed",
@@ -209,47 +147,42 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             CronOverlapPolicy.Skip
         );
 
-        await persistence.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
-        var created = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
+        await host.Persistence.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
+        var created = (await host.Persistence.GetCronJobsAsync(predicate: null, ct)).Single();
         created.OnOverlap.Should().Be(CronOverlapPolicy.Skip);
 
         created.OnOverlap = CronOverlapPolicy.Allow;
-        var updated = await persistence.UpdateCronJobsAtomicallyAsync(
+        var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
             [new CronJobAtomicUpdate<CronJobEntity>(created, created.ScheduleRevision, NextOccurrenceFactory: null)],
             DateTimeOffset.UtcNow,
             ct
         );
         updated.Should().NotBeNull();
 
-        await persistence.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
+        await host.Persistence.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
 
-        (await persistence.GetCronJobsAsync(predicate: null, ct))
+        (await host.Persistence.GetCronJobsAsync(predicate: null, ct))
             .Single()
             .OnOverlap.Should()
             .Be(CronOverlapPolicy.Allow, "the attribute seeds at creation only and never reverts an operator override");
     }
 
-    /// <summary>
-    /// A schedule edit next to a running occurrence leaves its next instant to materialization rather than inserting a
-    /// row the timed-out sweep would later claim without an overlap check.
-    /// </summary>
+    /// <summary>A schedule edit next to a running occurrence leaves its next instant to materialization.</summary>
     [Fact]
     public virtual async Task schedule_edit_does_not_pre_create_a_replacement_next_to_a_running_occurrence()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-edit");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("overlap-edit", start: false, cancellationToken: ct);
 
         var cronId = Guid.NewGuid();
         var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-edit", CronOverlapPolicy.Skip, ct);
         var runningId = await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
-        var definition = (await persistence.GetCronJobsAsync(x => x.Id == cronId, ct)).Single();
+        var definition = (await host.Persistence.GetCronJobsAsync(x => x.Id == cronId, ct)).Single();
         definition.Expression = "0 30 * * * *";
         var nextAt = seeded.NextDueUtc.AddHours(1);
+        var now = DateTimeOffset.UtcNow;
 
-        var updated = await persistence.UpdateCronJobsAtomicallyAsync(
+        var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
             [
                 new CronJobAtomicUpdate<CronJobEntity>(
                     definition,
@@ -260,23 +193,24 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
                         CronJobId = cronId,
                         ExecutionTime = nextAt,
                         Status = JobStatus.Idle,
-                        CreatedAt = DateTimeOffset.UtcNow,
-                        UpdatedAt = DateTimeOffset.UtcNow,
+                        CreatedAt = now,
+                        UpdatedAt = now,
                     }
                 ),
             ],
-            DateTimeOffset.UtcNow,
+            now,
             ct
         );
 
         updated.Should().NotBeNull();
-        (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct))
+        (await host.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct))
             .Should()
             .ContainSingle("no replacement was pre-created")
             .Which.Id.Should()
             .Be(runningId);
-        var position = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-        position.NextDueUtc.Should().BeCloseTo(nextAt, TimeSpan.FromMicroseconds(1));
+        (await fixture.ReadCronSchedulePositionAsync(cronId, ct))
+            .NextDueUtc.Should()
+            .BeCloseTo(nextAt, TimeSpan.FromMicroseconds(1));
     }
 
     /// <summary>A live row created ahead of its instant is judged for overlap when the instant falls due.</summary>
@@ -284,10 +218,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
     public virtual async Task materialization_retires_a_pre_created_idle_occurrence_next_to_a_running_one()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("overlap-precreated");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await fixture.StartHostAsync("overlap-precreated", start: false, cancellationToken: ct);
 
         var cronId = Guid.NewGuid();
         var seeded = await _SeedDueDefinitionAsync(cronId, "overlap-precreated", CronOverlapPolicy.Skip, ct);
@@ -304,11 +235,14 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             ct
         );
 
-        var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
+        var result = await host.Persistence.MaterializeCronScheduleOccurrenceAsync(
+            _Materialization(cronId, seeded),
+            ct
+        );
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
         result.OccurrenceId.Should().Be(preCreatedId);
-        var retired = (await persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Single(x =>
+        var retired = (await host.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Single(x =>
             x.Id == preCreatedId
         );
         retired.Status.Should().Be(JobStatus.Skipped);
@@ -397,7 +331,4 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             OnNodeDeath = NodeDeathPolicy.Retry,
             OperationTimeUtc = DateTimeOffset.UtcNow,
         };
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 }
