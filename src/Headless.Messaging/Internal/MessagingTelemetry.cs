@@ -3,6 +3,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Headless.Hosting;
+using Headless.Messaging.Processor;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
@@ -518,6 +519,209 @@ internal sealed class MessagingTelemetry(
         activity.SetStatus(ActivityStatusCode.Error, exception.Message);
         _RecordException(activity, exception, masker);
         activity.Stop();
+    }
+
+    // --- Batch consume (message.consume.batch) --------------------------------------------------------------
+
+    /// <summary>
+    /// Starts the span of one batch consumer handler call, which takes the place of <c>subscriber.invoke</c> for a batch.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No single message caused the batch, so the span is a root that links each member's propagated context instead of
+    /// continuing any one member's trace. Whatever activity, baggage, or consume-scope context flowed in with the thread
+    /// that closed the batch belongs to one member's delivery, so it is cleared for the rest of the caller's async flow;
+    /// a handler's publish then continues the batch span, or no trace when the span is not recorded.
+    /// </para>
+    /// <para>
+    /// <c>headless.messaging.batch.completion</c> carries why the batch closed. A retried row runs as a batch of one that
+    /// no batch window closed, so its span carries no completion attribute.
+    /// </para>
+    /// </remarks>
+    public Activity? ConsumeBatchStart(
+        ConsumerExecutorDescriptor descriptor,
+        IReadOnlyList<MediumMessage> rows,
+        string? tenantId,
+        ConsumeBatchCompletion? completion,
+        string? messagingSystem
+    )
+    {
+        Activity.Current = null;
+        Baggage.Current = default;
+        MessagingAmbientContext.Current = default;
+
+        var links = new List<ActivityLink>(rows.Count);
+        foreach (var row in rows)
+        {
+            var context = _Extract(row.Origin.Headers).ActivityContext;
+            if (context != default)
+            {
+                links.Add(new ActivityLink(context));
+            }
+        }
+
+        var activity = MessagingDiagnostics.ActivitySource.StartActivity(
+            "message.consume.batch",
+            ActivityKind.Consumer,
+            parentContext: default,
+            tags: null,
+            links
+        );
+        if (activity is null)
+        {
+            return null;
+        }
+
+        _SetOperationTags(
+            activity,
+            MessagingMetrics.OperationNameProcess,
+            MessagingMetrics.OperationTypeProcess,
+            descriptor.MessageName,
+            messagingSystem
+        );
+        activity.SetTag(MessagingMetrics.TagConsumerGroupName, descriptor.ResolvedConsumerIdentity);
+        activity.SetTag("code.function.name", descriptor.MethodName);
+        activity.SetTag(MessagingMetrics.TagBatchMessageCount, rows.Count);
+
+        var (lane, destinationKind) = LaneTagEnricher.ToTagValues(descriptor.Lane);
+        activity.SetTag(MessagingTags.Lane, lane);
+        activity.SetTag(MessagingTags.DestinationKind, destinationKind);
+
+        if (completion is { } closedBy)
+        {
+            activity.SetTag(MessagingTags.BatchCompletion, BatchCompletionTagValue(closedBy));
+        }
+
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            TenantTelemetry.TagActivity(activity, _tenantTelemetry, tenantId);
+        }
+
+        return activity;
+    }
+
+    /// <summary>
+    /// Ends the span of a batch handler call that returned: one exception event per member the handler failed, carrying
+    /// the member's message id, and an error status when it failed every member. The call is one
+    /// <c>messaging.process.duration</c> measurement, with the same dimensions a single-message invocation records.
+    /// </summary>
+    public static void ConsumeBatchStop(
+        Activity? activity,
+        ConsumerExecutorDescriptor descriptor,
+        IReadOnlyList<ConsumeContext> members,
+        IReadOnlyDictionary<ConsumeContext, Exception> failures,
+        string? messagingSystem,
+        ILogTextMasker? masker,
+        long elapsedMs
+    )
+    {
+        // Every member failed: the dependency the handler calls failed, as the circuit also counts it.
+        string? errorType = null;
+        if (failures.Count > 0 && failures.Count == members.Count && failures.TryGetValue(members[0], out var first))
+        {
+            errorType = ErrorTypeOf(first);
+        }
+
+        MessagingMetrics.RecordProcess(
+            descriptor.MessageName,
+            messagingSystem,
+            descriptor.ResolvedConsumerIdentity,
+            descriptor.MethodName,
+            elapsedMs,
+            errorType
+        );
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        if (failures.Count > 0 && activity.IsAllDataRequested)
+        {
+            foreach (var member in members)
+            {
+                if (failures.TryGetValue(member, out var exception))
+                {
+                    _RecordFailedMember(activity, member.MessageId, exception, masker);
+                }
+            }
+        }
+
+        if (errorType is not null)
+        {
+            activity.SetTag(MessagingMetrics.TagErrorType, errorType);
+            activity.SetStatus(ActivityStatusCode.Error, "The handler failed every message of the batch.");
+        }
+
+        activity.Stop();
+    }
+
+    /// <summary>Ends the span of a batch handler call that threw: nothing in the batch completed.</summary>
+    public static void ConsumeBatchError(
+        Activity? activity,
+        ConsumerExecutorDescriptor descriptor,
+        string? messagingSystem,
+        Exception exception,
+        ILogTextMasker? masker,
+        long elapsedMs
+    )
+    {
+        var errorType = ErrorTypeOf(exception);
+        MessagingMetrics.RecordProcess(
+            descriptor.MessageName,
+            messagingSystem,
+            descriptor.ResolvedConsumerIdentity,
+            descriptor.MethodName,
+            elapsedMs,
+            errorType
+        );
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        activity.SetTag(MessagingMetrics.TagErrorType, errorType);
+        activity.SetStatus(ActivityStatusCode.Error, exception.Message);
+        _RecordException(activity, exception, masker);
+        activity.Stop();
+    }
+
+    /// <summary>The bounded value of <c>headless.messaging.batch.completion</c> for <paramref name="completion"/>.</summary>
+    internal static string BatchCompletionTagValue(ConsumeBatchCompletion completion)
+    {
+        return completion switch
+        {
+            ConsumeBatchCompletion.Size => "size",
+            ConsumeBatchCompletion.Time => "time",
+            ConsumeBatchCompletion.Pressure => "pressure",
+            ConsumeBatchCompletion.HalfOpen => "half_open",
+            ConsumeBatchCompletion.Shutdown => "shutdown",
+            _ => "unknown",
+        };
+    }
+
+    // The member's id rides on the event, never on a metric, where it would be an unbounded dimension.
+    private static void _RecordFailedMember(
+        Activity activity,
+        string messageId,
+        Exception exception,
+        ILogTextMasker? masker
+    )
+    {
+        var tags = new TagList { { "messaging.message.id", messageId } };
+        if (masker is null)
+        {
+            activity.AddException(exception, tags);
+            return;
+        }
+
+        // Matches the masker's own exception event; that one takes no extra tags, so the id could not ride on it.
+        var masked = masker.Mask(exception);
+        tags.Add("exception.message", masked.Message);
+        tags.Add("exception.stacktrace", masker.Mask(exception.ToString()));
+        tags.Add("exception.type", exception.GetType().ToString());
+        activity.AddException(masked, tags);
     }
 
     // --- Helpers --------------------------------------------------------------------------------------------

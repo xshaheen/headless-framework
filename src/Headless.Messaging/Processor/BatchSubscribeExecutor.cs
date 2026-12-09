@@ -68,6 +68,19 @@ internal sealed class BatchSubscribeExecutor(
     private readonly IMiddlewareDescriptorRegistry? _middlewareRegistry =
         provider.GetService<IMiddlewareDescriptorRegistry>();
 
+    private readonly IConsumeBatchMiddlewarePipeline _pipeline =
+        provider.GetService<IConsumeBatchMiddlewarePipeline>() ?? new ConsumeBatchMiddlewarePipeline(provider);
+
+    // The batch runs from the inbox, away from the transport that delivered its messages, so its messaging.system comes
+    // from the transport registered for the consumer's lane, as for a single message.
+    private readonly Lazy<string?> _busMessagingSystem = new(() =>
+        provider.GetService<IBusTransport>()?.BrokerAddress.Name
+    );
+
+    private readonly Lazy<string?> _queueMessagingSystem = new(() =>
+        provider.GetService<IQueueTransport>()?.BrokerAddress.Name
+    );
+
 #pragma warning disable CA2213 // False positive: the container owns the host's limiters and disposes them, not this executor.
     private readonly ConsumerRateLimiters? _rateLimiters = provider.GetService<ConsumerRateLimiters>();
 #pragma warning restore CA2213
@@ -94,6 +107,7 @@ internal sealed class BatchSubscribeExecutor(
                 batch.Descriptor,
                 [.. batch.Messages],
                 batch.TenantId,
+                batch.Completion,
                 dispatchScope.ServiceProvider,
                 executionState: null,
                 cancellationToken
@@ -113,6 +127,7 @@ internal sealed class BatchSubscribeExecutor(
                 descriptor,
                 [message],
                 TenantContextScope.ResolveTenantId(message.Origin.Headers, logger),
+                completion: null,
                 dispatchServices,
                 executionState,
                 cancellationToken
@@ -124,6 +139,7 @@ internal sealed class BatchSubscribeExecutor(
         ConsumerExecutorDescriptor descriptor,
         List<MediumMessage> rows,
         string? tenantId,
+        ConsumeBatchCompletion? completion,
         IServiceProvider dispatchServices,
         RetryExecutionState? executionState,
         CancellationToken cancellationToken
@@ -135,7 +151,15 @@ internal sealed class BatchSubscribeExecutor(
             _PrepareRow(row);
         }
 
-        var run = new BatchRun(descriptor, budget, tenantId, dispatchServices, executionState, cancellationToken);
+        var run = new BatchRun(
+            descriptor,
+            budget,
+            tenantId,
+            completion,
+            dispatchServices,
+            executionState,
+            cancellationToken
+        );
         var live = await _EndRecoveredRowsAsync(run, rows).ConfigureAwait(false);
         while (live.Count > 0)
         {
@@ -631,7 +655,7 @@ internal sealed class BatchSubscribeExecutor(
 
     /// <summary>
     /// Builds a fresh consume context per row and the batch context over them, and runs the batch middleware and the
-    /// handler once. This is the one call per attempt that runs consumer code.
+    /// handler once, inside the batch's span. This is the one call per attempt that runs consumer code.
     /// </summary>
     /// <remarks>
     /// No consume context becomes ambient, and no per-message consume middleware runs: neither belongs to any one
@@ -655,13 +679,9 @@ internal sealed class BatchSubscribeExecutor(
                 $"Batch consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
                     + $"'{descriptor.MessageName}' declares no message type."
             );
-        var dispatch =
-            descriptor.BatchDispatch
-            ?? throw new InvalidOperationException(
-                $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} does not consume in batches."
-            );
 
         var contexts = new ConsumeContext[members.Count];
+        var rows = new MediumMessage[members.Count];
         for (var i = 0; i < contexts.Length; i++)
         {
             var row = members[i].Row;
@@ -675,69 +695,73 @@ internal sealed class BatchSubscribeExecutor(
             context.SetCancellationToken(cancellationToken);
             context.UnitOfWork = unitOfWork;
             contexts[i] = context;
+            rows[i] = row;
         }
 
         var batch = binding.CreateBatchContext(contexts, run.TenantId);
         batch.UnitOfWork = unitOfWork;
 
-        Func<ValueTask> next = () => dispatch(services, batch, cancellationToken);
-        var middleware = _ResolveBatchMiddleware(services, descriptor, binding);
-        for (var i = middleware.Count - 1; i >= 0; i--)
-        {
-            var current = middleware[i];
-            var innerNext = next;
-            next = current is IConsumeBatchMiddleware<ConsumeBatchContext> laneWide
-                ? () => laneWide.InvokeAsync(batch, innerNext)
-                : () => binding.InvokeBatchMiddlewareAsync(current, batch, innerNext);
-        }
+        var messagingSystem = _MessagingSystem(descriptor.Lane);
+        var activity = MessagingDiagnostics.IsEnabled
+            ? _telemetry.ConsumeBatchStart(descriptor, rows, run.TenantId, run.Completion, messagingSystem)
+            : null;
+        var startedAt = Stopwatch.GetTimestamp();
 
         try
         {
-            await next().ConfigureAwait(false);
+            await _pipeline
+                .ExecuteAsync(new ConsumeBatchExecution(descriptor, batch, rows, services), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Only the consume token decides the dispatch was cancelled; a handler's own timeout is a failure below.
+            // Only the consume token decides the dispatch was cancelled; a handler's own timeout is a failure below. The
+            // span ends un-errored, so a stopping host does not report its cut-off batches as failures.
+            activity?.Dispose();
             throw;
         }
         catch (Exception exception)
         {
+            MessagingTelemetry.ConsumeBatchError(
+                activity,
+                descriptor,
+                messagingSystem,
+                exception,
+                _telemetry.Masker,
+                _ElapsedMs(startedAt)
+            );
+
             throw new SubscriberExecutionFailedException(LogSanitizer.Sanitize(exception.Message), exception);
         }
         finally
         {
+            // The pipeline seals the batch already; sealing here too keeps settlement safe from a pipeline that does not.
             batch.Seal();
         }
+
+        MessagingTelemetry.ConsumeBatchStop(
+            activity,
+            descriptor,
+            contexts,
+            batch.Failures,
+            messagingSystem,
+            _telemetry.Masker,
+            _ElapsedMs(startedAt)
+        );
 
         return new BatchInvocation(batch, contexts, members);
     }
 
-    /// <summary>
-    /// Lane-wide batch middleware, then the ones registered for the message type, then the ones tuned onto this
-    /// consumer, each resolved from the attempt's scope.
-    /// </summary>
-    private List<object> _ResolveBatchMiddleware(
-        IServiceProvider services,
-        ConsumerExecutorDescriptor descriptor,
-        ConsumeMessageBinding binding
-    )
+    private static long _ElapsedMs(long startedAt) => (long)Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+
+    private string? _MessagingSystem(MessageLane lane)
     {
-        var middleware =
-            _middlewareRegistry is not null
-            && _middlewareRegistry.TryGetConsumeBatchDescriptors(
-                binding.MessageType,
-                descriptor.Lane,
-                out var descriptors
-            )
-                ? MiddlewareDescriptorResolver.Resolve(services, descriptors)
-                : [];
-
-        foreach (var tuned in descriptor.BatchMiddleware)
+        return lane switch
         {
-            middleware.Add(services.GetRequiredService(tuned));
-        }
-
-        return middleware;
+            MessageLane.Bus => _busMessagingSystem.Value,
+            MessageLane.Queue => _queueMessagingSystem.Value,
+            _ => null,
+        };
     }
 
     // The tenant scope follows the single-message path: it opens only where tenant propagation is configured for the
@@ -1124,6 +1148,7 @@ internal sealed class BatchSubscribeExecutor(
         ConsumerExecutorDescriptor Descriptor,
         ConsumeRetryBudget Budget,
         string? TenantId,
+        ConsumeBatchCompletion? Completion,
         IServiceProvider DispatchServices,
         RetryExecutionState? ExecutionState,
         CancellationToken CancellationToken

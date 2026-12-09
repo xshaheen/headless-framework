@@ -174,6 +174,7 @@ public static class SetupMessaging
 
         services.TryAddSingleton<IConsumerServiceSelector, ConsumerServiceSelector>();
         services.TryAddSingleton<IConsumeMiddlewarePipeline, ConsumeMiddlewarePipeline>();
+        services.TryAddSingleton<IConsumeBatchMiddlewarePipeline, ConsumeBatchMiddlewarePipeline>();
         // Singleton-with-internal-AsyncScope, mirroring IConsumeMiddlewarePipeline above. Both publishers
         // it serves are Singleton too, so a Scoped pipeline would be a captive dependency. Per-publish
         // scope is created inside ExecuteAsync so scoped publish middleware instances resolve fresh per call.

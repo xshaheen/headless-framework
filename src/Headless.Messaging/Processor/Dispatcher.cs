@@ -90,6 +90,19 @@ internal sealed class Dispatcher
         return 0;
     }
 
+    /// <summary>
+    /// Closes every batch the batch consumers are still gathering and hands it to its consumer without waiting for the
+    /// clock, so a test on a frozen clock never waits out a maximum wait.
+    /// </summary>
+    /// <returns>
+    /// A task that completes once no closed batch is waiting or running; already complete while the dispatcher is not
+    /// running or no consumer batches.
+    /// </returns>
+    internal Task FlushBatchesAsync()
+    {
+        return Volatile.Read(ref _batcher)?.FlushAsync() ?? Task.CompletedTask;
+    }
+
     // How long a committed publish (or one unit-of-work flush) may wait for room in a full publish channel. Long
     // enough to ride out a burst the sender is about to drain, short enough that a saturated host adds a small,
     // fixed cost to the commit rather than holding it until the sender catches up; past it the relay delivers.

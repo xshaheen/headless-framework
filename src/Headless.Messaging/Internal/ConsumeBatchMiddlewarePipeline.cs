@@ -1,0 +1,96 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Headless.Messaging.Internal;
+
+internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) : IConsumeBatchMiddlewarePipeline
+{
+    private readonly IMiddlewareDescriptorRegistry? _middlewareRegistry =
+        provider.GetService<IMiddlewareDescriptorRegistry>();
+
+    public async Task ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken)
+    {
+        var descriptor = execution.Descriptor;
+        var batch = execution.Batch;
+        var services = execution.Services;
+        var binding =
+            descriptor.MessageBinding
+            ?? throw new InvalidOperationException(
+                $"Batch consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
+                    + $"'{descriptor.MessageName}' declares no message type."
+            );
+        var dispatch =
+            descriptor.BatchDispatch
+            ?? throw new InvalidOperationException(
+                $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} does not consume in batches."
+            );
+
+        Func<ValueTask> next = () => dispatch(services, batch, cancellationToken);
+        var middleware = _ResolveBatchMiddleware(services, descriptor, binding);
+        for (var i = middleware.Count - 1; i >= 0; i--)
+        {
+            var current = middleware[i];
+            var innerNext = next;
+            next = current is IConsumeBatchMiddleware<ConsumeBatchContext> laneWide
+                ? () => laneWide.InvokeAsync(batch, innerNext)
+                : () => binding.InvokeBatchMiddlewareAsync(current, batch, innerNext);
+        }
+
+        try
+        {
+            await next().ConfigureAwait(false);
+        }
+        finally
+        {
+            // A late Fail must not change an outcome the host is about to settle.
+            batch.Seal();
+        }
+    }
+
+    /// <summary>
+    /// Lane-wide batch middleware, then the ones registered for the message type, then the ones tuned onto this
+    /// consumer, each resolved from the attempt's scope.
+    /// </summary>
+    private List<object> _ResolveBatchMiddleware(
+        IServiceProvider services,
+        ConsumerExecutorDescriptor descriptor,
+        ConsumeMessageBinding binding
+    )
+    {
+        var middleware =
+            _middlewareRegistry is not null
+            && _middlewareRegistry.TryGetConsumeBatchDescriptors(
+                binding.MessageType,
+                descriptor.Lane,
+                out var descriptors
+            )
+                ? MiddlewareDescriptorResolver.Resolve(services, descriptors)
+                : [];
+
+        foreach (var tuned in descriptor.BatchMiddleware)
+        {
+            middleware.Add(services.GetRequiredService(tuned));
+        }
+
+        return middleware;
+    }
+}
+
+/// <summary>Runs the batch middleware and the handler of a batch consumer once over a batch.</summary>
+/// <remarks>
+/// The batch executor owns everything around the call (leases, transaction, settlement, telemetry); this is only the
+/// consumer code, so a decorator sees each handler call and its outcome the way the single-message consume pipeline
+/// shows one message's.
+/// </remarks>
+internal interface IConsumeBatchMiddlewarePipeline
+{
+    /// <summary>
+    /// Runs the lane-wide batch middleware, the ones registered for the message type, the ones tuned onto the consumer,
+    /// then the handler, and seals the batch once the handler returned or threw.
+    /// </summary>
+    /// <param name="execution">The batch to run.</param>
+    /// <param name="cancellationToken">The attempt's consume token.</param>
+    /// <exception cref="Exception">Whatever the middleware or the handler threw, unwrapped.</exception>
+    Task ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken);
+}

@@ -211,6 +211,38 @@ internal sealed class ConsumerBatcher
     }
 
     /// <summary>
+    /// Closes every open batch at once, as if its wait had passed, and hands it to a free slot without the clock moving;
+    /// a test on a frozen clock uses it instead of advancing past the maximum wait.
+    /// </summary>
+    /// <returns>A task that completes once no closed batch is waiting for a slot or running.</returns>
+    public Task FlushAsync()
+    {
+        foreach (var consumer in _consumers.Values)
+        {
+            List<ClosedBatch>? starts;
+            lock (consumer.Sync)
+            {
+                // A stopping batcher closes its open batches itself.
+                if (_stopped)
+                {
+                    break;
+                }
+
+                foreach (var group in consumer.Open.Values.ToArray())
+                {
+                    _CloseLocked(consumer, group, ConsumeBatchCompletion.Time);
+                }
+
+                starts = _PumpLocked(consumer);
+            }
+
+            _Start(starts);
+        }
+
+        return _WhenDrainedAsync();
+    }
+
+    /// <summary>
     /// Closes every open batch, runs the closed batches until <paramref name="timeout"/> passes, puts back due at once
     /// the rows still waiting for a slot then, and completes once every batch that started has finished. Later calls
     /// return the first call's task.

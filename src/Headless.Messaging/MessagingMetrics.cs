@@ -64,6 +64,9 @@ internal static class MessagingMetrics
     // subscription is named after.
     internal const string TagConsumerGroupName = "messaging.consumer.group.name";
     internal const string TagErrorType = "error.type";
+
+    // The semantic-convention attribute for the number of messages one batch operation processed.
+    internal const string TagBatchMessageCount = "messaging.batch.message_count";
     internal const string TagServerAddress = "server.address";
     internal const string TagServerPort = "server.port";
     internal const string TagSubscriber = "headless.messaging.subscriber";

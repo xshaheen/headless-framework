@@ -88,6 +88,29 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_dispatch_every_open_batch_on_a_flush_without_the_clock_moving()
+    {
+        // given: two open batches of one consumer, one per tenant, neither full nor past its wait
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 5, maxWait: TimeSpan.FromSeconds(2));
+        var acme = _Message("m-1", tenantId: "acme");
+        var globex = _Message("m-2", tenantId: "globex");
+        await sut.EnqueueAsync(acme, consumer, AbortToken);
+        await sut.EnqueueAsync(globex, consumer, AbortToken);
+
+        // when
+        var flushed = sut.FlushAsync();
+
+        // then: both ran as if their wait had passed, and the flush completed once they finished
+        var batches = new[] { await _executor.NextAsync(), await _executor.NextAsync() };
+        await flushed.Bounded();
+        batches.Should().OnlyContain(static batch => batch.Completion == ConsumeBatchCompletion.Time);
+        batches.SelectMany(static batch => batch.Messages).Should().BeEquivalentTo([acme, globex]);
+        await _StopAsync(sut);
+        _executor.Batches.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task should_not_close_before_the_wait_nor_extend_it_for_a_message_arriving_just_before_it_ends()
     {
         // given
