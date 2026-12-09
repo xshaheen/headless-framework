@@ -146,6 +146,51 @@ public sealed class SettingValueStoreTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData("set")]
+    [InlineData("set-all")]
+    [InlineData("delete")]
+    public async Task should_drop_the_entry_and_rethrow_when_the_cache_fails_after_an_unversioned_write(string call)
+    {
+        // given a write that lands and a cache that then rejects the refresh
+        _repository
+            .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
+            .Returns([new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
+        _cache
+            .TryInsertAsync(
+                Arg.Any<string>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        Func<Task> act = call switch
+        {
+            "set" => () => _sut.SetAsync("Theme", "Dark", "Tenant", "t1", AbortToken),
+            "set-all" => () =>
+                _sut.SetAllAsync(
+                    new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+                    "Tenant",
+                    "t1",
+                    AbortToken
+                ),
+            _ => () => _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken),
+        };
+
+        // then the caller sees the fault, and the stale entry goes so the next read loads the stored value
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     #region GetOrDefaultAsync
 
     [Fact]

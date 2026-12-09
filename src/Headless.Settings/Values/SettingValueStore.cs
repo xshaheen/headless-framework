@@ -148,7 +148,7 @@ public sealed class SettingValueStore(
         }
 
         await SettingValueCacheInvalidation
-            .SyncAsync(cache, _repository, [name], providerName, providerKey, _cacheExpiration, CancellationToken.None)
+            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, _cacheExpiration, logger)
             .ConfigureAwait(false);
     }
 
@@ -205,14 +205,14 @@ public sealed class SettingValueStore(
             }
 
             await SettingValueCacheInvalidation
-                .SyncAsync(
+                .SyncOrRemoveThenThrowAsync(
                     cache,
                     _repository,
                     names,
                     providerName,
                     providerKey,
                     _cacheExpiration,
-                    CancellationToken.None
+                    logger
                 )
                 .ConfigureAwait(false);
 
@@ -304,14 +304,14 @@ public sealed class SettingValueStore(
             if (scope == requestedScope)
             {
                 await SettingValueCacheInvalidation
-                    .SyncAsync(
+                    .SyncOrRemoveThenThrowAsync(
                         cache,
                         _repository,
                         [name],
                         scope.ProviderName,
                         scope.ProviderKey,
                         _cacheExpiration,
-                        CancellationToken.None
+                        logger
                     )
                     .ConfigureAwait(false);
 

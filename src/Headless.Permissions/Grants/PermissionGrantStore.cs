@@ -794,32 +794,12 @@ public sealed class PermissionGrantStore(
     }
 
     /// <summary>
-    /// Brings the cache entries of <paramref name="names" /> to the statuses the repository holds after this write.
-    /// Storing what the repository holds, rather than the status this call wrote, keeps the last committed status
-    /// cached when another writer's cache write lands after this one; storing a status rather than removing the entry
-    /// keeps out a reader that loaded the rows before the write, because readers fill only an absent entry.
-    /// </summary>
-    private ValueTask _SyncCacheAsync(
-        IReadOnlyCollection<string> names,
-        string providerName,
-        string providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        return PermissionGrantCacheInvalidation.SyncAsync(
-            cache,
-            _repository,
-            names,
-            providerName,
-            providerKey,
-            _cacheExpiration,
-            cancellationToken
-        );
-    }
-
-    /// <summary>
-    /// Runs <see cref="_SyncCacheAsync" /> after a write landed, removing the entries when it fails. The repository
-    /// already holds the requested status, so a cache fault cannot reverse it and is logged, not thrown.
+    /// Brings the cache entries of <paramref name="names" /> to the statuses the repository holds after this write,
+    /// removing the entries when that fails. Storing what the repository holds, rather than the status this call wrote,
+    /// keeps the last committed status cached when another writer's cache write lands after this one; storing a status
+    /// rather than removing the entry keeps out a reader that loaded the rows before the write, because readers fill
+    /// only an absent entry. The repository already holds the requested status, so a cache fault cannot reverse it and
+    /// is logged, not thrown.
     /// </summary>
     private async Task _SyncCacheAfterWriteAsync(
         IReadOnlyCollection<string> names,
@@ -1019,8 +999,19 @@ public sealed class PermissionGrantStore(
             .ConfigureAwait(false);
 
         // Swapped in like a write's cache update, not overwritten: a refresh that loaded the rows before a concurrent
-        // write would otherwise put the old status back over the write's.
-        await _SyncCacheAsync(definitions.Select(x => x.Name).ToList(), providerName, providerKey, cancellationToken)
+        // write would otherwise put the old status back over the write's. A failed refresh drops the entries before it
+        // throws, so the caller that asked for fresh statuses is not left reading the stale ones.
+        await PermissionGrantCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(
+                cache,
+                _repository,
+                definitions.Select(x => x.Name).ToList(),
+                providerName,
+                providerKey,
+                _cacheExpiration,
+                logger,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

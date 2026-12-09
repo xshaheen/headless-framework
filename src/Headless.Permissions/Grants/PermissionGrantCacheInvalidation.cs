@@ -109,8 +109,50 @@ internal static class PermissionGrantCacheInvalidation
             logger.LogFailedToInvalidateGrantCache(exception, names.Count);
         }
 
+        await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <see cref="SyncAsync"/> and, when it fails or is cancelled, removes the entries of <paramref name="names"/>
+    /// before rethrowing, so a caller that asked for fresh statuses and sees the failure is not left with the stale ones
+    /// until they expire. A failed removal is logged and the sync fault is still the one thrown.
+    /// </summary>
+    /// <remarks>The fill window described on <see cref="SyncOrRemoveAsync"/> applies here too.</remarks>
+    public static async ValueTask SyncOrRemoveThenThrowAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IPermissionGrantRepository repository,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        TimeSpan expiration,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
+            await SyncAsync(cache, repository, names, providerName, providerKey, expiration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+
+            throw;
+        }
+    }
+
+    private static async ValueTask _RemoveAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        ILogger logger
+    )
+    {
+        try
+        {
+            // Not the caller's token: a cancelled sync may have swapped some entries, and the rest must still go.
             await cache
                 .RemoveAllAsync(
                     names.Select(name => PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey)),
@@ -118,7 +160,7 @@ internal static class PermissionGrantCacheInvalidation
                 )
                 .ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
+#pragma warning disable CA1031 // A removal fault must neither fail a durable write nor replace the fault being rethrown.
         catch (Exception exception)
 #pragma warning restore CA1031
         {
