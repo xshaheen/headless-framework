@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -569,17 +570,22 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     }
 
     [Theory]
-    [InlineData(true, "ar", "ar")]
-    [InlineData(false, "ar", "ar")]
-    [InlineData(false, null, "en")]
+    [InlineData("/culture-probe", true, "ar", "ar")]
+    [InlineData("/culture-probe", false, "ar", "ar")]
+    [InlineData("/culture-probe", false, null, "en")]
+    [InlineData("/culture-probe-mvc", true, "ar", "ar")]
+    [InlineData("/culture-probe-mvc", false, "ar", "ar")]
+    [InlineData("/culture-probe-mvc", false, null, "en")]
     public async Task should_run_an_app_exception_handler_in_the_request_culture(
+        string path,
         bool registeredBeforeHeadless,
         string? acceptLanguage,
         string expectedCulture
     )
     {
-        // given - the app's handler is a peer of the framework's, registered on either side of AddHeadless, and
-        // localization runs inside UseHeadless, so its culture has unwound by the time the handlers run
+        // given - the probe throws from a Minimal API endpoint or an MVC action; the app's handler is a peer of the
+        // framework's, registered on either side of AddHeadless, and localization runs inside UseHeadless, so its
+        // culture has unwound by the time the handlers run
         Action<IServiceCollection> addProbe = static services =>
             services.AddExceptionHandler<CultureProbeExceptionHandler>();
         await using var app = await _CreateAppAsync(
@@ -587,12 +593,21 @@ public sealed class HeadlessApiDefaultsTests : TestBase
             {
                 _UseEnglishAndArabicLocalization(application);
                 application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+                application.MapControllers();
             },
-            configureAppServices: registeredBeforeHeadless ? null : addProbe,
+            configureAppServices: services =>
+            {
+                services.AddControllers().AddApplicationPart(typeof(CultureProbeController).Assembly);
+
+                if (!registeredBeforeHeadless)
+                {
+                    addProbe(services);
+                }
+            },
             configureAppServicesBeforeHeadless: registeredBeforeHeadless ? addProbe : null
         );
         using var client = _CreateClient(app);
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/culture-probe");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
 
         if (acceptLanguage is not null)
         {
@@ -772,8 +787,6 @@ public sealed class HeadlessApiDefaultsTests : TestBase
 
     private const string _SeenCultureKey = "culture-probe:seen";
 
-    private sealed class CultureProbeException() : Exception("culture probe");
-
     /// <summary>Answers the probe with the UI culture it ran under.</summary>
     private sealed class CultureProbeExceptionHandler : IExceptionHandler
     {
@@ -861,4 +874,14 @@ public sealed class HeadlessApiDefaultsTests : TestBase
             };
         }
     }
+}
+
+internal sealed class CultureProbeException() : Exception("culture probe");
+
+[ApiController]
+[Route("culture-probe-mvc")]
+public sealed class CultureProbeController : ControllerBase
+{
+    [HttpGet]
+    public IActionResult Get() => throw new CultureProbeException();
 }
