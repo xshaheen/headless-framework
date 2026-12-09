@@ -90,8 +90,29 @@ public sealed class EndpointAttributeParityTests : TestBase
 
         // then
         marked.StatusCode.Should().Be(HttpStatusCode.OK);
-        _AcceptLanguageCount(marked).Should().Be(1);
-        _AcceptLanguageCount(plain).Should().Be(0);
+        // The handler assigned Vary: Origin outright; the name it set stays, and Accept-Language joins it once.
+        _Count(marked, HeaderNames.Origin).Should().Be(1);
+        _Count(marked, HeaderNames.AcceptLanguage).Should().Be(1);
+        _Count(plain, HeaderNames.AcceptLanguage).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_answer_404_when_a_map_controllers_convention_adds_an_environment_restriction()
+    {
+        // given
+        await using var app = await _CreateAppAsync(controllers: application =>
+            application
+                .MapControllers()
+                .WithMetadata(new RequireEnvironmentAttribute("Development"))
+                .ApplyEndpointAttributes()
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/parity-mvc/not-in-production", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -119,11 +140,9 @@ public sealed class EndpointAttributeParityTests : TestBase
         checks.Should().Be(1);
     }
 
-    private static int _AcceptLanguageCount(HttpResponseMessage response)
+    private static int _Count(HttpResponseMessage response, string token)
     {
-        return response.Headers.Vary.Count(value =>
-            value.Equals(HeaderNames.AcceptLanguage, StringComparison.OrdinalIgnoreCase)
-        );
+        return response.Headers.Vary.Count(value => value.Equals(token, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<WebApplication> _CreateAppAsync(
@@ -164,7 +183,15 @@ public sealed class EndpointAttributeParityTests : TestBase
         minimal.MapGet("/development-only", [RequireEnvironment("Development")] () => "ran");
         minimal.MapGet("/not-in-test", [BlockInEnvironment(EnvironmentNames.Test)] () => "ran");
         minimal.MapGet("/not-in-production", [BlockInEnvironment("Production")] () => "ran");
-        minimal.MapGet("/localized", [VaryByAcceptLanguage] () => "ran");
+        minimal.MapGet(
+            "/localized",
+            [VaryByAcceptLanguage]
+            (HttpContext context) =>
+            {
+                context.Response.Headers.Vary = HeaderNames.Origin;
+                return "ran";
+            }
+        );
 
         (controllers ?? (static application => application.MapControllers()))(app);
 
@@ -214,6 +241,7 @@ public sealed class EndpointAttributeParityController : ControllerBase
     [VaryByAcceptLanguage]
     public IActionResult Localized()
     {
+        Response.Headers.Vary = HeaderNames.Origin;
         return Content("ran");
     }
 }

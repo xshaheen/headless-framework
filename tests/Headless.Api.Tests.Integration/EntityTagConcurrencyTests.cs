@@ -40,6 +40,33 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
     }
 
+    [Fact]
+    public async Task should_require_if_match_whether_the_method_or_the_attribute_metadata_marks_the_endpoint()
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var byMethod = await client.PutAsync("/orders/42", content: null, AbortToken);
+        using var byMetadata = await client.PutAsync("/orders-by-metadata/42", content: null, AbortToken);
+        using var byAttribute = await client.PutAsync("/orders-by-attribute/42", content: null, AbortToken);
+
+        byMethod.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        byMetadata.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        byAttribute.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+    }
+
+    [Fact]
+    public async Task should_write_an_entity_tag_on_every_endpoint_of_a_group_marked_with_entity_tag()
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var response = await client.GetAsync("/tagged/orders/7", AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.ETag!.Tag.Should().Be("\"version-7\"");
+    }
+
     private async Task<WebApplication> _CreateAppAsync()
     {
         var builder = WebApplication.CreateBuilder(
@@ -64,6 +91,18 @@ public sealed class EntityTagConcurrencyTests : TestBase
                     TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
             )
             .RequireIfMatch();
+        app.MapPut("/orders-by-metadata/{id}", (string id) => TypedResults.Ok(id))
+            .WithMetadata(new RequireIfMatchAttribute())
+            .ApplyEndpointAttributes();
+        app.MapGroup("")
+            .ApplyEndpointAttributes()
+            .MapPut("/orders-by-attribute/{id}", [RequireIfMatch] (string id) => TypedResults.Ok(id));
+        app.MapGroup("/tagged")
+            .WithEntityTag()
+            .MapGet(
+                "/orders/{id}",
+                (string id) => TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
+            );
 
         await app.StartAsync(AbortToken);
         return app;
