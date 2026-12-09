@@ -6,12 +6,14 @@ using Headless.Permissions;
 using Headless.Permissions.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -36,6 +38,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 .WithMetadata(new ExemptFromPermissionsAttribute("own profile"));
             app.MapGet("/admin", () => "admin").RequireAuthorization(_RegisteredPolicy);
             app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
+            app.MapGet("/requirement", () => "requirement").WithMetadata(new OperatorRequirementData());
         });
 
         // when
@@ -61,8 +64,11 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [Theory]
     [InlineData("none", "no authorization metadata")]
     [InlineData("bare", "[Authorize] names no policy")]
-    [InlineData("roles", "[Authorize] names no policy")]
+    [InlineData("roles", "[Authorize] names roles but no policy")]
+    [InlineData("exempt-only", "[ExemptFromPermissions] waives the permission, not sign-in")]
     [InlineData("unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
+    [InlineData("anonymous-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
+    [InlineData("attached-unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -80,6 +86,11 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "none" => reports,
                 "bare" => reports.RequireAuthorization(),
                 "roles" => reports.WithMetadata(new AuthorizeAttribute { Roles = "ops" }),
+                "exempt-only" => reports.WithMetadata(new ExemptFromPermissionsAttribute("public report")),
+                "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
+                "attached-unknown" => reports
+                    .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
+                    .RequireAuthorization("Orders.Typo"),
                 _ => reports.RequireAuthorization("Orders.Typo"),
             };
         });
@@ -149,6 +160,30 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
         // then
         await act.Should().NotThrowAsync();
+        app.Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>()
+            .Should()
+            .Contain(endpoint => endpoint.RoutePattern.RawText!.StartsWith("/headless/api/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_throw_when_endpoint_names_policy_and_host_registers_no_authorization()
+    {
+        // given
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        await using var app = builder.Build();
+        app.MapGet("/reports", () => "reports").RequireAuthorization(_Permission);
+        await app.StartAsync(AbortToken);
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        (await act.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .Contain(nameof(IAuthorizationPolicyProvider));
     }
 
     [Fact]
@@ -221,6 +256,11 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         }
 
         return app;
+    }
+
+    private sealed class OperatorRequirementData : IAuthorizationRequirementData
+    {
+        public IEnumerable<IAuthorizationRequirement> GetRequirements() => [new RolesAuthorizationRequirement(["ops"])];
     }
 
     private sealed class FixedControllers(Type[] controllers) : IApplicationFeatureProvider<ControllerFeature>

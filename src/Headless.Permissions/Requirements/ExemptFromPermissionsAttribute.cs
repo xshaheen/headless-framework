@@ -5,14 +5,16 @@ using Headless.Checks;
 namespace Headless.Permissions;
 
 /// <summary>
-/// Marks an endpoint that deliberately requires no permission, so an endpoint permission inventory accepts it without
-/// a permission, a named policy, or <c>[AllowAnonymous]</c>.
+/// Marks an endpoint that deliberately requires a signed-in caller but no permission, so an endpoint permission
+/// inventory accepts its bare <c>[Authorize]</c> or <c>RequireAuthorization()</c>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The attribute changes nothing at run time: the endpoint's own authorization metadata still decides every request.
 /// It only records the decision for <c>EndpointPermissionAssertions</c> in <c>Headless.Permissions.Testing</c>, which
-/// fails a host with an endpoint that declares neither a permission nor an exemption.
+/// fails a host with an endpoint that declares neither a permission nor an exemption. The exemption waives the
+/// permission, not sign-in: put it beside <c>[Authorize]</c>, and use <c>[AllowAnonymous]</c> for an endpoint anyone may
+/// call.
 /// </para>
 /// <para>
 /// Put it on a controller or action, or add it to a Minimal API endpoint or route group with

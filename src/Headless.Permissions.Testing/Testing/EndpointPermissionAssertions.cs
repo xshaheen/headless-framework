@@ -28,12 +28,16 @@ namespace Headless.Permissions.Testing;
 ///     attach them;
 ///   </description></item>
 ///   <item><description><see cref="IAllowAnonymous"/>, from <c>[AllowAnonymous]</c> or <c>AllowAnonymous()</c>;</description></item>
-///   <item><description><see cref="ExemptFromPermissionsAttribute"/>.</description></item>
+///   <item><description>
+///     <see cref="ExemptFromPermissionsAttribute"/> beside authorization data such as <c>[Authorize]</c>; an exemption
+///     alone fails, because it waives the permission and the endpoint would still admit anonymous callers.
+///   </description></item>
 /// </list>
 /// <para>
 /// An endpoint fails when it has no authorization metadata, when its only authorization data names no policy (a bare
 /// <c>[Authorize]</c>, <c>RequireAuthorization()</c>, or <c>[Authorize(Roles = "...")]</c>, which leave the decision to
-/// the default policy), or when a policy name it carries does not resolve. The fallback policy does not count, because
+/// the default policy and any roles), or when a policy name it carries does not resolve, even beside
+/// <c>[AllowAnonymous]</c>, because the authorization middleware resolves every named policy first. The fallback policy does not count, because
 /// it is not declared on the endpoint. Only endpoint metadata is read: an MVC <c>AuthorizeFilter</c> added to
 /// <c>MvcOptions.Filters</c> is not seen.
 /// </para>
@@ -51,6 +55,9 @@ public static class EndpointPermissionAssertions
     /// </param>
     /// <returns>A task that faults with an assertion failure when an endpoint declares no authorization decision.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// An endpoint names a policy and the host registers no <see cref="IAuthorizationPolicyProvider"/>.
+    /// </exception>
     public static async Task ShouldDeclarePermissionOnEveryEndpointAsync(IServiceProvider services)
     {
         Argument.IsNotNull(services);
@@ -67,12 +74,11 @@ public static class EndpointPermissionAssertions
             );
         }
 
-        var policyProvider = services.GetService<IAuthorizationPolicyProvider>();
         var undeclared = new List<string>();
 
         foreach (var endpoint in endpoints)
         {
-            if (await _FindGapAsync(endpoint.Metadata, policyProvider).ConfigureAwait(false) is { } gap)
+            if (await _FindGapAsync(endpoint.Metadata, services).ConfigureAwait(false) is { } gap)
             {
                 undeclared.Add($"  {_Describe(endpoint)}: {gap}");
             }
@@ -96,70 +102,65 @@ public static class EndpointPermissionAssertions
         );
     }
 
-    private static async Task<string?> _FindGapAsync(
-        EndpointMetadataCollection metadata,
-        IAuthorizationPolicyProvider? policyProvider
-    )
+    private static async Task<string?> _FindGapAsync(EndpointMetadataCollection metadata, IServiceProvider services)
     {
-        // The authorization middleware skips every policy of an endpoint that allows anonymous callers.
-        if (metadata.GetMetadata<IAllowAnonymous>() is not null)
-        {
-            return null;
-        }
+        var authorizeData = metadata.GetOrderedMetadata<IAuthorizeData>();
+        var policyNames = authorizeData
+            .Select(data => data.Policy)
+            .OfType<string>()
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
-        if (metadata.GetMetadata<ExemptFromPermissionsAttribute>() is not null)
+        // The authorization middleware combines every named policy before it honors AllowAnonymous, so a name that
+        // resolves to nothing throws "policy not found" on the first request, even on an anonymous endpoint.
+        if (policyNames.Count > 0)
         {
-            return null;
+            var policyProvider = services.GetRequiredService<IAuthorizationPolicyProvider>();
+
+            foreach (var policyName in policyNames)
+            {
+                if (await policyProvider.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
+                {
+                    return $"policy '{policyName}' is neither a defined permission nor a registered policy";
+                }
+            }
         }
 
         if (
-            metadata.GetMetadata<AuthorizationPolicy>() is not null
+            metadata.GetMetadata<IAllowAnonymous>() is not null
+            || policyNames.Count > 0
+            || metadata.GetMetadata<AuthorizationPolicy>() is not null
             || metadata.GetOrderedMetadata<IAuthorizationRequirementData>().Any(data => data.GetRequirements().Any())
         )
         {
             return null;
         }
 
-        var authorizeData = metadata.GetOrderedMetadata<IAuthorizeData>();
+        // An exemption waives the permission, not sign-in: without authorization data the endpoint is anonymous.
+        if (metadata.GetMetadata<ExemptFromPermissionsAttribute>() is not null)
+        {
+            return authorizeData.Count > 0
+                ? null
+                : "[ExemptFromPermissions] waives the permission, not sign-in; add [Authorize] beside it, or use "
+                    + "[AllowAnonymous]";
+        }
 
         if (authorizeData.Count == 0)
         {
             return "no authorization metadata";
         }
 
-        var policyNames = authorizeData
-            .Select(data => data.Policy)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        if (policyNames.Count == 0)
-        {
-            return "[Authorize] names no policy, so only the default policy applies";
-        }
-
-        if (policyProvider is null)
-        {
-            return $"policy '{policyNames[0]}' cannot resolve, because no IAuthorizationPolicyProvider is registered";
-        }
-
-        foreach (var policyName in policyNames)
-        {
-            // A name that resolves to nothing throws "policy not found" on the first request.
-            if (await policyProvider.GetPolicyAsync(policyName!).ConfigureAwait(false) is null)
-            {
-                return $"policy '{policyName}' is neither a defined permission nor a registered policy";
-            }
-        }
-
-        return null;
+        return authorizeData.Any(data => !string.IsNullOrWhiteSpace(data.Roles))
+            ? "[Authorize] names roles but no policy"
+            : "[Authorize] names no policy, so only the default policy applies";
     }
 
     private static string _Describe(Endpoint endpoint)
     {
         if (endpoint is not RouteEndpoint route)
         {
-            return endpoint.DisplayName ?? endpoint.ToString() ?? endpoint.GetType().Name;
+            return endpoint.DisplayName ?? endpoint.GetType().Name;
         }
 
         var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;

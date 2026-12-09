@@ -53,7 +53,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
-- To catch an endpoint that ships without a permission, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services)` in one test. Mark an endpoint that deliberately needs no permission with `[ExemptFromPermissions("<reason>")]`, not a bare `[Authorize]`, which the assertion rejects. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
+- To catch an endpoint that ships without a permission, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. A bare `[Authorize]` alone fails the assertion, and so does the exemption without `[Authorize]`, because the endpoint would then admit anonymous callers. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
 
@@ -798,11 +798,11 @@ The assertion reads every endpoint from the host's `EndpointDataSource`. It acce
 - A policy name the policy provider resolves: a defined permission (`[Authorize("Orders.Edit")]`, `RequireAuthorization("Orders.Edit")`) or a policy registered with `AddPolicy`.
 - A policy object or requirement attached to the endpoint, such as `RequireAuthorization(policy => ...)`. The Headless dashboards attach their access rules this way, so a host that maps a dashboard passes.
 - `[AllowAnonymous]` or `AllowAnonymous()`.
-- `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions`.
+- `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions`, beside authorization data such as `[Authorize]` or `RequireAuthorization()`.
 
-It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), or when a policy name it carries resolves to nothing. It also fails when the host lists no endpoints, because the host was not started.
+It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), when it carries the exemption without authorization data, or when a policy name it carries resolves to nothing. An unresolved name fails even beside `[AllowAnonymous]`, because ASP.NET Core resolves every named policy first and throws "policy not found" on the first request. It also fails when the host lists no endpoints, because the host was not started.
 
-Mark an endpoint that deliberately needs no permission with the exemption. The attribute changes nothing at run time. The endpoint's own authorization still decides each request:
+Mark an endpoint that any signed-in user may call with the exemption, beside its `[Authorize]`. The attribute changes nothing at run time. The endpoint's own authorization still decides each request:
 
 ```csharp
 // Controllers
