@@ -11,6 +11,7 @@
     <!-- AddHeadlessTenancy, which the tenancy seam is configured through, lives in Headless.MultiTenancy. -->
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Tus.CloudflareR2\Headless.Tus.CloudflareR2.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.DistributedLocks\Headless.Tus.DistributedLocks.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.FileSystem\Headless.Tus.FileSystem.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tus.S3\Headless.Tus.S3.csproj" />

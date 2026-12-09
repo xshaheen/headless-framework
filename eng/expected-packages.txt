@@ -219,6 +219,7 @@ Headless.Testing.AspNetCore
 Headless.Testing.Testcontainers
 Headless.Tus
 Headless.Tus.Azure
+Headless.Tus.CloudflareR2
 Headless.Tus.DistributedLocks
 Headless.Tus.FileSystem
 Headless.Tus.S3

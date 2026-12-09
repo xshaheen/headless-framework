@@ -15,7 +15,7 @@ using Microsoft.Extensions.Options;
 using NSubstitute.ExceptionExtensions;
 using tusdotnet.Interfaces;
 
-namespace Tests.S3;
+namespace Tests.CloudflareR2;
 
 public sealed class TusCloudflareR2SetupTests : TestBase
 {

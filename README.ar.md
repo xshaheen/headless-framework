@@ -770,6 +770,7 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 |---------|-------|
 | [Headless.Tus](src/Headless.Tus/README.md) | Setup الـ TUS والـ upload endpoints: isolation، وvalidation، وfinished-upload lookup، وCORS defaults، وتنظيف الـ uploads المنتهية |
 | [Headless.Tus.Azure](src/Headless.Tus.Azure/README.md) | TUS store على Azure Blob |
+| [Headless.Tus.CloudflareR2](src/Headless.Tus.CloudflareR2/README.md) | TUS store على Cloudflare R2 (بـ R2 client مستقل فوق `Headless.Tus.S3`) |
 | [Headless.Tus.S3](src/Headless.Tus.S3/README.md) | TUS store على Cloudflare R2 وAmazon S3 وأي storage متوافق مع S3 |
 | [Headless.Tus.FileSystem](src/Headless.Tus.FileSystem/README.md) | TUS store على folder محلي أو volume متركّب |
 | [Headless.Tus.DistributedLocks](src/Headless.Tus.DistributedLocks/README.md) | Locking لملفات الـ TUS |
