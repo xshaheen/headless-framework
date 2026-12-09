@@ -30,12 +30,14 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         await fixture.ResetDatabaseAsync(ct);
         var capture = new ClaimReadCapture();
         var leaseDuration = TimeSpan.FromSeconds(30);
+        // Steady membership: the expired owner is a row stamp, not a node, so nothing here waits for a node to die, and
+        // the second-scale profile would let one heartbeat stalled by a loaded database fence this node, after which
+        // the claim has no owner identity and returns nothing.
         using var host = fixture.BuildHost(
             "native-cron-batch",
             timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(-1)),
             leaseDuration: leaseDuration,
-            interceptor: capture,
-            fastMembership: true
+            interceptor: capture
         );
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
