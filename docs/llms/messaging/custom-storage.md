@@ -74,6 +74,111 @@ services.AddMessagingProviderCapabilities(
   - Compare keys and identities ordinally, and answer from one indexed read.
   - The default returns `null`, so a store without it orders each key per host only.
 
+## Bulk received-row operations
+
+[Batch consumers](consumers.md#batch-consumers) lease, renew, settle, defer, and release many received rows per store call. `IDataStorage` declares five abstract members for this, with no default implementation:
+
+| Member | Writes | Refuses a row when |
+| --- | --- | --- |
+| `LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, ct)` | A new lease from the store's clock plus `leaseDuration`, and the next inline attempt. Copy `InlineAttempts`, the granted `Lease`, and, for an inbox row, a new `InboxAttemptFence` onto the message | The row is terminal, a live lease holds it, or its `Retries` or `InlineAttempts` differ from the message's |
+| `RenewReceiveLeasesAsync(messages, leaseDuration, ct)` | A new lease deadline from the store's clock plus `leaseDuration`. Copy the renewed `Lease` onto the message | The message's lease generation is no longer the row's, or that lease is no longer live on the store's clock |
+| `ChangeReceiveRetryStatesAsync(changes, transaction, ct)` | Each `ReceiveRetryStateChange`: its `State`, the message's `Retries`, `InlineAttempts`, `ExpiresAt`, `ExceptionInfo`, and `FailureFingerprint`, the due time from `RetryDelay`, and the envelope under `ContentWrite`. Keep the lease when `KeepLease` is `true`, end it otherwise. Copy the lease the write left onto the message | The row's lease or inbox attempt is no longer the message's, or its counters differ from `OriginalRetries` and `OriginalInlineAttempts` |
+| `DeferReceivedDispatchesAsync(messages, delay, ct)` | A due time of the store's clock plus `delay` (`TimeSpan.Zero` makes the row due now), and the change marker. Take no lease and change nothing else | The row is terminal, a live lease holds it, or its `Retries` or `InlineAttempts` differ from the message's |
+| `ReleaseReceiveLeasesAsync(messages, ct)` | The end of the lease, and a due time of the store's clock, so retry pickup takes the row at once. Leave the messages unchanged | The row is terminal, or the message's lease generation or inbox attempt is no longer the row's |
+
+Every member keeps these rules:
+
+- **One result per row, in the caller's order.** Return an `IReadOnlyList<ReceivedRowResult>` with one entry per input row, in input order, each with the row's `StorageId` and an `Outcome`:
+  - `Applied`: the write won. Set `Lease` to the lease the row holds afterwards when the member grants, renews, or writes under one.
+  - `NotFound`: no row has the storage id.
+  - `Terminal`: the row is `Succeeded`, or `Failed` with no `NextRetryAt`.
+  - `Held`: another attempt holds the row under a live lease, or another writer had it locked.
+  - `Stale`: the row's counters, lease generation, or inbox attempt no longer match what the caller holds.
+  Core acts only on `Applied` rows, and fires `OnTerminal` and reports the circuit only for them, so never report `Applied` for a row you did not write.
+- **Judge each row on its own.** One refused row never stops the others. Write nothing to a refused row.
+- **Each row once.** Throw `ArgumentException` when two entries name the same storage id. Throw `ArgumentOutOfRangeException` for a `leaseDuration` that is not positive or a negative `delay`.
+- **Store clock.** Read the store's own clock once per statement, and compute every lease deadline and due time from that reading. Never take a time from the application.
+- **Storage-id order.** Lock and write the rows in ascending storage-id order, so two bulk writes over overlapping rows cannot deadlock.
+- **Narrow terminal guard.** Never rewrite a row that is `Succeeded`, or `Failed` with no `NextRetryAt`. A `Failed` row with a retry due is not terminal.
+- **Commit.** Each member commits on its own, except `ChangeReceiveRetryStatesAsync` with a `transaction`, whose writes join it and land or roll back with it. Without one, write all its rows in one transaction of the store's own. A store with no transactions writes each row on its own.
+- **`SettleWitness`.** When a change carries one, record it as the row's current inbox attempt identity and set it on the message's `InboxAttemptFence`. Core sets it only inside the transactional inbox, which a custom store cannot host.
+- **Call size.** A lease, renew, or state call carries at most one batch, up to 1,000 rows (`ConsumerTuningBuilder.MaxBatchSize`). A defer can carry every row the host holds in its batch buffers, which can be more. Pass the storage ids as one array or table parameter, not one parameter per row.
+
+This sample renews leases for a store that keeps its received rows in process. A database store runs one statement instead of the loop, under the same rules:
+
+```csharp
+using Headless.Fencing;
+using Headless.Messaging.Persistence;
+
+public sealed class StoredReceivedRow
+{
+    public RowLeaseSnapshot Lease { get; set; }
+}
+
+// The part of the storage class that holds one bulk member; the class implements IDataStorage elsewhere.
+public sealed partial class MyDataStorage(TimeProvider storeClock)
+{
+    private readonly Lock _receivedLock = new();
+    private readonly Dictionary<Guid, StoredReceivedRow> _received = [];
+
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaseDuration, TimeSpan.Zero);
+        if (messages.Select(m => m.StorageId).Distinct().Count() != messages.Count)
+        {
+            throw new ArgumentException("A bulk received-row operation takes each row once.", nameof(messages));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var results = new ReceivedRowResult[messages.Count];
+
+        lock (_receivedLock)
+        {
+            // One clock reading for the call, as one statement reads the database clock once.
+            var now = storeClock.GetUtcNow();
+
+            // Storage-id order; each result still lands at its caller's index.
+            foreach (var i in Enumerable.Range(0, messages.Count).OrderBy(i => messages[i].StorageId))
+            {
+                var message = messages[i];
+                if (!_received.TryGetValue(message.StorageId, out var row))
+                {
+                    results[i] = new ReceivedRowResult { StorageId = message.StorageId, Outcome = ReceivedRowOutcome.NotFound };
+                    continue;
+                }
+
+                var renewal = RowLeaseRules.Renew(row.Lease, message.Lease.Generation, now, leaseDuration);
+                if (renewal.Status != LeaseRenewalStatus.Renewed)
+                {
+                    var outcome = renewal.Status == LeaseRenewalStatus.Settled
+                        ? ReceivedRowOutcome.Terminal
+                        : ReceivedRowOutcome.Stale;
+                    results[i] = new ReceivedRowResult { StorageId = message.StorageId, Outcome = outcome };
+                    continue;
+                }
+
+                row.Lease = renewal.Next;
+                message.Lease = message.Lease with { ExpiresAt = renewal.Next.ExpiresAt };
+                results[i] = new ReceivedRowResult
+                {
+                    StorageId = message.StorageId,
+                    Outcome = ReceivedRowOutcome.Applied,
+                    Lease = message.Lease,
+                };
+            }
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<ReceivedRowResult>>(results);
+    }
+}
+```
+
+**Verify:** a test that renews two leased rows and one row another attempt took gets `Applied`, `Applied`, and `Stale`, in the order it passed them.
+
 ## Operator and monitoring reads
 
 - **`RequeuePublishedMessagesAsync(ids)`** backs the dashboard's published requeue and returns the IDs it requeued.

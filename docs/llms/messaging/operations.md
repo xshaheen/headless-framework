@@ -87,6 +87,25 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
       "activeHost": "broker",
       "circuitBreaker": { "enabled": true, "failureThreshold": 5 },
       "middleware": ["MyApp.Messaging.AuditMiddleware"]
+    },
+    {
+      "identity": "inventory.stock-levels",
+      "lane": "queue",
+      "delivery": "competing",
+      "runState": "runs-here",
+      "messages": [
+        {
+          "name": "inventory.stock-changed",
+          "contractVersion": "1",
+          "consumerType": "MyApp.Inventory.StockLevelProjection",
+          "handlerMethod": "ConsumeAsync"
+        }
+      ],
+      "concurrency": 2,
+      "failurePolicy": { "immediateRetries": 2, "delayedRetries": 5, "delayedInitialDelaySeconds": 30, "delayedMaxDelaySeconds": 900 },
+      "inboxRetentionSeconds": 2592000,
+      "batch": { "maxSize": 500, "maxWaitSeconds": 1 },
+      "batchMiddleware": ["MyApp.Messaging.BatchTimingMiddleware"]
     }
   ],
   "messages": [
@@ -108,11 +127,11 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
 }
 ```
 
-- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`: `ConsumeAsync` for `IConsume<T>`, `RespondAsync` for `IRespond<TRequest, TResponse>`.
+- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`: `ConsumeAsync` for `IConsume<T>` and `IConsumeBatch<T>`, `RespondAsync` for `IRespond<TRequest, TResponse>`.
 - **`delivery`** is `competing` or `every-instance`. **`runState`** is `runs-here` when this host starts clients for the entry, and `registered-not-run-here` when its `ConsumeOnly` filter leaves the entry out. An every-instance consumer always runs here.
 - **`transport`** appears only on a consumer bound to a [named transport](transports.md#named-transports), with its name.
 - **`consumeOnly`** appears only on a competing consumer of a host that calls `ConsumeOnly`: `listed` or `not-listed`.
-- **Tuning.** `concurrency` is always written. `sequential: true` appears on a consumer tuned [`Sequential()`](ordering.md#sequential-consumers), with `activeHost` set to `keyRouted`, `broker`, `lock`, or `none`. `inboxRetentionSeconds` appears on competing consumers only. `failurePolicy` appears when the consumer has one: the delay fields only when `delayedRetries` is above zero, `failOn` and `failWhenRules` only when set. `rateLimit` carries `algorithm` plus `tokenLimit`, `tokensPerPeriod`, and `replenishmentPeriodSeconds` for `token-bucket`, or `permitLimit` and `windowSeconds` otherwise. `circuitBreaker` lists only the overrides the consumer sets (`enabled`, `failureThreshold`, `openDurationSeconds`, and `customTransientPredicate: true`). `middleware` lists per-consumer middleware type names.
+- **Tuning.** `concurrency` is always written. `sequential: true` appears on a consumer tuned [`Sequential()`](ordering.md#sequential-consumers), with `activeHost` set to `keyRouted`, `broker`, `lock`, or `none`. `inboxRetentionSeconds` appears on competing consumers only. `failurePolicy` appears when the consumer has one: the delay fields only when `delayedRetries` is above zero, `failOn` and `failWhenRules` only when set. `rateLimit` carries `algorithm` plus `tokenLimit`, `tokensPerPeriod`, and `replenishmentPeriodSeconds` for `token-bucket`, or `permitLimit` and `windowSeconds` otherwise. `circuitBreaker` lists only the overrides the consumer sets (`enabled`, `failureThreshold`, `openDurationSeconds`, and `customTransientPredicate: true`). `middleware` lists per-consumer middleware type names. A [batch consumer](consumers.md#batch-consumers) adds `batch` with its `maxSize` and `maxWaitSeconds`, written even when it uses the defaults, and `batchMiddleware` with its tuned batch middleware type names; its `concurrency` counts batches.
 - **`messages`** is the publish side: one entry per `Message<T>(name, version)` contract, ordered by name, with each lane it declares. A lane shows `deliveryMode` only when the contract pins one, and `routingAffinity` and `rawPayload` only when set.
 - **`outboxes`** lists the primary storage as `primary`, then each additional outbox in registration order, under its `AddOutbox(name)` name. `storage` is `PostgreSQL` or `SQL Server` for relational storage, and the storage type name otherwise.
 - **`transports`** names the broker of each lane's default transport from `BrokerAddress.Name`. A lane with no transport is absent. `named` lists each [named transport](transports.md#named-transports) in registration order, with the same `bus` and `queue` fields, and is absent when the host has none. The endpoint is never written.

@@ -11,7 +11,7 @@ Messaging retries in two directions with separate settings. A failed consume att
 
 ## Consumer failure policy
 
-A competing consumer names a `FailurePolicy` type on its attribute. The policy model, its delay math, and how it compares with Jobs are in [reliability.md](../reliability.md).
+A competing consumer names a `FailurePolicy` type on its attribute. The policy model, its delay math, and how it compares with Jobs are in [reliability.md](../reliability.md). A batch consumer follows the same policy per message, with the differences in [Batch consumer failures](#batch-consumer-failures).
 
 ```csharp
 using Headless.Reliability;
@@ -119,6 +119,25 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - the stored message's consumer is no longer registered (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
 - the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. The poison row is the record the dashboard shows and re-executes.
+
+### Batch consumer failures
+
+A [batch consumer](consumers.md#batch-consumers) is judged per message. These rules differ from a single-message consumer:
+
+- **`Fail` fails one message.** `context.Fail(message, exception)` fails only that message, and the policy classifies `exception` as if a single-message consumer had thrown it. A fail rule or the built-in permanent set ends the message at once. Any other exception retries it. The other messages complete, and the failed message's state is written in the same transaction.
+- **A return commits.** A handler that returns commits its writes and every message it did not fail, even when it failed every message. Only a throw rolls back.
+- **A throw rolls the whole batch back.** No message completes, and under the `Transactional` guarantee none of the handler's writes commit. Every message is charged the attempt, and the batch retries together while immediate retries remain.
+- **With two or more messages, a throw never ends a message.** Fail rules and the permanent set do not apply to it, because the exception says nothing about any one message. Once the immediate retries are spent, each message takes its own delayed retry and is redelivered alone. As a batch of one, the policy classifies the exception as usual, so a poison message ends on its own.
+- **Failed messages retry in smaller batches, then alone.** Messages failed through `Fail` that have immediate retries left retry at once, together, as the next attempt. After that, each runs as a batch of one on its delayed retries. The attempt cap stays `1 + ImmediateRetries + DelayedRetries` per message.
+- **Startup requires a delayed retry.** The split above needs one, so startup refuses a batch consumer whose resolved policy has `DelayedRetries` of 0. The framework default (5) passes.
+- **`OnTerminal`** fires once per message that ends, from the write that ended it, as for a single message.
+- **Circuit breaker.** One batch attempt is one circuit outcome. A handler that returns with at least one message completed reports a success, because the dependency answered. A throw, or `Fail` on every message, reports one failure.
+- **Store outage while settling.** When the handler returned and the store then fails transiently, no message is charged. The batch goes back for retry, and the outage counts once toward the circuit.
+- **Shutdown.** A `Fail` with a cancellation during shutdown is no verdict: the message keeps its retry.
+
+**Throwing costs the good messages.** Every message of a thrown batch runs again on each immediate retry, then once more alone. Each one waits one delayed-retry hop (the policy's first delayed delay, plus up to one retry poll) and is charged one `Retries`. Call `Fail(message, exception)` for a message you can identify as bad. Throw only when the whole batch must roll back, such as when a dependency every message needs is down.
+
+**Verify:** in a test, a message passed to `Fail` records `Faulted` (`WaitForFaultedAsync<T>`) while the batch's other messages record `Consumed`.
 
 ## Publish retries
 
