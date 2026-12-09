@@ -187,6 +187,7 @@ public sealed class MembershipHeartbeatSignalTests : TestBase
             options,
             eventSource,
             timeProvider,
+            timeProvider,
             new FakeHostApplicationLifetime(),
             NullLogger<MembershipService>.Instance
         );
@@ -194,7 +195,6 @@ public sealed class MembershipHeartbeatSignalTests : TestBase
             membership,
             eventSource,
             options,
-            timeProvider,
             timeProvider,
             [],
             NullLogger<MembershipHeartbeatBackgroundService>.Instance

@@ -23,12 +23,10 @@ namespace Headless.Coordination;
 /// ever starting its drain.
 /// </para>
 /// </remarks>
-/// <param name="timeProvider">
-/// The registered clock: paces beats and bounds each beat by the fence budget left.
-/// </param>
 /// <param name="realTimeProvider">
-/// The clock for waits that ride out a store failure: the registration back-off and the bounded leave on stop.
-/// Registration passes <see cref="TimeProvider.System"/>; tests pass a fake to step through those waits.
+/// Real elapsed time (<see cref="CoordinationRealTimeClock"/>), the clock the membership fence runs on: paces beats,
+/// bounds each beat by the fence budget left, and times the registration back-off and the bounded leave on stop. A host
+/// whose registered app clock a test freezes or advances still beats, fences, registers, and stops on time.
 /// </param>
 /// <param name="drainParticipants">
 /// Awaited on stop, while the loop still beats, before the node leaves.
@@ -37,7 +35,6 @@ internal sealed class MembershipHeartbeatBackgroundService(
     MembershipService membership,
     MembershipEventSource eventSource,
     CoordinationOptions options,
-    TimeProvider timeProvider,
     TimeProvider realTimeProvider,
     IReadOnlyList<INodeDrainParticipant> drainParticipants,
     ILogger<MembershipHeartbeatBackgroundService> logger
@@ -287,7 +284,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
             try
             {
                 await RunOnceAsync(loopToken).ConfigureAwait(false);
-                await timeProvider.Delay(_NextBeatDelay(), loopToken).ConfigureAwait(false);
+                await realTimeProvider.Delay(_NextBeatDelay(), loopToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -403,7 +400,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
             // Bound the beat by the fence budget left: a hung store call must not outlive the instant the node stops
             // being a member.
-            using var timeoutCts = new CancellationTokenSource(remaining, timeProvider);
+            using var timeoutCts = new CancellationTokenSource(remaining, realTimeProvider);
             using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 timeoutCts.Token

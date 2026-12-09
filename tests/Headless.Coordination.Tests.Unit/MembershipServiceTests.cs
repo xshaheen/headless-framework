@@ -263,22 +263,22 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_fence_at_dead_threshold_minus_margin_measured_from_registration()
     {
         // given: the fence is anchored at the registration write, not at a later heartbeat-loop tick.
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var options = _FenceOptions();
         var store = new FakeMembershipStore();
-        using var sut = _CreateService(store, options, timeProvider: timeProvider);
+        using var sut = _CreateService(store, options, realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
 
         // when: no beat at all, one tick short of the fence (DeadThreshold 3s - margin 1s)
-        timeProvider.Advance(TimeSpan.FromSeconds(2) - TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromSeconds(2) - TimeSpan.FromTicks(1));
 
         // then
         sut.Identity.Should().NotBeNull();
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
 
         // when: the deadline passes
-        timeProvider.Advance(TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromTicks(1));
 
         // then: the timer fail-stopped the node with no heartbeat or loop involved
         sut.Identity.Should().BeNull();
@@ -299,7 +299,7 @@ public sealed class MembershipServiceTests : TestBase
     )
     {
         // given: no SelfFenceMargin, so a short threshold no longer needs a hand-picked margin to start
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var options = new CoordinationOptions
         {
             HeartbeatInterval = TimeSpan.FromMilliseconds(heartbeatMilliseconds),
@@ -308,18 +308,18 @@ public sealed class MembershipServiceTests : TestBase
             MembershipLostBehavior = MembershipLostBehavior.StopMembershipOnly,
         };
         var store = new FakeMembershipStore();
-        using var sut = _CreateService(store, options, timeProvider: timeProvider);
+        using var sut = _CreateService(store, options, realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
 
         // when: one tick short of the derived fence
-        timeProvider.Advance(TimeSpan.FromMilliseconds(fenceMilliseconds) - TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromMilliseconds(fenceMilliseconds) - TimeSpan.FromTicks(1));
 
         // then
         sut.Identity.Should().NotBeNull();
 
         // when: the derived deadline passes
-        timeProvider.Advance(TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromTicks(1));
 
         // then
         sut.Identity.Should().BeNull();
@@ -330,21 +330,21 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_fence_a_registration_made_before_the_fence_was_enabled_from_its_original_anchor()
     {
         // given: the Jobs startup gate can register before the heartbeat service attaches and enables the fence
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var options = _FenceOptions();
         var store = new FakeMembershipStore();
-        using var sut = _CreateService(store, options, timeProvider: timeProvider);
+        using var sut = _CreateService(store, options, realTimeProvider: realTime);
         await sut.RegisterAsync(AbortToken);
-        timeProvider.Advance(TimeSpan.FromSeconds(1));
+        realTime.Advance(TimeSpan.FromSeconds(1));
 
         // when: the fence is enabled a second after registration, then the rest of the budget passes
         sut.EnableSelfFence();
-        timeProvider.Advance(TimeSpan.FromSeconds(1) - TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromSeconds(1) - TimeSpan.FromTicks(1));
 
         // then: still a member one tick before the deadline measured from the registration
         sut.Identity.Should().NotBeNull();
 
-        timeProvider.Advance(TimeSpan.FromTicks(1));
+        realTime.Advance(TimeSpan.FromTicks(1));
 
         // then: the timer armed on enable fences at the original deadline, not a fresh one
         sut.Identity.Should().BeNull();
@@ -355,12 +355,12 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_write_the_departure_when_leaving_past_the_deadline_before_the_timer_fires()
     {
         // given: the deadline has passed but the fence timer is late, so Identity already reads null
-        var timeProvider = new LateTimerTimeProvider();
+        var realTime = new LateTimerTimeProvider();
         var store = new FakeMembershipStore();
-        using var sut = _CreateService(store, _FenceOptions(), timeProvider: timeProvider);
+        using var sut = _CreateService(store, _FenceOptions(), realTimeProvider: realTime);
         sut.EnableSelfFence();
         var identity = await sut.RegisterAsync(AbortToken);
-        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        realTime.Advance(TimeSpan.FromSeconds(2));
         sut.Identity.Should().BeNull();
 
         // when
@@ -375,23 +375,23 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_fire_the_fence_timer_at_the_margin_when_every_beat_fails_fast()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var store = new FakeMembershipStore { ThrowOnHeartbeat = true };
-        using var sut = _CreateService(store, _FenceOptions(), timeProvider: timeProvider);
+        using var sut = _CreateService(store, _FenceOptions(), realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
 
         // when: beats keep failing inside the budget
-        timeProvider.Advance(TimeSpan.FromSeconds(1));
+        realTime.Advance(TimeSpan.FromSeconds(1));
         var failedBeat = async () => await sut.HeartbeatAsync(AbortToken);
         await failedBeat.Should().ThrowAsync<InvalidOperationException>();
-        timeProvider.Advance(TimeSpan.FromSeconds(0.5));
+        realTime.Advance(TimeSpan.FromSeconds(0.5));
 
         // then: still a member 1.5s in
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
 
         // when: 2s after registration (DeadThreshold 3s - margin 1s)
-        timeProvider.Advance(TimeSpan.FromSeconds(0.5));
+        realTime.Advance(TimeSpan.FromSeconds(0.5));
 
         // then
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
@@ -402,34 +402,54 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_extend_the_fence_from_the_start_of_each_accepted_beat()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
-        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), timeProvider: timeProvider);
+        var realTime = new FakeTimeProvider();
+        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
 
         // when: a beat accepted 1.5s in moves the deadline to 3.5s
-        timeProvider.Advance(TimeSpan.FromSeconds(1.5));
+        realTime.Advance(TimeSpan.FromSeconds(1.5));
         (await sut.HeartbeatAsync(AbortToken)).Should().BeTrue();
-        timeProvider.Advance(TimeSpan.FromSeconds(1.9));
+        realTime.Advance(TimeSpan.FromSeconds(1.9));
 
         // then
         sut.Identity.Should().NotBeNull();
 
-        timeProvider.Advance(TimeSpan.FromSeconds(0.1));
+        realTime.Advance(TimeSpan.FromSeconds(0.1));
         sut.Identity.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_not_fence_a_beating_node_when_the_app_clock_jumps_past_the_dead_threshold()
+    {
+        // given: a test advances the registered app clock, while no real time passes and the store accepts every beat
+        var appClock = new FakeTimeProvider();
+        var options = _FenceOptions();
+        using var sut = _CreateService(new FakeMembershipStore(), options, timeProvider: appClock);
+        sut.EnableSelfFence();
+        var identity = await sut.RegisterAsync(AbortToken);
+
+        // when
+        appClock.Advance(options.DeadThreshold * 2);
+        var accepted = await sut.HeartbeatAsync(AbortToken);
+
+        // then
+        accepted.Should().BeTrue();
+        sut.Identity.Should().Be(identity);
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_read_identity_as_null_past_the_deadline_even_when_the_timer_is_late()
     {
         // given: a clock whose timers never fire, standing in for a late timer callback
-        var timeProvider = new LateTimerTimeProvider();
-        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), timeProvider: timeProvider);
+        var realTime = new LateTimerTimeProvider();
+        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
 
         // when
-        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        realTime.Advance(TimeSpan.FromSeconds(2));
 
         // then: stamp sites see no identity although nothing has signalled the loss yet
         sut.Identity.Should().BeNull();
@@ -446,12 +466,12 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_not_fence_a_host_that_never_enables_the_self_fence()
     {
         // given: no heartbeat service (DisableMembershipHeartbeat), so no beat source and no fence
-        var timeProvider = new FakeTimeProvider();
-        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), timeProvider: timeProvider);
+        var realTime = new FakeTimeProvider();
+        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), realTimeProvider: realTime);
         var identity = await sut.RegisterAsync(AbortToken);
 
         // when
-        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        realTime.Advance(TimeSpan.FromSeconds(30));
 
         // then
         sut.Identity.Should().Be(identity);
@@ -462,10 +482,10 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_keep_identity_null_when_a_beat_is_accepted_after_the_fence_fired()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var store = new FakeMembershipStore { BlockOnHeartbeat = true };
         var source = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider());
-        using var sut = _CreateService(store, _FenceOptions(), timeProvider: timeProvider, source: source);
+        using var sut = _CreateService(store, _FenceOptions(), source: source, realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
         using var watcherCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
@@ -475,7 +495,7 @@ public sealed class MembershipServiceTests : TestBase
 
         // when: a beat is in flight while the fence fires, then the store accepts it late
         var beat = sut.HeartbeatAsync(AbortToken).AsTask();
-        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        realTime.Advance(TimeSpan.FromSeconds(2));
         store.HeartbeatRelease.TrySetResult();
         var accepted = await beat.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         await watching;
@@ -529,12 +549,12 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_not_rearm_the_fence_after_dispose()
     {
         // given: a beat still in flight when the host disposes the service
-        var timeProvider = new FakeTimeProvider();
+        var realTime = new FakeTimeProvider();
         var options = _FenceOptions();
         options.MembershipLostBehavior = MembershipLostBehavior.StopApplication;
         var store = new FakeMembershipStore();
         var lifetime = new FakeHostApplicationLifetime();
-        var sut = _CreateService(store, options, lifetime, timeProvider: timeProvider);
+        var sut = _CreateService(store, options, lifetime, realTimeProvider: realTime);
         sut.EnableSelfFence();
         await sut.RegisterAsync(AbortToken);
         store.BlockOnHeartbeat = true;
@@ -544,7 +564,7 @@ public sealed class MembershipServiceTests : TestBase
         // when: the beat lands after dispose and the old deadline passes
         store.HeartbeatRelease.TrySetResult();
         await beat.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        timeProvider.Advance(TimeSpan.FromSeconds(10));
+        realTime.Advance(TimeSpan.FromSeconds(10));
 
         // then: no timer came back to stop the application after shutdown
         lifetime.StopApplicationCalled.Should().BeFalse();
@@ -662,7 +682,8 @@ public sealed class MembershipServiceTests : TestBase
         IHostApplicationLifetime? lifetime = null,
         string nodeId = "node-a",
         TimeProvider? timeProvider = null,
-        MembershipEventSource? source = null
+        MembershipEventSource? source = null,
+        TimeProvider? realTimeProvider = null
     )
     {
         return new MembershipService(
@@ -671,6 +692,7 @@ public sealed class MembershipServiceTests : TestBase
             options ?? new CoordinationOptions(),
             source ?? new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider()),
             timeProvider ?? new FakeTimeProvider(),
+            realTimeProvider ?? new FakeTimeProvider(),
             lifetime,
             NullLogger<MembershipService>.Instance
         );
