@@ -17,8 +17,9 @@ namespace Headless.Api;
 /// ignores CORS: an origin a CORS policy allows is still refused. For Minimal API endpoints, route groups, or every
 /// controller at once, use the <c>RequireSameOrigin()</c> endpoint convention from <c>Headless.Api</c>. When both
 /// apply, the attribute's <see cref="MissingOriginPolicy"/> wins, and an action's attribute wins over its
-/// controller's. MVC runs the attribute as a filter, so on a Minimal API handler it guards nothing: use the
-/// convention there.
+/// controller's, so <see cref="AllowCrossOriginAttribute"/> on one action exempts it from a guarded controller.
+/// MVC runs the attribute as a filter, so on a Minimal API handler it guards nothing and leaves a convention's policy
+/// unchanged: use the convention there.
 /// </remarks>
 [PublicAPI]
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
@@ -38,13 +39,9 @@ public sealed class RequireSameOriginAttribute : Attribute, IAuthorizationFilter
         Argument.IsNotNull(context);
 
         // The routed endpoint lists the controller's and the action's attributes and any MapControllers() convention;
-        // resolving over all of them gives the action's own attribute the say and keeps this filter and the
-        // convention's check on one answer.
-        var deciding = context.HttpContext.GetEndpoint()?.Metadata is { } metadata
-            ? SameOriginGuard.Resolve(metadata) ?? this
-            : this;
-
-        if (!SameOriginRequest.IsAllowed(context.HttpContext.Request, deciding.MissingOriginPolicy))
+        // resolving over all of them gives the action's own attribute the say, honors an [AllowCrossOrigin], and keeps
+        // this filter and the convention's check on one answer.
+        if (!SameOriginGuard.IsAllowed(context.HttpContext, this))
         {
             context.Result = new ObjectResult(SameOriginGuard.CreateRefusal(context.HttpContext))
             {

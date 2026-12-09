@@ -27,7 +27,7 @@ public sealed class SameOriginRequestTests : TestBase
     [InlineData("GET", "https://other.example.com")] // a sibling subdomain is same-site, not same-origin
     [InlineData("GET", "http://app.example.com")] // another scheme
     [InlineData("GET", "https://app.example.com:8443")] // another port
-    [InlineData("GET", "null")] // the opaque origin of a sandboxed frame or a file page
+    [InlineData("GET", "null")] // the opaque origin of a sandboxed frame or a file page, with no fetch marker
     [InlineData("GET", "https://app.example.com/")] // not a serialized origin
     [InlineData("GET", "https://app.example.com:443")] // a browser never spells out the default port
     public void should_refuse_a_request_whose_origin_is_not_its_own_on_any_method(string method, string origin)
@@ -75,6 +75,38 @@ public sealed class SameOriginRequestTests : TestBase
             origin: "https://app.example.com",
             fetchSite: "cross-site"
         );
+
+        SameOriginRequest.IsAllowed(request).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("same-origin")]
+    [InlineData(" Same-Origin ")]
+    public void should_pass_an_opaque_origin_the_browser_marks_as_same_origin(string fetchSite)
+    {
+        // A page served with Referrer-Policy: no-referrer sends Origin: null on its own form posts.
+        var request = _Request("POST", "https", "app.example.com", origin: "null", fetchSite: fetchSite);
+
+        SameOriginRequest.IsAllowed(request).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("null", "cross-site")] // a sandboxed frame on another site
+    [InlineData("null", "same-site")]
+    [InlineData("null", "none")]
+    [InlineData("NULL", "same-origin")] // the opaque origin serializes as lowercase 'null' only
+    public void should_refuse_an_opaque_origin_without_a_same_origin_fetch_marker(string origin, string fetchSite)
+    {
+        var request = _Request("POST", "https", "app.example.com", origin: origin, fetchSite: fetchSite);
+
+        SameOriginRequest.IsAllowed(request, MissingOriginPolicy.Allow).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_refuse_an_opaque_origin_when_any_fetch_marker_is_not_same_origin()
+    {
+        var request = _Request("POST", "https", "app.example.com", origin: "null");
+        request.Headers["Sec-Fetch-Site"] = new(["same-origin", "cross-site"]);
 
         SameOriginRequest.IsAllowed(request).Should().BeFalse();
     }

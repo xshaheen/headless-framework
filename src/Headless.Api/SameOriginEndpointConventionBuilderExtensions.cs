@@ -7,7 +7,8 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Api;
 
 /// <summary>
-/// Extension members on <see cref="IEndpointConventionBuilder"/> that refuse cross-site requests to an endpoint.
+/// Extension members on <see cref="IEndpointConventionBuilder"/> that refuse cross-site requests to an endpoint, or
+/// exempt one from a surrounding guard.
 /// </summary>
 [PublicAPI]
 public static class SameOriginEndpointConventionBuilderExtensions
@@ -30,7 +31,8 @@ public static class SameOriginEndpointConventionBuilderExtensions
         /// exact and ignores CORS: an origin a CORS policy allows, even one of its <c>AllowedOriginTemplates</c>, is
         /// still refused. Works on Minimal API endpoints, route groups, and <c>MapControllers()</c>; for one MVC action,
         /// use <c>[RequireSameOrigin]</c> from <c>Headless.Api.Mvc</c>, which wins over this convention on that action.
-        /// When a group and an endpoint inside it both call it, the endpoint's policy wins.
+        /// When a group and an endpoint inside it both call it, the endpoint's policy wins, and
+        /// <see cref="AllowCrossOrigin"/> or <c>[AllowCrossOrigin]</c> exempts one endpoint under the guard.
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
         public TBuilder RequireSameOrigin(
@@ -54,20 +56,44 @@ public static class SameOriginEndpointConventionBuilderExtensions
                 }
 
                 endpoint.RequestDelegate = context =>
-                {
-                    var deciding = context.GetEndpoint()?.Metadata is { } metadata
-                        ? SameOriginGuard.Resolve(metadata) ?? requirement
-                        : requirement;
-
-                    return SameOriginRequest.IsAllowed(context.Request, deciding.MissingOriginPolicy)
+                    SameOriginGuard.IsAllowed(context, requirement)
                         ? next(context)
                         : SameOriginGuard.WriteRefusalAsync(context);
-                };
             });
 
             return builder;
         }
+
+        /// <summary>
+        /// Exempts the endpoint, or every endpoint of the group, from a surrounding same-origin guard, so a request
+        /// from any origin reaches it. Use it on an endpoint another site posts to from the browser, such as a payment
+        /// or sign-in provider's callback, inside a group or <c>MapControllers()</c> call that
+        /// <see cref="RequireSameOrigin"/> guards.
+        /// </summary>
+        /// <returns>The same endpoint convention builder.</returns>
+        /// <remarks>
+        /// It follows the same order as <see cref="RequireSameOrigin"/>: an endpoint's call wins over its group's, so
+        /// <c>RequireSameOrigin()</c> on an endpoint inside an exempted group guards that endpoint again. On
+        /// <c>MapControllers()</c> it loses to an MVC action's or controller's <c>[RequireSameOrigin]</c>. The
+        /// exempted endpoint gets no other protection from the guard: authenticate the callback by its own means, such
+        /// as a signed payload or a state parameter. It changes nothing about CORS.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+        public TBuilder AllowCrossOrigin()
+        {
+            Argument.IsNotNull(builder);
+
+            builder.Add(static endpoint => endpoint.Metadata.Add(_AllowCrossOrigin));
+
+            return builder;
+        }
     }
+
+    // The exemption carries no state, so one instance serves every endpoint. It is not an Attribute, so a declared
+    // [RequireSameOrigin] or [AllowCrossOrigin] still wins over it.
+    private static readonly AllowCrossOriginConvention _AllowCrossOrigin = new();
+
+    private sealed class AllowCrossOriginConvention : IAllowCrossOriginMetadata;
 
     private sealed class SameOriginRequirement(MissingOriginPolicy missingOriginPolicy) : ISameOriginMetadata
     {

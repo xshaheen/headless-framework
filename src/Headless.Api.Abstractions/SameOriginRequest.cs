@@ -29,11 +29,16 @@ public static class SameOriginRequest
     /// </param>
     /// <returns>
     /// <see langword="false"/> on any method when <c>Origin</c> names an origin other than the request's own scheme,
-    /// host, and port, or is not a single serialized origin (the opaque <c>Origin: null</c> included), or when
-    /// <c>Sec-Fetch-Site</c> is <c>same-site</c> or <c>cross-site</c>. A request with neither header is answered by
+    /// host, and port, or is not a single serialized origin, or when <c>Sec-Fetch-Site</c> is <c>same-site</c> or
+    /// <c>cross-site</c>. The opaque <c>Origin: null</c> passes only when the browser also marks the request
+    /// <c>Sec-Fetch-Site: same-origin</c>. A request with neither header is answered by
     /// <paramref name="missingOriginPolicy"/>. Otherwise <see langword="true"/>.
     /// </returns>
     /// <remarks>
+    /// A page served with <c>Referrer-Policy: no-referrer</c> sends <c>Origin: null</c> on its own form posts. The
+    /// browser sets <c>Sec-Fetch-Site</c> and a page cannot forge it, so <c>same-origin</c> there places the request;
+    /// a sandboxed frame or a <c>file:</c> page sends <c>Origin: null</c> with <c>cross-site</c>, or with no
+    /// <c>Sec-Fetch-Site</c> at all, and stays refused.
     /// The match is exact: a sibling subdomain is refused even though it is same-site and a CORS policy's
     /// <c>AllowedOriginTemplates</c> admits it, because a page on a sibling subdomain still receives the site's
     /// <c>SameSite</c> cookies. Behind a reverse proxy, apply its forwarded headers before the check
@@ -56,7 +61,7 @@ public static class SameOriginRequest
             return missingOriginPolicy == MissingOriginPolicy.Allow || _IsSafeMethod(request.Method);
         }
 
-        if (origins.Count != 0 && !_IsOwnOrigin(request, origins))
+        if (origins.Count != 0 && !_IsOwnOrigin(request, origins) && !_IsOpaqueOriginOfOwnPage(origins, fetchSites))
         {
             return false;
         }
@@ -192,6 +197,25 @@ public static class SameOriginRequest
         return string.Equals(origin.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase)
             && string.Equals(origin.Host, request.Host.Host, StringComparison.OrdinalIgnoreCase)
             && origin.Port == requestPort;
+    }
+
+    // 'Origin: null' alone says nothing about where the request came from; the browser's own same-origin marker does.
+    private static bool _IsOpaqueOriginOfOwnPage(StringValues origins, StringValues fetchSites)
+    {
+        if (origins.Count != 1 || !string.Equals(origins[0], "null", StringComparison.Ordinal) || fetchSites.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var site in fetchSites)
+        {
+            if (!site.AsSpan().Trim().Equals("same-origin", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool _IsSafeMethod(string method)

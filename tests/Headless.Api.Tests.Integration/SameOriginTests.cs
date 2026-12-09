@@ -17,7 +17,8 @@ namespace Tests;
 
 /// <summary>
 /// The same-origin guard on a real host: the <c>RequireSameOrigin()</c> convention on Minimal API endpoints, groups,
-/// and <c>MapControllers()</c>, the <c>[RequireSameOrigin]</c> MVC attribute, and which of them decides when both apply.
+/// and <c>MapControllers()</c>, the <c>[RequireSameOrigin]</c> MVC attribute, the <c>AllowCrossOrigin()</c> and
+/// <c>[AllowCrossOrigin]</c> exemptions, and which of them decides when several apply.
 /// </summary>
 public sealed class SameOriginTests : TestBase
 {
@@ -298,7 +299,163 @@ public sealed class SameOriginTests : TestBase
         await _ShouldBeRefusedAsync(strict);
     }
 
+    [Fact]
+    public async Task should_pass_an_opaque_origin_only_when_the_browser_marks_the_post_same_origin()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application =>
+            application.MapPost("/write", _Ok).RequireSameOrigin()
+        );
+        using var client = _CreateClient(app);
+
+        // when - a no-referrer page posting to itself, and a sandboxed frame on another site
+        using var ownPage = await _SendAsync(
+            client,
+            HttpMethod.Post,
+            "/write",
+            origin: "null",
+            fetchSite: "same-origin"
+        );
+        using var sandboxed = await _SendAsync(
+            client,
+            HttpMethod.Post,
+            "/write",
+            origin: "null",
+            fetchSite: "cross-site"
+        );
+
+        // then
+        ownPage.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(sandboxed);
+    }
+
+    [Fact]
+    public async Task should_pass_a_cross_site_post_to_an_endpoint_exempted_inside_a_guarded_group()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application =>
+        {
+            var group = application.MapGroup("/account").RequireSameOrigin();
+            group.MapPost("/callback", _Ok).AllowCrossOrigin();
+            group.MapPost("/declared-callback", [AllowCrossOrigin] () => _Ok());
+            group.MapPost("/email", _Ok);
+        });
+        using var client = _CreateClient(app);
+
+        // when
+        using var callback = await _SendCrossSitePostAsync(client, "/account/callback");
+        using var declared = await _SendCrossSitePostAsync(client, "/account/declared-callback");
+        using var guarded = await _SendCrossSitePostAsync(client, "/account/email");
+
+        // then
+        callback.StatusCode.Should().Be(HttpStatusCode.OK);
+        declared.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(guarded);
+    }
+
+    [Fact]
+    public async Task should_guard_an_endpoint_that_opts_back_in_inside_an_exempted_group()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application =>
+        {
+            var callbacks = application
+                .MapGroup("/guarded")
+                .RequireSameOrigin()
+                .MapGroup("/callbacks")
+                .AllowCrossOrigin();
+            callbacks.MapPost("/open", _Ok);
+            callbacks.MapPost("/strict", _Ok).RequireSameOrigin();
+        });
+        using var client = _CreateClient(app);
+
+        // when
+        using var open = await _SendCrossSitePostAsync(client, "/guarded/callbacks/open");
+        using var strict = await _SendCrossSitePostAsync(client, "/guarded/callbacks/strict");
+
+        // then
+        open.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(strict);
+    }
+
+    [Fact]
+    public async Task should_not_let_a_guard_attribute_on_a_minimal_api_handler_loosen_its_group()
+    {
+        // given - MVC runs [RequireSameOrigin] as a filter, so on a Minimal API handler it must not decide either
+        await using var app = await _CreateAppAsync(application =>
+            application
+                .MapGroup("/group")
+                .RequireSameOrigin()
+                .MapPost("/write", [RequireSameOrigin(MissingOriginPolicy = MissingOriginPolicy.Allow)] () => _Ok())
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var headerless = await _SendAsync(client, HttpMethod.Post, "/group/write");
+
+        // then
+        await _ShouldBeRefusedAsync(headerless);
+    }
+
+    [Fact]
+    public async Task should_let_an_exempting_action_attribute_win_over_its_guarded_controller_and_back()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application => application.MapControllers());
+        using var client = _CreateClient(app);
+
+        // when
+        using var exempted = await _SendCrossSitePostAsync(client, "/same-origin-exempt-mvc/callback");
+        using var guarded = await _SendCrossSitePostAsync(client, "/same-origin-exempt-mvc/guarded");
+        using var open = await _SendCrossSitePostAsync(client, "/cross-origin-mvc/open");
+        using var strict = await _SendCrossSitePostAsync(client, "/cross-origin-mvc/strict");
+
+        // then
+        exempted.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(guarded);
+        open.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(strict);
+    }
+
+    [Fact]
+    public async Task should_let_an_exempting_action_attribute_win_over_a_map_controllers_guard()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application => application.MapControllers().RequireSameOrigin());
+        using var client = _CreateClient(app);
+
+        // when
+        using var callback = await _SendCrossSitePostAsync(client, "/same-origin-mvc/callback");
+        using var plain = await _SendCrossSitePostAsync(client, "/same-origin-mvc/plain");
+
+        // then
+        callback.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRefusedAsync(plain);
+    }
+
+    [Fact]
+    public async Task should_let_a_guard_attribute_win_over_a_map_controllers_exemption()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application => application.MapControllers().AllowCrossOrigin());
+        using var client = _CreateClient(app);
+
+        // when
+        using var guarded = await _SendCrossSitePostAsync(client, "/same-origin-mvc/guarded");
+        using var plain = await _SendCrossSitePostAsync(client, "/same-origin-mvc/plain");
+
+        // then
+        await _ShouldBeRefusedAsync(guarded);
+        plain.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
     private static IResult _Ok() => Results.Ok(new { Value = "ok" });
+
+    // What a browser sends when a page on another site submits a form to the endpoint.
+    private static Task<HttpResponseMessage> _SendCrossSitePostAsync(HttpClient client, string path)
+    {
+        return _SendAsync(client, HttpMethod.Post, path, origin: _Foreign, fetchSite: "cross-site");
+    }
 
     private static string _OwnOrigin(WebApplication app) => app.Urls.Single();
 
@@ -399,6 +556,36 @@ public sealed class SameOriginController : ControllerBase
 
     [HttpPost("plain")]
     public IActionResult Plain() => Ok(new { Value = "ok" });
+
+    [HttpPost("callback")]
+    [AllowCrossOrigin]
+    public IActionResult Callback() => Ok(new { Value = "ok" });
+}
+
+[ApiController]
+[Route("same-origin-exempt-mvc")]
+[RequireSameOrigin]
+public sealed class SameOriginExemptActionController : ControllerBase
+{
+    [HttpPost("callback")]
+    [AllowCrossOrigin]
+    public IActionResult Callback() => Ok(new { Value = "ok" });
+
+    [HttpPost("guarded")]
+    public IActionResult Guarded() => Ok(new { Value = "ok" });
+}
+
+[ApiController]
+[Route("cross-origin-mvc")]
+[AllowCrossOrigin]
+public sealed class CrossOriginController : ControllerBase
+{
+    [HttpPost("open")]
+    public IActionResult Open() => Ok(new { Value = "ok" });
+
+    [HttpPost("strict")]
+    [RequireSameOrigin]
+    public IActionResult Strict() => Ok(new { Value = "ok" });
 }
 
 [ApiController]
