@@ -154,8 +154,17 @@ internal sealed class ProblemDetailsCreator(
         return problemDetails;
     }
 
-    public ProblemDetails TooManyRequests(int retryAfterSeconds, string? detail = null, ErrorDescriptor? error = null)
+    public ProblemDetails TooManyRequests(
+        int retryAfterSeconds,
+        string? detail = null,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    )
     {
+        Argument.IsPositive(limit);
+        Argument.IsPositive(windowSeconds);
+
         var problemDetails = new ProblemDetails
         {
             Status = StatusCodes.Status429TooManyRequests,
@@ -163,6 +172,16 @@ internal sealed class ProblemDetailsCreator(
             Detail = detail ?? Messages.problem_too_many_requests,
             Extensions = { ["retryAfter"] = retryAfterSeconds },
         };
+
+        if (limit.HasValue)
+        {
+            problemDetails.Extensions["limit"] = limit.Value;
+        }
+
+        if (windowSeconds.HasValue)
+        {
+            problemDetails.Extensions["windowSeconds"] = windowSeconds.Value;
+        }
 
         _SetError(problemDetails, error);
         _Normalize(problemDetails);

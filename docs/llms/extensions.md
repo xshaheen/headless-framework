@@ -309,7 +309,7 @@ var amount = new MoneyAmount(9.875m).GetRounded(); // 9.88 (MidpointRounding.ToE
 - **Generated primitives** (`IPrimitive<T>`): `UserId`, `AccountId`, `MoneyAmount`, `Month` (1 to 12), and `PhoneNumber`.
 - **Value objects:** `Money`, `GeoCoordinate` and `FullGeoCoordinate` (range-checked latitude and longitude, Haversine distance), `Range<T>` (inclusive and exclusive containment, overlap), `PreferredLocale`, and `TimeUnit` (duration strings).
 - **Paging and collections:** `IndexPageRequest` (a sealed request with required `Index` and `Size`, so JSON and model binding create it directly) and `IndexPage<T>` (offset), `ContinuationPageRequest` (a base class: derive your query from it) and `ContinuationPage<T>` (cursor), and `CollectionEnvelope<T>` (unpaged `{ "items": [...] }` wrapper with `CollectionEnvelope.Empty<T>()`, `From`, `FromArray`, `FromList`, `FromHashSet`, and `FromEnumerable` factories), each with `Select` and `Where` projection; `PageMetadata`, `OrderBy`, `IHasOrderByRequest`, and `IHasMultiOrderByRequest`.
-- **Other:** `ExtraProperties` and `IHasExtraProperties`, `Locales` and `LocaleAttribute`, `AsyncEvent<T>`, `NameValue` and `NameValue<T>`, `File` and `Image`, and `TenantInformation`.
+- **Other:** `ExtraProperties` and `IHasExtraProperties`, `Locales` and `LocaleAttribute`, `AsyncEvent<T>`, `NameValue` and `NameValue<T>`, `File` and `Image`, `TenantInformation`, and `RateLimitMetadataNames` (shared lease metadata keys for rate-limit `Limit` and `Window`).
 
 ### Configuration
 

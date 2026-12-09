@@ -42,6 +42,44 @@ public sealed class HeadlessRateLimitingTests : TestBase
         using var body = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync(AbortToken));
         body.RootElement.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status429TooManyRequests);
         body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be((int)retryAfter.TotalSeconds);
+        body.RootElement.TryGetProperty("limit", out _).Should().BeFalse();
+        body.RootElement.TryGetProperty("windowSeconds", out _).Should().BeFalse();
+        body.RootElement.GetProperty("error")
+            .GetProperty("code")
+            .GetString()
+            .Should()
+            .Be(GeneralErrorCodes.RateLimitExceeded);
+    }
+
+    [Fact]
+    public async Task should_include_quota_metadata_when_the_rejecting_limiter_publishes_it()
+    {
+        // given
+        await using var limiter = PartitionedRateLimiter.Create<HttpContext, string>(_ =>
+            RateLimitPartition.Get(
+                "quota",
+                static _ => new RejectingQuotaLimiter(
+                    limit: 10,
+                    window: TimeSpan.FromMinutes(2),
+                    retryAfter: TimeSpan.FromSeconds(45)
+                )
+            )
+        );
+        await using var app = await _CreateAppAsync(limiter);
+        using var client = _CreateClient(app);
+
+        // when
+        using var rejected = await client.GetAsync("/data", AbortToken);
+
+        // then
+        rejected.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        rejected.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(45));
+
+        using var body = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status429TooManyRequests);
+        body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be(45);
+        body.RootElement.GetProperty("limit").GetInt32().Should().Be(10);
+        body.RootElement.GetProperty("windowSeconds").GetInt32().Should().Be(120);
         body.RootElement.GetProperty("error")
             .GetProperty("code")
             .GetString()
@@ -72,7 +110,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
     }
 
     // One permit per minute for every request, so the second request to any limited endpoint is rejected.
-    private async Task<WebApplication> _CreateAppAsync()
+    private async Task<WebApplication> _CreateAppAsync(PartitionedRateLimiter<HttpContext>? globalLimiter = null)
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -87,17 +125,19 @@ public sealed class HeadlessRateLimitingTests : TestBase
         builder.Services.AddRateLimiter(options =>
         {
             options.UseHeadlessProblemDetails();
-            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(_ =>
-                RateLimitPartition.GetFixedWindowLimiter(
-                    "all",
-                    _ => new FixedWindowRateLimiterOptions
-                    {
-                        PermitLimit = 1,
-                        Window = TimeSpan.FromMinutes(1),
-                        QueueLimit = 0,
-                    }
-                )
-            );
+            options.GlobalLimiter =
+                globalLimiter
+                ?? PartitionedRateLimiter.Create<HttpContext, string>(_ =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        "all",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 1,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                        }
+                    )
+                );
         });
 
         var app = builder.Build();
@@ -117,5 +157,57 @@ public sealed class HeadlessRateLimitingTests : TestBase
     private static HttpClient _CreateClient(WebApplication app)
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+    }
+
+    private sealed class RejectingQuotaLimiter(int limit, TimeSpan window, TimeSpan retryAfter) : RateLimiter
+    {
+        private readonly RateLimitLease _rejected = new QuotaLease(limit, window, retryAfter);
+
+        public override TimeSpan? IdleDuration => null;
+
+        public override RateLimiterStatistics? GetStatistics() => null;
+
+        protected override RateLimitLease AttemptAcquireCore(int permitCount) => _rejected;
+
+        protected override ValueTask<RateLimitLease> AcquireAsyncCore(
+            int permitCount,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(_rejected);
+
+        private sealed class QuotaLease(int limit, TimeSpan window, TimeSpan retryAfter) : RateLimitLease
+        {
+            public override bool IsAcquired => false;
+
+            public override IEnumerable<string> MetadataNames =>
+                [
+                    MetadataName.RetryAfter.Name,
+                    HeadlessRateLimitMetadata.Limit.Name,
+                    HeadlessRateLimitMetadata.Window.Name,
+                ];
+
+            public override bool TryGetMetadata(string metadataName, out object? metadata)
+            {
+                if (string.Equals(metadataName, MetadataName.RetryAfter.Name, StringComparison.Ordinal))
+                {
+                    metadata = retryAfter;
+                    return true;
+                }
+
+                if (string.Equals(metadataName, HeadlessRateLimitMetadata.Limit.Name, StringComparison.Ordinal))
+                {
+                    metadata = limit;
+                    return true;
+                }
+
+                if (string.Equals(metadataName, HeadlessRateLimitMetadata.Window.Name, StringComparison.Ordinal))
+                {
+                    metadata = window;
+                    return true;
+                }
+
+                metadata = null;
+                return false;
+            }
+        }
     }
 }

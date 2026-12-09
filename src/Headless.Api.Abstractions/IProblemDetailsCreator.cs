@@ -89,7 +89,24 @@ public interface IProblemDetailsCreator
     /// <param name="error">
     /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails TooManyRequests(int retryAfterSeconds, string? detail = null, ErrorDescriptor? error = null);
+    /// <param name="limit">
+    /// Optional maximum number of permits allowed per window. Written to <c>Extensions["limit"]</c> when supplied;
+    /// must be positive.
+    /// </param>
+    /// <param name="windowSeconds">
+    /// Optional length of the rate-limit window in whole seconds. Written to <c>Extensions["windowSeconds"]</c> when
+    /// supplied; must be positive.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="limit"/> or <paramref name="windowSeconds"/> is supplied and not positive.
+    /// </exception>
+    ProblemDetails TooManyRequests(
+        int retryAfterSeconds,
+        string? detail = null,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    );
 
     /// <summary>
     /// Builds a normalized 503 <see cref="ProblemDetails"/> for a dependency the request cannot
