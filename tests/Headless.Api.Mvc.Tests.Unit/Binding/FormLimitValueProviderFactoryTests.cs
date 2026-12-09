@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Binding;
 
@@ -100,6 +101,26 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
     }
 
     [Fact]
+    public async Task should_leave_the_form_to_mvc_when_bad_requests_are_not_thrown_to_the_exception_handler()
+    {
+        // given - ThrowOnBadRequest off: no exception handler, or the application turned it off
+        var httpContext = _CreateHttpContext(
+            _UrlEncoded,
+            new MemoryStream("a=1&b=2&c=3"u8.ToArray()),
+            throwOnBadRequest: false
+        );
+        var context = new ValueProviderFactoryContext(
+            new ActionContext(httpContext, new RouteData(), new ControllerActionDescriptor())
+        );
+
+        // when
+        await new FormLimitValueProviderFactory().CreateValueProviderAsync(context);
+
+        // then - MVC's own form value providers read it and answer 400, as a Minimal API endpoint does then
+        httpContext.Request.Body.Position.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_leave_a_dropped_connection_to_mvc_form_value_providers()
     {
         // given - the body read fails the way a client that disconnects mid-upload fails it
@@ -157,9 +178,20 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
         return new ValueProviderFactoryContext(controller);
     }
 
-    private static DefaultHttpContext _CreateHttpContext(string contentType, Stream body, int valueCountLimit = 2)
+    private static DefaultHttpContext _CreateHttpContext(
+        string contentType,
+        Stream body,
+        int valueCountLimit = 2,
+        bool throwOnBadRequest = true
+    )
     {
-        var httpContext = new DefaultHttpContext { Request = { ContentType = contentType, Body = body } };
+        var httpContext = new DefaultHttpContext
+        {
+            Request = { ContentType = contentType, Body = body },
+            RequestServices = new ServiceCollection()
+                .Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
+                .BuildServiceProvider(),
+        };
         httpContext.Features.Set<IFormFeature>(
             new FormFeature(httpContext.Request, new FormOptions { ValueCountLimit = valueCountLimit })
         );

@@ -3,6 +3,9 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Api.Options;
 
@@ -20,6 +23,11 @@ namespace Headless.Api.Options;
 /// other form error is left for MVC's providers to report as before.
 /// </para>
 /// <para>
+/// It follows <see cref="RouteHandlerOptions.ThrowOnBadRequest"/>, the switch that decides whether a Minimal API
+/// binding failure is thrown to the exception handler, so both stacks answer alike: with the switch off (no exception
+/// handler in the pipeline, or the application turned it off) MVC answers as it always has.
+/// </para>
+/// <para>
 /// An action whose filters removed MVC's form value providers, to stream a large upload without buffering it, is
 /// left alone: reading the form here would buffer it.
 /// </para>
@@ -28,16 +36,17 @@ internal sealed class FormLimitValueProviderFactory : IValueProviderFactory
 {
     public async Task CreateValueProviderAsync(ValueProviderFactoryContext context)
     {
-        var request = context.ActionContext.HttpContext.Request;
+        var httpContext = context.ActionContext.HttpContext;
+        var request = httpContext.Request;
 
-        if (!request.HasFormContentType || !_ReadsForm(context.ActionContext))
+        if (!request.HasFormContentType || !_ThrowsToHandler(httpContext) || !_ReadsForm(context.ActionContext))
         {
             return;
         }
 
         try
         {
-            await request.ReadFormAsync(context.ActionContext.HttpContext.RequestAborted).ConfigureAwait(false);
+            await request.ReadFormAsync(httpContext.RequestAborted).ConfigureAwait(false);
         }
         catch (InvalidDataException e) when (FormLimitExceeded.Is(e))
         {
@@ -54,6 +63,10 @@ internal sealed class FormLimitValueProviderFactory : IValueProviderFactory
             // with its own status instead of the 400 those providers would file it as.
         }
     }
+
+    // Without an exception handler a thrown failure reaches the server, which closes the connection.
+    private static bool _ThrowsToHandler(HttpContext httpContext) =>
+        httpContext.RequestServices.GetService<IOptions<RouteHandlerOptions>>()?.Value.ThrowOnBadRequest == true;
 
     private static bool _ReadsForm(ActionContext actionContext)
     {

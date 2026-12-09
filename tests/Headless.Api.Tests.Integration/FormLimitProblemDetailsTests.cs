@@ -92,8 +92,10 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
     }
 
-    [Fact]
-    public async Task should_keep_the_bad_request_problem_when_use_headless_runs_no_exception_handler()
+    [Theory]
+    [InlineData("/mvc/form-limits/fields")]
+    [InlineData("/minimal/form-limits/fields")]
+    public async Task should_keep_the_bad_request_problem_when_use_headless_runs_no_exception_handler(string path)
     {
         // given - without the exception handler a thrown binding failure would reach the server and close the connection
         await using var app = await _CreateAppAsync(useExceptionHandler: false);
@@ -101,7 +103,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         using var content = _CreateForm(_TooManyFields);
 
         // when
-        using var response = await client.PostAsync("/minimal/form-limits/fields", content, AbortToken);
+        using var response = await client.PostAsync(path, content, AbortToken);
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -125,17 +127,19 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData(_TooManyFields)]
-    [InlineData(_OversizedFile)]
-    public async Task should_keep_the_bare_bad_request_when_the_app_turns_throw_on_bad_request_off(string form)
+    [InlineData("/mvc/form-limits/fields", _TooManyFields)]
+    [InlineData("/mvc/form-limits/file", _OversizedFile)]
+    [InlineData("/minimal/form-limits/fields", _TooManyFields)]
+    [InlineData("/minimal/form-limits/file", _OversizedFile)]
+    public async Task should_answer_bad_request_on_both_stacks_when_the_app_turns_throw_on_bad_request_off(
+        string path,
+        string form
+    )
     {
-        // given - the request delegate factory then answers 400 itself and keeps the cause from the handler
+        // given - the request delegate factory then answers 400 itself, and MVC follows the same switch
         await using var app = await _CreateAppAsync(throwOnBadRequest: false);
         using var client = _CreateClient(app);
         using var content = _CreateForm(form);
-        var path = string.Equals(form, _TooManyFields, StringComparison.Ordinal)
-            ? "/minimal/form-limits/fields"
-            : "/minimal/form-limits/file";
 
         // when
         using var response = await client.PostAsync(path, content, AbortToken);

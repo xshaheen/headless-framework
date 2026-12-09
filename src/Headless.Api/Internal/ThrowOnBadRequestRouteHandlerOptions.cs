@@ -20,8 +20,9 @@ namespace Headless.Api;
 /// <para>
 /// Throwing is safe only where the exception handler middleware runs: without it, the exception reaches the server,
 /// which closes the connection. <c>UseHeadless</c> sets <see cref="Enabled"/> to <see langword="false"/> when its
-/// exception handler step is off, which leaves ASP.NET Core's default in place. The options are read when the
-/// endpoints are first built, after the pipeline is configured.
+/// exception handler step is off, which leaves ASP.NET Core's default in place. ASP.NET Core reads the option at the
+/// first Minimal API <c>Map*</c> call, so that applies only when <c>UseHeadless</c> runs before any endpoint is mapped,
+/// the order the guide prescribes. MVC's form-limit check reads the same option, so both stacks answer alike.
 /// </para>
 /// </remarks>
 internal sealed class ThrowOnBadRequestRouteHandlerOptions : IConfigureOptions<RouteHandlerOptions>
