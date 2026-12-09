@@ -129,7 +129,7 @@ public sealed class FeatureValueStore(
         }
 
         await FeatureValueCacheInvalidation
-            .SyncAsync(cache, _repository, [name], providerName, providerKey, CancellationToken.None)
+            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, logger)
             .ConfigureAwait(false);
     }
 
@@ -190,7 +190,7 @@ public sealed class FeatureValueStore(
             }
 
             await FeatureValueCacheInvalidation
-                .SyncAsync(cache, _repository, names, providerName, providerKey, CancellationToken.None)
+                .SyncOrRemoveThenThrowAsync(cache, _repository, names, providerName, providerKey, logger)
                 .ConfigureAwait(false);
 
             return;
@@ -281,13 +281,13 @@ public sealed class FeatureValueStore(
             if (scope == requestedScope)
             {
                 await FeatureValueCacheInvalidation
-                    .SyncAsync(
+                    .SyncOrRemoveThenThrowAsync(
                         cache,
                         _repository,
                         [name],
                         scope.ProviderName,
                         scope.ProviderKey,
-                        CancellationToken.None
+                        logger
                     )
                     .ConfigureAwait(false);
 

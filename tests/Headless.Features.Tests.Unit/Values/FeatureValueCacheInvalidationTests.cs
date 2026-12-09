@@ -100,6 +100,40 @@ public sealed class FeatureValueCacheInvalidationTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_rethrow_the_sync_fault_and_log_the_removal_failure_when_a_throwing_sync_cannot_remove()
+    {
+        // given a store read that fails and a cache that then rejects the removal
+        var cache = Substitute.For<ICache>();
+        cache
+            .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal));
+        cache
+            .RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, _Key, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("store down"));
+
+        // when
+        var act = async () =>
+            await FeatureValueCacheInvalidation.SyncOrRemoveThenThrowAsync(
+                cache,
+                _repository,
+                _Names,
+                _Provider,
+                _Key,
+                _logs.CreateLogger("features")
+            );
+
+        // then the caller sees the store fault, not the removal's, and the removal failure is logged
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("store down");
+        _logs
+            .Entries.Select(entry => (entry.Level, entry.EventId.Name, entry.Exception?.Message))
+            .Should()
+            .Equal((LogLevel.Error, "FailedToRemoveFeatureCacheAfterFailedSync", "cache down"));
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         _cache.Dispose();

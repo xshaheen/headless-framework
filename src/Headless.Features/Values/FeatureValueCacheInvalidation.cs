@@ -134,6 +134,45 @@ internal static class FeatureValueCacheInvalidation
             logger.LogFailedToInvalidateFeatureCache(exception, names.Count);
         }
 
+        await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <see cref="SyncAsync"/> and, when it fails, removes the entries of <paramref name="names"/> before rethrowing
+    /// the fault, so a caller that sees the failure does not also leave the value the write replaced cached until it
+    /// expires. A failed removal is logged and the sync fault is still the one thrown.
+    /// </summary>
+    /// <remarks>The fill window described on <see cref="SyncOrRemoveAsync"/> applies here too.</remarks>
+    public static async ValueTask SyncOrRemoveThenThrowAsync(
+        ICache cache,
+        IFeatureValueRecordRepository repository,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string? providerKey,
+        ILogger logger
+    )
+    {
+        try
+        {
+            await SyncAsync(cache, repository, names, providerName, providerKey, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+
+            throw;
+        }
+    }
+
+    private static async ValueTask _RemoveAsync(
+        ICache cache,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string? providerKey,
+        ILogger logger
+    )
+    {
         try
         {
             await cache
@@ -143,7 +182,7 @@ internal static class FeatureValueCacheInvalidation
                 )
                 .ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // The commit is durable; a cache fault must not turn it into a reported failure.
+#pragma warning disable CA1031 // A removal fault must neither fail a durable write nor replace the fault being rethrown.
         catch (Exception exception)
 #pragma warning restore CA1031
         {
