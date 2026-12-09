@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Checks;
 using Headless.Messaging.InMemory;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.InMemory;
 using Headless.Messaging.Testing.Internal;
 using Headless.UnitOfWork;
@@ -629,8 +631,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     // -------------------------------------------------------------------------
 
     /// <summary>
-    /// Waits for in-flight messaging work to settle, then resets all in-memory messaging state: recorded
-    /// observations, pending transport messages, and persisted storage rows. Call between tests that share a harness.
+    /// Waits for in-flight messaging work to settle, then resets the harness: recorded observations, pending
+    /// transport messages, and, on in-memory storage, the stored rows. Call between tests that share a harness.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -639,7 +641,16 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// synchronous clear would race that tail, so this method first waits until no published row is
     /// <c>Scheduled</c> or <c>Queued</c> and no received row is <c>Scheduled</c> — those states bracket every
     /// send and every consumer execution — then drops transport messages no consumer has picked up, waits once
-    /// more for anything picked up in between, and only then clears observations and storage.
+    /// more for anything picked up in between, and only then clears observations and in-memory storage.
+    /// </para>
+    /// <para>
+    /// The wait reads the registered storage through its <see cref="IMonitoringApi"/>, so it holds on every storage.
+    /// A relational store keeps its rows after the reset, and the wait counts every row in its tables: a row another
+    /// host or an earlier test left <c>Scheduled</c> holds the reset until the timeout. Give each harness a database
+    /// or schema of its own. A row an open transaction is moving out of an in-flight state, such as a received row
+    /// whose inbox commit is in progress, still counts as in flight on every engine. On SQL Server without snapshot
+    /// reads, any messaging row an open transaction has written holds the reset, so a reset called while the test's own
+    /// transaction holds one times out.
     /// </para>
     /// <para>
     /// A publish that is not yet due is clock-parked and is not awaited: the dispatcher stores it as <c>Queued</c>
@@ -656,30 +667,32 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <exception cref="TimeoutException">In-flight work did not settle within <paramref name="timeout"/>.</exception>
     public async Task ResetAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
-        var storage = ServiceProvider.GetService<InMemoryDataStorage>();
+        // Read through the monitoring API rather than a storage type, so a relational store is drained as the
+        // in-memory one is.
+        var monitoring = ServiceProvider.GetService<IDataStorage>()?.GetMonitoringApi();
         // The dispatcher decides when a parked publish is due on the host clock, which a test host may fake.
         var hostClock = ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
         var waitBudget = timeout ?? DefaultTimeout;
         var startedAt = TimeProvider.System.GetTimestamp();
 
-        if (storage is not null)
+        if (monitoring is not null)
         {
-            await _WaitForStorageIdleAsync(storage, hostClock, startedAt, waitBudget, cancellationToken)
+            await _WaitForStorageIdleAsync(monitoring, hostClock, startedAt, waitBudget, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         ServiceProvider.GetService<MemoryQueue>()?.DrainAllPendingMessages();
 
-        if (storage is not null)
+        if (monitoring is not null)
         {
             // A consumer that dequeued a message just before the drain stores its received row next; the second
             // wait covers that hand-off instead of clearing underneath it.
-            await _WaitForStorageIdleAsync(storage, hostClock, startedAt, waitBudget, cancellationToken)
+            await _WaitForStorageIdleAsync(monitoring, hostClock, startedAt, waitBudget, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         _store.Clear();
-        storage?.Clear();
+        ServiceProvider.GetService<InMemoryDataStorage>()?.Clear();
     }
 
     // -------------------------------------------------------------------------
@@ -859,8 +872,41 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
     private static readonly TimeSpan _ResetPollInterval = TimeSpan.FromMilliseconds(5);
 
+    // The states that bracket work still running on a dispatcher thread: a published row is Scheduled from store until
+    // after the send and its Published observation, and a received row is Scheduled from admission until after the
+    // consumer and its Consumed/Faulted observation. A Queued published row is a delayed publish due within a minute;
+    // it counts only once due on the host clock, because until then the dispatcher parks it and no thread works on it.
+    private static readonly MessageListQuery _ScheduledPublishes = new()
+    {
+        MessageType = MessageType.Publish,
+        Status = StatusName.Scheduled,
+    };
+
+    private static readonly MessageListQuery _QueuedPublishes = new()
+    {
+        MessageType = MessageType.Publish,
+        Status = StatusName.Queued,
+    };
+
+    private static readonly MessageListQuery _ScheduledReceives = new()
+    {
+        MessageType = MessageType.Subscribe,
+        Status = StatusName.Scheduled,
+    };
+
+    private const int _DescribedRowLimit = 10;
+
+    // One storage read runs for what is left of the timeout, within these bounds. A read that waits on a row an open
+    // transaction holds (SQL Server without snapshot reads) is cut off and counts as in flight, so the reset polls to its
+    // own timeout instead of blocking until that transaction ends: the floor lets a reset whose budget is spent still
+    // read once, and the ceiling stays under the storage's default 30-second command timeout.
+    private static readonly TimeSpan _MinimumReadTime = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _MaximumReadTime = TimeSpan.FromSeconds(10);
+
+    private const string _HeldRowDescription = "a storage row an open transaction holds";
+
     private static async Task _WaitForStorageIdleAsync(
-        InMemoryDataStorage storage,
+        IMonitoringApi monitoring,
         TimeProvider hostClock,
         long startedAt,
         TimeSpan timeout,
@@ -871,19 +917,41 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var inFlight = _DescribeInFlightRows(storage, hostClock.GetUtcNow());
+            var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
+            var probe = await _ReadAsync(
+                    remaining,
+                    token => _HasInFlightWorkAsync(monitoring, hostClock.GetUtcNow(), token),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
-            if (inFlight.Count == 0)
+            if (probe is { Completed: true, Value: false })
             {
                 return;
             }
 
             if (TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
             {
+                // Name the rows when the storage answers; a held row cannot be read, so it is described instead.
+                var described = probe.Completed
+                    ? await _ReadAsync(
+                            TimeSpan.Zero,
+                            token => _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), token),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                    : default;
+
+                var failure = probe.Failure ?? described.Failure;
+                var inFlight =
+                    described.Completed ? string.Join(", ", described.Value.Take(_DescribedRowLimit))
+                    : failure is not null ? $"unknown, because the storage read failed: {failure.Message}"
+                    : _HeldRowDescription;
+
                 throw new TimeoutException(
-                    $"MessagingTestHarness.ResetAsync waited {timeout} for {inFlight.Count} in-flight message(s) "
-                        + $"that never settled: {string.Join(", ", inFlight.Take(10))}. "
-                        + "Await the matching WaitFor* first, or raise the timeout."
+                    $"MessagingTestHarness.ResetAsync waited {timeout} for in-flight messages that never settled: "
+                        + $"{inFlight}. Await the matching WaitFor* first, or raise the timeout.",
+                    failure
                 );
             }
 
@@ -894,42 +962,136 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Rows whose status brackets work still running on a dispatcher thread: a published row is Scheduled from
-    /// store until after the send and its Published observation, and a received row is Scheduled from admission
-    /// until after the consumer and its Consumed/Faulted observation. A Queued published row is a delayed publish
-    /// due within a minute; it counts only once its publish time has arrived on the host clock, because until
-    /// then the dispatcher parks it in its scheduler queue and no thread is working on it.
+    /// Runs <paramref name="read"/> for <paramref name="budget"/>, held between <see cref="_MinimumReadTime"/> and
+    /// <see cref="_MaximumReadTime"/>. A read cut off there, or failed by the store
+    /// (a deadlock victim or a command timeout while it waited on a held row), is reported as not completed, with the
+    /// store's exception, so the caller treats the storage as busy and reads again.
     /// </summary>
-    private static List<string> _DescribeInFlightRows(InMemoryDataStorage storage, DateTimeOffset now)
+    private static async Task<StorageRead<T>> _ReadAsync<T>(
+        TimeSpan budget,
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
     {
-        List<string> inFlight = [];
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        readTimeout.CancelAfter(
+            budget < _MinimumReadTime ? _MinimumReadTime
+            : budget > _MaximumReadTime ? _MaximumReadTime
+            : budget
+        );
 
-        foreach (var row in storage.PublishedMessages.Values)
+        try
         {
-            // For a published row, ExpiresAt carries the scheduled publish time (see InMemoryDataStorage._CreateRow
-            // and Dispatcher.EnqueueToScheduler); a Queued row with no time is treated as due.
-            var isInFlight = row.StatusName switch
-            {
-                StatusName.Scheduled => true,
-                StatusName.Queued => row.ExpiresAt is not { } publishAt || publishAt <= now,
-                _ => false,
-            };
+            return new StorageRead<T>(
+                Completed: true,
+                await read(readTimeout.Token).ConfigureAwait(false),
+                Failure: null
+            );
+        }
+        // A driver reports a command cancelled mid-read as its own exception type (SqlException on SQL Server), so the
+        // read's own cancellation, not the exception type, says it was waiting on a held row.
+        catch (Exception) when (readTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return new StorageRead<T>(Completed: false, Value: default!, Failure: null);
+        }
+        catch (DbException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new StorageRead<T>(Completed: false, Value: default!, exception);
+        }
+    }
 
-            if (isInFlight)
-            {
-                inFlight.Add($"published '{row.Name}' ({row.StatusName})");
-            }
+    private readonly record struct StorageRead<T>(bool Completed, T Value, DbException? Failure);
+
+    private static async Task<bool> _HasInFlightWorkAsync(
+        IMonitoringApi monitoring,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            await _AnyAsync(monitoring, _ScheduledPublishes, cancellationToken).ConfigureAwait(false)
+            || await _AnyAsync(monitoring, _ScheduledReceives, cancellationToken).ConfigureAwait(false)
+        )
+        {
+            return true;
         }
 
-        foreach (var row in storage.ReceivedMessages.Values)
+        if (!await _AnyAsync(monitoring, _QueuedPublishes, cancellationToken).ConfigureAwait(false))
         {
-            if (row.StatusName is StatusName.Scheduled)
-            {
-                inFlight.Add($"received '{row.Name}' ({row.StatusName})");
-            }
+            return false;
         }
 
-        return inFlight;
+        var due = await _ReadDueQueuedPublishesAsync(monitoring, now, 1, cancellationToken).ConfigureAwait(false);
+
+        return due.Count > 0;
+    }
+
+    private static async Task<bool> _AnyAsync(
+        IMonitoringApi monitoring,
+        MessageListQuery query,
+        CancellationToken cancellationToken
+    )
+    {
+        // A one-row list, not CountMessagesAsync: SQL Server counts skip a row an open transaction holds, such as a
+        // received row whose inbox commit is in progress, while a list waits for it (or, under snapshot reads, sees it
+        // as last committed, as PostgreSQL always does), so a held row stays in flight instead of reading as idle.
+        var page = await monitoring
+            .ListMessagesAsync(query, after: null, pageSize: 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        return page.Items.Count > 0;
+    }
+
+    private static async Task<List<string>> _DescribeInFlightAsync(
+        IMonitoringApi monitoring,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        var scheduledPublishes = await monitoring
+            .ListMessagesAsync(_ScheduledPublishes, after: null, _DescribedRowLimit, cancellationToken)
+            .ConfigureAwait(false);
+        var duePublishes = await _ReadDueQueuedPublishesAsync(monitoring, now, _DescribedRowLimit, cancellationToken)
+            .ConfigureAwait(false);
+        var scheduledReceives = await monitoring
+            .ListMessagesAsync(_ScheduledReceives, after: null, _DescribedRowLimit, cancellationToken)
+            .ConfigureAwait(false);
+
+        return
+        [
+            .. scheduledPublishes
+                .Items.Concat(duePublishes)
+                .Select(static row => $"published '{row.Name}' ({row.StatusName})"),
+            .. scheduledReceives.Items.Select(static row => $"received '{row.Name}' ({row.StatusName})"),
+        ];
+    }
+
+    /// <summary>Reads up to <paramref name="limit"/> Queued published rows whose publish time has arrived.</summary>
+    private static async Task<List<MessageView>> _ReadDueQueuedPublishesAsync(
+        IMonitoringApi monitoring,
+        DateTimeOffset now,
+        int limit,
+        CancellationToken cancellationToken
+    )
+    {
+        List<MessageView> due = [];
+        MessageListPosition? after = null;
+
+        do
+        {
+            var page = await monitoring
+                .ListMessagesAsync(_QueuedPublishes, after, MessageListPage.MaxPageSize, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Every store keeps a published row's scheduled publish time in ExpiresAt; a Queued row with no time is
+            // treated as due.
+            due.AddRange(
+                page.Items.Where(row => row.ExpiresAt is not { } publishAt || publishAt <= now).Take(limit - due.Count)
+            );
+            after = page.Next;
+        } while (after is not null && due.Count < limit);
+
+        return due;
     }
 
     /// <summary>

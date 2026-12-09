@@ -345,12 +345,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("RabbitMQ")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.ReadFaultEndsListening,
-                    _ReadFaultGap(
-                        "A competing client keeps listening when the broker cancels its consumer and reports the cancel as degraded instead; an every-instance client ends listening. No leaf proves either route yet."
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -407,12 +402,7 @@ public static class TransportConformanceManifest
                 .CreateDisabled("AWS/LocalStack")
                 .WithScenario(TransportConformanceScenario.ConnectionDropRecovery, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PublishDuringOutage, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.ReadFaultEndsListening,
-                    _ReadFaultGap(
-                        "Every receive failure, a deleted queue included, is reported as broker-unreachable and retried, so listening never ends."
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RawPayloadConsumption, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.RoutingAffinityMappingOrHeader, ConformanceSupport.Supported)
                 .WithRuntimeCapabilities(
@@ -1023,12 +1013,7 @@ public static class TransportConformanceManifest
                 TransportConformanceScenario.MessageExpiry,
                 ConformanceSupport.NotApplicable("The simulator has no message time-to-live.")
             )
-            .WithScenario(
-                TransportConformanceScenario.ReadFaultEndsListening,
-                _ReadFaultGap(
-                    "Closing a subscription's channels ends listening by returning; no fast-tier case drives it yet."
-                )
-            );
+            .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, ConformanceSupport.Supported);
     }
 
     /// <summary>

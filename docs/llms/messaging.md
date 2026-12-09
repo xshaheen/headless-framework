@@ -364,6 +364,7 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | `EnableSubscriberParallelExecute` | `false` | Buffers deliveries for parallel execution; no ordering. `SubscriberParallelExecuteThreadCount` (processor count) and `SubscriberParallelExecuteBufferFactor` (1) size it; their product must not exceed 100,000. |
 | `EnablePublishParallelSend` | `false` | Sends stored rows on a sliding window of `PublishBatchSize` (1 to 500) concurrent sends, unordered. |
 | `RetryBatchSize` | 200 | Rows one retry pickup claims (1 to 100,000). |
+| `RetryPolicy.ConsumeRetryConcurrency` | processor count | Persisted consume retries one host runs at once, one per consumer at a time (1 to 1,024). See [Retry concurrency and ordering](messaging/retries.md#retry-concurrency-and-ordering). |
 | `SchedulerBatchSize` | 1,000 | Rows one delayed claim takes, and the size of the in-memory scheduler queue (1 to 100,000). |
 | `DelayedMessagePollInterval` | 60 s | Poll of storage for delayed messages due within two minutes (at most 2 minutes). |
 | `ConsumerPollTimeout` | 1 s | Listening timeout of every consumer client (at most 30 s). A wait bound on Kafka and in-memory, the idle sleep on Redis and SQS, ignored on RabbitMQ and Azure Service Bus. |

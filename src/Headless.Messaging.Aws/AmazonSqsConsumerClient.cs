@@ -401,6 +401,13 @@ internal sealed class AmazonSqsConsumerClient(
                 {
                     throw;
                 }
+                catch (QueueDoesNotExistException ex)
+                {
+                    // The queue was deleted while the client listened: the same missing topology a connect reports, and
+                    // no retry brings it back. Ending listening lets the core mark the subscription failed and rebuild
+                    // it, a rebuild that fails the same way until 'resources provision' creates the queue again.
+                    throw AwsTopology.Missing($"SQS queue '{_QueueName(queueUrl)}'", ex);
+                }
                 catch (Exception ex)
                 {
                     // The loop retries on its own, so the host hears of the outage only through this report.
@@ -1211,6 +1218,9 @@ internal sealed class AmazonSqsConsumerClient(
             ? AwsTopology.CreateQueueAsync(_sqsClient!, queueName, cancellationToken)
             : AwsTopology.RequireQueueUrlAsync(_sqsClient!, queueName, cancellationToken);
     }
+
+    // An SQS queue URL ends with the queue's name: https://sqs.{region}.amazonaws.com/{account}/{name}.
+    private static string _QueueName(string queueUrl) => queueUrl[(queueUrl.LastIndexOf('/') + 1)..];
 
     // Both lanes read one envelope: the Queue lane sends the header bag itself, and the Bus lane's SNS subscriptions use
     // raw message delivery, which hands the published body and its one bag attribute to SQS unchanged. A JsonException

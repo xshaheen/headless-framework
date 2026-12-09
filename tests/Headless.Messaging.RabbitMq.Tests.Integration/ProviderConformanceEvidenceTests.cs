@@ -55,6 +55,13 @@ public sealed class ProviderConformanceEvidenceTests(RabbitMqFixture fixture) : 
                 nameof(RabbitMqBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
             ),
             new(
+                TransportConformanceScenario.ReadFaultEndsListening,
+                typeof(RabbitMqBrokerFaultTests),
+                nameof(
+                    RabbitMqBrokerFaultTests.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription
+                )
+            ),
+            new(
                 TransportConformanceScenario.RawPayloadConsumption,
                 typeof(RabbitMqRawPayloadTests),
                 nameof(RabbitMqRawPayloadTests.should_run_the_handler_once_when_a_raw_message_id_is_delivered_twice)
