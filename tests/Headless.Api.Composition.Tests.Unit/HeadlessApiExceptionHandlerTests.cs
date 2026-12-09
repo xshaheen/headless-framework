@@ -122,13 +122,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_describe_exception_in_request_culture_after_localization_has_unwound()
     {
         // given - request localization chose Arabic, but the exception has unwound past it, so the flow is
-        // back on the server's English culture when the handler runs behind the culture wrapper it is registered with
+        // back on the server's English culture when the handler runs
         var written = new List<ProblemDetails>();
         var problemDetailsService = Substitute.For<IProblemDetailsService>();
         problemDetailsService
             .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written.Add(c.ProblemDetails)))
             .Returns(true);
-        var handler = new RequestCultureExceptionHandler(_CreateHandler(problemDetailsService, _CreateRealCreator()));
+        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
         var arabic = CultureInfo.GetCultureInfo("ar");
         var english = CultureInfo.GetCultureInfo("en");
         var httpContext = new DefaultHttpContext();

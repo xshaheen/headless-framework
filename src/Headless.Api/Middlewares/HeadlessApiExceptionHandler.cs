@@ -98,8 +98,10 @@ internal sealed partial class HeadlessApiExceptionHandler(
         CancellationToken cancellationToken
     )
     {
-        // RequestCultureExceptionHandler runs this handler in the request culture, so the descriptors and the default
-        // detail below resolve under it even though the exception has unwound past request localization.
+        // The exception has unwound past any request localization, so the descriptors and the default detail
+        // below would otherwise resolve under the server culture.
+        using var cultureScope = RequestCultureScope.Enter(httpContext);
+
         ProblemDetails? problemDetails;
         int statusCode;
         int? retryAfterSeconds = null;

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Net;
 using FluentValidation.Results;
 using Headless;
@@ -560,6 +562,89 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         cultures[0].Should().NotBe("ar");
     }
 
+    [Fact]
+    public async Task should_restore_the_culture_after_an_app_exception_handler_handles_the_exception()
+    {
+        // given - the same outer middleware, around a handler that handles the exception without writing, so the
+        // middleware can still report what it saw
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                _UseEnglishAndArabicLocalization(application);
+                application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+            },
+            configureAppServices: services =>
+            {
+                services.AddExceptionHandler<RecordingCultureProbeExceptionHandler>();
+                services.AddSingleton<IStartupFilter, CultureAroundPipelineStartupFilter>();
+            }
+        );
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/culture-probe");
+        request.Headers.AcceptLanguage.ParseAdd("ar");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then - the handler ran in Arabic, and the code outside the exception handler is back on its own culture
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var cultures = (await response.Content.ReadAsStringAsync(AbortToken)).Split('|');
+        cultures.Should().HaveCount(3);
+        cultures[1].Should().Be("ar");
+        cultures[2].Should().Be(cultures[0]);
+        cultures[0].Should().NotBe("ar");
+    }
+
+    [Fact]
+    public async Task should_report_the_app_exception_handler_type_in_the_exceptions_metric()
+    {
+        // given - a listener scoped to this app's meter factory, so parallel tests' apps do not reach it
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                _UseEnglishAndArabicLocalization(application);
+                application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+            },
+            configureAppServices: static services => services.AddExceptionHandler<CultureProbeExceptionHandler>()
+        );
+        var meterFactory = app.Services.GetRequiredService<IMeterFactory>();
+        var handlerTypes = new ConcurrentQueue<string?>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (
+                instrument.Meter.Scope == meterFactory
+                && string.Equals(instrument.Name, "aspnetcore.diagnostics.exceptions", StringComparison.Ordinal)
+            )
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, _, tags, _) =>
+            {
+                foreach (var tag in tags)
+                {
+                    if (string.Equals(tag.Key, "aspnetcore.diagnostics.handler.type", StringComparison.Ordinal))
+                    {
+                        handlerTypes.Enqueue(tag.Value as string);
+                    }
+                }
+            }
+        );
+        listener.Start();
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/culture-probe");
+        request.Headers.AcceptLanguage.ParseAdd("ar");
+
+        // when - the middleware records the measurement before the pipeline completes, so before the response ends
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        handlerTypes.Should().Equal(typeof(CultureProbeExceptionHandler).FullName);
+    }
+
     private static void _UseEnglishAndArabicLocalization(WebApplication application)
     {
         application.UseRequestLocalization(options =>
@@ -646,9 +731,26 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         }
     }
 
+    /// <summary>Records the UI culture it ran under and handles the exception without writing a body.</summary>
+    private sealed class RecordingCultureProbeExceptionHandler : IExceptionHandler
+    {
+        public ValueTask<bool> TryHandleAsync(
+            HttpContext httpContext,
+            Exception exception,
+            CancellationToken cancellationToken
+        )
+        {
+            httpContext.Items[_SeenCultureKey] = CultureInfo.CurrentUICulture.Name;
+
+            // A success status keeps status-code pages from writing a problem body before the outer middleware.
+            httpContext.Response.StatusCode = StatusCodes.Status200OK;
+            return ValueTask.FromResult(true);
+        }
+    }
+
     /// <summary>
     /// Writes <c>before|seen|after</c>: the UI culture outside the pipeline before and after it ran, and the one the
-    /// failing handler recorded.
+    /// app's handler recorded.
     /// </summary>
     private sealed class CultureAroundPipelineStartupFilter : IStartupFilter
     {
@@ -668,10 +770,10 @@ public sealed class HeadlessApiDefaultsTests : TestBase
                         catch (CultureProbeException)
                         {
                             // The exception handler rethrows the original exception when a handler fails.
+                            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                         }
 
                         var seen = context.Items[_SeenCultureKey] as string;
-                        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                         await context.Response.WriteAsync(
                             $"{before}|{seen}|{CultureInfo.CurrentUICulture.Name}",
                             context.RequestAborted
