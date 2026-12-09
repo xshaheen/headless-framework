@@ -36,7 +36,10 @@ internal static class ConsumerTuningApplier
                 continue;
             }
 
-            if (_RejectDurableSettingsOnEveryInstance(tuned, tuning.Identity, "Tune", tuning, errors))
+            if (
+                _RejectDurableSettingsOnEveryInstance(tuned, tuning.Identity, "Tune", tuning, errors)
+                || _RejectBatchSettingsOnSingleMessageConsumer(tuned, tuning.Identity, "Tune", tuning, errors)
+            )
             {
                 continue;
             }
@@ -86,6 +89,9 @@ internal static class ConsumerTuningApplier
             FailurePolicy = tuning.FailurePolicy ?? metadata.FailurePolicy,
             RateLimit = tuning.RateLimit ?? metadata.RateLimit,
             Sequential = tuning.Sequential ?? metadata.Sequential,
+            BatchMaxSize = tuning.BatchMaxSize ?? metadata.BatchMaxSize,
+            BatchMaxWait = tuning.BatchMaxWait ?? metadata.BatchMaxWait,
+            BatchMiddleware = [.. metadata.BatchMiddleware.Union(tuning.BatchMiddleware)],
             TransportName = tuning.Transport is { } transport
                 ? MessagingSetupBuilder.IsDefaultTransport(transport)
                     ? null
@@ -131,6 +137,34 @@ internal static class ConsumerTuningApplier
         return true;
     }
 
+    // Batch limits and batch middleware are read only on the batch dispatch path, so on a consumer that handles one
+    // message at a time they would silently do nothing.
+    private static bool _RejectBatchSettingsOnSingleMessageConsumer(
+        ConsumerMetadata[] tuned,
+        string identity,
+        string source,
+        ConsumerTuning tuning,
+        List<string> errors
+    )
+    {
+        if (!tuning.TunesBatch)
+        {
+            return false;
+        }
+
+        if (tuned.Any(x => x.IsBatch && string.Equals(x.ConsumerIdentity, identity, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        errors.Add(
+            $"{source} gives consumer '{identity}' batch settings, but it handles one message at a time. Batch "
+                + "limits and batch middleware apply only to a consumer that implements IConsumeBatch<TMessage>."
+        );
+
+        return true;
+    }
+
     private static void _ApplyConfiguration(
         IConfiguration configuration,
         ConsumerMetadata[] tuned,
@@ -165,7 +199,11 @@ internal static class ConsumerTuningApplier
                 RateLimit: settings.RateLimit,
                 Sequential: settings.Sequential,
                 Transport: settings.Transport
-            );
+            )
+            {
+                BatchMaxSize = settings.BatchMaxSize,
+                BatchMaxWait = settings.BatchMaxWait,
+            };
 
             if (
                 _RejectDurableSettingsOnEveryInstance(
@@ -175,6 +213,13 @@ internal static class ConsumerTuningApplier
                     tuning,
                     errors,
                     configuresFailurePolicy: settings.FailurePolicy is not null
+                )
+                || _RejectBatchSettingsOnSingleMessageConsumer(
+                    tuned,
+                    consumer.Key,
+                    $"Configuration '{path}'",
+                    tuning,
+                    errors
                 )
             )
             {
@@ -242,6 +287,8 @@ internal static class ConsumerTuningApplier
         ConsumerRateLimit? rateLimit = null;
         bool? sequential = null;
         string? transport = null;
+        int? batchMaxSize = null;
+        TimeSpan? batchMaxWait = null;
 
         foreach (var setting in consumer.GetChildren())
         {
@@ -286,6 +333,10 @@ internal static class ConsumerTuningApplier
                     errors.Add($"Configuration '{setting.Path}' must be true or false.");
                 }
             }
+            else if (string.Equals(setting.Key, "Batch", StringComparison.OrdinalIgnoreCase))
+            {
+                (batchMaxSize, batchMaxWait) = _ReadBatch(setting, errors);
+            }
             else if (string.Equals(setting.Key, "Transport", StringComparison.OrdinalIgnoreCase))
             {
                 if (MessagingSetupBuilder.IsValidTransportName(setting.Value))
@@ -304,7 +355,8 @@ internal static class ConsumerTuningApplier
             {
                 errors.Add(
                     $"Configuration '{setting.Path}' is not a consumer setting. The supported settings are "
-                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, and Transport."
+                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, Batch, and "
+                        + "Transport."
                 );
             }
         }
@@ -316,8 +368,60 @@ internal static class ConsumerTuningApplier
             failurePolicy,
             rateLimit,
             sequential,
-            transport
+            transport,
+            batchMaxSize,
+            batchMaxWait
         );
+    }
+
+    // Each limit can be set alone; the other keeps the Tune value, or the default.
+    private static (int? MaxSize, TimeSpan? MaxWait) _ReadBatch(IConfigurationSection section, List<string> errors)
+    {
+        int? maxSize = null;
+        TimeSpan? maxWait = null;
+
+        foreach (var setting in section.GetChildren())
+        {
+            if (string.Equals(setting.Key, "MaxSize", StringComparison.OrdinalIgnoreCase))
+            {
+                if (
+                    int.TryParse(setting.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size)
+                    && size is >= 1 and <= ConsumerTuningBuilder.MaxBatchSize
+                )
+                {
+                    maxSize = size;
+                }
+                else
+                {
+                    errors.Add(
+                        $"Configuration '{setting.Path}' must be an integer from 1 to {ConsumerTuningBuilder.MaxBatchSize}."
+                    );
+                }
+            }
+            else if (string.Equals(setting.Key, "MaxWait", StringComparison.OrdinalIgnoreCase))
+            {
+                if (
+                    TimeSpan.TryParse(setting.Value, CultureInfo.InvariantCulture, out var wait)
+                    && wait > TimeSpan.Zero
+                )
+                {
+                    maxWait = wait;
+                }
+                else
+                {
+                    errors.Add($"Configuration '{setting.Path}' must be a positive duration such as '00:00:01'.");
+                }
+            }
+            else
+            {
+                errors.Add(
+                    $"Configuration '{setting.Path}' is not a batch setting. The supported settings are MaxSize and "
+                        + "MaxWait."
+                );
+            }
+        }
+
+        return (maxSize, maxWait);
     }
 
     // The section names one algorithm, keyed like the ConsumerRateLimit factory that builds it, so a configured rate
@@ -550,7 +654,9 @@ internal static class ConsumerTuningApplier
         FailurePolicyOverrides? FailurePolicy,
         ConsumerRateLimit? RateLimit,
         bool? Sequential,
-        string? Transport
+        string? Transport,
+        int? BatchMaxSize,
+        TimeSpan? BatchMaxWait
     )
     {
         public bool IsEmpty =>
@@ -560,7 +666,9 @@ internal static class ConsumerTuningApplier
             && FailurePolicy is null
             && RateLimit is null
             && Sequential is null
-            && Transport is null;
+            && Transport is null
+            && BatchMaxSize is null
+            && BatchMaxWait is null;
     }
 }
 

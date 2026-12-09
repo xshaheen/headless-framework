@@ -249,8 +249,14 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
         // One tenant read per execution: EF Core evaluates each tenant access as its own query parameter, and a
         // separate null guard would read the ambient tenant a second time. Comparing a required column to a null
         // tenant already matches no row.
-        var predicate = Expression.Equal(value, tenant);
+        var filter = Expression.Lambda(Expression.Equal(value, tenant), parameter);
 
-        entity.SetQueryFilter(HeadlessQueryFilters.MultiTenancyFilter, Expression.Lambda(predicate, parameter));
+        HeadlessQueryFilterGuard.ThrowIfAppDeclared(
+            entity,
+            HeadlessQueryFilters.MultiTenancyFilter,
+            filter,
+            "multi-tenancy"
+        );
+        entity.SetQueryFilter(HeadlessQueryFilters.MultiTenancyFilter, filter);
     }
 }

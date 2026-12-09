@@ -1312,4 +1312,129 @@ internal static partial class LoggerExtensions
         Message = "Putting back message {StorageId}, which waits behind an earlier unfinished message of its routing affinity key, failed; the retry pickup takes the row once its due time or claim runs out, and checks its key again."
     )]
     internal static partial void SequenceGatePutBackFailed(this ILogger logger, Exception exception, Guid storageId);
+
+    [LoggerMessage(
+        EventId = 4158,
+        EventName = "WaitingRowsHoldFailed",
+        Level = LogLevel.Warning,
+        Message = "Holding {Count} messages buffered on this host for a batch consumer failed; the hold is retried on the next pass, and a row left unheld past its dispatch grace is taken by the retry pickup and runs on its own."
+    )]
+    internal static partial void WaitingRowsHoldFailed(this ILogger logger, Exception exception, int count);
+
+    [LoggerMessage(
+        EventId = 4149,
+        EventName = "ConsumeBatchDispatchFailed",
+        Level = LogLevel.Error,
+        Message = "Dispatching a batch of {Count} messages to consumer '{Consumer}' failed; the rows the batch did not settle stay stored, and the retry pickup takes them once their dispatch grace runs out."
+    )]
+    internal static partial void ConsumeBatchDispatchFailed(
+        this ILogger logger,
+        Exception exception,
+        int count,
+        string consumer
+    );
+
+    [LoggerMessage(
+        EventId = 4150,
+        EventName = "ConsumeBatchDeferredWhileCircuitOpen",
+        Level = LogLevel.Information,
+        Message = "A batch of {Count} messages for consumer '{Consumer}' closed while its circuit is open; the handler is not called, and the rows are put back until the open period ends in {Delay}."
+    )]
+    internal static partial void ConsumeBatchDeferredWhileCircuitOpen(
+        this ILogger logger,
+        int count,
+        string consumer,
+        TimeSpan delay
+    );
+
+    [LoggerMessage(
+        EventId = 4151,
+        EventName = "ConsumeBatchPutBackFailed",
+        Level = LogLevel.Warning,
+        Message = "Putting back {Count} buffered messages of consumer '{Consumer}' failed; the retry pickup takes them once their dispatch grace runs out."
+    )]
+    internal static partial void ConsumeBatchPutBackFailed(
+        this ILogger logger,
+        Exception exception,
+        int count,
+        string consumer
+    );
+
+    [LoggerMessage(
+        EventId = 4152,
+        EventName = "ConsumeBatchWindowCloseFailed",
+        Level = LogLevel.Error,
+        Message = "Closing a batch of consumer '{Consumer}' at the end of its wait failed; the batch closes with the next message, the buffer filling, or the host stopping, and the retry pickup takes rows left past their dispatch grace."
+    )]
+    internal static partial void ConsumeBatchWindowCloseFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumer
+    );
+
+    [LoggerMessage(
+        EventId = 4153,
+        EventName = "ConsumeBatchExecuted",
+        Level = LogLevel.Information,
+        Message = "Consumer '{Consumer}' handled a batch of {Count} messages, {Failed} of them failed by the handler, in {ElapsedMilliseconds} ms."
+    )]
+    internal static partial void ConsumeBatchExecuted(
+        this ILogger logger,
+        string consumer,
+        int count,
+        int failed,
+        double elapsedMilliseconds
+    );
+
+    [LoggerMessage(
+        EventId = 4154,
+        EventName = "ConsumeBatchFailed",
+        Level = LogLevel.Warning,
+        Message = "A batch of {Count} messages for consumer '{Consumer}' failed; none of its messages completed, and each is retried under the consumer's failure policy."
+    )]
+    internal static partial void ConsumeBatchFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4155,
+        EventName = "ConsumeBatchSucceededButStateWriteFailed",
+        Level = LogLevel.Error,
+        Message = "Consumer '{Consumer}' handled a batch, but recording {Count} of its messages as succeeded failed; the retry pickup settles them once their leases end, which may run the handler again for them."
+    )]
+    internal static partial void ConsumeBatchSucceededButStateWriteFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4156,
+        EventName = "ConsumeBatchAttemptAbandoned",
+        Level = LogLevel.Warning,
+        Message = "A batch attempt of {Count} messages for consumer '{Consumer}' ended without settling them; the rows it still held are released for the retry pickup, which runs each one again."
+    )]
+    internal static partial void ConsumeBatchAttemptAbandoned(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4157,
+        EventName = "ConsumeBatchHandedBack",
+        Level = LogLevel.Warning,
+        Message = "The store kept a batch of {Count} messages for consumer '{Consumer}' from settling; the attempt is given back without charging the messages' retries, and they are due again shortly."
+    )]
+    internal static partial void ConsumeBatchHandedBack(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
 }

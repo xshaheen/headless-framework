@@ -152,6 +152,26 @@ internal static class ConformanceCaseAllowList
             "The in-memory store has no database clock separate from the node's, so there is no skew between them to observe; the relational storages run the case."
         ),
         new(
+            "InMemoryDataStorageTests",
+            "should_stamp_bulk_leases_and_renewals_from_the_database_clock",
+            "The in-memory store has no database clock separate from the node's, so there is no skew between them to observe; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_complete_every_received_row_inside_the_transaction_or_report_the_row_that_moved",
+            "The in-memory store has no transactions and does not implement transactional inbox completion, so there is no caller transaction for the batch to join or roll back; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_probe_a_batch_commit_from_its_completed_rows",
+            "The in-memory store has no transactions, so no batch commit can be ambiguous and it implements no commit probe; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_probe_an_all_failed_batch_commit_from_its_settle_witness",
+            "The in-memory store has no transactions, so no batch commit can be ambiguous and it implements no commit probe; the relational storages run the case."
+        ),
+        new(
             "InMemoryDistributedLockTests",
             "should_fire_handle_lost_token_when_lock_holding_connection_dies",
             "The in-process lock has no backing connection to kill."

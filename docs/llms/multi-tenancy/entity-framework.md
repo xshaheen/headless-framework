@@ -15,7 +15,7 @@ packages:
 - Call `base.OnModelCreating(modelBuilder)`.
 - Declare `IsTenantOwned()` on the entity builder, or implement `IMultiTenant`.
 
-Queries compare the mapped or shadow tenant property with `ICurrentTenant.Id`. The named filter is `HeadlessQueryFilters.MultiTenancyFilter` (the string `"MultiTenantFilter"`), and your own filters stay. `ExecuteUpdate` and `ExecuteDelete` apply the filter but skip the `SaveChanges` guard and the tenant concurrency predicate. `IgnoreMultiTenancyFilter()` removes the filter from one query.
+Queries compare the mapped or shadow tenant property with `ICurrentTenant.Id`. The named filter is `HeadlessQueryFilters.MultiTenancyFilter` (the string `"MultiTenantFilter"`), and your own filters under other names stay. A filter of your own under that name on a tenant-owned root fails the model build with `InvalidOperationException` naming the entity, because the tenant filter would otherwise replace it. Give your filter another name. `ExecuteUpdate` and `ExecuteDelete` apply the filter but skip the `SaveChanges` guard and the tenant concurrency predicate. `IgnoreMultiTenancyFilter()` removes the filter from one query.
 
 **Verify:** in a test, insert rows for tenants `a` and `b`, then query inside `currentTenant.Change("a")` and assert only tenant `a` rows return.
 

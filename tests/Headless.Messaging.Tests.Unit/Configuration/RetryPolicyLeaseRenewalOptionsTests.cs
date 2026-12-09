@@ -55,4 +55,17 @@ public sealed class RetryPolicyLeaseRenewalOptionsTests : TestBase
 
         target.RetryPolicy.LeaseRenewalInterval.Should().Be(TimeSpan.FromSeconds(42));
     }
+
+    [Fact]
+    public void should_copy_the_pre_entry_failure_bound()
+    {
+        // The setup callback configures a copy that CopyTo carries into the registered options; a setting it drops
+        // silently keeps its default at run time.
+        var source = new MessagingOptions { RetryPolicy = { MaxPreEntryFailures = 2 } };
+        var target = new MessagingOptions();
+
+        source.RetryPolicy.CopyTo(target.RetryPolicy);
+
+        target.RetryPolicy.MaxPreEntryFailures.Should().Be(2);
+    }
 }

@@ -112,6 +112,7 @@ internal sealed partial class RelationalDataStorage
     private readonly string[] _inboxRoutabilityReturning;
     private readonly string _admitInboxSql;
     private readonly string _readInboxGenerationSql;
+    private readonly BatchReceiveSql _batchReceiveSql;
 
     public RelationalDataStorage(
         RelationalMessagingStorage storage,
@@ -227,6 +228,7 @@ internal sealed partial class RelationalDataStorage
         _inboxRoutabilityReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
         _admitInboxSql = _RenderAdmitInbox();
         _readInboxGenerationSql = _RenderReadInboxGeneration();
+        _batchReceiveSql = _RenderBatchReceive();
     }
 
     /// <summary>

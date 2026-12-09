@@ -5,18 +5,18 @@ packages:
 
 # Messaging consumers
 
-> Part of [Messaging](../messaging.md). Declare consumers and message contracts, register modules, tune consumers per host, and choose competing, every-instance, or runtime delivery.
+> Part of [Messaging](../messaging.md). Declare consumers and message contracts, register modules, tune consumers per host, consume in batches, and choose competing, every-instance, or runtime delivery.
 
 ## Consumer identity and lanes
 
-A consumer is a class that implements `IConsume<T>` for each message it handles and carries exactly one lane attribute: `[BusConsumer(identity)]` or `[QueueConsumer(identity)]`. One class may handle several messages. No fluent call declares a consumer, and nothing scans assemblies at runtime.
+A consumer is a class that implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to receive the messages in batches (see [Batch consumers](#batch-consumers)), and carries exactly one lane attribute: `[BusConsumer(identity)]` or `[QueueConsumer(identity)]`. One class may handle several messages. No fluent call declares a consumer, and nothing scans assemblies at runtime.
 
 - **Lanes.** Bus is broadcast. Every consumer identity gets one copy, shared by the processes that register it. Queue is point-to-point. A message has at most one Queue consumer and one destination keyed by the message name. The publisher verb selects the lane (`IBus.PublishAsync` or `IQueue.EnqueueAsync`), and the attribute selects the consumer's lane. For fan-out, use `[BusConsumer]`.
 - **Identity.** The identity is the consumer's durable name, in `owner.name` form, at most 200 characters (`ConsumerMetadata.ConsumerIdentityMaxLength`), with the first segment naming the owning module. The generator checks it at build time ([HM001](../messaging.md#hm001)).
 - **What the identity keys.** On the Bus lane it is the broker subscription name (see [Bus subscription names](transports.md#bus-subscription-names)), so processes that register one identity compete for each message wherever the module runs. It also keys the consumer's inbox rows, circuit breaker, metrics, `Tune`, configuration, and `ConsumeOnly`. A consumer is keyed by lane, identity, message name, and contract version, so one identity covers every message its class handles.
 - **Renaming.** The identity is independent of the CLR type name, so you can rename or move the class freely. Renaming the identity starts a new consumer with empty inbox history. Changing a contract version is not a way to reset deduplication.
 - **Both lanes for one message.** A Bus consumer and a Queue consumer of the same message have independent subscriptions, inbox rows, middleware, circuits, and retry state. Every built-in dual-lane transport keeps the two lanes' topology apart. Kafka is Queue-only: a Bus consumer on Kafka fails startup, and a Bus publish fails when attempted.
-- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../messaging.md#hm004)) within an assembly and fails startup across assemblies.
+- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../messaging.md#hm004)) within an assembly and fails startup across assemblies. A batch consumer counts as the message's Queue consumer.
 
 ```csharp
 [BusConsumer("orders.projection")]
@@ -87,17 +87,19 @@ Deployment settings are keyed by consumer identity. An identity that no register
 
 | Call | Effect |
 | --- | --- |
-| `Concurrency(byte n)` | Handlers running at once for the identity. `0` is rejected |
+| `Concurrency(byte n)` | Handlers running at once for the identity. On a batch consumer it counts batches, not messages. `0` is rejected |
 | `Sequential()` | One message per routing affinity key at a time; see [Sequential consumers](ordering.md#sequential-consumers) |
 | `RateLimit(ConsumerRateLimit)` | Throttles handler starts; see [Consumer Rate Limit](ordering.md#consumer-rate-limit) |
 | `InboxRetention(TimeSpan)` | Terminal inbox generations kept this long, positive whole seconds. Default 30 days |
 | `CircuitBreaker(Action<ConsumerCircuitBreakerOptions>)` | See [Circuit Breaker](retries.md#circuit-breaker) |
 | `FailurePolicy<TPolicy>()`, `FailurePolicy(p => ...)` | Replaces the declared policy; see [Consumer failure policy](retries.md#consumer-failure-policy) |
-| `UseMiddleware<TMiddleware>()` | Consume middleware for this consumer only; see [Middleware](middleware.md#middleware) |
+| `Batch(int maxSize, TimeSpan maxWait)` | Batch limits of a batch consumer; see [Batch limits](#batch-limits) |
+| `UseMiddleware<TMiddleware>()` | Consume middleware for this consumer only; see [Middleware](middleware.md#middleware). Refused on a batch consumer |
+| `UseBatchMiddleware<TMiddleware>()` | Batch middleware for this batch consumer only; see [Batch middleware](middleware.md#batch-middleware) |
 | `UseKafka(...)`, `UseNats(...)`, `UseRabbitMq(...)` | Provider consumer hatches. AWS and Azure Service Bus have none |
 | `Transport(string name)` | Subscribes on a [named transport](transports.md#named-transports) instead of the default; `Transport("default")` binds it back |
 
-Several `Tune` calls for one identity apply in registration order: a later value wins, and middleware accumulates. A later `Tune` with the same provider config type replaces the earlier one. A consumer that handles several messages takes the settings for each of them. `InboxRetention`, `CircuitBreaker`, `FailurePolicy`, or `Sequential` on an every-instance consumer fails startup.
+Several `Tune` calls for one identity apply in registration order: a later value wins, and middleware accumulates. A later `Tune` with the same provider config type replaces the earlier one. A consumer that handles several messages takes the settings for each of them. `InboxRetention`, `CircuitBreaker`, `FailurePolicy`, or `Sequential` on an every-instance consumer fails startup. `Batch` or `UseBatchMiddleware` on a consumer that does not implement `IConsumeBatch<T>` fails startup.
 
 Inbox retention bounds duplicate suppression. While a message's inbox row is retained, a redelivery of it is suppressed. Once that row expires or an operator purges it, the same message ID is admitted again as a new message and runs the handler again. An unreadable inbox envelope recovered after a crash is recorded as a terminal failure, retained from the database clock for the row's retention, and its redeliveries are suppressed until it expires.
 
@@ -111,6 +113,7 @@ Inbox retention bounds duplicate suppression. While a message's inbox row is ret
 - `FailurePolicy:ImmediateRetries`, `FailurePolicy:DelayedRetries`, `FailurePolicy:DelayedInitialDelay`, `FailurePolicy:DelayedMaxDelay`.
 - `RateLimit`, holding exactly one of `FixedWindow:PermitLimit` with `FixedWindow:Window`, or `TokenBucket:TokenLimit`, `TokenBucket:TokensPerPeriod`, and `TokenBucket:ReplenishmentPeriod`.
 - `Sequential`, `true` or `false`.
+- `Batch:MaxSize` (1 to 1000) and `Batch:MaxWait`, a positive `TimeSpan` such as `00:00:01`. Set either one alone, and the other keeps its `Tune` value or default. Only a batch consumer accepts them.
 - `Transport`, the name of a [named transport](transports.md#named-transports).
 
 The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
@@ -151,7 +154,169 @@ services.AddHeadlessMessaging(setup =>
 - Every-instance consumers and runtime subscriptions are never filtered. Pickup includes every competing runtime subscription attached to the host.
 - An entry that matches no registered consumer, or only every-instance consumers, fails startup.
 
-**Verify:** the `describe` output shows the tuned values (`concurrency`, `sequential`, `rateLimit`, `circuitBreaker`, `failurePolicy`) and, under `ConsumeOnly`, `consumeOnly: listed` or `not-listed` per competing consumer. See [Host manifest](operations.md#host-manifest).
+**Verify:** the `describe` output shows the tuned values (`concurrency`, `sequential`, `rateLimit`, `circuitBreaker`, `failurePolicy`, `batch`) and, under `ConsumeOnly`, `consumeOnly: listed` or `not-listed` per competing consumer. See [Host manifest](operations.md#host-manifest).
+
+## Batch consumers
+
+A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The host gathers admitted messages into batches and calls the handler once per batch, so a projection, a bulk insert, or a bulk API call writes once instead of once per message. It works on every transport and every storage. Choose it for high-volume messages whose handling costs one round trip each. Keep `IConsume<T>` for work that must run one message at a time.
+
+### Write a batch consumer
+
+1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` beside them ([HM015](../messaging.md#hm015)).
+2. Read each message from `context.Messages`. Write everything once, after the loop.
+3. Call `context.Fail(message, exception)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
+4. Tune the limits by identity on the host.
+
+```csharp
+public sealed record StockChanged(string Sku, int Quantity);
+
+public sealed class StockLevel
+{
+    public required string Sku { get; init; }
+
+    public int Quantity { get; set; }
+}
+
+[QueueConsumer(Identity)]
+public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockChanged>
+{
+    public const string Identity = "inventory.stock-levels";
+
+    public async ValueTask ConsumeAsync(ConsumeBatchContext<StockChanged> context, CancellationToken cancellationToken)
+    {
+        foreach (var message in context.Messages)
+        {
+            if (message.Message.Quantity < 0)
+            {
+                // Only this message retries; the others commit with the batch.
+                context.Fail(message, new InvalidOperationException($"Negative stock for {message.Message.Sku}."));
+                continue;
+            }
+
+            db.Add(new StockLevel { Sku = message.Message.Sku, Quantity = message.Message.Quantity });
+        }
+
+        // One save for the whole batch. Under the Transactional inbox it commits with every message's inbox row.
+        await db.SaveChangesAsync(cancellationToken);
+    }
+}
+
+builder.Services.AddHeadlessMessaging(setup =>
+{
+    // ... transport + storage ...
+    setup.AddModule<Inventory.MessagingModule>();
+    setup.Tune(StockLevelProjection.Identity, consumer => consumer
+        .Batch(maxSize: 500, maxWait: TimeSpan.FromSeconds(1))
+        .Concurrency(2));
+});
+```
+
+**Verify:** the `describe` output lists `inventory.stock-levels` with `batch: { maxSize: 500, maxWaitSeconds: 1 }` and `concurrency: 2` (see [Host manifest](operations.md#host-manifest)). In a test, publish a few messages, call `MessagingTestHarness.FlushBatchesAsync()`, and assert each message with `WaitForConsumedAsync<StockChanged>`; see [Test batch consumers](test-harness.md#test-batch-consumers).
+
+### Batch limits
+
+`Tune(identity, c => c.Batch(maxSize, maxWait))` or the `Batch:MaxSize` and `Batch:MaxWait` [configuration keys](#configuration) set the limits:
+
+| Limit | Default | Range |
+| --- | --- | --- |
+| `maxSize` | 100 (`ConsumerTuningBuilder.DefaultBatchMaxSize`) | 1 to 1000 (`ConsumerTuningBuilder.MaxBatchSize`). `Batch(...)` throws `ArgumentOutOfRangeException` outside it |
+| `maxWait` | 1 second | Positive, and shorter than `RetryPolicy.InitialDispatchGrace` (default 30 seconds) |
+
+`maxSize` counts messages. A batch has no byte-size limit, so size `maxSize` for the largest payloads your handler and its database accept in one call.
+
+### How a batch forms
+
+- **Grouping.** A batch holds messages of one consumer identity, one message type, and one tenant. Messages with no tenant form batches of their own. A class that implements `IConsumeBatch<A>` and `IConsumeBatch<B>` gets separate batches of `A` and `B`.
+- **Closing.** A batch closes and goes to the handler at the first of these:
+  - it holds `maxSize` messages;
+  - `maxWait` has passed since its first message arrived. The wait is a maximum age, not a quiet period: later messages never extend it;
+  - the consumer's buffer is full and no batch has reached `maxSize`, so the oldest open batch closes at once;
+  - the host stops, which closes every open batch at once.
+- **Half-open probe.** While the consumer's [circuit](retries.md#circuit-breaker) is half-open, the message that carries the probe skips the wait and runs alone.
+- **Order.** Messages in a batch keep their arrival order. Closed batches take a free slot oldest first, by the arrival of their first message, so a busy tenant cannot starve a quiet one.
+- **Never empty.** A message whose body does not deserialize ends alone with `PermanentFailure`, and a message past its delivery deadline ends alone with `DeliveryDeadlineExpired`. Neither fails the batch, so `context.Messages` can hold fewer messages than the batch closed with. A batch with no message left is not run.
+- **Retries run alone.** A message that comes back from a delayed retry runs as a batch of one. It never joins another batch, so a failure is judged on that message alone.
+- **Messages that never ran batch again.** Retry pickup takes a message the handler never ran, such as one left in a host's buffer by a shutdown or a crash, and adds it to a batch on the host that picked it up. If that consumer's buffer is full, the message runs as a batch of one instead. A message that already ran, or whose attempt a store fault handed back, still runs alone.
+
+### Concurrency and intake
+
+- **`Concurrency(n)` counts batches.** At most `n` batches run at once on each host, so up to `n × maxSize` messages are in flight. The dashboard and the host manifest show the same count.
+- **The buffer holds at most `maxSize × n` messages** across all of the consumer's open batches. A delivery waits only while every slot is busy and closed batches fill the buffer. On Kafka that wait holds the poll loop.
+- **Intake is one write per message.** Each delivery is still admitted to the inbox with its own write before it is buffered, `n` deliveries at a time. A batch therefore fills at about `n` divided by the latency of one inbox write. If batches close by `time` with fewer than `maxSize` messages, raise `Concurrency` before you raise `maxWait`.
+- **Buffered messages are stored.** A buffered message is acknowledged and its inbox row is written. The host keeps the row out of retry pickup while it waits in the buffer. After a crash, retry pickup takes it after `RetryPolicy.InitialDispatchGrace` and batches it again. That is why `maxWait` must stay shorter than the grace.
+- **Shutdown.** The host runs the closed batches until `ShutdownTimeout`. Messages that have not started by then go back to retry pickup, due at once, and any host's retry pickup batches them again.
+- **Open circuit.** A batch that closes while the circuit is open does not run. Its messages wait until the open period ends.
+- **Rate limit.** A [rate-limited](ordering.md#consumer-rate-limit) batch consumer takes one permit per message before the batch runs.
+- `EnableSubscriberParallelExecute` does not apply to a batch consumer.
+
+### The batch context
+
+`ConsumeBatchContext<T>` carries one batch:
+
+| Member | Meaning |
+| --- | --- |
+| `Messages` | One `ConsumeContext<T>` per message, with its `Message`, `MessageId`, `CorrelationId`, `Headers`, and the rest of the single-message context |
+| `TenantId` | The tenant every message of the batch carries, or `null` |
+| `UnitOfWork`, `GetRequiredUnitOfWork()` | The unit the batch's inbox transaction enlisted, under the `Transactional` inbox guarantee. `UnitOfWork` is `null` under a weaker guarantee, and `GetRequiredUnitOfWork()` throws `InvalidOperationException` |
+| `Fail(message, exception)` | Fails one message of the batch. See [Batch consumer failures](retries.md#batch-consumer-failures) |
+
+- **Outcomes.** A handler that returns commits every message it did not fail, with its own writes and its `unit.Outbox` publishes. It commits them even when it failed every message. A handler that throws commits nothing, and the whole batch retries.
+- **`Fail` rules.** Pass a context from `context.Messages`. `Fail` throws `ArgumentException` for a context from another batch, and `InvalidOperationException` for a message failed twice or for a call after the handler returned. It is safe to call from parallel work inside the handler.
+- **One transaction per batch.** Under the `Transactional` guarantee, the inbox outcome of every message, the handler's writes, and its outbox publishes commit together. If another host takes any message of the batch before the commit, the whole batch rolls back and runs again later.
+- **Weaker guarantees.** Below `Transactional`, the handler runs outside any transaction. The completed messages and the failed messages are written in two separate store calls.
+- **Scope and lifecycle.** Each attempt builds the consumer in a fresh DI scope, as a single-message attempt does. `IConsumerLifecycle` runs once around each batch call.
+- **Tenant.** With tenant propagation on, the batch middleware and the handler run inside the batch's tenant scope, so `ICurrentTenant.Id` equals `context.TenantId`.
+
+### Correlation from a batch
+
+No consume context is ambient while a batch runs, because no single message caused the batch. A publish from the handler therefore inherits no correlation or causation from any member. It takes the contract's `CorrelateBy(...)` selector when one is declared, and otherwise starts a new correlation. To keep a follow-up message in one member's chain, copy that member's ids onto the publish options:
+
+```csharp
+[QueueConsumer("orders.invoice-batch")]
+public sealed class InvoiceBatch : IConsumeBatch<OrderPlaced>
+{
+    public async ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    {
+        var unit = context.GetRequiredUnitOfWork();
+
+        foreach (var member in context.Messages)
+        {
+            await unit.Outbox.PublishAsync(
+                new OrderChanged(member.Message.OrderId),
+                new OutboxOptions { CorrelationId = member.CorrelationId, CausationId = member.MessageId },
+                cancellationToken
+            );
+        }
+    }
+}
+```
+
+Use `PublishOptions.CorrelationId` and `PublishOptions.CausationId` the same way for an `IBus` publish. Tracing keeps the link to every member: the batch span links each member's trace ([Batch spans](observability.md#batch-spans)).
+
+### Startup refusals
+
+Startup collects every refusal and throws one `InvalidOperationException` that starts with `Messaging tuning is invalid:`, with one line per violation:
+
+| Refused | The line says |
+| --- | --- |
+| `maxWait` not shorter than `RetryPolicy.InitialDispatchGrace` | `Batch consumer '{identity}' waits up to {maxWait} for a batch, which is not shorter than RetryPolicy.InitialDispatchGrace` |
+| A batch consumer tuned `Sequential()` | `Batch consumer '{identity}' is also sequential` |
+| An every-instance batch consumer | `Batch consumer '{identity}' is an every-instance consumer` |
+| A batch consumer and a responder on one identity | `Consumer '{identity}' handles messages in batches and also responds to requests` |
+| One identity with both `IConsume<T>` and `IConsumeBatch<T>` classes, such as from two modules | `Consumer '{identity}' implements both IConsume<TMessage> and IConsumeBatch<TMessage>` |
+| A resolved failure policy with no delayed retries | `Batch consumer '{identity}' runs under a failure policy with no delayed retries` |
+| `Tune(...).UseMiddleware<T>()` on a batch consumer | `Batch consumer '{identity}' is tuned with consume middleware` |
+| `AddConsumeMiddlewareFor<TMiddleware, T>(lane)` where every consumer of `T` on that lane batches | `Consume middleware {type} is registered for {message type} on lane {lane}, where every consumer of that message handles it in batches` |
+| `Batch(...)`, `UseBatchMiddleware<T>()`, or `Batch:*` configuration on a consumer that does not implement `IConsumeBatch<T>` | `... gives consumer '{identity}' batch settings, but it handles one message at a time` |
+| `Batch:MaxSize` outside 1 to 1000, a `Batch:MaxWait` that is not a positive duration, or another key under `Batch` | `Configuration '{path}' must be ...` or `... is not a batch setting` |
+
+Within one class, the build already fails for `IConsume<T>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
+
+### What cannot batch
+
+- **Runtime subscriptions.** `IRuntimeSubscriber` attaches a per-message delegate only.
+- **Every-instance consumers, responders, and sequential consumers.** Startup refuses each, as listed above.
+- **Per-message consume middleware.** It never runs around a batch. Use [batch middleware](middleware.md#batch-middleware) instead.
 
 ## Every-instance Bus delivery
 
@@ -203,6 +368,7 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 - The returned `RuntimeSubscriptionHandle` exposes `Identity`, `HandlerId`, `MessageName`, `SubscriptionId`, and `IsAttached`. Dispose it to unsubscribe.
 - A competing runtime subscription retries by the host's `DefaultFailurePolicy`. It keeps no inbox record, so a broker redelivery of a message it already stored finds the stored row: a due row runs again as its next attempt, keeping its retry count, and a row whose retry, circuit deferral, or dispatch grace is still ahead is left to retry pickup.
 - On a running host, `SubscribeAsync` and `UnsubscribeAsync` apply the change before they return. While the host is starting or rebuilding clients after a broker failure, they return at once and the change applies afterwards. If old clients do not stop in time, or the broker is unreachable, the call still returns, the host reports itself unhealthy, and the transport health check's full rebuild applies the change. Only subscription groups whose consumers or concurrency changed are restarted.
+- A runtime subscription handles one message per call. It cannot batch; declare an `IConsumeBatch<T>` class for that.
 - Runtime subscriptions do not appear in the host manifest. On RabbitMQ the running host declares their queues itself; see [Runtime create rights](transports.md#runtime-create-rights).
 
 **Verify:** `RuntimeSubscriptionHandle.IsAttached` is `true` after `SubscribeAsync` returns on a running host.

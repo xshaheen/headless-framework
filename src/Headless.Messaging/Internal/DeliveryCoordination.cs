@@ -43,6 +43,56 @@ internal interface ITransactionalInboxStorage
         MediumMessage message,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Writes many received inbox rows <see cref="StatusName.Succeeded" /> inside <paramref name="transaction" />, each
+    /// fenced on its own lease, inbox attempt, and retry counters, rows locked in storage-id order.
+    /// </summary>
+    /// <returns>
+    /// One result per message, in the order given. A batch commits only when every row applied: the caller rolls the
+    /// transaction back when any row was refused, because another host may run that row again.
+    /// </returns>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> CompleteReceivedInboxesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        DbTransaction transaction,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Reads, in one statement outside any transaction, whether the transaction that settled a batch committed.
+    /// </summary>
+    /// <returns>
+    /// <see cref="InboxCommitProbe.Committed" /> once any completed row reads Succeeded at its fenced generation, or any
+    /// witnessed row still carries its settle witness; otherwise, or when the read fails,
+    /// <see cref="InboxCommitProbe.Indeterminate" />.
+    /// </returns>
+    ValueTask<InboxCommitProbe> ProbeReceivedInboxBatchCommitAsync(
+        ReceivedInboxBatchProbe batch,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Writes the retry or failed state of many received rows inside <paramref name="transaction"/>, each fenced on its
+    /// own lease and retry counters: <see cref="IDataStorage.ChangeReceiveRetryStatesAsync"/>.
+    /// </summary>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> ChangeReceiveRetryStatesAsync(
+        IReadOnlyList<ReceiveRetryStateChange> changes,
+        DbTransaction? transaction,
+        CancellationToken cancellationToken
+    );
+}
+
+/// <summary>The rows a batch's inbox transaction settled, as the commit probe looks for them.</summary>
+internal sealed record ReceivedInboxBatchProbe
+{
+    /// <summary>Gets the inbox attempt fences of the rows the transaction completed.</summary>
+    public required IReadOnlyList<InboxAttemptFence> Completed { get; init; }
+
+    /// <summary>
+    /// Gets the fences of the rows the transaction failed with a settle witness, each carrying the witness as its
+    /// <see cref="InboxAttemptFence.AttemptId" />, as the failure write left it on the message.
+    /// </summary>
+    public required IReadOnlyList<InboxAttemptFence> Witnessed { get; init; }
 }
 
 internal interface IInboxTransactionRunner
@@ -56,7 +106,37 @@ internal interface IInboxTransactionRunner
         Func<IUnitOfWork, CancellationToken, Task> handler,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Runs one attempt of a batch inside one inbox transaction. <paramref name="handler" /> runs the batch and returns
+    /// how each row settles: the rows it completed and the failure state of the rows it failed. Every row's write joins
+    /// the transaction, so the handler's writes and every row's outcome commit or roll back together.
+    /// </summary>
+    /// <remarks>
+    /// A row the store refuses, completed or failed, rolls the whole attempt back with
+    /// <see cref="StaleInboxAttemptException" />: another host may run that row again, and a partial commit would keep the
+    /// handler's writes for it. A transaction whose rows were all failed still commits the handler's writes; each failed
+    /// row then records a settle witness, so a commit whose reply is lost can still be told apart from a rollback.
+    /// After a rollback each row's lease and inbox attempt are as they were before the attempt wrote them.
+    /// </remarks>
+    /// <exception cref="InboxAttemptNotStartedException">The attempt failed before the handler ran.</exception>
+    /// <exception cref="StaleInboxAttemptException">The store refused a row's write; nothing committed.</exception>
+    /// <exception cref="UncommittedInboxCommitException">The commit failed and was rolled back.</exception>
+    /// <exception cref="IndeterminateInboxCommitException">Whether the commit landed is unknown.</exception>
+    Task ExecuteBatchAsync(
+        IReadOnlyList<MediumMessage> messages,
+        Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+        CancellationToken cancellationToken
+    );
 }
+
+/// <summary>How the rows of one batch attempt settle inside its inbox transaction.</summary>
+/// <param name="Completed">The rows the handler consumed, written <see cref="StatusName.Succeeded" />.</param>
+/// <param name="Failed">The state of each row the handler failed; any settle witness is the runner's to add.</param>
+internal sealed record InboxBatchSettlement(
+    IReadOnlyList<MediumMessage> Completed,
+    IReadOnlyList<ReceiveRetryStateChange> Failed
+);
 
 /// <summary>
 /// A transactional inbox attempt failed before its handler ran: opening the connection, beginning the transaction,

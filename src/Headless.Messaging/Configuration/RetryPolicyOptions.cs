@@ -223,6 +223,7 @@ public sealed class RetryPolicyOptions
     {
         target.RetryStrategy = RetryStrategy;
         target.MaxPersistedRetries = MaxPersistedRetries;
+        target.MaxPreEntryFailures = MaxPreEntryFailures;
         target.InitialDispatchGrace = InitialDispatchGrace;
         target.DispatchTimeout = DispatchTimeout;
         target.LeaseRenewalInterval = LeaseRenewalInterval;

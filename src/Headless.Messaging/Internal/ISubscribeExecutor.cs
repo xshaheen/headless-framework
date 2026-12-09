@@ -76,15 +76,16 @@ internal sealed class SubscribeExecutor(
 
     private readonly MessagingOptions _options = options.Value;
 
-    private readonly MessageStateObservers _stateObservers = new(provider);
+    private readonly ConsumeOutcomes _outcomes = new(
+        provider,
+        timeProvider,
+        options.Value,
+        telemetry ?? MessagingTelemetry.Default,
+        logger
+    );
 
     // The lease-renewal timeout waits out a store that stopped answering, so it runs apart from the app clock.
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(provider);
-
-    private readonly InboxMetricPolicy _inboxMetricPolicy =
-        provider.GetService<InboxMetricPolicy>() ?? new InboxMetricPolicy(TenantTagName: null);
-
-    private readonly IMessagingCapabilityModel? _capabilityModel = provider.GetService<IMessagingCapabilityModel>();
 #pragma warning disable CA2213 // False positive: the container owns the host's limiters and disposes them, not this executor.
     private readonly ConsumerRateLimiters? _rateLimiters = provider.GetService<ConsumerRateLimiters>();
 #pragma warning restore CA2213
@@ -262,58 +263,10 @@ internal sealed class SubscribeExecutor(
                     _HandleRetryAsync(message, exception, dispatchServices, budget, executionState, cancellationToken),
                 (_, exception, ct) =>
                     _HandleNonRetryableAsync(message, exception, dispatchServices, budget, executionState, ct),
-                exception => _IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
+                exception => _outcomes.IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Classifies a failed consume attempt. Once the consume token is cancelled (host shutdown, dispatcher stop), an
-    /// <see cref="OperationCanceledException"/> is never classified, whatever token it carries, because a cancelled
-    /// dispatch writes nothing and the fail rules must not turn it into a terminal failure. While the consume token is
-    /// live, a cancellation is an ordinary failure: the handler's own (an HttpClient timeout, a CancelAfter) arrives
-    /// wrapped, and the transactional inbox runner's own post-handler work (consumer SaveChanges interceptors,
-    /// completing the inbox row) can surface one raw; both reach the fail rules and the retry budget. The built-in
-    /// permanent set always fails. Otherwise the consumer's fail rules see the handler's own exception, unwrapped from
-    /// the executor's wrapper exactly once, and anything they do not match is retried.
-    /// </summary>
-    /// <param name="exception">The attempt's failure.</param>
-    /// <param name="policy">The consumer's failure policy.</param>
-    /// <param name="storageId">The message row, for logging a throwing fail rule.</param>
-    /// <param name="cancellationToken">
-    /// The consume token, not the attempt's: the attempt token is also cancelled when the retry burst ends, which is
-    /// not a cancelled dispatch.
-    /// </param>
-    private bool _IsRetryable(
-        Exception exception,
-        FailurePolicyDefinition policy,
-        Guid storageId,
-        CancellationToken cancellationToken
-    )
-    {
-        if (RetryHelper.IsCancellation(exception, cancellationToken))
-        {
-            return false;
-        }
-
-        if (RetryExceptionClassifier.IsPermanent(exception))
-        {
-            return false;
-        }
-
-        var effective = RetryExceptionClassifier.Unwrap(exception);
-        if (!policy.ShouldFail(effective, out var ruleException))
-        {
-            return true;
-        }
-
-        if (ruleException is not null)
-        {
-            logger.FailurePolicyRuleThrew(ruleException, storageId, effective.GetType().Name);
-        }
-
-        return false;
     }
 
     private async Task<MessagingRetryAttempt> _ExecuteWithoutRetryAsync(
@@ -535,7 +488,12 @@ internal sealed class SubscribeExecutor(
                     }
 
                     executionState?.RecordLeaseTransition(affected: true, keepLease: false);
-                    _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Succeeded, isTerminal: true);
+                    _outcomes.StateObservers.Notify(
+                        MessageType.Subscribe,
+                        message,
+                        StatusName.Succeeded,
+                        isTerminal: true
+                    );
                     await _ReportSuccessfulStateAsync(message).ConfigureAwait(false);
                 }
                 else
@@ -578,7 +536,7 @@ internal sealed class SubscribeExecutor(
                     }
                 }
 
-                _RecordInboxMetric(message, InboxMetricKind.Terminal, InboxMetricOutcome.Succeeded);
+                _outcomes.RecordInboxMetric(message, InboxMetricKind.Terminal, InboxMetricOutcome.Succeeded);
 
                 var elapsedMilliseconds = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
 
@@ -755,7 +713,7 @@ internal sealed class SubscribeExecutor(
 
         if (updated)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Succeeded, isTerminal: true);
+            _outcomes.StateObservers.Notify(MessageType.Subscribe, message, StatusName.Succeeded, isTerminal: true);
         }
         else
         {
@@ -808,7 +766,7 @@ internal sealed class SubscribeExecutor(
         executionState.RecordLeaseTransition(affected: true, keepLease: false);
         if (deferred)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
+            _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
         }
 
         return MessagingRetryAttempt.Completed(OperateResult.Success);
@@ -823,7 +781,7 @@ internal sealed class SubscribeExecutor(
         CancellationToken cancellationToken
     )
     {
-        var decision = budget.Decide(message.Retries, _InlineRetriesCompleted(message));
+        var decision = budget.Decide(message.Retries, ConsumeOutcomes.InlineRetriesCompleted(message));
         if (_EndsRequestRetries(message, budget, decision))
         {
             decision = MessagingRetryDecision.Exhausted;
@@ -860,7 +818,7 @@ internal sealed class SubscribeExecutor(
         }
 
         // Only an immediate retry runs in this dispatch; a delayed one waits for the persisted retry processor.
-        if (!budget.HasMoreInlineAttempts(message.Retries, _InlineRetriesCompleted(message)))
+        if (!budget.HasMoreInlineAttempts(message.Retries, ConsumeOutcomes.InlineRetriesCompleted(message)))
         {
             return true;
         }
@@ -952,15 +910,6 @@ internal sealed class SubscribeExecutor(
             .ConfigureAwait(false);
     }
 
-    // The durable counter counts reserved attempts, the first one included, so the retries already run are one less.
-    private static int _InlineRetriesCompleted(MediumMessage message) => Math.Max(0, message.InlineAttempts - 1);
-
-    // A pre-entry fault is usually a pool or connection fault that clears on its own: start at one second and back off
-    // to five minutes, jittered like a consumer's delayed retries so rows that failed together do not return together.
-    private static readonly FailurePolicyDefinition _PreEntryBackoff = new FailurePolicyBuilder()
-        .Delayed(FailurePolicyDefinition.MaxRetriesPerTier, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5))
-        .Build();
-
     /// <summary>
     /// Whether an attempt that failed before its handler ran is handed back instead of spent: only while the row is
     /// under <see cref="RetryPolicyOptions.MaxPreEntryFailures"/>, so a fault that never clears still ends the row, and
@@ -984,7 +933,7 @@ internal sealed class SubscribeExecutor(
         var fault = exception.Fault;
         var reservedInlineAttempts = message.InlineAttempts;
         message.PreEntryFailures++;
-        var delay = _PreEntryBackoff.GetDelayedRetryDelay(message.PreEntryFailures);
+        var delay = ConsumeOutcomes.PreEntryBackoff.GetDelayedRetryDelay(message.PreEntryFailures);
         logger.InboxAttemptNotStartedRescheduled(
             fault,
             message.StorageId,
@@ -1018,7 +967,7 @@ internal sealed class SubscribeExecutor(
         executionState?.RecordLeaseTransition(affected, keepLease: false);
         if (affected)
         {
-            _stateObservers.Notify(MessageType.Subscribe, message, StatusName.Scheduled, isTerminal: false);
+            _outcomes.StateObservers.Notify(MessageType.Subscribe, message, StatusName.Scheduled, isTerminal: false);
         }
 
         _ReleaseHalfOpenProbe(message);
@@ -1039,148 +988,67 @@ internal sealed class SubscribeExecutor(
         // means the dispatch was aborted, not that the message failed. Returning without writing
         // state preserves the row's existing NextRetryAt/Status, and the persisted retry processor
         // will pick the row up on restart.
-        var isCancellation = RetryHelper.IsCancellation(ex, cancellationToken);
-
-        if (isCancellation)
+        if (RetryHelper.IsCancellation(ex, cancellationToken))
         {
             logger.StoredMessageExecutionCanceled(message.StorageId);
             _ReleaseHalfOpenProbe(message);
             return MessagingRetryDecision.Stop;
         }
 
-        _LogRetryDecision(message, ex, decision, budget, budgetSpent);
-        var originalInlineAttempts = message.InlineAttempts;
-        var terminalReason = _TerminalReasonOf(decision, budgetSpent);
-
-        message.Origin.AddOrUpdateException(ex);
-        message.HasUnpersistedOriginChanges = true;
-        message.ExceptionInfo = _telemetry.ExceptionInfoOf(ex);
-        // The fingerprint comes from the live exception: the stored text keeps too little of it to derive one later.
-        // An expired deadline is not the consumer's failure, so it groups under the fixed expiry cause.
-        message.FailureFingerprint = decision.IsSilentExpiry
-            ? MessagingFailureFingerprints.Expired
-            : MessagingFailureFingerprints.Of(ex);
-        message.ExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
-
-        // Inline-retry budget still available: persist as Scheduled/NULL so a crash mid-delay
-        // leaves the row picked up by the polling query on restart (Failed/NULL is filtered out).
-        // Only transition to Failed on terminal decisions (Stop, Exhausted) or when persisting
-        // for the persisted-retry processor (Continue with inline budget exhausted, NextRetryAt set).
-        var state = RetryHelper.ResolveNextState(
-            decision,
-            message.Retries,
-            _InlineRetriesCompleted(message),
-            budget,
-            _retryPolicy.InitialDispatchGrace
-        );
-
-        // Persist transition: inline budget consumed AND decision Continue means the call site
-        // owns the Retries++ . The helper is pure with respect to MediumMessage; this is the only
-        // place persisted-pickup count advances.
-        if (decision.Outcome == MessagingRetryDecision.Kind.Continue && !state.IsInlineRetryInFlight)
-        {
-            var originalRetries = message.Retries;
-            message.Retries++;
-            message.InlineAttempts = 0;
-            await _PersistFailedStateAsync(
-                    message,
-                    ex,
-                    dispatchServices,
-                    decision,
-                    state,
-                    originalRetries,
-                    originalInlineAttempts,
-                    terminalReason,
-                    executionState,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            return MessagingRetryDecision.Stop;
-        }
-
-        // #7 — enforce the storage CAS predicate on every state-write site (including inline-in-flight
-        // and terminal transitions). The Retries counter doesn't advance on those paths, so the
-        // witness is just the current value; storage will accept the write only if another writer
-        // hasn't bumped Retries (or won the terminal-race) since this dispatch read the row.
-        return await _PersistFailedStateAsync(
-                message,
-                ex,
-                dispatchServices,
-                decision,
-                state,
-                originalRetries: message.Retries,
-                originalInlineAttempts,
-                terminalReason,
-                executionState,
-                cancellationToken
-            )
+        var write = _outcomes.PrepareFailure(message, ex, budget, decision, budgetSpent);
+        var persisted = await _PersistFailedStateAsync(write, dispatchServices, executionState, cancellationToken)
             .ConfigureAwait(false);
+
+        // A delayed retry ends this dispatch: the retry processor runs the next attempt.
+        return decision.Outcome == MessagingRetryDecision.Kind.Continue && !write.State.IsInlineRetryInFlight
+            ? MessagingRetryDecision.Stop
+            : persisted;
     }
 
     private async Task<MessagingRetryDecision> _PersistFailedStateAsync(
-        MediumMessage message,
-        Exception ex,
+        FailureWrite write,
         IServiceProvider dispatchServices,
-        MessagingRetryDecision decision,
-        RetryNextState state,
-        int originalRetries,
-        int originalInlineAttempts,
-        MessageTerminalReason terminalReason,
         RetryExecutionState? executionState,
         CancellationToken cancellationToken
     )
     {
-        // Concurrent-Exhausted CAS guard: when two inverse-order pickups race to terminal-write,
-        // the `Retries=@OriginalRetries` predicate inside ChangeReceiveStateAsync acts as the CAS
-        // token. The first writer that wins sees `affected=true` and fires OnTerminal; the loser
-        // sees `affected=false` and emits SkippingOnTerminalAlreadyTerminal below. The per-row
-        // Retries counter is the single source of truth — no extra CAS over the terminal-status
-        // field is needed.
+        var message = write.Message;
+        var decision = write.Decision;
+        var ex = write.Exception;
+
+        // The Retries and InlineAttempts the attempt read fence the write, so when two pickups race to a terminal write
+        // only the first lands and fires OnTerminal; the loser sees a refused write.
         //
-        // Use CancellationToken.None for the terminal state write. If host shutdown fires between
-        // computing the Exhausted decision and persisting it, we still want the row to land in its
-        // terminal Failed/NULL state and OnTerminal to fire — otherwise on next pickup we'd re-invoke
-        // the consumer as if the budget wasn't exhausted. The IsCancellation guard above already
-        // short-circuited true host-shutdown OCEs; from this point on we are committed. Mirrors the
-        // publish path (IMessageSender._SetFailedState) which makes the same choice for the same
-        // reason.
-        //
-        // #14 — Preserve the active pickup lease on inline-in-flight transitions. Without keepLease,
-        // the write would end the row's lease mid-burst, making the row eligible for pickup by the
-        // retry processor while the inline retry burst is still mid-sleep. Persisted-retry transitions
-        // DO end the lease so the row can be re-picked.
-        var keepLease = state.IsInlineRetryInFlight && message.Lease.State is RowLeaseState.Active;
+        // The write is not cancellable: once the decision is made, a host stopping between it and the write must still
+        // land the row in its terminal or scheduled state, or the next pickup would run the consumer as if the budget
+        // were not spent. A shutdown cancellation never gets here (the caller returns first).
         var affected = await dataStorage
             .ChangeReceiveRetryStateAsync(
                 message,
-                state.NextStatus,
-                // _SetFailedState stamped the exception onto Origin, so the persisted envelope is stale
-                // until this write refreshes it.
+                write.State.NextStatus,
+                // The failure was stamped onto the envelope, so the persisted envelope is stale until this write
+                // refreshes it.
                 MessageContentWrite.Refresh,
-                state.NextRetry,
-                keepLease,
-                originalRetries,
-                originalInlineAttempts,
+                write.State.NextRetry,
+                write.KeepLease,
+                write.OriginalRetries,
+                write.OriginalInlineAttempts,
                 CancellationToken.None
             )
             .ConfigureAwait(false);
-        executionState?.RecordLeaseTransition(affected, keepLease);
+        executionState?.RecordLeaseTransition(affected, write.KeepLease);
+        _outcomes.NotifyFailureWritten(write, affected);
 
-        if (affected)
+        if (!affected)
         {
-            _stateObservers.Notify(
-                MessageType.Subscribe,
-                message,
-                state.NextStatus,
-                isTerminal: decision.Outcome != MessagingRetryDecision.Kind.Continue
-            );
+            _ReleaseHalfOpenProbe(message);
+            return MessagingRetryDecision.Stop;
         }
 
         // The terminal write took effect, so this attempt owns the request's outcome and answers it, before the
         // terminal callback runs so the caller is not held up by it. An expired request's caller is gone.
         if (
-            affected
-            && decision.Outcome is not MessagingRetryDecision.Kind.Continue
+            write.IsTerminal
             && !decision.IsSilentExpiry
             && RequestEnvelope.IsRequest(message.Lane, message.Origin.Headers)
             && _GetResponderReplies() is { } replies
@@ -1189,74 +1057,29 @@ internal sealed class SubscribeExecutor(
             await replies.SendFaultAsync(message.Origin, ResponderReplies.FaultCodeFor(ex), ex).ConfigureAwait(false);
         }
 
-        // Every terminal write that landed ends the attempt it reserved, once. An expired row (a request whose caller
-        // gave up, or a message past its delivery deadline) gets its own outcome; any other Stop, such as a request
-        // whose responder returned null, ends the row Failed like a spent budget and counts with it.
-        if (affected && decision.Outcome != MessagingRetryDecision.Kind.Continue)
+        // Every terminal write that landed reaches the callback once: a spent budget, a permanent failure, and an
+        // expired deadline alike.
+        if (write.IsTerminal)
         {
-            _RecordInboxMetric(
-                message,
-                InboxMetricKind.Terminal,
-                decision.IsSilentExpiry ? InboxMetricOutcome.FailedExpired : InboxMetricOutcome.FailedExhausted
-            );
-            MessagingMetrics.RecordConsumeTerminal(
-                _ConsumerIdentityOf(message),
-                message.Lane,
-                MessagingTelemetry.ErrorTypeOf(ex)
-            );
+            await _outcomes.FinishTerminalAsync(write, dispatchServices, cancellationToken).ConfigureAwait(false);
         }
 
-        if (affected && decision.Outcome != MessagingRetryDecision.Kind.Continue)
-        {
-            // Every terminal write that landed reaches the callback once: a spent budget, a permanent failure, and an
-            // expired deadline alike. The shared body lives in RetryHelper; only MessageType varies per path.
-            await RetryHelper
-                .RunOnTerminalAsync(
-                    _retryPolicy,
-                    message,
-                    ex,
-                    dispatchServices,
-                    MessageType.Subscribe,
-                    terminalReason,
-                    logger,
-                    _backoffClock,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        else if (!affected)
-        {
-            // Storage proves the row is already terminal — a redelivered message, or a racing writer
-            // that won the terminal CAS. Every terminal consume outcome (budget spent, fail rule,
-            // built-in permanent, deserialization, unregistered consumer, expired deadline) fires
-            // OnTerminal once, from the writer whose terminal write lands; this loser stops silently.
-            // The skip is logged only for a terminal decision, so a lost non-terminal write adds no noise.
-            if (decision.Outcome != MessagingRetryDecision.Kind.Continue)
-            {
-                logger.SkippingOnTerminalAlreadyTerminal(message.StorageId);
-            }
-
-            _ReleaseHalfOpenProbe(message);
-            return MessagingRetryDecision.Stop;
-        }
-
-        // Report the original (inner) exception to the circuit breaker so transient-classification
-        // predicates see the real exception type, not the SubscriberExecutionFailedException wrapper.
-        // Skip the report when the conditional UPDATE returned zero affected rows: that signals a
-        // broker redelivery of an already-terminal row, not a fresh failure — counting it would
-        // wrongly accumulate toward the breaker threshold.
+        // Report the original (inner) exception to the circuit breaker so transient-classification predicates see the
+        // real exception type, not the SubscriberExecutionFailedException wrapper.
         if (decision.IsSilentExpiry)
         {
             // An expired request is no consumer failure, so it neither counts toward nor holds the circuit.
             _ReleaseHalfOpenProbe(message);
         }
-        else if (circuitBreakerStateManager is not null && affected)
+        else if (circuitBreakerStateManager is not null)
         {
-            var reportedException = RetryExceptionClassifier.Unwrap(ex);
-
-            var circuitKey = CircuitBreakerKeys.For(message);
             await circuitBreakerStateManager
-                .ReportFailureAsync(circuitKey, message.ProbeEpoch, reportedException, cancellationToken)
+                .ReportFailureAsync(
+                    CircuitBreakerKeys.For(message),
+                    message.ProbeEpoch,
+                    RetryExceptionClassifier.Unwrap(ex),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -1298,7 +1121,7 @@ internal sealed class SubscribeExecutor(
         }
         else
         {
-            _RecordInboxMetric(message, InboxMetricKind.Attempt, InboxMetricOutcome.Reserved);
+            _outcomes.RecordInboxMetric(message, InboxMetricKind.Attempt, InboxMetricOutcome.Reserved);
         }
 
         return reserved;
@@ -1317,79 +1140,10 @@ internal sealed class SubscribeExecutor(
         }
         else
         {
-            _RecordInboxMetric(message, InboxMetricKind.Attempt, InboxMetricOutcome.Reserved);
+            _outcomes.RecordInboxMetric(message, InboxMetricKind.Attempt, InboxMetricOutcome.Reserved);
         }
 
         return reserved;
-    }
-
-    // An inbox row carries its consumer in its key; a runtime subscription's row only in the header the receive stage
-    // stamped, which every received row's stored envelope keeps.
-    private static string _ConsumerIdentityOf(MediumMessage message) =>
-        message.InboxKey?.ConsumerIdentity
-        ?? (message.Origin.Headers.TryGetValue(Headers.ConsumerIdentity, out var identity) ? identity : null)
-        ?? "";
-
-    private void _RecordInboxMetric(MediumMessage message, InboxMetricKind kind, InboxMetricOutcome outcome)
-    {
-        if (message.InboxKey is not { } key || _capabilityModel is null)
-        {
-            return;
-        }
-
-        var storageCapability = _capabilityModel.StorageProvider;
-        if (storageCapability?.InboxGuarantee is not { } guarantee)
-        {
-            return;
-        }
-
-        MessagingMetrics.RecordInbox(
-            kind,
-            key.ConsumerIdentity,
-            key.Lane,
-            outcome,
-            guarantee,
-            storageCapability.Provider,
-            message.Origin.Headers.TryGetValue(Headers.TenantId, out var tenantId) ? tenantId : null,
-            _inboxMetricPolicy.TenantTagName
-        );
-    }
-
-    // A silent expiry ends a request whose caller gave up or a message past its delivery deadline. An Exhausted decision
-    // that spent no budget comes from a fail rule, the built-in permanent set, a payload that cannot deserialize, or an
-    // unregistered consumer; any other Stop (a responder's null response) cannot succeed on retry either.
-    private static MessageTerminalReason _TerminalReasonOf(MessagingRetryDecision decision, bool budgetSpent)
-    {
-        return decision.IsSilentExpiry ? MessageTerminalReason.DeliveryDeadlineExpired
-            : decision.Outcome == MessagingRetryDecision.Kind.Exhausted && budgetSpent
-                ? MessageTerminalReason.RetriesExhausted
-            : MessageTerminalReason.PermanentFailure;
-    }
-
-    private void _LogRetryDecision(
-        MediumMessage message,
-        Exception ex,
-        MessagingRetryDecision decision,
-        ConsumeRetryBudget budget,
-        bool budgetSpent
-    )
-    {
-        switch (decision.Outcome)
-        {
-            // An expired request or delivery deadline already logged its own drop; it is not a consumer failure.
-            case MessagingRetryDecision.Kind.Stop when decision.IsSilentExpiry:
-                break;
-            case MessagingRetryDecision.Kind.Stop:
-            case MessagingRetryDecision.Kind.Exhausted when !budgetSpent:
-                logger.StoredMessageNonRetryableFailure(message.StorageId, ex.GetType().Name);
-                break;
-            case MessagingRetryDecision.Kind.Exhausted:
-                logger.ConsumerStoredMessageAfterThreshold(message.StorageId, budget.Policy.TotalAttempts);
-                break;
-            case MessagingRetryDecision.Kind.Continue:
-                logger.ConsumerExecutionRetrying(message.StorageId, message.Retries);
-                break;
-        }
     }
 
     /// <summary>Runs the consumer of one attempt and publishes its callback response, if any.</summary>

@@ -56,6 +56,7 @@ Every log entry written inside the consume pipeline (consume middleware and the 
 - A message published while no messaging telemetry listens stores no `traceparent` (see [Trace propagation](#trace-propagation)), so its consumer's entries get no field. An unreadable `traceparent` adds no field either.
 - Entries the framework writes outside the pipeline, such as the retry and terminal-failure logs, do not carry it.
 - The consumer's entries also carry the envelope tenant as `TenantId` when tenant propagation is on, from the same profile's tenant enrichment, on every provider. See [multi-tenancy observability](../multi-tenancy/observability.md#observability).
+- Entries a [batch consumer](consumers.md#batch-consumers) writes carry no `CausationTraceId`, because no single message caused the batch. Follow a member through the batch span's links instead; see [Batch spans](#batch-spans).
 
 **Verify:** publish from inside a request, then find the consumer's entry by the request's trace id in `CausationTraceId`.
 
@@ -104,7 +105,7 @@ Every instrument registers on the `Headless.Messaging` meter.
 
 Notes:
 
-- **One operation per phase.** The transport send is `send`, delivery to the receive stage is `receive`, and the subscriber invocation is `process`. `messaging.client.sent.messages` counts every send attempt, and `messaging.client.consumed.messages` counts every delivery once. The count of `messaging.process.duration` is the number of subscriber invocations. An every-instance delivery runs its consumer inside the receive span, so it records no `process` measurement.
+- **One operation per phase.** The transport send is `send`, delivery to the receive stage is `receive`, and the subscriber invocation is `process`. `messaging.client.sent.messages` counts every send attempt, and `messaging.client.consumed.messages` counts every delivery once. The count of `messaging.process.duration` is the number of subscriber invocations: one per batch handler call for a batch consumer, whatever the batch size. An every-instance delivery runs its consumer inside the receive span, so it records no `process` measurement.
 - **`headless.messaging.inbox.terminal` outcomes.** Each failure is counted once, by the write that made it terminal. `Succeeded`: the consumer completed. `FailedExhausted`: an attempt ran and the row ended `Failed` (budget spent, a fail rule or permanent failure, a payload that did not deserialize, or a responder that returned null). `FailedExpired`: the delivery deadline or request deadline passed before an attempt started. `FailedOnArrival`: a poison row stored before any attempt (no consumer matched, a contract-version mismatch, a receive-stage deserialization failure, or receive middleware that rejected or faulted). With no matching consumer, the consumer label is the subscription name. Runtime subscriptions keep no inbox, so they never appear on the inbox counters. Count every consumed message the framework gave up on with `headless.messaging.consume.terminal`.
 - **`messaging.system`** is the transport's `BrokerAddress.Name`: `kafka`, `rabbitmq`, `servicebus`, `aws_sqs`, and `aws.sns` are well-known convention values. `nats`, `redis`, and `in_memory` are framework values. `server.address` and `server.port` come from the first broker in `BrokerAddress.Endpoint`.
 - **Histogram buckets.** The operation, process, persistence, and request/reply duration histograms declare the conventions' bucket advice (`0.005` to `10` seconds). The circuit breaker's open duration does not, because a circuit stays open for minutes.
@@ -117,11 +118,28 @@ Notes:
 | `message.publish` | `publish {message name}` | Producer | `publish` / `send` |
 | `message.consume` | `receive {message name}` | Consumer | `receive` / `receive` |
 | `subscriber.invoke` | `process {message name}` | Consumer | `process` / `process` |
+| `message.consume.batch` | `process {message name}` | Consumer | `process` / `process`. Replaces `subscriber.invoke` for a batch consumer; see [Batch spans](#batch-spans) |
 | `message.persist` | `message.persist` | Internal | None: an outbox write is not a messaging operation |
 
 A failed span carries `error.type` and an `Error` status. There is no `settle` span: each transport client acknowledges inside its own code.
 
-Framework span attributes: `headless.messaging.lane`, `headless.messaging.destination.kind`, `tenant.id`, `headless.messaging.retry_count`, `headless.messaging.receive.outcome`, `headless.messaging.delivery.outcome` (`ambiguous`), and per-phase durations on success events (`headless.messaging.persistence.duration_ms`, `send.duration_ms`, `receive.duration_ms`, `invoke.duration_ms`).
+Framework span attributes: `headless.messaging.lane`, `headless.messaging.destination.kind`, `tenant.id`, `headless.messaging.retry_count`, `headless.messaging.batch.completion`, `headless.messaging.receive.outcome`, `headless.messaging.delivery.outcome` (`ambiguous`), and per-phase durations on success events (`headless.messaging.persistence.duration_ms`, `send.duration_ms`, `receive.duration_ms`, `invoke.duration_ms`).
+
+### Batch spans
+
+A [batch consumer](consumers.md#batch-consumers) records one `message.consume.batch` span per handler call, in place of the `subscriber.invoke` span a single message records. Each message still gets its own `message.consume` span when it is received.
+
+- **A root span with links.** No single message caused the batch, so the span has no parent. It carries one link to each member whose message carried a trace context. Follow a member's trace into the batch, or the batch back to each member, through those links.
+- **Attributes.** The span carries the `process` operation attributes, `messaging.destination.name` (the message name), `messaging.consumer.group.name` (the consumer identity), `code.function.name`, the lane tags, and `tenant.id` under the tenant trace setting. It adds:
+  - `messaging.batch.message_count`: the number of messages the handler received;
+  - `headless.messaging.batch.completion` (`MessagingTags.BatchCompletion`): why the batch closed, one of `size`, `time`, `pressure`, `half_open`, or `shutdown`. A message that already ran and comes back from a retry runs as a batch of one that no window closed, so its span has no completion value. A message retry pickup batches again after a shutdown or a crash closes like any other batch.
+- **Failed messages.** Each `Fail(message, exception)` adds one exception event tagged `messaging.message.id`, with its exception text masked when an `ILogTextMasker` is registered, as for other exception events. The span stays successful unless the handler failed every message, which sets `error.type` from the first failure and an `Error` status.
+- **A thrown handler** sets `error.type`, an `Error` status, and one exception event. A cancellation at shutdown ends the span without an error.
+- **The handler's trace.** The handler and its batch middleware run with the batch span as the current activity, so a publish from the handler continues the batch's trace. Baggage from the delivery that closed the batch is cleared.
+- **Not on batch spans.** Your `IActivityTagEnricher` and the retry-count enricher do not run on them.
+- **Metrics.** One handler call records one `messaging.process.duration` measurement, with `error.type` when it threw or failed every message. There is no batch-size instrument: read the size and the completion reason from the span. The per-message instruments, the inbox counters, `headless.messaging.consume.terminal`, and `OnTerminal` stay per message. No message id or tenant id becomes a metric attribute.
+
+**Verify:** publish two messages to a batch consumer, then confirm one `process {message name}` span with `messaging.batch.message_count` = 2, two links, and `headless.messaging.batch.completion`.
 
 ## Outbox and inbox backlog
 

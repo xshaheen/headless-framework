@@ -149,6 +149,79 @@ public sealed class MessagingCatalogBuilder
         );
     }
 
+    /// <summary>Adds one message handled in batches by a <see cref="BusConsumerAttribute"/> consumer.</summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">One message the consumer implements <see cref="IConsumeBatch{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="everyInstance">Whether every process receives every message.</param>
+    /// <param name="dispatch">The generated batch dispatch of the consumer class.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>, or
+    /// an every-instance consumer declares a <paramref name="failurePolicy"/>.
+    /// </exception>
+    /// <exception cref="ArgumentNullException"><paramref name="dispatch"/> is <see langword="null"/>.</exception>
+    public void AddBusBatchConsumer<TConsumer, TMessage>(
+        string identity,
+        bool everyInstance,
+        MessageConsumerBatchDispatch dispatch,
+        Func<FailurePolicy>? failurePolicy = null
+    )
+        where TConsumer : class, IConsumeBatch<TMessage>
+        where TMessage : class
+    {
+        Argument.IsNotNull(dispatch);
+
+        _Add(
+            typeof(TConsumer),
+            MessageTypeHandle.For<TMessage>(),
+            MessageLane.Bus,
+            identity,
+            everyInstance,
+            dispatch: null,
+            onSubscriptionEstablished: null,
+            failurePolicy,
+            batchDispatch: dispatch
+        );
+    }
+
+    /// <summary>Adds one message handled in batches by a <see cref="QueueConsumerAttribute"/> consumer.</summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">One message the consumer implements <see cref="IConsumeBatch{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="dispatch">The generated batch dispatch of the consumer class.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>.
+    /// </exception>
+    /// <exception cref="ArgumentNullException"><paramref name="dispatch"/> is <see langword="null"/>.</exception>
+    public void AddQueueBatchConsumer<TConsumer, TMessage>(
+        string identity,
+        MessageConsumerBatchDispatch dispatch,
+        Func<FailurePolicy>? failurePolicy = null
+    )
+        where TConsumer : class, IConsumeBatch<TMessage>
+        where TMessage : class
+    {
+        Argument.IsNotNull(dispatch);
+
+        _Add(
+            typeof(TConsumer),
+            MessageTypeHandle.For<TMessage>(),
+            MessageLane.Queue,
+            identity,
+            everyInstance: false,
+            dispatch: null,
+            onSubscriptionEstablished: null,
+            failurePolicy,
+            batchDispatch: dispatch
+        );
+    }
+
     /// <summary>Runs one module's generated registration, attributing its entries to the module.</summary>
     internal void AddModule(Type moduleType, Action<MessagingCatalogBuilder> register)
     {
@@ -169,17 +242,23 @@ public sealed class MessagingCatalogBuilder
         MessageLane lane,
         string identity,
         bool everyInstance,
-        MessageConsumerDispatch dispatch,
+        MessageConsumerDispatch? dispatch,
         SubscriptionEstablishedDispatch? onSubscriptionEstablished,
         Func<FailurePolicy>? failurePolicy,
-        Type? responseType = null
+        Type? responseType = null,
+        MessageConsumerBatchDispatch? batchDispatch = null
     )
     {
         // The generator already enforces the full owner.name rule at build time; these checks only keep a hand-written
         // or stale module from reaching durable storage with an identity it cannot hold.
         Argument.IsNotNullOrWhiteSpace(identity);
         Argument.HasMaxLength(identity, ConsumerIdentityMaxLength);
-        Argument.IsNotNull(dispatch);
+
+        // A batch entry carries its batch dispatch instead; the batch methods check that one.
+        if (batchDispatch is null)
+        {
+            Argument.IsNotNull(dispatch);
+        }
 
         // The generator rejects this at build time; a hand-written module would otherwise declare a policy that never
         // runs, because an every-instance delivery is at most once and never stored for a retry.
@@ -206,6 +285,9 @@ public sealed class MessagingCatalogBuilder
                 failurePolicy,
                 responseType
             )
+            {
+                BatchDispatch = batchDispatch,
+            }
         );
     }
 }
@@ -225,6 +307,23 @@ public sealed class MessagingCatalogBuilder
 public delegate ValueTask MessageConsumerDispatch(
     IServiceProvider services,
     ConsumeContext context,
+    CancellationToken cancellationToken
+);
+
+/// <summary>
+/// Runs one attribute-declared batch consumer for one batch. The Messaging source generator emits one per consumer class
+/// that implements <see cref="IConsumeBatch{TMessage}"/>: it builds the class from the batch's service scope, switches on
+/// the message type of <paramref name="context"/>, and calls the matching
+/// <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/> with the typed batch context.
+/// </summary>
+/// <param name="services">The service provider of the batch's scope.</param>
+/// <param name="context">The typed <see cref="ConsumeBatchContext{TMessage}"/> of the batch.</param>
+/// <param name="cancellationToken">Cancelled when the batch is abandoned.</param>
+/// <returns>A <see cref="ValueTask"/> that completes when the consumer has handled the batch.</returns>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public delegate ValueTask MessageConsumerBatchDispatch(
+    IServiceProvider services,
+    ConsumeBatchContext context,
     CancellationToken cancellationToken
 );
 
@@ -251,7 +350,10 @@ public delegate ValueTask SubscriptionEstablishedDispatch(
 /// <param name="Lane">The lane the consumer's attribute names.</param>
 /// <param name="Identity">The consumer identity.</param>
 /// <param name="EveryInstance">Whether every process receives every message; always false on the Queue lane.</param>
-/// <param name="Dispatch">The generated dispatch that runs the consumer class.</param>
+/// <param name="Dispatch">
+/// The generated dispatch that runs the consumer class, or <see langword="null"/> for a batch consumer, which runs
+/// through <see cref="BatchDispatch"/> instead.
+/// </param>
 /// <param name="OnSubscriptionEstablished">The generated subscription hook of the class, when it has one.</param>
 /// <param name="FailurePolicyFactory">Creates the failure policy the attribute declares, when it declares one.</param>
 /// <param name="ResponseType">
@@ -264,7 +366,7 @@ internal sealed record MessagingConsumerDeclaration(
     MessageLane Lane,
     string Identity,
     bool EveryInstance,
-    MessageConsumerDispatch Dispatch,
+    MessageConsumerDispatch? Dispatch,
     SubscriptionEstablishedDispatch? OnSubscriptionEstablished,
     Func<FailurePolicy>? FailurePolicyFactory = null,
     Type? ResponseType = null
@@ -272,4 +374,10 @@ internal sealed record MessagingConsumerDeclaration(
 {
     /// <summary>The consumed message type.</summary>
     public Type MessageType => Message.Type;
+
+    /// <summary>
+    /// The generated batch dispatch of an <see cref="IConsumeBatch{TMessage}"/> consumer, or <see langword="null"/> for a
+    /// consumer that handles one message at a time.
+    /// </summary>
+    public MessageConsumerBatchDispatch? BatchDispatch { get; init; }
 }
