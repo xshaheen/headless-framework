@@ -26,16 +26,12 @@ internal sealed class IfMatchActionFilter : IAsyncActionFilter
         _ = await next().ConfigureAwait(false);
     }
 
-    // The routed endpoint's metadata holds the action's attributes plus what a MapControllers() convention added, which
-    // the action descriptor never sees; the descriptor is the fallback for a request that was not endpoint-routed.
-    // The last attribute is the most specific one (the action's over its controller's), as GetMetadata returns it.
+    // An attribute on the action or its controller is more specific than a MapControllers() convention, so it decides
+    // whenever there is one: the routed endpoint lists convention metadata after the attributes, where GetMetadata
+    // would let a blanket convention override an action's own AllowCreateOnly. Among the attributes, the last one is
+    // the action's. The convention, which the action descriptor never sees, applies only to an action with neither.
     private static RequireIfMatchAttribute? _GetRequirement(ActionExecutingContext context)
     {
-        if (context.HttpContext.GetEndpoint() is { } endpoint)
-        {
-            return endpoint.Metadata.GetMetadata<RequireIfMatchAttribute>();
-        }
-
         var actionMetadata = context.ActionDescriptor.EndpointMetadata;
 
         for (var index = actionMetadata.Count - 1; index >= 0; index--)
@@ -46,6 +42,6 @@ internal sealed class IfMatchActionFilter : IAsyncActionFilter
             }
         }
 
-        return null;
+        return context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<RequireIfMatchAttribute>();
     }
 }

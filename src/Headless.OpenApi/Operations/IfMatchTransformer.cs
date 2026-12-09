@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -23,11 +24,7 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
         CancellationToken cancellationToken
     )
     {
-        // The last attribute is the most specific one, the one the runtime filters read.
-        if (
-            context.Description.GetEndpointMetadata().OfType<RequireIfMatchAttribute>().LastOrDefault()
-            is not { } requirement
-        )
+        if (_GetRequirement(context.Description) is not { } requirement)
         {
             return Task.CompletedTask;
         }
@@ -96,6 +93,15 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
         );
 
         return Task.CompletedTask;
+    }
+
+    // The same precedence the runtime filters apply: the action's own attribute (for a Minimal API endpoint, its own
+    // metadata after its groups') outranks a MapControllers() convention, which only the route endpoint's metadata
+    // carries.
+    private static RequireIfMatchAttribute? _GetRequirement(ApiDescription description)
+    {
+        return description.ActionDescriptor.EndpointMetadata.OfType<RequireIfMatchAttribute>().LastOrDefault()
+            ?? description.GetEndpointMetadata().OfType<RequireIfMatchAttribute>().LastOrDefault();
     }
 
     private static IOpenApiParameter? _FindHeader(IList<IOpenApiParameter> parameters, string name)

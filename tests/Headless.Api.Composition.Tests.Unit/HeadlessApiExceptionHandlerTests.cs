@@ -66,6 +66,14 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity, null, "errors", null, null)]
     [InlineData("entity-not-found", StatusCodes.Status404NotFound, null, null, null, null)]
     [InlineData("not-implemented", StatusCodes.Status501NotImplemented, null, null, null, null)]
+    [InlineData(
+        "if-match-required",
+        StatusCodes.Status428PreconditionRequired,
+        "Precondition Required",
+        "error",
+        GeneralErrorCodes.IfMatchRequired,
+        null
+    )]
     public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
         string scenario,
         int expectedStatus,
@@ -88,6 +96,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             ]),
             "entity-not-found" => new EntityNotFoundException("User", "123"),
             "not-implemented" => new NotImplementedException(),
+            "if-match-required" => new IfMatchRequiredException(),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
         };
 

@@ -132,6 +132,22 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     }
 
     [Fact]
+    public async Task should_emit_the_entity_tag_of_an_envelope_the_handler_returns_directly()
+    {
+        var (context, _) = _CreateContext();
+        var expected = EntityTag.FromUInt32(0x01020304);
+        var envelope = new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(expected));
+
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
+            context,
+            _ => ValueTask.FromResult<object?>(envelope)
+        );
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.ETag.ToString().Should().Be(expected.HeaderValue);
+    }
+
+    [Fact]
     public async Task should_emit_an_entity_tag_for_a_successful_typed_result_union()
     {
         var (context, _) = _CreateContext();
