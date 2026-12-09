@@ -99,6 +99,98 @@ public sealed class SettingValueStoreTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_return_the_version_and_drop_the_entry_when_the_cache_fails_after_a_versioned_save()
+    {
+        // given a save that commits and a cache that then rejects the refresh
+        var version = SettingValueVersion.Compute("Tenant", "t1", ["Theme"], []);
+        _repository
+            .SaveIfVersionAsync(
+                Arg.Any<HashSet<string>>(),
+                "Tenant",
+                "t1",
+                version,
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                AbortToken
+            )
+            .Returns("committed");
+        _cache
+            .TryInsertAsync(
+                Arg.Any<string>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var result = await _sut.SetAllVersionedAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+            "Tenant",
+            "t1",
+            version,
+            AbortToken
+        );
+
+        // then the save reports its commit and the stale entry goes
+        result.Should().Be("committed");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Theory]
+    [InlineData("set")]
+    [InlineData("set-all")]
+    [InlineData("delete")]
+    public async Task should_drop_the_entry_and_rethrow_when_the_cache_fails_after_an_unversioned_write(string call)
+    {
+        // given a write that lands and a cache that then rejects the refresh
+        _repository
+            .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
+            .Returns([new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
+        _cache
+            .TryInsertAsync(
+                Arg.Any<string>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        Func<Task> act = call switch
+        {
+            "set" => () => _sut.SetAsync("Theme", "Dark", "Tenant", "t1", AbortToken),
+            "set-all" => () =>
+                _sut.SetAllAsync(
+                    new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = "Dark" },
+                    "Tenant",
+                    "t1",
+                    AbortToken
+                ),
+            _ => () => _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken),
+        };
+
+        // then the caller sees the fault, and the stale entry goes so the next read loads the stored value
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys =>
+                    keys.SequenceEqual(new[] { SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1") })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     #region GetOrDefaultAsync
 
     [Fact]
@@ -400,6 +492,40 @@ public sealed class SettingValueStoreTests : TestBase
     #endregion
 
     #region DeleteAsync
+
+    [Fact]
+    public async Task should_drop_another_scope_entry_whose_refresh_fails_and_still_refresh_the_requested_scope()
+    {
+        // given a delete without a key that removes rows from its own scope and another one, and a cache that rejects
+        // only the other scope's refresh
+        const string name = "Theme";
+        var otherKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
+        var requestedKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", null);
+        List<SettingValueRecord> records =
+        [
+            new(Guid.NewGuid(), name, "value", "Tenant", "t1"),
+            new(Guid.NewGuid(), name, "value", "Tenant", null),
+        ];
+        _repository.FindAllAsync(name, "Tenant", null, AbortToken).Returns(records);
+        _cache
+            .GetAllAsync(Arg.Is<IEnumerable<string>>(keys => keys.Contains(otherKey)), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+
+        // when
+        var act = () => _sut.DeleteAsync(name, "Tenant", null, AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { otherKey })),
+                Arg.Any<CancellationToken>()
+            );
+        _InsertedValues()
+            .Should()
+            .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { [requestedKey] = null });
+    }
 
     [Fact]
     public async Task should_delete_value()
