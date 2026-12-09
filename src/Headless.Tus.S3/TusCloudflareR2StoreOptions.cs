@@ -124,13 +124,23 @@ internal sealed class TusCloudflareR2StoreOptionsValidator : AbstractValidator<T
     public TusCloudflareR2StoreOptionsValidator()
     {
         RuleFor(x => x.AccountId).NotEmpty();
+        RuleFor(x => x.AccountId)
+            .Must(_IsValidAccountId)
+            .WithMessage("AccountId must be a valid Cloudflare account identifier (letters, digits, and hyphens only).")
+            .When(static x => !string.IsNullOrWhiteSpace(x.AccountId));
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
         RuleFor(x => x.Jurisdiction).IsInEnum();
         RuleFor(x => x.EndpointUrl)
-            .Must((options, _) => _IsValidEndpointUrl(options.GetEffectiveEndpointUrl()))
-            .WithMessage("EndpointUrl must resolve to an absolute http or https URL.")
-            .When(x => !string.IsNullOrWhiteSpace(x.EndpointUrl) && !string.IsNullOrWhiteSpace(x.AccountId));
+            .Must(static (options, _) => _IsValidEndpointUrl(options.GetEffectiveEndpointUrl()))
+            .WithMessage("EndpointUrl must resolve to an absolute https URL.")
+            .When(static x =>
+                !string.IsNullOrWhiteSpace(x.EndpointUrl)
+                && (
+                    !x.EndpointUrl.Contains("{0}", StringComparison.Ordinal)
+                    || (!string.IsNullOrWhiteSpace(x.AccountId) && _IsValidAccountId(x.AccountId))
+                )
+            );
 
         RuleFor(x => x.Bucket).NotEmpty();
         RuleFor(x => x.Prefix).NotEmpty();
@@ -160,12 +170,35 @@ internal sealed class TusCloudflareR2StoreOptionsValidator : AbstractValidator<T
             .When(x => x.MultipartUploadLifetime.HasValue);
     }
 
+    private static bool _IsValidAccountId(string accountId)
+    {
+        if (accountId.Length is 0 or > 63)
+        {
+            return false;
+        }
+
+        if (!char.IsAsciiLetterOrDigit(accountId[0]) || !char.IsAsciiLetterOrDigit(accountId[^1]))
+        {
+            return false;
+        }
+
+        foreach (var ch in accountId)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch != '-')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool _IsValidEndpointUrl(string url)
     {
         return Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            && (
-                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
-            );
+            && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrEmpty(uri.UserInfo)
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment);
     }
 }

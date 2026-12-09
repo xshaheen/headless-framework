@@ -1060,7 +1060,7 @@ builder.Services.AddSingleton<ITusS3ObjectHeadersProvider, DownloadHeadersProvid
 | `AccessKeyId` | `""` | Required. R2 S3 API access key id. |
 | `SecretAccessKey` | `""` | Required. R2 S3 API secret access key. |
 | `Jurisdiction` | `TusCloudflareR2Jurisdiction.Default` | `Default` (global), `EuropeanUnion` (`.eu`), or `FedRamp` (`.fedramp`). Ignored when `EndpointUrl` is set. |
-| `EndpointUrl` | `null` | Optional explicit endpoint override (must resolve to an absolute `http` or `https` URL). `{0}` is replaced with `AccountId`. |
+| `EndpointUrl` | `null` | Optional explicit endpoint override (must resolve to an absolute `https` URL). `{0}` is replaced with `AccountId`. Plain `http` endpoints are rejected because `TusS3Provider.R2` sends unsigned payloads; use `UseS3` with `Provider = TusS3Provider.S3Compatible` for local plain-HTTP emulators. |
 
 ### Design and runtime behavior
 

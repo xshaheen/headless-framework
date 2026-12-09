@@ -150,10 +150,15 @@ public static class SetupTusS3
 
     private static void _AddCloudflareR2Core(IServiceCollection services)
     {
+        // TusCloudflareR2StoreOptions already registers ValidateOnStart via Configure<TOptions, TValidator>.
+        // Keep TusS3StoreOptions validated on demand so IStartupValidator throws one OptionsValidationException
+        // instead of wrapping duplicate failures in an AggregateException.
         services
-            .AddOptions<TusS3StoreOptions, TusS3StoreOptionsValidator>()
+            .AddOptionValidator<TusS3StoreOptions, TusS3StoreOptionsValidator>()
+            .AddOptions<TusS3StoreOptions>()
             .Configure<IOptions<TusCloudflareR2StoreOptions>>(static (target, source) => source.Value.CopyTo(target))
-            .PostConfigure(static options => options.Provider = TusS3Provider.R2);
+            .PostConfigure(static options => options.Provider = TusS3Provider.R2)
+            .ValidateFluentValidation();
 
         services.TryAddSingleton(static provider =>
             TusR2S3ClientHolder.Create(provider.GetRequiredService<IOptions<TusCloudflareR2StoreOptions>>().Value)

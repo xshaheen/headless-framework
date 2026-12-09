@@ -37,6 +37,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _raw = new TusS3RawObjects(_client, _options);
         _host = await TusS3TestHost.StartAsync(
@@ -58,7 +59,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
     {
         _client.Gate.Disarm();
         _client.Gate.FailWhen(null);
-        _host.Dispose();
+        (_host as IDisposable)?.Dispose();
         _client.Dispose();
         await base.DisposeAsyncCore();
     }

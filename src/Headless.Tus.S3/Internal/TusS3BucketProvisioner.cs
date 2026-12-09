@@ -152,7 +152,7 @@ internal sealed class TusS3BucketProvisioner(IAmazonS3 s3, TusS3StoreOptions opt
             when (options.Provider == TusS3Provider.R2 && e.StatusCode is HttpStatusCode.Forbidden)
         {
             throw new ResourceProvisioningException(
-                $"Access denied probing Cloudflare R2 bucket '{options.Bucket}'. Verify the R2 API token grants Object Read & Write permissions on this bucket and that the bucket exists.",
+                $"Access denied probing Cloudflare R2 bucket '{options.Bucket}'. Verify the R2 credentials, that the API token grants Object Read & Write permissions on this bucket, and that the bucket exists.",
                 e
             );
         }

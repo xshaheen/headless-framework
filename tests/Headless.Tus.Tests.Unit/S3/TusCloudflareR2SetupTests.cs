@@ -139,6 +139,10 @@ public sealed class TusCloudflareR2SetupTests : TestBase
     [Theory]
     [InlineData("not-a-url")]
     [InlineData("ftp://acc123.r2.cloudflarestorage.com")]
+    [InlineData("http://127.0.0.1:9000")]
+    [InlineData("https://user:pass@acc123.r2.cloudflarestorage.com")]
+    [InlineData("https://acc123.r2.cloudflarestorage.com?x=1")]
+    [InlineData("https://acc123.r2.cloudflarestorage.com#frag")]
     [InlineData("/relative/path")]
     public void should_reject_invalid_endpoint_url(string endpointUrl)
     {
@@ -150,7 +154,6 @@ public sealed class TusCloudflareR2SetupTests : TestBase
 
     [Theory]
     [InlineData("https://{0}.custom.example.com")]
-    [InlineData("http://127.0.0.1:9000")]
     [InlineData("")]
     [InlineData("   ")]
     public void should_accept_valid_or_blank_endpoint_url(string endpointUrl)
@@ -159,6 +162,45 @@ public sealed class TusCloudflareR2SetupTests : TestBase
         options.EndpointUrl = endpointUrl;
 
         _validator.TestValidate(options).ShouldNotHaveValidationErrorFor(x => x.EndpointUrl);
+    }
+
+    [Theory]
+    [InlineData("acc123\n")]
+    [InlineData("acc123\r\n")]
+    [InlineData("https://acc.r2.cloudflarestorage.com")]
+    [InlineData("evil.example.com/")]
+    [InlineData("acc@evil.example.com#")]
+    [InlineData("acc.evil")]
+    [InlineData("-acc")]
+    [InlineData("acc-")]
+    [InlineData("acc 123")]
+    public void should_reject_malformed_account_id(string accountId)
+    {
+        var options = _ValidOptions();
+        options.AccountId = accountId;
+
+        _validator.TestValidate(options).ShouldHaveValidationErrorFor(x => x.AccountId);
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("acc-123")]
+    [InlineData("0123456789abcdef0123456789abcdef")]
+    public void should_accept_valid_account_id(string accountId)
+    {
+        var options = _ValidOptions();
+        options.AccountId = accountId;
+
+        _validator.TestValidate(options).ShouldNotHaveValidationErrorFor(x => x.AccountId);
+    }
+
+    [Fact]
+    public void should_reject_max_part_size_above_limit()
+    {
+        var options = _ValidOptions();
+        options.MaxPartSize = TusS3StoreOptions.MaxPartSizeLimit + 1;
+
+        _validator.TestValidate(options).ShouldHaveValidationErrorFor(x => x.MaxPartSize);
     }
 
     [Fact]
@@ -316,6 +358,102 @@ public sealed class TusCloudflareR2SetupTests : TestBase
     }
 
     [Fact]
+    public void should_reject_combining_use_cloudflare_r2_then_use_s3()
+    {
+        var services = new ServiceCollection();
+
+        var act = () =>
+            services.AddHeadlessTus(tus =>
+            {
+                tus.UseCloudflareR2(o =>
+                {
+                    o.AccountId = "acc";
+                    o.AccessKeyId = "ak";
+                    o.SecretAccessKey = "sk";
+                    o.Bucket = "b";
+                });
+                tus.UseS3(o => o.Bucket = "a");
+            });
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void should_throw_argument_null_for_null_arguments_on_all_overloads()
+    {
+        var services = new ServiceCollection();
+
+        var actConfig = () => services.AddHeadlessTus(tus => tus.UseCloudflareR2((IConfiguration)null!));
+        var actAction = () =>
+            services.AddHeadlessTus(tus => tus.UseCloudflareR2((Action<TusCloudflareR2StoreOptions>)null!));
+        var actActionWithProvider = () =>
+            services.AddHeadlessTus(tus =>
+                tus.UseCloudflareR2((Action<TusCloudflareR2StoreOptions, IServiceProvider>)null!)
+            );
+
+        actConfig.Should().Throw<ArgumentNullException>();
+        actAction.Should().Throw<ArgumentNullException>();
+        actActionWithProvider.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_pass_service_provider_to_action_with_provider_overload()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new BucketNameDependency("from-di-bucket"));
+        services.AddHeadlessTus(tus =>
+            tus.UseCloudflareR2(
+                (options, sp) =>
+                {
+                    options.AccountId = "acc123";
+                    options.AccessKeyId = "ak";
+                    options.SecretAccessKey = "sk";
+                    options.Bucket = sp.GetRequiredService<BucketNameDependency>().Bucket;
+                }
+            )
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IOptions<TusS3StoreOptions>>().Value.Bucket.Should().Be("from-di-bucket");
+    }
+
+    [Fact]
+    public async Task should_ignore_ambient_s3_client_and_use_internal_r2_holder()
+    {
+        var ambientS3 = Substitute.For<IAmazonS3>();
+        var r2S3 = Substitute.For<IAmazonS3>();
+        r2S3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .Returns(new ListObjectsV2Response { HttpStatusCode = HttpStatusCode.OK });
+
+        var services = new ServiceCollection();
+        services.AddSingleton(ambientS3);
+        services.AddSingleton(_ => new TusR2S3ClientHolder(r2S3));
+        services.AddHeadlessTus(tus =>
+            tus.UseCloudflareR2(options =>
+            {
+                options.AccountId = "acc123";
+                options.AccessKeyId = "ak";
+                options.SecretAccessKey = "sk";
+                options.Bucket = "r2-uploads";
+            })
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IAmazonS3>().Should().BeSameAs(ambientS3);
+        var provisioner = provider.GetServices<IResourceProvisioner>().Single();
+        await provisioner.VerifyAsync(AbortToken);
+
+        await r2S3.Received(1)
+            .ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.BucketName == "r2-uploads" && r.MaxKeys == 1),
+                AbortToken
+            );
+        await ambientS3.DidNotReceiveWithAnyArgs().ListObjectsV2Async(default!, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public void should_fail_resolution_for_invalid_r2_options()
     {
         var services = new ServiceCollection();
@@ -326,6 +464,46 @@ public sealed class TusCloudflareR2SetupTests : TestBase
 
         act.Should().Throw<OptionsValidationException>();
     }
+
+    [Fact]
+    public void should_fail_startup_validation_with_options_validation_exception_not_aggregate()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessTus(tus => tus.UseCloudflareR2(_ => { }));
+        using var provider = services.BuildServiceProvider();
+
+        var validator = provider.GetRequiredService<IStartupValidator>();
+        var act = () => validator.Validate();
+
+        act.Should().ThrowExactly<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_mirror_every_tus_s3_store_option_except_provider()
+    {
+        var s3Props = typeof(TusS3StoreOptions)
+            .GetProperties()
+            .Where(p =>
+                p.CanWrite
+                && p.SetMethod is { IsPublic: true }
+                && !string.Equals(p.Name, nameof(TusS3StoreOptions.Provider), StringComparison.Ordinal)
+            )
+            .Select(p => (p.Name, p.PropertyType))
+            .ToArray();
+
+        var r2Props = typeof(TusCloudflareR2StoreOptions)
+            .GetProperties()
+            .Where(p => p.CanWrite && p.SetMethod is { IsPublic: true })
+            .ToDictionary(p => p.Name, p => p.PropertyType, StringComparer.Ordinal);
+
+        foreach (var (name, propertyType) in s3Props)
+        {
+            r2Props.Should().ContainKey(name);
+            r2Props[name].Should().Be(propertyType);
+        }
+    }
+
+    private sealed record BucketNameDependency(string Bucket);
 
     #endregion
 
@@ -414,6 +592,133 @@ public sealed class TusCloudflareR2SetupTests : TestBase
             .ThrowsAsync(new AmazonS3Exception("NoSuchBucket") { StatusCode = HttpStatusCode.NotFound });
         var missingStatus = await _CreateR2Provisioner(s3Missing).GetStatusAsync(AbortToken);
         missingStatus.Should().Contain(new KeyValuePair<string, string>("bucket", "missing"));
+
+        var s3Forbidden = Substitute.For<IAmazonS3>();
+        s3Forbidden
+            .ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new AmazonS3Exception("AccessDenied") { StatusCode = HttpStatusCode.Forbidden });
+        var forbiddenAct = () => _CreateR2Provisioner(s3Forbidden).GetStatusAsync(AbortToken);
+        await forbiddenAct
+            .Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage("*Access denied*r2-uploads*Object Read & Write*");
+    }
+
+    [Fact]
+    public async Task r2_provision_purge_and_delete_map_forbidden_to_provisioning_exception()
+    {
+        var inner = new AmazonS3Exception("AccessDenied") { StatusCode = HttpStatusCode.Forbidden };
+        var s3 = Substitute.For<IAmazonS3>();
+        s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>()).ThrowsAsync(inner);
+        var provisioner = _CreateR2Provisioner(s3);
+
+        var provisionEx = (
+            await FluentActions
+                .Awaiting(() => provisioner.ProvisionAsync(AbortToken))
+                .Should()
+                .ThrowAsync<ResourceProvisioningException>()
+                .WithMessage("*Access denied*r2-uploads*")
+        ).Which;
+        provisionEx.InnerException.Should().BeSameAs(inner);
+
+        var purgeEx = (
+            await FluentActions
+                .Awaiting(() => provisioner.PurgeAsync(AbortToken))
+                .Should()
+                .ThrowAsync<ResourceProvisioningException>()
+                .WithMessage("*Access denied*r2-uploads*")
+        ).Which;
+        purgeEx.InnerException.Should().BeSameAs(inner);
+
+        var deleteEx = (
+            await FluentActions
+                .Awaiting(() => provisioner.DeleteAsync(AbortToken))
+                .Should()
+                .ThrowAsync<ResourceProvisioningException>()
+                .WithMessage("*Access denied*r2-uploads*")
+        ).Which;
+        deleteEx.InnerException.Should().BeSameAs(inner);
+    }
+
+    [Fact]
+    public async Task r2_purge_deletes_store_objects_and_preserves_foreign_objects()
+    {
+        var s3 = Substitute.For<IAmazonS3>();
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == null && r.MaxKeys == 1),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new ListObjectsV2Response { HttpStatusCode = HttpStatusCode.OK });
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == "uploads/.tus-completed/"),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListObjectsV2Response
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    S3Objects = [new S3Object { Key = "uploads/.tus-completed/file1" }],
+                }
+            );
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == "uploads/.tus/"),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new ListObjectsV2Response { HttpStatusCode = HttpStatusCode.OK, S3Objects = [] });
+        s3.ListObjectsV2Async(
+                Arg.Is<ListObjectsV2Request>(r => r.Prefix == "uploads/.tus-expiring/"),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListObjectsV2Response
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    S3Objects = [new S3Object { Key = "uploads/.tus-expiring/20260101000000/file1" }],
+                }
+            );
+
+        var deletedKeys = new List<string>();
+        s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                deletedKeys.AddRange(ci.Arg<DeleteObjectsRequest>().Objects.Select(o => o.Key));
+
+                return new DeleteObjectsResponse { HttpStatusCode = HttpStatusCode.OK };
+            });
+
+        await _CreateR2Provisioner(s3).PurgeAsync(AbortToken);
+
+        deletedKeys
+            .Should()
+            .BeEquivalentTo([
+                "uploads/file1",
+                "uploads/.tus-completed/file1",
+                "uploads/.tus-expiring/20260101000000/file1",
+            ]);
+        await s3.DidNotReceiveWithAnyArgs()
+            .DeleteBucketAsync(default(DeleteBucketRequest)!, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(TusS3Provider.Aws)]
+    [InlineData(TusS3Provider.S3Compatible)]
+    public async Task non_r2_provider_propagates_raw_forbidden_s3_exception(TusS3Provider provider)
+    {
+        var inner = new AmazonS3Exception("AccessDenied") { StatusCode = HttpStatusCode.Forbidden };
+        var s3 = Substitute.For<IAmazonS3>();
+        s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>()).ThrowsAsync(inner);
+        var options = new TusS3StoreOptions
+        {
+            Bucket = "s3-uploads",
+            Prefix = "uploads/",
+            Provider = provider,
+        };
+        var provisioner = new TusS3BucketProvisioner(s3, options, loggerFactory: null);
+
+        var act = () => provisioner.VerifyAsync(AbortToken);
+
+        var ex = (await act.Should().ThrowAsync<AmazonS3Exception>()).Which;
+        ex.Should().BeSameAs(inner);
     }
 
     [Fact]
