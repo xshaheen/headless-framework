@@ -34,6 +34,7 @@ public sealed class EfAuditLogTests : TestBase
             timeProvider,
             options ?? Options.Create(new AuditLogOptions()),
             enrichers ?? [],
+            TestAuditLogMetrics.CommittedRows(),
             clientInfo
         );
     }

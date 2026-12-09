@@ -82,7 +82,8 @@ internal sealed class PeerNetwork
         bool Signed,
         bool CarriedRawKey,
         string? Access,
-        string? Actor
+        string? Actor,
+        string? Payload
     );
 
     private sealed class Handler(PeerNetwork network, string caller) : HttpMessageHandler
@@ -116,7 +117,8 @@ internal sealed class PeerNetwork
                 request.Headers.Contains(ForwardingProtocol.SignatureHeader),
                 request.Headers.Contains(ForwardingProtocol.LegacyKeyHeader),
                 _Header(request, ForwardingProtocol.AccessHeader),
-                _Header(request, ForwardingProtocol.ActorHeader)
+                _Header(request, ForwardingProtocol.ActorHeader),
+                _Header(request, ForwardingProtocol.PayloadHeader)
             );
             network._calls.Enqueue(call);
 

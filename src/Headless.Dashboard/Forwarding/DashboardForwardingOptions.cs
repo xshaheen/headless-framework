@@ -64,8 +64,8 @@ public sealed class DashboardForwardingOptions
     /// <summary>
     /// Gets or sets the name of a host authorization policy that admits a calling node, used instead of
     /// <see cref="Key"/>. The policy authenticates the node through the host's own service-identity scheme, such as a
-    /// client certificate or a workload token, and must not be the dashboard's view or operate policy. The host
-    /// configures the outbound client <c>Headless.Messaging.Dashboard.Forwarding</c> to present that identity.
+    /// client certificate or a workload token, and must not be the dashboard's view, operate, or payload policy. The
+    /// host configures the outbound client <c>Headless.Messaging.Dashboard.Forwarding</c> to present that identity.
     /// </summary>
     public string? Policy { get; set; }
 

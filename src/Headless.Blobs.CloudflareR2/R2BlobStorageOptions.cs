@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Blobs.Aws;
 
 namespace Headless.Blobs.CloudflareR2;
 
@@ -36,6 +37,27 @@ public sealed class R2BlobStorageOptions
     /// A <c>{0}</c> placeholder is replaced with <see cref="AccountId"/>.
     /// </summary>
     public string? EndpointUrl { get; set; }
+
+    /// <summary>
+    /// Optional bucket name probed by the readiness health check (<c>blobs-cloudflare-r2</c> for the default store,
+    /// <c>blobs-cloudflare-r2-{name}</c> for named stores) via <c>ListObjectsV2</c> with <c>MaxKeys = 1</c>.
+    /// Defaults to <see langword="null"/> (no health check registered).
+    /// </summary>
+    public string? HealthCheckContainerName { get; set; }
+
+    /// <summary>
+    /// <c>Cache-Control</c> header applied to uploaded objects. Defaults to
+    /// <c>must-revalidate, max-age=7776000</c> (90 days). Set to <see langword="null"/> or empty to omit the header
+    /// so Cloudflare Cache Rules govern edge caching instead.
+    /// </summary>
+    public string? CacheControl { get; set; } = "must-revalidate, max-age=7776000";
+
+    /// <summary>
+    /// Maps R2 bucket names to absolute HTTPS public base URLs (for example a Cloudflare R2 custom domain).
+    /// When non-empty, the resolved <see cref="IBlobStorage"/> also implements <see cref="IPublicUrlBlobStorage"/>;
+    /// unmapped buckets return <see langword="null"/> from <see cref="IPublicUrlBlobStorage.GetPublicUrl"/>.
+    /// </summary>
+    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Resolves the S3 endpoint URL for this configuration. Returns <see cref="EndpointUrl"/> (with
@@ -79,10 +101,37 @@ public enum R2Jurisdiction
 
 internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobStorageOptions>
 {
+    private static readonly R2BlobNamingNormalizer _Normalizer = new();
+
     public R2BlobStorageOptionsValidator()
     {
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
+        RuleFor(x => x.HealthCheckContainerName)
+            .NotEmpty()
+            .Must(_IsValidContainerName)
+            .WithMessage("HealthCheckContainerName must be a valid container name.")
+            .When(x => x.HealthCheckContainerName is not null);
+        RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(_Normalizer);
+    }
+
+    private static bool _IsValidContainerName(string? containerName)
+    {
+        if (string.IsNullOrWhiteSpace(containerName))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
+
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

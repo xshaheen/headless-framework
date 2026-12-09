@@ -41,7 +41,8 @@ signs its users in with a bearer token and has no sign-in redirect. Open
 `Authorization: Bearer ...` with `X-Requested-With: XMLHttpRequest` to `/headless/api/auth/session`, which sets the
 `__Host-headless-dashboard-headless-dashboards-sandbox` session cookie, then opens `/headless/`. The viewer passes the
 `SandboxViewers` view policy only, so every module shows its actions disabled and the server refuses them with `403`;
-the operator also passes the `SandboxOperators` operate policy. `Sandbox__HostSecret` replaces that secret as the
+the operator also passes the `SandboxOperators` operate policy. The Messaging module's payload policy is the operate
+policy, so the viewer sees each message's Headers and Body as `Needs payload permission` and has no content search. `Sandbox__HostSecret` replaces that secret as the
 token secret. `GET /` reports the dashboard's path and auth mode.
 
 ```sh
@@ -78,6 +79,7 @@ short cadences (progress writes every 500 ms, a 30 s lease, a 5 s fallback poll)
 | `message-circuit-open` | Two messages that time out in `sandbox.payments`, which opens its circuit | An open circuit on the Circuits view, and Reset |
 | `message-backlog` | Five Queue-lane messages that `sandbox.stock-counts` takes 45 s to 165 s to handle | A received backlog that drains one row every 30 s, for under three minutes |
 | `message-rate-limited` | Six Queue-lane messages for `sandbox.carrier-quotes`, which handles one every 30 s | Received rows that wait for a rate-limit permit and drain one every 30 s. Run it with `message-retrying`: the shipments' retries still run when they are due |
+| `message-batch` | 1,100 Queue-lane stock movements for `sandbox.stock-levels`, which handles them in batches | Consumer details with batch settings (500 messages / 1 s) and concurrency counted as batches in flight. A message waiting for its batch to fill shows as `Scheduled` |
 | `message-publish-failed` | One message published with a delivery deadline that has already passed when it is sent | A published row that failed for good, with Re-send and Delete |
 | `attempts` | Two new `sign-in.password` subjects: one locked out at 5 of 5, one at 2 of 5; the call returns each subject and its window end | Look up a locked-out subject on Rate limits, and Reset its window |
 | `idempotency` | Four new idempotency keys: one completed under tenant `acme` with an `orders.create/v1` result, one in flight with the recovery point `payment-authorized`, one that stalls after its 1 s lease, and one in flight past its 1 s retention; the call returns each key, its tenant, its state, and when it reaches it | Look each key up on Idempotency: Completed with Tenant `acme` (not found with Tenant blank), In flight, Stalled, and In flight kept past retention. Records follow the sandbox store: in memory by default, the PostgreSQL table under `STORE=postgres` |
@@ -104,7 +106,7 @@ stop it.
 per-checkout PostgreSQL volume, built with `EnsureCreated` instead of migrations; after a Jobs schema change, run
 `make sandbox-reset CONFIRM=1` to drop it. With `STORE=postgres` Messaging stores its rows there too; its transport is always in memory.
 
-The sandbox consumers' failures are deliberate, so a `FailOn<InvalidOperationException>()` default failure policy with no retries makes them terminal at once. Inbox operations such as Force reprocess act only on terminal generations. Four consumers differ, each for one state:
+The sandbox consumers' failures are deliberate, so a `FailOn<InvalidOperationException>()` default failure policy with no retries makes them terminal at once. Inbox operations such as Force reprocess act only on terminal generations. Five consumers differ, each for one state:
 
 | Consumer | Lane | Differs by | State it holds |
 | --- | --- | --- | --- |
@@ -112,6 +114,7 @@ The sandbox consumers' failures are deliberate, so a `FailOn<InvalidOperationExc
 | `sandbox.payments` | Bus | A circuit breaker that opens after two timeouts in a row, for 30 minutes | An open circuit. While it is open the consumer receives nothing, so a later message for it waits in the transport until Reset, or until the 30 minutes pass |
 | `sandbox.stock-counts` | Queue | A handler that takes as long as the message asks, eight messages at a time | Received rows that wait to be handled |
 | `sandbox.carrier-quotes` | Queue | A rate limit of one delivery every 30 s | Received rows that wait for a permit. Its message has no declared contract, so the Contracts view does not list it |
+| `sandbox.stock-levels` | Queue | A batch consumer, up to 500 messages or 1 s of waiting per batch, with three delayed retries from 30 s up to 5 minutes (a batch consumer must have one) | Batch settings on the consumer details. Its message has no declared contract, so the Contracts view does not list it |
 
 The host declares a contract for four of its messages under the message's type name, so the Contracts view lists them. The scenarios act on received rows as the operator `sandbox-seed`, through the store's inbox operations, the ones the dashboard's commands call.
 

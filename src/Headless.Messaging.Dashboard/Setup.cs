@@ -73,7 +73,7 @@ public static class SetupMessagingDashboard
 
         /// <summary>
         /// Adds the Messaging module bound from <paramref name="configuration"/>, with the keys <c>ViewPolicy</c>,
-        /// <c>OperatePolicy</c>, <c>NodeName</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>,
+        /// <c>OperatePolicy</c>, <c>PayloadPolicy</c>, <c>NodeName</c>, <c>ChangeOverlapWindow</c>, <c>ChangePageSize</c>,
         /// <c>StoreTimeout</c>, <c>ForwardedAccess</c>, and <c>Forwarding</c> (<c>Key</c>, <c>PreviousKey</c>,
         /// <c>Policy</c>, <c>MaxClockSkew</c>, <c>AllowInsecurePeers</c>, <c>MaxResponseBytes</c>).
         /// </summary>

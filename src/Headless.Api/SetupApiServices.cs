@@ -70,7 +70,10 @@ public static class SetupApiServices
         /// <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> with a
         /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator, and
         /// <see cref="HeadlessApiExceptionHandler"/> as a singleton
-        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>.
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>. Every registered
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>, the application's own included whether
+        /// registered before or after this call, runs inside the culture the request negotiated, unless it was
+        /// inserted ahead of every other handler after this call.
         /// </summary>
         /// <remarks>
         /// The exception handler maps the following exception types to HTTP status codes:
@@ -138,6 +141,11 @@ public static class SetupApiServices
             // AddExceptionHandler<T>() uses plain AddSingleton which is not idempotent; using
             // TryAddEnumerable directly collapses duplicate registrations to a single descriptor.
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IExceptionHandler, HeadlessApiExceptionHandler>());
+
+            // The exception handler middleware runs every handler after request localization has unwound, so a
+            // handler placed first re-applies the request culture for the app's own handlers, wherever they were
+            // registered.
+            RequestCultureSeedExceptionHandler.Register(services);
 
             // The hook above runs only when a writer accepts the request; a client that does not accept JSON gets the
             // body from Results.Problem's or the exception handler's own fallback, which still asks this service first.

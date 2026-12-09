@@ -82,7 +82,7 @@ Everything beyond `IDashboardModule` is an optional capability interface on the 
 | `IDashboardObjectResolver` | The palette's pasted-id lookup (`POST {base}/api/resolve` with `{ "query": "<id>" }`, trimmed, at most 256 characters). Answer with an exact-id lookup, never a text search. A `GET` answers `405`. |
 | `IDashboardTraceSource` | The trace page: every object that carries one correlation id, drawn as one tree across modules; see [Traces](#traces). Match the id exactly and ordinally through an index, return at most the module's own limit of items oldest first, and set `Limited` when more existed. |
 | `IDashboardRelatedSource` | Related objects of any module's object, drawn as labelled groups (`GET {base}/api/related?module=&kind=&id=`). `GroupIds` declares every group id up front, because each is a contribution the host can disable or reorder. |
-| `IDashboardPayloadSource` | One object's payload (`GET {base}/api/payload?module=&kind=&id=`). |
+| `IDashboardPayloadSource` | One object's payload (`GET {base}/api/payload?module=&kind=&id=`). The shell serves it only to a user with the module's view permission; the Messaging module also requires its `PayloadPolicy`. |
 | `IDashboardPayloadFormatter` | Redacts and formats payloads of its `ObjectKinds` on the server, in responses and stream events, before they reach the browser. Without one, JSON goes out as it is. Keep it free of I/O. |
 | `IDashboardChangeSource` | The live stream's cross-node change reads; see [Live stream](#live-stream). |
 | `IDashboardCommandSource` | Operator commands; see [Commands and Operations](#commands-and-operations). |

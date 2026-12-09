@@ -24,7 +24,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var (db, conn) = ExtendedAuditDbContext.Create();
         await using var connection = conn;
         await using var context = db;
-        var store = new EfAuditLogStore([new CategoryEnricher()]);
+        var store = new EfAuditLogStore([new CategoryEnricher()], TestAuditLogMetrics.CommittedRows());
 
         // when
         store.Save(
@@ -87,7 +87,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var (db, conn) = ExtendedAuditDbContext.Create();
         await using var connection = conn;
         await using var context = db;
-        var store = new EfAuditLogStore([new FailingEnricher()]);
+        var store = new EfAuditLogStore([new FailingEnricher()], TestAuditLogMetrics.CommittedRows());
         var auditLog = _CreateAuditLog(context, new FailingEnricher());
 
         // when
@@ -113,7 +113,8 @@ public sealed class AuditLogEntryEnricherTests : TestBase
             Substitute.For<ICorrelationIdProvider>(),
             new FakeTimeProvider(_Timestamp),
             Options.Create(new AuditLogOptions()),
-            enrichers
+            enrichers,
+            TestAuditLogMetrics.CommittedRows()
         );
     }
 

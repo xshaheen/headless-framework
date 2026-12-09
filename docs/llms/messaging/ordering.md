@@ -53,6 +53,7 @@ await queue.EnqueueAsync(order, new QueueOptions { RoutingAffinityKey = order.Or
 - **A waiting message is not retried early.** A message is stored and acknowledged before it waits, and a stored row becomes eligible for retry pickup after `RetryPolicy.InitialDispatchGrace`. The host puts off that pickup while the message waits. A host that stops or crashes leaves its waiting rows to retry pickup, on whichever host claims them, at most one grace after the last deferral.
 - **Operator re-execution is not ordered.** A requeue or replay of a row that already ended runs without the store check.
 - **Every-instance consumers** cannot be sequential. Tuning one so fails startup.
+- **Batch consumers** cannot be sequential. A batch mixes routing affinity keys, so it cannot keep per-key order: startup refuses `Sequential()` on a consumer that implements `IConsumeBatch<T>`. Messages inside one batch keep their arrival order, and batches run side by side up to `Concurrency`. See [Batch consumers](consumers.md#batch-consumers).
 
 ### Configuration and logs
 
@@ -119,6 +120,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 - **Persisted retries.** A persisted retry takes its permit when it starts running, not when retry pickup claims it, and never waits for one, so a throttled consumer does not hold up another consumer's retries. Without a permit, the retry puts its row back unleased with no retry spent, due again after the rate's window or period, or after `RetryPolicy.InitialDispatchGrace` when that is shorter. A refused retry keeps one place in the limiter's queue, so retries get permits in turn. See [Retry concurrency and ordering](retries.md#retry-concurrency-and-ordering). A delivery waiting for its permit keeps its row out of retry pickup with one deferral write about every half grace. If that write fails, a pickup on another host can run the row first, and the waiting delivery then ends without running the handler.
 - **Shutdown.** The wait observes the delivery's cancellation token, so shutdown releases a waiting delivery at once. It writes nothing and is picked up after restart.
 - **Every-instance consumers** accept a rate limit.
+- **Batch consumers** take one permit per message, for the whole batch, before the batch leases its messages and runs.
 - **Broker-side leases.** A delivery held while it waits keeps counting against the broker's lease, such as an SQS visibility timeout or an Azure Service Bus lock. Keep the expected wait, roughly concurrency divided by rate, well under that lease.
 - **Configuration.** `Headless:Messaging:Consumers:{identity}:RateLimit` holds exactly one algorithm section and replaces any `Tune` rate limit. An unknown algorithm, two algorithms, a missing or unknown setting, or an out-of-range value fails startup.
 

@@ -3,6 +3,7 @@
 using Headless.Api;
 using Headless.Http;
 using Headless.Logging;
+using Headless.Logging.Internal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Enrichment;
@@ -19,7 +20,9 @@ namespace Headless.Api.ServiceDefaults.Internal;
 /// entries of a request are written, and the forwarded-headers middleware rewrites the remote address after the
 /// "Request starting" entry. The correlation ID and headers are client-supplied, so they pass through
 /// <see cref="LogSanitizer"/> and are cut to <see cref="HeadlessLoggingOptions.MaxHeaderLength"/> characters. Values
-/// pass through the classified property names like any enrichment value.
+/// pass through the classified property names like any enrichment value. An entry whose own state already has one of
+/// these keys, such as a <c>{UserId}</c> hole in its template, keeps its value and gets no second key: a repeated key is
+/// invalid OTLP. The keys are never renamed instead, because log queries and the classified property names match them.
 /// </remarks>
 internal sealed class RequestLogEnricher(IHttpContextAccessor contextAccessor, HeadlessLoggingOptions options)
     : ILogEnricher
@@ -50,22 +53,25 @@ internal sealed class RequestLogEnricher(IHttpContextAccessor contextAccessor, H
 
         if (requestContext is not null)
         {
-            if (requestContext.User.UserId is { } userId)
+            if (requestContext.User.UserId is { } userId && !LoggedEntry.HasProperty(UserId))
             {
                 collector.Add(UserId, userId.ToString());
             }
 
-            if (requestContext.User.AccountId is { } accountId)
+            if (requestContext.User.AccountId is { } accountId && !LoggedEntry.HasProperty(AccountId))
             {
                 collector.Add(AccountId, accountId.ToString());
             }
 
-            if (requestContext.CorrelationId is { Length: > 0 } correlationId)
+            if (
+                requestContext.CorrelationId is { Length: > 0 } correlationId
+                && !LoggedEntry.HasProperty(CorrelationId)
+            )
             {
                 collector.Add(CorrelationId, _Sanitize(correlationId));
             }
 
-            if (requestContext.WebClient.IpAddress is { Length: > 0 } ip)
+            if (requestContext.WebClient.IpAddress is { Length: > 0 } ip && !LoggedEntry.HasProperty(ClientIp))
             {
                 collector.Add(ClientIp, ip);
             }
@@ -73,7 +79,10 @@ internal sealed class RequestLogEnricher(IHttpContextAccessor contextAccessor, H
 
         foreach (var (name, value) in _Headers(context))
         {
-            collector.Add(name, value);
+            if (!LoggedEntry.HasProperty(name))
+            {
+                collector.Add(name, value);
+            }
         }
     }
 

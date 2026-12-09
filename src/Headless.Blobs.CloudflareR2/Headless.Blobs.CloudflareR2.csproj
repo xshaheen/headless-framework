@@ -4,6 +4,7 @@
     <PackageTags>headless;blobs;cloudflare-r2;dotnet</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>

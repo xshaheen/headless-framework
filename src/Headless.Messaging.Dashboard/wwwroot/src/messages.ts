@@ -59,9 +59,15 @@ export interface MessageRow {
 
 export interface MessageDetail {
   row: MessageRow
+  /** Empty when `payloadWithheld` is set. */
   headers: Readonly<Record<string, string | null>>
+  /** Empty when `payloadWithheld` is set. */
   content: string
   exceptionInfo?: string
+  /** The correlation id, served beside the headers so a user who may not read them can still open its trace. */
+  correlationId?: string
+  /** Whether the server withheld the headers and body because the user may not read payloads. */
+  payloadWithheld?: boolean
 }
 
 /** A list's filter, as the URL carries it; the flags are `true` or empty. */

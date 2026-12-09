@@ -90,7 +90,7 @@ A token from a different provider or store is not detected. The result is backen
 
 Glob patterns (`*`, `?`) run in the client: `GetBlobsAsync(query, globPattern)` narrows the listing with the literal prefix of the pattern when it can, then filters each result. `DeleteAllAsync(BlobQuery)` deletes by prefix and returns the count. To delete by glob, list with the glob, then call `BulkDeleteAsync`.
 
-### Capabilities: container management and presigned URLs
+### Capabilities: container management, presigned URLs, and public URLs
 
 **Container management.** `IBlobContainerManager` has `EnsureContainerAsync` (idempotent create), `ContainerExistsAsync`, and `DeleteContainerAsync`. Each provider that supports it registers it as a separate service: unkeyed for the default store, keyed by name for a named store. Cloudflare R2 registers none, because R2 tokens are object-scoped and cannot create buckets, so resolution returns `null` for an R2 store. FileSystem and SFTP still create the intermediate directories a blob path needs; only the top-level container must exist.
 
@@ -130,6 +130,21 @@ var url = await presigned.GetPresignedDownloadUrlAsync(
     ct
 );
 ```
+
+**Public URLs.** `IPublicUrlBlobStorage` builds direct, unauthenticated read URLs synchronously (`Uri? GetPublicUrl(BlobLocation location)`) for containers mapped to a custom domain or CDN base URL. A store implements `IPublicUrlBlobStorage` only when at least one container is mapped in `PublicContainerBaseUrls`, so `storage is IPublicUrlBlobStorage` stays honest and unmapped containers return `null`:
+
+```csharp
+if (storage is IPublicUrlBlobStorage publicStorage && publicStorage.GetPublicUrl(location) is { } publicUrl)
+{
+    // Serve directly from the mapped public base URL.
+}
+```
+
+| Provider | `IPublicUrlBlobStorage` |
+| --- | --- |
+| `Headless.Blobs.CloudflareR2` | Supported when `PublicContainerBaseUrls` is non-empty |
+| `Headless.Blobs.Aws` (`UseAws` and `UseS3Compatible`) | Supported when `PublicContainerBaseUrls` is non-empty |
+| `Headless.Blobs.Azure`, `FileSystem`, `Redis`, `SshNet` | Not supported |
 
 ### Metadata and sidecar companions
 
@@ -176,7 +191,7 @@ A non-seekable upload stream is handled per provider: AWS and R2 stream it as a 
 
 ### Tenant scoping
 
-Blob paths carry no tenant, so two tenants that each have a user `1` collide on `avatars/1.png`. `ScopeByTenant()` (`Headless.Blobs.MultiTenancy`) rewrites every location, query, bulk path, and presign request with the ambient tenant, and strips the tenant from every returned key. Application code keeps using logical locations.
+Blob paths carry no tenant, so two tenants that each have a user `1` collide on `avatars/1.png`. `ScopeByTenant()` (`Headless.Blobs.MultiTenancy`) rewrites every location, query, bulk path, presign request, and `IPublicUrlBlobStorage.GetPublicUrl` call with the ambient tenant, and strips the tenant from every returned key. Application code keeps using logical locations. Under `ContainerPerTenant`, each tenant bucket must be mapped in `PublicContainerBaseUrls` or `GetPublicUrl` returns `null`.
 
 - `TenantBlobScopingStrategy.PathPrefix` (default) makes the tenant id the first key segment inside your container.
 - `ContainerPerTenant` gives each tenant a container named `{ContainerPrefix}{tenantId}` and makes your container the first key segment. FileSystem, Redis, and SFTP reject a logical container name if their blob path normalizer changes it.
@@ -317,7 +332,7 @@ public async ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToke
 
 ## Headless.Blobs.Abstractions
 
-The contracts: `IBlobStorage`, `BlobLocation`, `BlobQuery`, `BlobPage`, `BlobBulkResult`, `IBlobContainerManager`, `IPresignedUrlBlobStorage`, `IScopedBlobStorage`, `IBlobStorageProvider`, and the `BlobStorageExtensions` helpers (`GetBlobsAsync`, `GetBlobsListAsync`, `UploadContentAsync`, `GetBlobContentAsync`). Reference it alone from a library that leaves registration to the host. It has no registration and no options.
+The contracts: `IBlobStorage`, `BlobLocation`, `BlobQuery`, `BlobPage`, `BlobBulkResult`, `IBlobContainerManager`, `IPresignedUrlBlobStorage`, `IPublicUrlBlobStorage`, `IScopedBlobStorage`, `IBlobStorageProvider`, and the `BlobStorageExtensions` helpers (`GetBlobsAsync`, `GetBlobsListAsync`, `UploadContentAsync`, `GetBlobContentAsync`). Reference it alone from a library that leaves registration to the host. It has no registration and no options.
 
 ```csharp
 public sealed class FileService(IBlobStorage storage)
@@ -623,8 +638,10 @@ builder.Services.AddHeadlessBlobs(blobs =>
 | `UseChunkEncoding` | `true` | `aws-chunked` upload bodies. |
 | `DisablePayloadSigning` | `false` | Skips payload signing. |
 | `MaxBulkParallelism` | `10` | Parallel requests in bulk operations and metadata listings. |
+| `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header. |
+| `PublicContainerBaseUrls` | `{}` | Maps container names to absolute HTTPS public base URLs. When non-empty, the store implements `IPublicUrlBlobStorage`. |
 
-`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), and `MaxBulkParallelism` (default `10`).
+`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), and `PublicContainerBaseUrls` (default `{}`).
 
 `awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain. Each store builds its own `IAmazonS3`; none is registered in DI.
 
@@ -712,6 +729,9 @@ builder.Services.AddHeadlessBlobs(blobs =>
         options.AccountId = builder.Configuration["R2:AccountId"]!;
         options.AccessKeyId = builder.Configuration["R2:AccessKeyId"]!;
         options.SecretAccessKey = builder.Configuration["R2:SecretAccessKey"]!;
+        options.HealthCheckContainerName = "assets"; // optional readiness probe
+        options.PublicContainerBaseUrls["assets"] = "https://cdn.example.com"; // optional custom domain
+        // options.CacheControl = null; // omit Cache-Control so Cloudflare Cache Rules govern edge TTLs
         // options.Jurisdiction = R2Jurisdiction.EuropeanUnion; // optional
     });
 
@@ -737,14 +757,19 @@ Or bind a section with `blobs.UseCloudflareR2(builder.Configuration.GetSection("
     "AccountId": "your-account-id",
     "AccessKeyId": "your-access-key-id",
     "SecretAccessKey": "your-secret-access-key",
-    "Jurisdiction": "Default"
+    "Jurisdiction": "Default",
+    "HealthCheckContainerName": "assets",
+    "CacheControl": "must-revalidate, max-age=7776000",
+    "PublicContainerBaseUrls": {
+      "assets": "https://cdn.example.com"
+    }
   }
 }
 ```
 
 Create buckets in the Cloudflare dashboard or with infrastructure as code. The app cannot create them.
 
-**Verify:** invalid options fail the host start with `OptionsValidationException`. After you create the bucket, upload a test blob and assert `ExistsAsync` returns `true`; an upload to a missing bucket throws.
+**Verify:** invalid options fail the host start with `OptionsValidationException`. When `HealthCheckContainerName` is set, the readiness health check `blobs-cloudflare-r2` (default store) or `blobs-cloudflare-r2-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy` via `ListObjectsV2` (`MaxKeys = 1`). When `PublicContainerBaseUrls` maps a bucket, `storage is IPublicUrlBlobStorage publicStorage` is `true` and `publicStorage.GetPublicUrl(...)` returns the mapped custom-domain URL (`null` for unmapped buckets). After you create the bucket, upload a test blob and assert `ExistsAsync` returns `true`; an upload to a missing bucket throws.
 
 ### Configuration
 
@@ -755,13 +780,16 @@ Create buckets in the Cloudflare dashboard or with infrastructure as code. The a
 | `SecretAccessKey` | required | R2 API token secret. |
 | `Jurisdiction` | `R2Jurisdiction.Default` | Selects the endpoint: default, EU, or FedRAMP. |
 | `EndpointUrl` | `null` | Overrides the endpoint. `{0}` is replaced with `AccountId`. Takes precedence over `Jurisdiction`. |
+| `HealthCheckContainerName` | `null` | When set, registers readiness check `blobs-cloudflare-r2` (or `blobs-cloudflare-r2-{name}`) probing `ListObjectsV2` (`MaxKeys = 1`) on that normalized bucket. Omitted when `null`. |
+| `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header so Cloudflare Cache Rules govern caching. |
+| `PublicContainerBaseUrls` | `{}` | Maps bucket names to absolute HTTPS public base URLs (for example R2 custom domains). When non-empty, the store implements `IPublicUrlBlobStorage`; unmapped buckets return `null`. |
 
 The provider always uses path-style addressing, the `auto` region, the checksum settings R2 accepts, no ACL, no chunked encoding, and unsigned payloads.
 
 ### Design and runtime behavior
 
-- **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
-- **No public access.** R2 has no ACLs. Serve private content through presigned URLs. Public serving (custom domains, `r2.dev`) is out of scope.
+- **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. Each store owns a single shared `IAmazonS3` client used by both the storage engine and its readiness health check. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
+- **Public URLs vs. private access.** R2 has no ACLs. Serve private buckets through presigned URLs, or map public custom-domain buckets explicitly in `PublicContainerBaseUrls` and check `storage is IPublicUrlBlobStorage`. Unmapped buckets return `null`.
 - **Presigned URLs** behave as on AWS: `ContentType` is enforced and `MaxLength` is ignored. R2 honors the `response-content-*` overrides `PresignedDownloadOptions` signs in.
 - **Single upload size.** One PUT is capped at about 5 GiB, as on S3.
 - **Copy and move** use the AWS path, including the multipart copy above 5 GiB, without its source checks: R2 documents neither `x-amz-copy-source-if-match` on `UploadPartCopy` nor `If-Match` on `DeleteObject`, so the provider sends neither. A source overwritten during a large copy can give a destination that mixes two versions, and a source overwritten during a move can be deleted after its older version was copied. Serialize writes to a key you copy or move on R2.

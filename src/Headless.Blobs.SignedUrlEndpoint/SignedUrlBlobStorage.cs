@@ -13,7 +13,7 @@ namespace Headless.Blobs;
 /// It wraps the store rather than registering a separate service so that the documented capability check,
 /// <c>storage is IPresignedUrlBlobStorage</c>, answers the same way for every provider.
 /// </remarks>
-internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSignedUrlSigner signer)
+internal class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSignedUrlSigner signer)
     : IBlobStorage,
         IPresignedUrlBlobStorage
 {
@@ -193,5 +193,18 @@ internal sealed class SignedUrlBlobStorage(IBlobStorage inner, string? store, Bl
         _disposed = true;
 
         return inner.DisposeAsync();
+    }
+}
+
+internal sealed class SignedUrlPublicUrlBlobStorage(
+    IBlobStorage inner,
+    IPublicUrlBlobStorage publicUrlInner,
+    string? store,
+    BlobSignedUrlSigner signer
+) : SignedUrlBlobStorage(inner, store, signer), IPublicUrlBlobStorage
+{
+    public Uri? GetPublicUrl(BlobLocation location)
+    {
+        return publicUrlInner.GetPublicUrl(location);
     }
 }

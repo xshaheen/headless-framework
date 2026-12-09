@@ -127,7 +127,8 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
             ),
             .. For<EmulatorTransport>(
                 (BusRoundTrip, nameof(EmulatorTransport.should_fan_out_bus_delivery_to_the_configured_subscriptions)),
-                (KeySequencing, nameof(EmulatorTransport.should_run_one_key_at_a_time_on_a_sequential_consumer))
+                (KeySequencing, nameof(EmulatorTransport.should_run_one_key_at_a_time_on_a_sequential_consumer)),
+                (BatchConsume, nameof(EmulatorTransport.should_close_a_batch_on_its_maximum_size_or_its_maximum_wait))
             ),
             .. ForBrokerFaults<AzureServiceBusEmulatorBrokerFaultTests>(
                 ConsumerPauseRecovery,

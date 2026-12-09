@@ -73,6 +73,10 @@ public sealed class SimulatorConsumerConformanceTests : TransportConsumerConform
         TransportKeySequencingConformance.AssertAsync(_simulator.Driver, AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertOnFakeClockAsync(_simulator.Driver, AbortToken);
+
+    [Fact]
     public Task should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete() =>
         TransportProviderConformance.AssertBusConsumerIdentitiesAsync(_simulator.Driver, AbortToken);
 

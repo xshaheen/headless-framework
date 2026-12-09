@@ -71,5 +71,10 @@ internal static class S3ClientFactory
         // baseline every compatible server implements.
         target.DisablePayloadSigning = false;
         target.MaxBulkParallelism = source.MaxBulkParallelism;
+        target.CacheControl = source.CacheControl;
+        target.PublicContainerBaseUrls = new Dictionary<string, string>(
+            source.PublicContainerBaseUrls,
+            StringComparer.OrdinalIgnoreCase
+        );
     }
 }

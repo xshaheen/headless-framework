@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Net.Mime;
 using System.Text;
+using System.Text.Json;
 using Headless.Dashboard;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
@@ -122,26 +123,72 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
                 .Select(static pair => new KeyValuePair<string, StringValues>(pair.Key, pair.Value))
         );
 
-        var response = HttpMethods.IsGet(http.Request.Method)
-            ? await forwarding
+        // This node decides what its user may read and enforces it on the answer too, so a peer that ignores the payload
+        // header, as an older build under a forwarding policy does, still never shows this node's user a payload.
+        var payload = await MessagingModuleApi.CanReadPayloadAsync(http).ConfigureAwait(false);
+        var pathAndQuery = escaped + query.ToUriComponent();
+        ForwardResponse response;
+
+        if (HttpMethods.IsGet(http.Request.Method))
+        {
+            response = await forwarding
                 .Client.RelayAsync(
                     peer,
                     MessagingDashboardOptions.ModuleId,
                     forwarding.NodeName,
-                    escaped + query.ToUriComponent(),
+                    pathAndQuery,
                     http.User,
+                    payload,
                     http.RequestAborted
                 )
-                .ConfigureAwait(false)
-            : await _RelayBodyAsync(http, peer, escaped + query.ToUriComponent()).ConfigureAwait(false);
-
-        if (response is null)
+                .ConfigureAwait(false);
+        }
+        else
         {
-            return DashboardValidation.Problem(
-                DashboardValidation.BodyField,
-                DashboardValidation.InvalidRule,
-                $"A read relayed to another node carries a body of at most {_MaxRelayedBodyBytes} bytes."
-            );
+            if (await _ReadBodyAsync(http).ConfigureAwait(false) is not { } body)
+            {
+                return DashboardValidation.Problem(
+                    DashboardValidation.BodyField,
+                    DashboardValidation.InvalidRule,
+                    $"A read relayed to another node carries a body of at most {_MaxRelayedBodyBytes} bytes."
+                );
+            }
+
+            // A body this node cannot read is refused rather than relayed, because a peer on another build may read
+            // it as a content search; it gets the refusal the local search endpoint gives it.
+            if (!payload)
+            {
+                if (ReadSearch(body) is not { } search)
+                {
+                    return DashboardValidation.Problem(
+                        DashboardValidation.BodyField,
+                        DashboardValidation.JsonRule,
+                        "The body must be a search: { content, correlationId, and the list's filters }."
+                    );
+                }
+
+                if (!string.IsNullOrEmpty(search.Content))
+                {
+                    return Results.Problem(
+                        detail: MessagingModuleApi.ContentSearchNeedsPayload,
+                        statusCode: StatusCodes.Status403Forbidden
+                    );
+                }
+            }
+
+            response = await forwarding
+                .Client.RelayAsync(
+                    peer,
+                    MessagingDashboardOptions.ModuleId,
+                    forwarding.NodeName,
+                    new HttpMethod(http.Request.Method),
+                    pathAndQuery,
+                    body,
+                    http.User,
+                    payload,
+                    http.RequestAborted
+                )
+                .ConfigureAwait(false);
         }
 
         if (!response.Answered)
@@ -154,14 +201,71 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
             );
         }
 
+        if (!payload && response.IsSuccess && _IsMessageDetail(http.Request))
+        {
+            return WithholdPayload(response.Body) is { } withheld
+                ? new RelayedResult(response.Status, withheld)
+                : Results.Problem(
+                    detail: $"Node '{peer.Name}' answered a message detail this node cannot read.",
+                    statusCode: StatusCodes.Status502BadGateway
+                );
+        }
+
         return new RelayedResult(response.Status, response.Body);
     }
 
+    /// <summary>Reads a relayed search body, or returns <see langword="null"/> when it is not a search.</summary>
+    internal static MessagingSearchRequest? ReadSearch(byte[] body)
+    {
+        try
+        {
+            // The endpoint reads the body as a stream, which skips a byte order mark; reading the bytes would not.
+            return JsonSerializer.Deserialize(
+                body.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? body.AsSpan(Encoding.UTF8.Preamble.Length) : body,
+                MessagingDashboardJsonContext.Default.MessagingSearchRequest
+            );
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Relays a read that carries its arguments in a body, a search, with that body; <see langword="null"/> when the
-    /// body is larger than a search's.
+    /// Returns a peer's message detail with its headers and content withheld and its correlation id kept, or
+    /// <see langword="null"/> when the answer is not a detail.
     /// </summary>
-    private async Task<ForwardResponse?> _RelayBodyAsync(HttpContext http, DiscoveredPeer peer, string path)
+    internal static byte[]? WithholdPayload(byte[] body)
+    {
+        MessagingMessageDetail? detail;
+
+        try
+        {
+            // A peer on an older build serves no correlation id beside the headers; the detail reads it from them.
+            detail = JsonSerializer.Deserialize(body, MessagingDashboardJsonContext.Default.MessagingMessageDetail);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return detail is null
+            ? null
+            : JsonSerializer.SerializeToUtf8Bytes(
+                detail.Withheld(),
+                MessagingDashboardJsonContext.Default.MessagingMessageDetail
+            );
+    }
+
+    // Only the detail route carries both a kind and an id.
+    private static bool _IsMessageDetail(HttpRequest request) =>
+        request.RouteValues.ContainsKey("kind") && request.RouteValues.ContainsKey("id");
+
+    /// <summary>
+    /// Reads the body of a read that carries its arguments in one, a search; <see langword="null"/> when the body is
+    /// larger than a search's.
+    /// </summary>
+    private static async Task<byte[]?> _ReadBodyAsync(HttpContext http)
     {
         await using var buffer = new MemoryStream();
         var chunk = new byte[4096];
@@ -177,18 +281,7 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
             await buffer.WriteAsync(chunk.AsMemory(0, read), http.RequestAborted).ConfigureAwait(false);
         }
 
-        return await forwarding
-            .Client.RelayAsync(
-                peer,
-                MessagingDashboardOptions.ModuleId,
-                forwarding.NodeName,
-                new HttpMethod(http.Request.Method),
-                path,
-                buffer.ToArray(),
-                http.User,
-                http.RequestAborted
-            )
-            .ConfigureAwait(false);
+        return buffer.ToArray();
     }
 
     /// <summary>

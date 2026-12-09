@@ -78,8 +78,15 @@ builder.Services.AddHeadlessDashboard(dashboard =>
     // The Jobs module reads the store AddHeadlessJobs configures below, and inherits the host policies above.
     dashboard.AddJobs();
     // The Messaging module reads the stores AddHeadlessMessaging configures below, and inherits the host policies
-    // above; its inbox and scheduled operations take the signed-in operator's name for the ledger.
-    dashboard.AddMessaging();
+    // above; its inbox and scheduled operations take the signed-in operator's name for the ledger. In host mode only
+    // the operator reads message headers and bodies, so the viewer shows the withheld payload state.
+    dashboard.AddMessaging(messaging =>
+    {
+        if (sandbox.Auth == SandboxAuth.Host)
+        {
+            messaging.PayloadPolicy = SandboxHostAuthentication.OperatePolicy;
+        }
+    });
     dashboard.AddRateLimiting();
     dashboard.AddIdempotency();
     // The Cluster module shows Coordination membership (STORE=postgres only) and this host's health checks.
@@ -181,6 +188,12 @@ builder.Services.AddHeadlessMessaging(setup =>
     setup.Tune(
         SandboxConsumerIds.CarrierQuotes,
         consumer => consumer.Concurrency(8).RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(30)))
+    );
+    // Up to 500 stock movements per batch, or whatever arrived within 1 s, so a burst runs as a few large batches. The
+    // timing middleware gives the consumer details a batch middleware to list.
+    setup.Tune(
+        SandboxConsumerIds.StockLevels,
+        consumer => consumer.Batch(500, TimeSpan.FromSeconds(1)).UseBatchMiddleware<SandboxBatchTimingMiddleware>()
     );
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     // Messages stay on the in-memory transport; their storage follows the sandbox store, so with STORE=postgres the

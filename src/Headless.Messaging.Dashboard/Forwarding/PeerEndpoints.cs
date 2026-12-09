@@ -144,6 +144,15 @@ internal static class PeerEndpoints
             );
         }
 
+        // The calling node sends its user's payload permission; a call without it reads no payload here.
+        if (!DashboardForwarding.MayReadPayload(context.User))
+        {
+            return Results.Problem(
+                detail: "Needs payload permission: the calling node did not send it for this user.",
+                statusCode: StatusCodes.Status403Forbidden
+            );
+        }
+
         var payload = await module
             .LocalSources.GetPayloadAsync(MessagingViews.Ref(kind, id), context.RequestAborted)
             .ConfigureAwait(false);
@@ -351,6 +360,7 @@ internal static class PeerEndpoints
                         CountLimit = CommandRules.MaxRows,
                         SampleSize = CommandRules.SampleSize,
                         User = context.User,
+                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
                     },
                     context.RequestAborted
                 )
@@ -467,6 +477,7 @@ internal static class PeerEndpoints
                         Arguments = arguments,
                         Reason = reason,
                         User = context.User,
+                        CanReadPayload = await MessagingModuleApi.CanReadPayloadAsync(context).ConfigureAwait(false),
                     },
                     context.RequestAborted
                 )

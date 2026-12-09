@@ -31,6 +31,10 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
         TransportKeySequencingConformance.AssertAsync(new KafkaProviderConformanceDriver(fixture), AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertAsync(new KafkaProviderConformanceDriver(fixture), AbortToken);
+
+    [Fact]
     public Task should_reject_requests_and_responders_at_startup_on_a_transport_without_request_reply() =>
         TransportRequestReplyConformance.AssertRejectedAtStartupAsync(
             new KafkaProviderConformanceDriver(fixture),
@@ -49,6 +53,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
                 ),
                 (RoutingAffinityMappingOrHeader, nameof(should_prove_routing_affinity_mapping_or_header)),
                 (KeySequencing, nameof(should_run_one_key_at_a_time_on_a_sequential_consumer)),
+                (BatchConsume, nameof(should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)),
                 (
                     RequestReplyStartupRejection,
                     nameof(should_reject_requests_and_responders_at_startup_on_a_transport_without_request_reply)

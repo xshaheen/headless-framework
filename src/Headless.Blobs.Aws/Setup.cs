@@ -260,7 +260,21 @@ public static class SetupAwsS3
         var s3Client = S3ClientFactory.CreateS3Compatible(options);
 #pragma warning restore CA2000
 
-        return new AwsBlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, normalizer, logger);
+        return _CreateAwsStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, normalizer, logger);
+    }
+
+    private static AwsBlobStorage _CreateAwsStorage(
+        Amazon.S3.IAmazonS3 s3Client,
+        IMimeTypeProvider mimeTypeProvider,
+        TimeProvider timeProvider,
+        IOptions<AwsBlobStorageOptions> options,
+        IBlobNamingNormalizer normalizer,
+        ILogger<AwsBlobStorage> logger
+    )
+    {
+        return options.Value.PublicContainerBaseUrls.Count > 0
+            ? new AwsPublicUrlBlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger)
+            : new AwsBlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger);
     }
 
     private static IServiceCollection _AddBlobsDefaultCore(IServiceCollection services, AWSOptions? awsOptions)
@@ -277,7 +291,7 @@ public static class SetupAwsS3
             var logger = serviceProvider.GetService<ILogger<AwsBlobStorage>>() ?? NullLogger<AwsBlobStorage>.Instance;
             var s3Client = S3ClientFactory.Create(awsOptions);
 
-            return new AwsBlobStorage(
+            return _CreateAwsStorage(
                 s3Client,
                 mimeTypeProvider,
                 timeProvider,
@@ -304,6 +318,7 @@ public static class SetupAwsS3
         AWSOptions? awsOptions
     )
     {
+        services.TryAddSingleton(TimeProvider.System);
         services.AddKeyedSingleton<IBlobStorage>(
             name,
             (serviceProvider, _) =>
@@ -317,7 +332,7 @@ public static class SetupAwsS3
                     serviceProvider.GetService<ILogger<AwsBlobStorage>>() ?? NullLogger<AwsBlobStorage>.Instance;
                 var s3Client = S3ClientFactory.Create(awsOptions);
 
-                return new AwsBlobStorage(
+                return _CreateAwsStorage(
                     s3Client,
                     mimeTypeProvider,
                     timeProvider,

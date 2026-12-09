@@ -27,6 +27,10 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
         TransportKeySequencingConformance.AssertAsync(CreateDriver(), AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertOnFakeClockAsync(CreateDriver(), AbortToken);
+
+    [Fact]
     public Task should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete()
     {
         return TransportProviderConformance.AssertBusConsumerIdentitiesAsync(CreateDriver(), AbortToken);
