@@ -12,7 +12,8 @@ namespace Headless.Permissions.Testing;
 
 /// <summary>
 /// Asserts that every endpoint a host maps makes an explicit authorization decision: it requires a permission or
-/// another explicit policy, allows anonymous callers, or carries <see cref="ExemptFromPermissionsAttribute"/>.
+/// another explicit policy, allows anonymous callers, or requires sign-in and carries
+/// <see cref="ExemptFromPermissionsAttribute"/>.
 /// </summary>
 /// <remarks>
 /// <para>An endpoint passes when its metadata holds any of these:</para>
@@ -97,8 +98,8 @@ public static class EndpointPermissionAssertions
                 + string.Join(Environment.NewLine, undeclared)
                 + Environment.NewLine
                 + "Protect each one with a permission name as its policy, such as [Authorize(\"Orders.Edit\")] or "
-                + "RequireAuthorization(\"Orders.Edit\"), allow anonymous callers with [AllowAnonymous], or record why "
-                + "it needs no permission with [ExemptFromPermissions(\"<reason>\")]."
+                + "RequireAuthorization(\"Orders.Edit\"), allow anonymous callers with [AllowAnonymous], or, for an "
+                + "endpoint any signed-in user may call, add [ExemptFromPermissions(\"<reason>\")] beside [Authorize]."
         );
     }
 
