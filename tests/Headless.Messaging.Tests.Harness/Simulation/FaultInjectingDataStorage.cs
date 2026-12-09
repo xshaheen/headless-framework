@@ -588,32 +588,45 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         return _TrackLease(leased, message, published: false, renewal: false);
     }
 
-    // The bulk operations forward through the fault plan like every other call; the lease-loss tracking that follows
-    // one-row leases does not follow them.
-    public ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
+    // The bulk lease calls follow the same scripted lease lifetime as the one-row calls, row by row, so a batch loses
+    // the lease of each row whose lifetime ran out.
+    public async ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken
     )
     {
-        return _RunAsync(
-            StorageOperation.LeaseReceivesAndReserveAttempts,
-            () => Inner.LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, cancellationToken),
-            cancellationToken
-        );
+        var results = await _RunAsync(
+                StorageOperation.LeaseReceivesAndReserveAttempts,
+                () => Inner.LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, cancellationToken),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _TrackLeases(results, messages, renewal: false);
+        return results;
     }
 
-    public ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
+    public async ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken
     )
     {
-        return _RunAsync(
-            StorageOperation.RenewReceiveLeases,
-            () => Inner.RenewReceiveLeasesAsync(messages, leaseDuration, cancellationToken),
-            cancellationToken
-        );
+        foreach (var message in messages)
+        {
+            await _ExpireLeaseIfDueAsync(message.StorageId, published: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        var results = await _RunAsync(
+                StorageOperation.RenewReceiveLeases,
+                () => Inner.RenewReceiveLeasesAsync(messages, leaseDuration, cancellationToken),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _TrackLeases(results, messages, renewal: true);
+        return results;
     }
 
     public ValueTask<IReadOnlyList<ReceivedRowResult>> ChangeReceiveRetryStatesAsync(
@@ -1103,6 +1116,18 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
 
         return granted;
+    }
+
+    private void _TrackLeases(
+        IReadOnlyList<ReceivedRowResult> results,
+        IReadOnlyList<MediumMessage> messages,
+        bool renewal
+    )
+    {
+        for (var i = 0; i < results.Count; i++)
+        {
+            _TrackLease(results[i].IsApplied, messages[i], published: false, renewal);
+        }
     }
 
     /// <summary>

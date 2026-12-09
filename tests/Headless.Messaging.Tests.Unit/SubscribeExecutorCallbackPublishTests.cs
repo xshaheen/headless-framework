@@ -78,6 +78,12 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
             await unitOfWork.CompleteAsync(cancellationToken).ConfigureAwait(false);
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 
     /// <summary>

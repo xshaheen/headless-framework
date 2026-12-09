@@ -113,6 +113,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
                 OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                 ResponseType = consumer.ResponseType,
                 Middleware = consumer.Middleware,
+                BatchMiddleware = consumer.BatchMiddleware,
                 RateLimit = consumer.RateLimit,
                 Sequential = consumer.Sequential,
                 TransportName = consumer.TransportName,

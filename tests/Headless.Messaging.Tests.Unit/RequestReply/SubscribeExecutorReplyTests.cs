@@ -555,5 +555,11 @@ public sealed class SubscribeExecutorReplyTests : TestBase
                     );
             }
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 }

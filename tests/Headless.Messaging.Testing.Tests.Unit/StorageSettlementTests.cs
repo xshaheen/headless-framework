@@ -559,5 +559,11 @@ public sealed class StorageSettlementTests : TestBase
             await waitForCommitGate().ConfigureAwait(false);
             onCommitCompleted();
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 }

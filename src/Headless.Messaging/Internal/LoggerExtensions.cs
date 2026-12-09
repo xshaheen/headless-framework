@@ -1371,4 +1371,70 @@ internal static partial class LoggerExtensions
         Exception exception,
         string consumer
     );
+
+    [LoggerMessage(
+        EventId = 4153,
+        EventName = "ConsumeBatchExecuted",
+        Level = LogLevel.Information,
+        Message = "Consumer '{Consumer}' handled a batch of {Count} messages, {Failed} of them failed by the handler, in {ElapsedMilliseconds} ms."
+    )]
+    internal static partial void ConsumeBatchExecuted(
+        this ILogger logger,
+        string consumer,
+        int count,
+        int failed,
+        double elapsedMilliseconds
+    );
+
+    [LoggerMessage(
+        EventId = 4154,
+        EventName = "ConsumeBatchFailed",
+        Level = LogLevel.Warning,
+        Message = "A batch of {Count} messages for consumer '{Consumer}' failed; none of its messages completed, and each is retried under the consumer's failure policy."
+    )]
+    internal static partial void ConsumeBatchFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4155,
+        EventName = "ConsumeBatchSucceededButStateWriteFailed",
+        Level = LogLevel.Error,
+        Message = "Consumer '{Consumer}' handled a batch, but recording {Count} of its messages as succeeded failed; the retry pickup settles them once their leases end, which may run the handler again for them."
+    )]
+    internal static partial void ConsumeBatchSucceededButStateWriteFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4156,
+        EventName = "ConsumeBatchAttemptAbandoned",
+        Level = LogLevel.Warning,
+        Message = "A batch attempt of {Count} messages for consumer '{Consumer}' ended without settling them; the rows it still held are released for the retry pickup, which runs each one again."
+    )]
+    internal static partial void ConsumeBatchAttemptAbandoned(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
+
+    [LoggerMessage(
+        EventId = 4157,
+        EventName = "ConsumeBatchHandedBack",
+        Level = LogLevel.Warning,
+        Message = "The store kept a batch of {Count} messages for consumer '{Consumer}' from settling; the attempt is given back without charging the messages' retries, and they are due again shortly."
+    )]
+    internal static partial void ConsumeBatchHandedBack(
+        this ILogger logger,
+        Exception exception,
+        string consumer,
+        int count
+    );
 }

@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Messaging.Retry;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -564,5 +565,14 @@ public sealed class ConsumerBatcherTests : TestBase
             _started.Writer.TryWrite(batch);
             await Behavior(batch, cancellationToken).ConfigureAwait(false);
         }
+
+        // The batcher never retries a row; the retry pickup does, through the dispatcher.
+        public ValueTask ExecuteRetryAsync(
+            MediumMessage message,
+            ConsumerExecutorDescriptor descriptor,
+            IServiceProvider dispatchServices,
+            RetryExecutionState executionState,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("The batcher never hands a retried row to the executor.");
     }
 }

@@ -434,6 +434,17 @@ internal sealed class Dispatcher
                     .EnqueueAsync(new SequencedWork(message, descriptor, RetryAttempt: null), linked.Token)
                     .ConfigureAwait(false);
             }
+            else if (
+                descriptor is null
+                && _batchExecutor is { } batchExecutor
+                && _ResolveStoredConsumer(message) is { IsBatch: true } batchConsumer
+            )
+            {
+                // A stored row handed over without its consumer is a retry, and a batch consumer's retry runs as a batch
+                // of one, never through the batcher.
+                await _ExecuteBatchRetryAsync(batchExecutor, message, batchConsumer, new RetryExecutionState())
+                    .ConfigureAwait(false);
+            }
             else if (descriptor is { IsBatch: true } && _batcher is { } batcher)
             {
                 // Returns once the message is buffered for its batch; the batch runs on a thread of its own, so the
@@ -534,8 +545,10 @@ internal sealed class Dispatcher
     )
     {
         // A retry of a sequential consumer takes its turn behind whatever its key has queued, so it never runs beside
-        // another message of that key on this host.
-        var sequential = _ResolveSequentialConsumer(message);
+        // another message of that key on this host. A batch consumer's retry runs as a batch of one.
+        var consumer = _ResolveStoredConsumer(message);
+        var sequential = consumer is { Sequential: true } ? consumer : null;
+        var batch = consumer is { IsBatch: true } && _batchExecutor is not null ? consumer : null;
         var attempt = RetryDispatchAttempt.TryCreate(
             _storage,
             MessageType.Subscribe,
@@ -544,6 +557,12 @@ internal sealed class Dispatcher
         );
         if (attempt is null)
         {
+            if (batch is not null)
+            {
+                await EnqueueToExecute(message, descriptor: null, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
             await EnqueueToExecute(message, sequential, cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -561,6 +580,27 @@ internal sealed class Dispatcher
             {
                 return await _EnqueueSequencedRetryAsync(sequencers, message, sequential, attempt, cancellationToken)
                     .ConfigureAwait(false);
+            }
+
+            if (batch is not null)
+            {
+                if (!await _TryStartRetryAsync(attempt).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                var batchExecutionState = new RetryExecutionState { RunsOnPickupTask = true };
+                try
+                {
+                    await _ExecuteBatchRetryAsync(_batchExecutor!, message, batch, batchExecutionState)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    await attempt.CompleteAsync(batchExecutionState.LeaseClearedByTransition).ConfigureAwait(false);
+                }
+
+                return true;
             }
 
             if (_ShouldUseParallelExecute(message))
@@ -1493,17 +1533,34 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
-    /// The sequential consumer a stored row belongs to, or <see langword="null"/> when its consumer is not sequential
-    /// or is no longer registered.
+    /// The consumer a stored row belongs to, or <see langword="null"/> when it is no longer registered or the
+    /// dispatcher has no consumer cache to ask.
     /// </summary>
-    private ConsumerExecutorDescriptor? _ResolveSequentialConsumer(MediumMessage message)
+    private ConsumerExecutorDescriptor? _ResolveStoredConsumer(MediumMessage message)
     {
         return
             _methodMatcherCache is not null
             && _methodMatcherCache.TryGetStoredMessageExecutor(message, out var descriptor)
-            && descriptor.Sequential
             ? descriptor
             : null;
+    }
+
+    /// <summary>
+    /// Runs a batch consumer's retried row as a batch of one, on the caller's task. A retried row never goes back into
+    /// the batcher, and never through the single-message executor, which has no handler to call for a batch consumer.
+    /// </summary>
+    private async Task _ExecuteBatchRetryAsync(
+        IConsumeBatchExecutor batchExecutor,
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        RetryExecutionState executionState
+    )
+    {
+        // Surfaced to OnTerminal; the handler runs in a scope of each attempt's own.
+        await using var dispatchScope = _scopeFactory.CreateAsyncScope();
+        await batchExecutor
+            .ExecuteRetryAsync(message, descriptor, dispatchScope.ServiceProvider, executionState, TasksCts.Token)
+            .ConfigureAwait(false);
     }
 
     private async ValueTask<bool> _EnqueueSequencedRetryAsync(

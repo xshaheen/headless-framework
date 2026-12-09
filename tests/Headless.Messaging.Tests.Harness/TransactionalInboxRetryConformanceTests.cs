@@ -546,6 +546,246 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             .Be(InboxAdmissionDisposition.SucceededDuplicate);
     }
 
+    [Fact]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_commit_a_batchs_writes_completions_and_failed_row_retry_in_one_transaction()
+    {
+        // given: three rows leased and reserved in one store call
+        await using var provider = await _BuildBatchProviderAsync(clock: null);
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var rows = await _AdmitBatchAsync(storage, "tests.inbox-batch", 3);
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, TimeSpan.FromMinutes(1), AbortToken))
+            .Should()
+            .OnlyContain(static result => result.IsApplied);
+
+        // when: the handler writes an effect per row, consumes two, and fails the third
+        await using (var attemptScope = provider.CreateAsyncScope())
+        {
+            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+            await attemptScope
+                .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
+                .ExecuteBatchAsync(
+                    rows,
+                    async (_, ct) =>
+                    {
+                        foreach (var row in rows)
+                        {
+                            await db.Effects.AddAsync(new InboxRetryEffect { Id = row.StorageId }, ct);
+                        }
+
+                        return new InboxBatchSettlement([rows[0], rows[1]], [_RetryChange(rows[2])]);
+                    },
+                    AbortToken
+                );
+        }
+
+        // then: the handler's writes, both completions, and the failed row's retry all committed
+        await _AssertEffectsAsync(provider, rows, expected: 1);
+        var monitoring = storage.GetMonitoringApi();
+        (await monitoring.GetReceivedMessageAsync(rows[0].StorageId, AbortToken))!
+            .StatusName.Should()
+            .Be(StatusName.Succeeded);
+        (await monitoring.GetReceivedMessageAsync(rows[1].StorageId, AbortToken))!
+            .StatusName.Should()
+            .Be(StatusName.Succeeded);
+        var failed = await monitoring.GetReceivedMessageAsync(rows[2].StorageId, AbortToken);
+        failed!.StatusName.Should().NotBe(StatusName.Succeeded);
+        failed.Retries.Should().Be(1);
+    }
+
+    [Fact]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_commit_none_of_a_batch_when_its_handler_throws()
+    {
+        // given
+        await using var provider = await _BuildBatchProviderAsync(clock: null);
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var rows = await _AdmitBatchAsync(storage, "tests.inbox-batch-throw", 3);
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, TimeSpan.FromMinutes(1), AbortToken))
+            .Should()
+            .OnlyContain(static result => result.IsApplied);
+
+        // when
+        Exception? error;
+        await using (var attemptScope = provider.CreateAsyncScope())
+        {
+            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+            error = await Record.ExceptionAsync(() =>
+                attemptScope
+                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
+                    .ExecuteBatchAsync(
+                        rows,
+                        async (_, ct) =>
+                        {
+                            foreach (var row in rows)
+                            {
+                                await db.Effects.AddAsync(new InboxRetryEffect { Id = row.StorageId }, ct);
+                            }
+
+                            throw new InvalidOperationException("The batch handler failed after writing.");
+                        },
+                        AbortToken
+                    )
+            );
+        }
+
+        // then: the handler's writes rolled back and no row completed
+        error.Should().BeOfType<InvalidOperationException>();
+        await _AssertEffectsAsync(provider, rows, expected: 0);
+        foreach (var row in rows)
+        {
+            (await storage.GetMonitoringApi().GetReceivedMessageAsync(row.StorageId, AbortToken))!
+                .StatusName.Should()
+                .NotBe(StatusName.Succeeded);
+        }
+    }
+
+    [Fact]
+    public async Task should_grant_and_renew_batch_leases_on_the_database_clock()
+    {
+        // given: a node whose clock runs ten minutes ahead of the database. The bulk lease and renewal run as raw
+        // commands on the storage's connection, which an EF interceptor never sees, so the database owning their
+        // clock is proven by outcome: each deadline lands one lease after the database's clock, not the node's.
+        await using var provider = await _BuildBatchProviderAsync(new AheadTimeProvider(TimeSpan.FromMinutes(10)));
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var rows = await _AdmitBatchAsync(storage, "tests.inbox-batch-clock", 3);
+
+        // when
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, TimeSpan.FromMinutes(5), AbortToken))
+            .Should()
+            .OnlyContain(static result => result.IsApplied);
+        var leasedUntil = await _LockedUntilAsync(storage, "tests.inbox-batch-clock");
+        // wall-clock: the database container runs on this host's clock, which the skewed node clock must not replace
+        var afterLease = TimeProvider.System.GetUtcNow();
+        (await storage.RenewReceiveLeasesAsync(rows, TimeSpan.FromMinutes(7), AbortToken))
+            .Should()
+            .OnlyContain(static result => result.IsApplied);
+        var renewedUntil = await _LockedUntilAsync(storage, "tests.inbox-batch-clock");
+        // wall-clock: the database container runs on this host's clock, which the skewed node clock must not replace
+        var afterRenew = TimeProvider.System.GetUtcNow();
+
+        // then
+        leasedUntil.Should().HaveCount(3).And.OnlyContain(until => _Near(until, afterLease + TimeSpan.FromMinutes(5)));
+        renewedUntil.Should().HaveCount(3).And.OnlyContain(until => _Near(until, afterRenew + TimeSpan.FromMinutes(7)));
+    }
+
+    // Far tighter than the node's ten-minute skew, and loose enough for container start-up and a slow runner.
+    private static bool _Near(DateTimeOffset actual, DateTimeOffset expected) =>
+        (actual - expected).Duration() < TimeSpan.FromMinutes(1);
+
+    private async Task<ServiceProvider> _BuildBatchProviderAsync(TimeProvider? clock)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        if (clock is not null)
+        {
+            services.AddSingleton(clock);
+        }
+
+        services.AddDbContext<InboxRetryDbContext>(ConfigureContext);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            ConfigureStorage(setup);
+            setup.Options.CommandTimeout = TimeSpan.FromSeconds(5);
+        });
+        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        await using var setupScope = provider.CreateAsyncScope();
+        await setupScope
+            .ServiceProvider.GetRequiredService<InboxRetryDbContext>()
+            .Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
+
+        return provider;
+    }
+
+    private static async Task<List<MediumMessage>> _AdmitBatchAsync(IDataStorage storage, string name, int count)
+    {
+        var rows = new List<MediumMessage>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var id = Guid.NewGuid();
+            var admission = await storage.AdmitReceivedMessageAsync(
+                name,
+                $"{name}.consumer",
+                "v1",
+                new MediumMessage
+                {
+                    StorageId = Guid.Empty,
+                    Origin = new Message(
+                        new Dictionary<string, string?>(StringComparer.Ordinal)
+                        {
+                            [Headers.MessageId] = id.ToString(),
+                            [Headers.MessageName] = name,
+                            [Headers.ConsumerIdentity] = $"{name}.consumer",
+                        },
+                        id
+                    ),
+                    Content = string.Empty,
+                    Lane = MessageLane.Bus,
+                },
+                cancellationToken: AbortToken
+            );
+            admission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+            rows.Add(admission.Message);
+        }
+
+        return rows;
+    }
+
+    // The failure write a returned batch hands its runner for a failed row: one more retry, due in an hour.
+    private static ReceiveRetryStateChange _RetryChange(MediumMessage row)
+    {
+        var originalRetries = row.Retries;
+        var originalInlineAttempts = row.InlineAttempts;
+        row.Retries++;
+        row.InlineAttempts = 0;
+
+        return new ReceiveRetryStateChange
+        {
+            Message = row,
+            State = StatusName.Failed,
+            ContentWrite = MessageContentWrite.Refresh,
+            RetryDelay = RetryDelay.Exactly(TimeSpan.FromHours(1)),
+            OriginalRetries = originalRetries,
+            OriginalInlineAttempts = originalInlineAttempts,
+        };
+    }
+
+    private static async Task _AssertEffectsAsync(ServiceProvider provider, List<MediumMessage> rows, int expected)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+        foreach (var row in rows)
+        {
+            (await db.Effects.CountAsync(effect => effect.Id == row.StorageId, AbortToken)).Should().Be(expected);
+        }
+    }
+
+    private static async Task<List<DateTimeOffset>> _LockedUntilAsync(IDataStorage storage, string name)
+    {
+        var page = await storage
+            .GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = name,
+                    PageSize = 10,
+                },
+                AbortToken
+            );
+
+        return [.. page.Items.Select(static row => row.LockedUntil ?? DateTimeOffset.MinValue)];
+    }
+
+    /// <summary>A node clock that runs ahead of the database's by a fixed amount.</summary>
+    private sealed class AheadTimeProvider(TimeSpan ahead) : TimeProvider
+    {
+        // wall-clock: the skew is measured from the host clock the database container also runs on
+        public override DateTimeOffset GetUtcNow() => TimeProvider.System.GetUtcNow() + ahead;
+    }
+
     public enum FailurePoint
     {
         BeforeEntry,

@@ -149,6 +149,12 @@ public sealed class ConsumerExecutorDescriptor
     internal IReadOnlyList<Type> Middleware { get; init; } = [];
 
     /// <summary>
+    /// Batch middleware types tuned onto this batch consumer alone, resolved from each batch's scope; they run innermost,
+    /// after the lane-wide and per-message batch middleware.
+    /// </summary>
+    internal IReadOnlyList<Type> BatchMiddleware { get; init; } = [];
+
+    /// <summary>
     /// The failure policy that decides how a failed delivery to this consumer is retried: the consumer's resolved policy,
     /// the host default for a competing runtime subscription, and <see cref="FailurePolicyDefinition.None"/> for an
     /// every-instance consumer, whose deliveries are never retried. A descriptor built without one gets the framework
