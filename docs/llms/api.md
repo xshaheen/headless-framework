@@ -119,7 +119,8 @@ app.MapControllers().VaryByAcceptLanguage();
 public IActionResult GetProduct(int id) => Ok(_products.Find(id));
 ```
 
-- The convention adds the name just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. The attribute adds it when the action's result runs, after action filters, `[ResponseCache]` included.
+- The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
+- The attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included.
 - A name already listed is never added twice, whatever its casing and whether it sits in its own header line or a comma-joined one.
 - ASP.NET Core output caching ignores the response `Vary` header. To cache a localized endpoint with `CacheOutput(...)`, also call `SetVaryByHeader("Accept-Language")` on its policy.
 
