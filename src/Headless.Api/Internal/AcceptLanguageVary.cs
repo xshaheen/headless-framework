@@ -13,7 +13,11 @@ internal static class AcceptLanguageVary
     {
         // The convention on a group and on the endpoint, and the endpoint's [VaryByAcceptLanguage], may all mark one
         // endpoint; it is wrapped once.
-        if (endpoint.Metadata.Contains(AppliedMarker.Instance) || endpoint.RequestDelegate is not { } next)
+        if (
+            endpoint.Metadata.Contains(AppliedMarker.Instance)
+            || EnvironmentRestriction.IsUnavailable(endpoint)
+            || endpoint.RequestDelegate is not { } next
+        )
         {
             return;
         }

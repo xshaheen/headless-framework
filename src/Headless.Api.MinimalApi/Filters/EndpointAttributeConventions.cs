@@ -59,7 +59,8 @@ internal static class EndpointAttributeConventions
             ApplyIfMatch(endpoint);
         }
 
-        // Last, so an endpoint missing from this environment answers 404 in place of every check above.
+        // Last, so an endpoint missing from this environment answers 404 in place of every check above; the request
+        // wrappers skip an endpoint already found missing, so a later convention cannot put a check in front of it.
         if (environment)
         {
             _ApplyEnvironment(endpoint, mvcFilters);
@@ -71,6 +72,7 @@ internal static class EndpointAttributeConventions
     {
         if (
             endpoint.Metadata.Contains(IfMatchAppliedMarker.Instance)
+            || EnvironmentRestriction.IsUnavailable(endpoint)
             || endpoint.RequestDelegate is not { } next
             || _IsMvcAction(endpoint)
             || !endpoint.Metadata.OfType<RequireIfMatchAttribute>().Any()
@@ -88,6 +90,14 @@ internal static class EndpointAttributeConventions
 
     private static void _ApplyEnvironment(EndpointBuilder endpoint, HashSet<object>? mvcFilters)
     {
+        // Again on each later run, so a wrapper another convention added since sits behind the 404.
+        if (EnvironmentRestriction.IsUnavailable(endpoint))
+        {
+            EnvironmentRestriction.MarkUnavailable(endpoint);
+
+            return;
+        }
+
         if (endpoint.Metadata.Contains(EnvironmentAppliedMarker.Instance))
         {
             return;
@@ -100,7 +110,7 @@ internal static class EndpointAttributeConventions
         {
             if (mvcFilters?.Contains(restriction) != true && !restriction.IsAvailableIn(environment))
             {
-                endpoint.RequestDelegate = EnvironmentRestriction.WriteNotFoundAsync;
+                EnvironmentRestriction.MarkUnavailable(endpoint);
 
                 return;
             }

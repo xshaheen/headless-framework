@@ -294,6 +294,53 @@ public sealed class EndpointAttributeConventionsTests : TestBase
         context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
     }
 
+    [Theory]
+    [InlineData("surface-and-endpoint")]
+    [InlineData("group-then-enum-guard")]
+    [InlineData("nested-group")]
+    [InlineData("endpoint-twice")]
+    [InlineData("group-then-require-if-match")]
+    public async Task should_answer_404_before_any_other_check_wherever_the_convention_is_added(string placement)
+    {
+        var context = await _InvokeAsync(
+            endpoints =>
+            {
+                var handler = [RequireEnvironment("Development")] (OrderStatus status) => status.ToString();
+
+                _ = placement switch
+                {
+                    "surface-and-endpoint" => endpoints
+                        .MapApiSurface("portal")
+                        .MapGet("/orders", handler)
+                        .EnforceEndpointAttributes(),
+                    "group-then-enum-guard" => endpoints
+                        .MapGroup("")
+                        .EnforceEndpointAttributes()
+                        .RejectEnumNumbers()
+                        .MapGet("/orders", handler),
+                    "nested-group" => endpoints
+                        .MapGroup("")
+                        .RejectEnumNumbers()
+                        .MapGroup("")
+                        .EnforceEndpointAttributes()
+                        .MapGet("/orders", handler),
+                    "endpoint-twice" => endpoints
+                        .MapGroup("")
+                        .RejectEnumNumbers()
+                        .MapGet("/orders", handler)
+                        .EnforceEndpointAttributes()
+                        .EnforceEndpointAttributes(),
+                    _ => endpoints.MapGroup("").EnforceEndpointAttributes().RequireIfMatch().MapGet("/orders", handler),
+                };
+            },
+            "/orders",
+            request => request.QueryString = new QueryString("?status=1"),
+            configure: services => services.AddHeadlessApiSurface("portal")
+        );
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
+    }
+
     private static async Task<DefaultHttpContext> _InvokeAsync(
         Action<IEndpointRouteBuilder> map,
         string route,
