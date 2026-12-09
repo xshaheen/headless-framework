@@ -76,5 +76,58 @@ public sealed class FluentValidationExtensionsTests
         }
     }
 
+    [Fact]
+    public void should_keep_descriptor_params_in_converted_errors_when_custom_rule_adds_descriptor_failure()
+    {
+        var validator = new InlineValidator<CountModel>();
+        validator
+            .RuleFor(x => x.Count)
+            .Custom(
+                (count, context) =>
+                {
+                    if (count > 5)
+                    {
+                        var descriptor = new ErrorDescriptor(
+                            "order:too_many_items",
+                            "Too many items.",
+                            HeadlessValidationSeverity.Warning,
+                            ("max", 5)
+                        );
+
+                        context.AddFailure(descriptor.ToValidationFailure(context.PropertyPath, count));
+                    }
+                }
+            );
+
+        var failure = validator.Validate(new CountModel(Count: 7)).Errors.Single();
+        var converted = new[] { failure }.ToErrorDescriptors();
+
+        failure.AttemptedValue.Should().Be(7);
+        failure.Severity.Should().Be(FluentSeverity.Warning);
+        converted.Should().ContainKey("count");
+        var error = converted["count"].Single();
+        error.Code.Should().Be("order:too_many_items");
+        error.Description.Should().Be("Too many items.");
+        error.Severity.Should().Be(HeadlessValidationSeverity.Warning);
+        error.Params.Should().NotBeNull().And.ContainKey("max").WhoseValue.Should().Be(5);
+    }
+
+    [Fact]
+    public void should_convert_to_error_without_params_when_descriptor_has_no_params()
+    {
+        var descriptor = new ErrorDescriptor("order:closed", "The order is closed.");
+
+        var failure = descriptor.ToValidationFailure("status");
+        var error = new[] { failure }.ToErrorDescriptors()["status"].Single();
+
+        failure.FormattedMessagePlaceholderValues.Should().BeNull();
+        failure.AttemptedValue.Should().BeNull();
+        error.Code.Should().Be("order:closed");
+        error.Description.Should().Be("The order is closed.");
+        error.Params.Should().BeNull();
+    }
+
     private sealed record TestModel(string Value);
+
+    private sealed record CountModel(int Count);
 }

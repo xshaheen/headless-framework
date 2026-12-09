@@ -42,6 +42,44 @@ public static class HeadlessFluentValidationExtensions
             .WithSeverity(errorDescriptor.Severity.ToSeverity());
     }
 
+    /// <summary>
+    /// Creates a <see cref="ValidationFailure"/> from an <see cref="ErrorDescriptor"/>, carrying its code, description,
+    /// severity, and params.
+    /// </summary>
+    /// <remarks>
+    /// Use it where a rule adds a failure by hand, such as <c>context.AddFailure(...)</c> inside <c>Custom</c>. A failure
+    /// built with <c>new ValidationFailure(...)</c> has no params, so the error loses them on its way to the response.
+    /// The params go in <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/>, which
+    /// <see cref="ToErrorDescriptors"/> reads back. A descriptor without params produces a failure whose
+    /// <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/> is <see langword="null"/>.
+    /// </remarks>
+    /// <param name="errorDescriptor">The descriptor to convert.</param>
+    /// <param name="propertyName">
+    /// The property path the failure belongs to, for example <c>context.PropertyPath</c> inside a <c>Custom</c> rule.
+    /// </param>
+    /// <param name="attemptedValue">The value that failed validation, or <see langword="null"/> when there is none.</param>
+    /// <returns>A new failure with the descriptor's code, description, severity, and params.</returns>
+    public static ValidationFailure ToValidationFailure(
+        this ErrorDescriptor errorDescriptor,
+        string propertyName,
+        object? attemptedValue = null
+    )
+    {
+        Argument.IsNotNull(errorDescriptor);
+        Argument.IsNotNull(propertyName);
+
+        return new ValidationFailure(propertyName, _Describe(errorDescriptor), attemptedValue)
+        {
+            ErrorCode = errorDescriptor.Code,
+            Severity = errorDescriptor.Severity.ToSeverity(),
+            // FluentValidation annotates the placeholder values as non-null, but its own formatter stores null values
+            // there too, so a null param value is a valid entry and the forgiving operator only bridges the annotation.
+            FormattedMessagePlaceholderValues = errorDescriptor.Params is { Count: > 0 } descriptorParams
+                ? new Dictionary<string, object>(descriptorParams!, StringComparer.OrdinalIgnoreCase)
+                : null,
+        };
+    }
+
     private static string _Describe(ErrorDescriptor errorDescriptor)
     {
         return string.IsNullOrWhiteSpace(errorDescriptor.Description)

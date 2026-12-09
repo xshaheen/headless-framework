@@ -13,7 +13,7 @@ Install each package only when the task needs it. They do not depend on each oth
 
 | Task | Package | Entry point |
 | --- | --- | --- |
-| Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToErrorDescriptors` |
+| Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToValidationFailure`, `ToErrorDescriptors` |
 | Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
 | Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
@@ -31,6 +31,7 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - Set the `Primitive*` MSBuild properties to `true` for every converter kind you need. Each one defaults to `false`, so a primitive without them serializes to JSON as an empty object and has no EF Core converter.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrorCodes`), never on the localized message.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
+- To add a failure from an `ErrorDescriptor` by hand, such as `context.AddFailure(...)` inside `Custom`, pass `descriptor.ToValidationFailure(context.PropertyPath)`, not `new ValidationFailure(...)`. A hand-built failure has no params, so the 422 error loses them.
 - Use `Headless.PhoneNumbers` for phone validation and formatting. `PhoneNumber.ToString()` returns the raw `+{CountryCode} {Number}`. Call `GetInternationalFormat()` for display.
 - End `Program.cs` with `return await app.RunHeadlessAsync(args);` instead of `app.Run()`. It adds the `describe`, `check`, `resources`, `seed`, and `deploy` verbs that deployments and verification steps run.
 - Run `dotnet <App>.dll deploy` (or `resources provision`, then `seed`) on every release. A starting host never creates tables, queues, or containers, and never runs seeders.
@@ -110,6 +111,32 @@ To turn a result into structured API errors, call `ToErrorDescriptors()`:
 ```csharp
 var errors = result.Errors.ToErrorDescriptors(); // IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>
 ```
+
+#### Add a descriptor failure from a custom rule
+
+When a rule adds its failure by hand, build the failure from the descriptor with `ToValidationFailure`, so the descriptor's params reach the 422 response:
+
+```csharp
+// static ErrorDescriptor TooManyItems(int max) => new("order:too_many_items", OrderMessages.too_many_items, ("max", max));
+RuleFor(x => x.Items)
+    .Custom(
+        (items, context) =>
+        {
+            if (items.Count > MaxItems)
+            {
+                context.AddFailure(
+                    OrderErrorDescriber.TooManyItems(MaxItems).ToValidationFailure(context.PropertyPath, items.Count)
+                );
+            }
+        }
+    );
+```
+
+- `ToValidationFailure` copies the descriptor's code, description, severity, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
+- A descriptor without params produces a failure without params, and the 422 error has no `params` member.
+- The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
+
+**Verify:** in a unit test, validate a model that breaks the rule, call `result.Errors.ToErrorDescriptors()`, and assert that the error's `Params` contains `max` with the expected value.
 
 ### Regional Arabic
 
