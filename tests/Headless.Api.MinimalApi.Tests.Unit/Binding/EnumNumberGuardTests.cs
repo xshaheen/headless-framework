@@ -56,12 +56,16 @@ public sealed class EnumNumberGuardTests : TestBase
     [InlineData("on-hold")]
     public async Task should_leave_a_name_asp_net_core_refuses_to_its_own_400(string value)
     {
-        var context = await _InvokeAsync(
-            group => group.MapGet("/query", (MemberStatus? status) => status?.ToString() ?? "none"),
-            request => request.QueryString = new QueryString($"?status={value}")
-        );
+        // ASP.NET Core refuses it with its own 400, thrown for the exception handler, which Headless turns on.
+        var act = () =>
+            _InvokeAsync(
+                group => group.MapGet("/query", (MemberStatus? status) => status?.ToString() ?? "none"),
+                request => request.QueryString = new QueryString($"?status={value}")
+            );
 
-        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        (await act.Should().ThrowExactlyAsync<BadHttpRequestException>())
+            .Which.StatusCode.Should()
+            .Be(StatusCodes.Status400BadRequest);
     }
 
     [Fact]
@@ -165,10 +169,12 @@ public sealed class EnumNumberGuardTests : TestBase
             group.MapGet("/page", (int page) => page.ToString(CultureInfo.InvariantCulture));
 
         var valid = await _InvokeAsync(map, request => request.QueryString = new QueryString("?page=2"));
-        var invalid = await _InvokeAsync(map, request => request.QueryString = new QueryString("?page=abc"));
+        var invalid = () => _InvokeAsync(map, request => request.QueryString = new QueryString("?page=abc"));
 
         (await _ReadTextAsync(valid)).Should().Be("2");
-        invalid.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        (await invalid.Should().ThrowExactlyAsync<BadHttpRequestException>())
+            .Which.StatusCode.Should()
+            .Be(StatusCodes.Status400BadRequest);
     }
 
     [Fact]
