@@ -564,7 +564,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Logger.Entries.Should()
             .Contain(e =>
                 e.EventId.Id == 5015
-                && e.Level == LogLevel.Information
+                && e.Level == LogLevel.Debug
                 && e.Exception is BadHttpRequestException
                 && string.Equals(e.Exception.Message, sentinel, StringComparison.Ordinal)
             );
@@ -600,7 +600,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         problem.Detail.Should().Be(Messages.problem_payload_too_large);
         harness
             .Logger.Entries.Should()
-            .Contain(e => e.EventId.Id == 5015 && e.Level == LogLevel.Information && e.Exception == exception);
+            .Contain(e => e.EventId.Id == 5015 && e.Level == LogLevel.Debug && e.Exception == exception);
     }
 
     [Fact]
@@ -652,10 +652,15 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, _CreateFormLimitException(), AbortToken);
 
-        // then - the host writes its default page with the request's status, not a 500
-        result.Should().BeFalse();
+        // then - claimed with the request's status and no body, so ASP.NET Core logs no unhandled error for it
+        result.Should().BeTrue();
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
         await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        harness
+            .Logger.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == 5015)
+            .Which.Level.Should()
+            .Be(LogLevel.Debug);
     }
 
     private static InvalidDataException _CreateFormLimitException()

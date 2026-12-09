@@ -339,9 +339,12 @@ internal sealed partial class HeadlessApiExceptionHandler(
         // default page render. Empty/missing Accept counts as "accept everything".
         if (!_AcceptsJsonProblemDetails(httpContext.Request))
         {
+            // An unreadable request is the client's fault whatever it accepts: it keeps its status, and claiming it
+            // keeps ASP.NET Core from logging a client error as the server's unhandled exception.
             if (unreadableRequest && !httpContext.Response.HasStarted)
             {
                 httpContext.Response.StatusCode = statusCode;
+                return true;
             }
 
             return false;
@@ -554,7 +557,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
     [LoggerMessage(
         EventId = 5015,
         EventName = "BadHttpRequest",
-        Level = LogLevel.Information,
+        Level = LogLevel.Debug,
         Message = "The request could not be read and was answered with {StatusCode}",
         SkipEnabledCheck = true
     )]

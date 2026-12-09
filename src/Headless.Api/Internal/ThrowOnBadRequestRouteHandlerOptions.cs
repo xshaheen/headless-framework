@@ -7,8 +7,9 @@ using Microsoft.Extensions.Options;
 namespace Headless.Api;
 
 /// <summary>
-/// Turns on <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API request that
-/// cannot be bound reaches <see cref="HeadlessApiExceptionHandler"/> as a <see cref="BadHttpRequestException"/>.
+/// Turns on <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment once <c>UseHeadless</c> has wired
+/// the exception handler, so a Minimal API request that cannot be bound reaches <see cref="HeadlessApiExceptionHandler"/>
+/// as a <see cref="BadHttpRequestException"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,20 +20,21 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// Throwing is safe only where the exception handler middleware runs: without it, the exception reaches the server,
-/// which closes the connection. <c>UseHeadless</c> sets <see cref="Enabled"/> to <see langword="false"/> when its
-/// exception handler step is off, which leaves ASP.NET Core's default in place. ASP.NET Core reads the option at the
-/// first Minimal API <c>Map*</c> call, so that applies only when <c>UseHeadless</c> runs before any endpoint is mapped,
-/// the order the guide prescribes. MVC's form-limit check reads the same option, so both stacks answer alike.
+/// which closes the connection. So the option stays at ASP.NET Core's default until <c>UseHeadless</c> sets
+/// <see cref="ExceptionHandlerWired"/> as it adds that middleware; an application that registers the services but
+/// builds its own pipeline keeps the bare status codes. ASP.NET Core reads the option at the first Minimal API
+/// <c>Map*</c> call, so it is turned on only when <c>UseHeadless</c> runs before any endpoint is mapped, the order the
+/// guide prescribes. MVC's form-limit check reads the same flag and option, so both stacks answer alike.
 /// </para>
 /// </remarks>
 internal sealed class ThrowOnBadRequestRouteHandlerOptions : IConfigureOptions<RouteHandlerOptions>
 {
-    /// <summary>Whether the option is turned on; <c>UseHeadless</c> turns it off with its exception handler.</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>Whether <c>UseHeadless</c> added the exception handler middleware, which turns the option on.</summary>
+    public bool ExceptionHandlerWired { get; set; }
 
     public void Configure(RouteHandlerOptions options)
     {
-        if (Enabled)
+        if (ExceptionHandlerWired)
         {
             options.ThrowOnBadRequest = true;
         }

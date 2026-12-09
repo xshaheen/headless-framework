@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using Headless.Api;
 using Headless.Api.Options;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -100,14 +101,20 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
             .Be(StatusCodes.Status413PayloadTooLarge);
     }
 
-    [Fact]
-    public async Task should_leave_the_form_to_mvc_when_bad_requests_are_not_thrown_to_the_exception_handler()
+    [Theory]
+    [InlineData(false, true)] // the application turned ThrowOnBadRequest off after UseHeadless turned it on
+    [InlineData(true, false)] // Development turns it on, but no UseHeadless added the exception handler
+    public async Task should_leave_the_form_to_mvc_when_bad_requests_are_not_thrown_to_the_exception_handler(
+        bool throwOnBadRequest,
+        bool exceptionHandlerWired
+    )
     {
-        // given - ThrowOnBadRequest off: no exception handler, or the application turned it off
+        // given
         var httpContext = _CreateHttpContext(
             _UrlEncoded,
             new MemoryStream("a=1&b=2&c=3"u8.ToArray()),
-            throwOnBadRequest: false
+            throwOnBadRequest: throwOnBadRequest,
+            exceptionHandlerWired: exceptionHandlerWired
         );
         var context = new ValueProviderFactoryContext(
             new ActionContext(httpContext, new RouteData(), new ControllerActionDescriptor())
@@ -182,13 +189,17 @@ public sealed class FormLimitValueProviderFactoryTests : TestBase
         string contentType,
         Stream body,
         int valueCountLimit = 2,
-        bool throwOnBadRequest = true
+        bool throwOnBadRequest = true,
+        bool exceptionHandlerWired = true
     )
     {
         var httpContext = new DefaultHttpContext
         {
             Request = { ContentType = contentType, Body = body },
             RequestServices = new ServiceCollection()
+                .AddSingleton(
+                    new ThrowOnBadRequestRouteHandlerOptions { ExceptionHandlerWired = exceptionHandlerWired }
+                )
                 .Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
                 .BuildServiceProvider(),
         };

@@ -6,7 +6,9 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
+using Headless.Context;
 using Headless.Http;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -16,6 +18,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -108,6 +112,51 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+    }
+
+    [Theory]
+    [InlineData("/mvc/form-limits/fields")]
+    [InlineData("/minimal/form-limits/fields")]
+    public async Task should_keep_the_plain_400_when_the_app_builds_its_own_pipeline_without_use_headless(string path)
+    {
+        // given - the services are registered, but nothing added the exception handler middleware, so a thrown
+        // binding failure would reach the server
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await _CreateOwnPipelineAppAsync(logs);
+        using var client = _CreateClient(app);
+        using var content = _CreateForm(_TooManyFields);
+
+        // when
+        using var response = await client.PostAsync(path, content, AbortToken);
+
+        // then - the answer ASP.NET Core and MVC give without the framework's pipeline, and nothing unhandled
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Theory]
+    [InlineData("/mvc/form-limits/fields", "application/json")]
+    [InlineData("/minimal/form-limits/fields", "application/json")]
+    [InlineData("/middleware/form-limits", "application/json")]
+    [InlineData("/mvc/form-limits/fields", "text/plain")]
+    [InlineData("/minimal/form-limits/fields", "text/plain")]
+    [InlineData("/middleware/form-limits", "text/plain")]
+    public async Task should_log_a_form_over_its_limits_at_debug_and_never_as_an_error(string path, string accept)
+    {
+        // given - a client error, so it must not page anyone, whatever the client accepts
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await _CreateAppAsync(logs: logs);
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = _CreateForm(_TooManyFields) };
+        request.Headers.Accept.ParseAdd(accept);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        logs.Entries.Should().ContainSingle(e => e.EventId.Id == 5015).Which.Level.Should().Be(LogLevel.Debug);
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
     }
 
     [Fact]
@@ -235,7 +284,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     private async Task<WebApplication> _CreateAppAsync(
         bool? throwOnBadRequest = null,
         long? maxRequestBodySize = null,
-        bool useExceptionHandler = true
+        bool useExceptionHandler = true,
+        RecordingLoggerProvider? logs = null
     )
     {
         var builder = WebApplication.CreateBuilder(
@@ -247,6 +297,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             options.Validation.ValidateServiceProviderOnStartup = false;
             options.OpenTelemetry.Enabled = false;
         });
+        _Record(builder, logs);
         builder.Services.AddAuthentication();
         builder.Services.ConfigureHeadlessMvc();
         builder.Services.AddControllers().AddApplicationPart(typeof(FormLimitsController).Assembly);
@@ -301,6 +352,47 @@ public sealed class FormLimitProblemDetailsTests : TestBase
 
         await app.StartAsync(AbortToken);
         return app;
+    }
+
+    // An app that registers the problem-details services and MVC defaults but builds its own pipeline: no AddHeadless,
+    // no UseHeadless, and no exception handler middleware.
+    private static async Task<WebApplication> _CreateOwnPipelineAppAsync(RecordingLoggerProvider logs)
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        _Record(builder, logs);
+        // The services AddHeadless would register for the problem-details creator; this host has no AddHeadless.
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        builder.Services.AddHeadlessProblemDetails();
+        builder.Services.ConfigureHeadlessMvc();
+        builder.Services.AddControllers().AddApplicationPart(typeof(FormLimitsController).Assembly);
+        builder.Services.Configure<FormOptions>(options => options.ValueCountLimit = _ValueCountLimit);
+
+        var app = builder.Build();
+        app.MapControllers();
+        app.MapGroup("/minimal/form-limits")
+            .DisableAntiforgery()
+            .MapPost("fields", ([FromForm] string? name, [FromForm] string? note) => Results.Ok());
+
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
+    private static void _Record(WebApplicationBuilder builder, RecordingLoggerProvider? logs)
+    {
+        if (logs is null)
+        {
+            return;
+        }
+
+        // A rule for this provider alone, so the host's own minimum level does not hide the Debug entries asserted on.
+        builder.Logging.AddProvider(logs);
+        builder.Logging.AddFilter<RecordingLoggerProvider>(category: null, LogLevel.Trace);
+        builder.Logging.SetMinimumLevel(LogLevel.Trace);
     }
 
     private static HttpClient _CreateClient(WebApplication app)

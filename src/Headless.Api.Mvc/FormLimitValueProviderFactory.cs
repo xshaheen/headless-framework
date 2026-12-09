@@ -23,9 +23,10 @@ namespace Headless.Api.Options;
 /// other form error is left for MVC's providers to report as before.
 /// </para>
 /// <para>
-/// It follows <see cref="RouteHandlerOptions.ThrowOnBadRequest"/>, the switch that decides whether a Minimal API
-/// binding failure is thrown to the exception handler, so both stacks answer alike: with the switch off (no exception
-/// handler in the pipeline, or the application turned it off) MVC answers as it always has.
+/// It throws only where a Minimal API binding failure is thrown too: <c>UseHeadless</c> added the exception handler
+/// middleware and <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> is on. Otherwise (no <c>UseHeadless</c>, its
+/// exception handler step off, or the application turned the option off) MVC answers as it always has, even in
+/// Development, where ASP.NET Core turns the option on with no handler to catch what it throws.
 /// </para>
 /// <para>
 /// An action whose filters removed MVC's form value providers, to stream a large upload without buffering it, is
@@ -64,9 +65,14 @@ internal sealed class FormLimitValueProviderFactory : IValueProviderFactory
         }
     }
 
-    // Without an exception handler a thrown failure reaches the server, which closes the connection.
-    private static bool _ThrowsToHandler(HttpContext httpContext) =>
-        httpContext.RequestServices.GetService<IOptions<RouteHandlerOptions>>()?.Value.ThrowOnBadRequest == true;
+    // Without the exception handler middleware a thrown failure reaches the server, which closes the connection.
+    private static bool _ThrowsToHandler(HttpContext httpContext)
+    {
+        var services = httpContext.RequestServices;
+
+        return services.GetService<ThrowOnBadRequestRouteHandlerOptions>()?.ExceptionHandlerWired == true
+            && services.GetService<IOptions<RouteHandlerOptions>>()?.Value.ThrowOnBadRequest == true;
+    }
 
     private static bool _ReadsForm(ActionContext actionContext)
     {
