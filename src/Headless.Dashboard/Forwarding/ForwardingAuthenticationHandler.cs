@@ -182,7 +182,8 @@ internal sealed class ForwardingAuthenticationHandler(
             body,
             hop,
             Request.Headers[ForwardingProtocol.ActorHeader].ToString(),
-            Request.Headers[ForwardingProtocol.AccessHeader].ToString()
+            Request.Headers[ForwardingProtocol.AccessHeader].ToString(),
+            Request.Headers[ForwardingProtocol.PayloadHeader].ToString()
         );
 
         // Both keys are always checked, so the time taken does not say which one matched.
@@ -325,6 +326,18 @@ internal sealed class ForwardingAuthenticationHandler(
                     : ForwardingProtocol.AccessView
             ),
         };
+
+        // The serving node decided whether the operator may read payloads; anything but its exact "allowed" withholds them.
+        if (
+            string.Equals(
+                Request.Headers[ForwardingProtocol.PayloadHeader].ToString(),
+                ForwardingProtocol.PayloadAllowed,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            claims.Add(new Claim(ForwardingProtocol.PayloadClaim, ForwardingProtocol.PayloadAllowed));
+        }
 
         var actor = _Actor();
 

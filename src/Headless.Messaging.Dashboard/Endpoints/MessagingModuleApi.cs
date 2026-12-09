@@ -97,23 +97,27 @@ internal sealed class MessagingModuleApi(
         return _ReadReceivedAsync(request, search: null, cancellationToken);
     }
 
-    private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchPublishedAsync(
-        HttpContext context,
-        CancellationToken cancellationToken
-    )
+    /// <summary>The refusal of a content search from a user without the payload permission.</summary>
+    internal const string ContentSearchNeedsPayload =
+        "Needs payload permission: a content search reads stored message bodies. Search by correlation id instead.";
+
+    private Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchPublishedAsync(HttpContext context, CancellationToken cancellationToken)
     {
         return _SearchAsync(context, _ReadPublishedAsync, cancellationToken);
     }
 
-    private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchReceivedAsync(
-        HttpContext context,
-        CancellationToken cancellationToken
-    )
+    private Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchReceivedAsync(HttpContext context, CancellationToken cancellationToken)
     {
         return _SearchAsync(context, _ReadReceivedAsync, cancellationToken);
     }
 
-    private static async Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _SearchAsync(
+    private static async Task<
+        Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound, ProblemHttpResult>
+    > _SearchAsync(
         HttpContext context,
         Func<
             MessagingListRequest,
@@ -155,10 +159,31 @@ internal sealed class MessagingModuleApi(
             .Instance.ValidateAsync(request, cancellationToken)
             .ConfigureAwait(false);
 
-        return validation.IsValid
-            ? await list(request.ToListRequest(), request, cancellationToken).ConfigureAwait(false)
-            : DashboardValidation.Problem(validation);
+        if (!validation.IsValid)
+        {
+            return DashboardValidation.Problem(validation);
+        }
+
+        // A content search matches stored bodies, so a viewer who may not read them could still probe whether a value
+        // appears in any message. A correlation id has its own column and stays searchable.
+        if (!string.IsNullOrEmpty(request.Content) && !await CanReadPayloadAsync(context).ConfigureAwait(false))
+        {
+            return TypedResults.Problem(ContentSearchNeedsPayload, statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        return await list(request.ToListRequest(), request, cancellationToken).ConfigureAwait(false) switch
+        {
+            { Result: JsonHttpResult<MessagingRowList> rows } => rows,
+            { Result: ValidationProblem problem } => problem,
+            _ => TypedResults.NotFound(),
+        };
     }
+
+    /// <summary>Whether the current request may read stored message headers and bodies, or search their content.</summary>
+    internal static Task<bool> CanReadPayloadAsync(HttpContext context) =>
+        context
+            .RequestServices.GetRequiredService<DashboardPermissions>()
+            .CanReadPayloadAsync(context, MessagingDashboardOptions.ModuleId);
 
     private Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _ReadPublishedAsync(
         MessagingListRequest request,
@@ -388,6 +413,7 @@ internal sealed class MessagingModuleApi(
     }
 
     private async Task<Results<JsonHttpResult<MessagingMessageDetail>, NotFound>> _GetMessageAsync(
+        HttpContext context,
         string kind,
         string id,
         CancellationToken cancellationToken
@@ -412,18 +438,20 @@ internal sealed class MessagingModuleApi(
             )
             .ConfigureAwait(false);
 
+        var detail = new MessagingMessageDetail(
+            view is null
+                ? MessagingRowView.From(found.Id, type, found.Message)
+                : MessagingRowView.From(found.Id, view) with
+                {
+                    Reason = MessagingViews.ReasonOf(view.StatusName, found.Message.ExceptionInfo),
+                },
+            new Dictionary<string, string?>(found.Message.Origin.Headers, StringComparer.Ordinal),
+            found.Message.Content,
+            found.Message.ExceptionInfo
+        );
+
         return TypedResults.Json(
-            new MessagingMessageDetail(
-                view is null
-                    ? MessagingRowView.From(found.Id, type, found.Message)
-                    : MessagingRowView.From(found.Id, view) with
-                    {
-                        Reason = MessagingViews.ReasonOf(view.StatusName, found.Message.ExceptionInfo),
-                    },
-                new Dictionary<string, string?>(found.Message.Origin.Headers, StringComparer.Ordinal),
-                found.Message.Content,
-                found.Message.ExceptionInfo
-            ),
+            await CanReadPayloadAsync(context).ConfigureAwait(false) ? detail : detail.Withheld(),
             MessagingDashboardJsonContext.Default.MessagingMessageDetail
         );
     }

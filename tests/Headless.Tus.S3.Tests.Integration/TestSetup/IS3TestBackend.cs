@@ -13,4 +13,10 @@ public interface IS3TestBackend
     /// account gives each run its own, which it drops afterwards.
     /// </summary>
     string Bucket => TusS3StoreFactory.Bucket;
+
+    /// <summary>
+    /// Ensures <see cref="Bucket" /> exists when the provider treats bucket creation as out-of-band (such as
+    /// Cloudflare R2). Emulators leave bucket creation to <c>TusS3BucketProvisioner</c>.
+    /// </summary>
+    Task EnsureBucketExistsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

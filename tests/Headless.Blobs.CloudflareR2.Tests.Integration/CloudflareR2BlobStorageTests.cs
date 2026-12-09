@@ -4,8 +4,8 @@ using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Blobs;
-using Headless.Blobs.Aws;
 using Headless.Blobs.CloudflareR2;
+using Headless.Blobs.S3;
 using Headless.IO;
 using Microsoft.Extensions.Options;
 
@@ -34,7 +34,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by AwsBlobStorage on its own DisposeAsync.
+#pragma warning disable CA2000 // Disposed by S3BlobStorage on its own DisposeAsync.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
 #pragma warning restore CA2000
 
@@ -59,11 +59,11 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
         var client = new AmazonS3Client(new BasicAWSCredentials("ak", "sk"), config);
 #pragma warning restore CA2000
 
-        await using var storage = new AwsBlobStorage(
+        await using var storage = new S3BlobStorage(
             client,
             new MimeTypeProvider(),
             TimeProvider.System,
-            Options.Create(new AwsBlobStorageOptions()),
+            Options.Create(new S3BlobStorageOptions()),
             new R2BlobNamingNormalizer()
         );
 
@@ -269,7 +269,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
         );
     }
 
-    private static AwsBlobStorage _CreateR2Storage(IAmazonS3 client)
+    private static S3BlobStorage _CreateR2Storage(IAmazonS3 client)
     {
         return new(
             client,
@@ -277,7 +277,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
             TimeProvider.System,
             // R2-forced behavior: no ACLs, no chunked encoding, payload signing disabled.
             Options.Create(
-                new AwsBlobStorageOptions
+                new S3BlobStorageOptions
                 {
                     CannedAcl = null,
                     UseChunkEncoding = false,

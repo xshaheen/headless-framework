@@ -40,21 +40,49 @@ app.MapHeadlessDashboard();
 
 ### Configuration
 
-`AddMessaging(...)` takes `Action<MessagingDashboardOptions>`, its `IServiceProvider` overload, or an `IConfiguration` section. [Messaging module](../dashboards/messaging-module.md) lists every member: `ViewPolicy`, `OperatePolicy`, `NodeName`, `ChangeOverlapWindow`, `ChangePageSize`, `StoreTimeout`, and `Forwarding`.
+`AddMessaging(...)` takes `Action<MessagingDashboardOptions>`, its `IServiceProvider` overload, or an `IConfiguration` section. [Messaging module](../dashboards/messaging-module.md) lists every member: `ViewPolicy`, `OperatePolicy`, `PayloadPolicy`, `NodeName`, `ChangeOverlapWindow`, `ChangePageSize`, `StoreTimeout`, and `Forwarding`.
 
 ### Behavior
 
 - **Embedded front end.** The package embeds the module's views and serves them through the shell at `{shell base}/messaging`. It needs no separate deployment.
-- **Authentication comes from the shell.** The module has none of its own. The shell's mode (`WithHostAuthentication`, `WithBasicAuth`, `WithApiKey`, or `WithNoAuth`) covers it. In host mode, `MessagingDashboardOptions.ViewPolicy` and `OperatePolicy` narrow who may read the module and who may run its commands. Empty policies inherit the shell's.
+- **Authentication comes from the shell.** The module has none of its own. The shell's mode (`WithHostAuthentication`, `WithBasicAuth`, `WithApiKey`, or `WithNoAuth`) covers it. In host mode, `MessagingDashboardOptions.ViewPolicy` and `OperatePolicy` narrow who may read the module and who may run its commands, and `PayloadPolicy` narrows who may read message headers and bodies. Empty view and operate policies inherit the shell's, and an empty `PayloadPolicy` inherits the module's view policy.
 - **Every store.** The module reads the primary store, named `primary`, and every [additional outbox](storage.md#additional-outboxes) by its `AddOutbox(name)` name. A read across several stores names a store that does not answer within `StoreTimeout` instead of failing.
 - **Other nodes.** With [forwarding](../dashboards/messaging-module.md#forwarding-to-other-nodes) and a discovery provider, each read and command can name another node, which serves its own rows. [Headless.Dashboard.Consul](#headlessmessagingdashboardconsul), `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery`), and [Headless.Dashboard.K8s](#headlessmessagingdashboardk8s) supply discovery. `AddMessagingStandalone(...)` adds the module to a dashboard-only host with no stores of its own; see [Dashboard-only host](../dashboards/messaging-module.md#dashboard-only-host).
 - **Live changes.** Each node reads its stores' changed rows on a poll and publishes them over the shell's live stream, so open views update without reloading.
 - **Real-time throughput** reports `null`, not `0`, for every second the node did not measure, such as the seconds before it started.
 - **Commands** re-send, re-execute, and delete message records through the [operator APIs](operations.md#operator-apis), so in host mode they need the operate policy. A command records its operator from the shell's signed-in user: the name, then the `NameIdentifier` or `sub` claim.
 
+### Payload permission
+
+A stored message holds its whole envelope, headers and body, which often carry personal data. Set `PayloadPolicy` when some users may watch and operate the module but may not read what messages say:
+
+```csharp
+using Headless.Dashboard;
+using Headless.Messaging.Dashboard;
+
+builder.Services.AddHeadlessDashboard(dashboard => dashboard
+    .WithHostAuthentication(host => { host.ViewPolicy = "MessagingViewers"; host.OperatePolicy = "MessagingOperators"; })
+    .AddMessaging(messaging => messaging.PayloadPolicy = "MessagingPayloadReaders"));
+```
+
+A user must pass the view policy and `PayloadPolicy` to read payloads. For a user who passes only the view policy:
+
+- **Detail.** `GET messages/{kind}/{id}` answers the row with `headers` empty, `content` empty, and `payloadWithheld: true`. It still serves `correlationId` and `exceptionInfo`, so the user can open the trace and read the failure. The panel's Headers and Body tabs read `Needs payload permission`.
+- **Content search.** A search body with `content` answers `403` with `Needs payload permission: a content search reads stored message bodies. Search by correlation id instead.` A correlation id search still works. The list hides the content search box.
+- **Operations.** A confirm whose filter has `content` answers `400` on `filter` with `Needs payload permission`, even for an operator, and a chunk of such an Operation answers `400` with the same reason.
+- **Payload reads.** `GET {base}/api/payload` for a message answers `403`.
+- **Session.** `GET {base}/api/auth/info` reports `canReadPayload: false` for the module.
+- **Other nodes.** The serving node decides the permission and enforces it on every read it relays to another node. In key mode, upgrade every node together, because a node on an older build refuses a call that carries the payload permission.
+
+An empty `PayloadPolicy` uses the module's view policy, so every viewer reads payloads, as before. Basic, API key, and no-auth modes grant every permission, payloads included.
+
+`PayloadPolicy` does not mask the failure text. `exceptionInfo` is stored masked only when the host calls `AddHeadlessRedaction()`; without it, every viewer reads the failure text as thrown, and it can quote a value from the body. See [Personal data](storage.md#personal-data) for retention, database encryption, and payload minimization.
+
+**Verify:** sign in as a user who passes the view policy but not `PayloadPolicy`, open a message, and confirm the Headers and Body tabs read `Needs payload permission`; a `POST {base}/api/messaging/published/search` with `{ "content": "x" }` answers `403`.
+
 ### Security
 
-- The module shows every stored payload in full to anyone the view policy admits. This is one reason a payload must never carry a secret; see [Agent Rules](../messaging.md#agent-rules). Give the view policy only to users who may see payloads.
+- The module shows every stored payload in full to anyone who passes `PayloadPolicy`, which is the view policy unless you set it. This is one reason a payload must never carry a secret; see [Agent Rules](../messaging.md#agent-rules). Give payload access only to users who may read what messages say.
 - Treat `WithNoAuth()` as development-only unless trusted network controls isolate the dashboard.
 
 To move from the removed `MapHeadlessMessagingDashboard`, follow [Migrate from MapHeadlessMessagingDashboard](../dashboards/messaging-module.md#migrate-from-mapheadlessmessagingdashboard).

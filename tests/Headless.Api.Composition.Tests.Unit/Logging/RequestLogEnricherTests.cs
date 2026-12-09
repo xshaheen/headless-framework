@@ -1,11 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Claims;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Api.ServiceDefaults.Internal;
 using Headless.Context;
+using Headless.Http;
 using Headless.Logging;
 using Headless.Primitives;
+using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -162,6 +165,58 @@ public sealed class RequestLogEnricherTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
+
+        // when
+        await _LogInsideAuthenticatedRequestAsync(sink, logger => logger.LogWarning("inside the request"));
+
+        // then
+        var (_, properties) = sink.Entries.Should().ContainSingle(e => e.Message == "inside the request").Subject;
+        properties.Should().Contain(new KeyValuePair<string, object?>("UserAgent", "probe/9.9"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("XClientVersion", "2.3"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("ApiVersion", "1"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("UserId", "u-request"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("AccountId", "a-request"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("CorrelationId", "corr-request"));
+        properties.Select(p => p.Key).Should().Contain(["ClientIp", "service.name", "process.pid"]);
+        properties.Should().OnlyHaveUniqueItems(p => p.Key);
+    }
+
+    [Fact]
+    public async Task should_keep_the_template_value_and_add_no_second_key_when_the_message_has_a_hole_named_like_a_request_field()
+    {
+        // given
+        using var sink = new CapturingProvider();
+
+        // when
+        await _LogInsideAuthenticatedRequestAsync(
+            sink,
+            logger =>
+                logger.LogWarning(
+                    "Reset {UserId} {AccountId} {CorrelationId} {ClientIp} {UserAgent} {XClientVersion} {ApiVersion}",
+                    "u-template",
+                    "a-template",
+                    "corr-template",
+                    "ip-template",
+                    "agent-template",
+                    "client-template",
+                    "api-template"
+                )
+        );
+
+        // then: a duplicate key is invalid OTLP and leaves a log query to pick either value
+        var (_, properties) = sink.Entries.Should().ContainSingle(e => e.Message.StartsWith("Reset ")).Subject;
+        properties.Should().OnlyHaveUniqueItems(p => p.Key);
+        properties.Should().Contain(new KeyValuePair<string, object?>("UserId", "u-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("AccountId", "a-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("CorrelationId", "corr-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("ClientIp", "ip-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("UserAgent", "agent-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("XClientVersion", "client-template"));
+        properties.Should().Contain(new KeyValuePair<string, object?>("ApiVersion", "api-template"));
+    }
+
+    private static async Task _LogInsideAuthenticatedRequestAsync(CapturingProvider sink, Action<ILogger> log)
+    {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -176,26 +231,42 @@ public sealed class RequestLogEnricherTests : TestBase
         builder.Logging.AddProvider(sink);
 
         await using var app = builder.Build();
+
+        // Stands in for authentication, so the request has a user and an account.
+        app.Use(
+            (context, next) =>
+            {
+                context.User = new ClaimsPrincipal(
+                    new ClaimsIdentity(
+                        [
+                            new Claim(UserClaimTypes.UserId, "u-request"),
+                            new Claim(UserClaimTypes.AccountId, "a-request"),
+                        ],
+                        authenticationType: "Test"
+                    )
+                );
+
+                return next(context);
+            }
+        );
         app.MapGet(
             "/log",
             (ILoggerFactory factory) =>
             {
-                factory.CreateLogger("Tests.Endpoint").LogWarning("inside the request");
+                log(factory.CreateLogger("Tests.Endpoint"));
                 return "ok";
             }
         );
         await app.StartAsync(AbortToken);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("probe/9.9");
+        client.DefaultRequestHeaders.Add(HttpHeaderNames.CorrelationId, "corr-request");
+        client.DefaultRequestHeaders.Add(HttpHeaderNames.ClientVersion, "2.3");
+        client.DefaultRequestHeaders.Add(HttpHeaderNames.ApiVersion, "1");
 
-        // when
         using var response = await client.GetAsync("/log", AbortToken);
 
-        // then
         response.EnsureSuccessStatusCode();
-        var (_, properties) = sink.Entries.Should().ContainSingle(e => e.Message == "inside the request").Subject;
-        properties.Should().Contain(new KeyValuePair<string, object?>("UserAgent", "probe/9.9"));
-        properties.Keys.Should().Contain(["ClientIp", "service.name", "process.pid"]);
     }
 
     private static Dictionary<string, object> _Enrich(HttpContext context, HeadlessLoggingOptions? options = null)
@@ -262,7 +333,8 @@ public sealed class RequestLogEnricherTests : TestBase
     {
         private readonly Lock _lock = new();
 
-        public List<(string Message, Dictionary<string, object?> Properties)> Entries { get; } = [];
+        // A list, not a dictionary, so an entry that carries a key twice shows both.
+        public List<(string Message, List<KeyValuePair<string, object?>> Properties)> Entries { get; } = [];
 
         public ILogger CreateLogger(string categoryName) => new Logger(this);
 
@@ -283,15 +355,10 @@ public sealed class RequestLogEnricherTests : TestBase
                 Func<TState, Exception?, string> formatter
             )
             {
-                var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
-
-                if (state is IEnumerable<KeyValuePair<string, object?>> values)
-                {
-                    foreach (var (key, value) in values)
-                    {
-                        properties[key] = value;
-                    }
-                }
+                List<KeyValuePair<string, object?>> properties = state
+                    is IEnumerable<KeyValuePair<string, object?>> values
+                    ? [.. values]
+                    : [];
 
                 lock (owner._lock)
                 {

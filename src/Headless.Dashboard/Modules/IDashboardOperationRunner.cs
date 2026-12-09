@@ -108,6 +108,13 @@ public sealed record DashboardOperationScopeRequest
 
     /// <summary>Gets the signed-in user who asks.</summary>
     public required ClaimsPrincipal User { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the user may read the module's stored payloads. A module whose filter can search
+    /// payload content refuses such a filter, with <see cref="ArgumentException"/>, when this is
+    /// <see langword="false"/>: its count and sample would tell the user whether a value appears in a payload.
+    /// </summary>
+    public required bool CanReadPayload { get; init; }
 }
 
 /// <summary>An Operation's frozen scope, as the shell signs it into the Operation's token.</summary>
@@ -165,6 +172,13 @@ public sealed record DashboardOperationChunkRequest
 
     /// <summary>Gets the signed-in user who runs the Operation.</summary>
     public required ClaimsPrincipal User { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the user may read the module's stored payloads. A module refuses a filter that
+    /// searches payload content when this is <see langword="false"/>, as <see cref="IDashboardOperationRunner.PrepareAsync"/>
+    /// does.
+    /// </summary>
+    public required bool CanReadPayload { get; init; }
 }
 
 /// <summary>The result of one Operation chunk.</summary>

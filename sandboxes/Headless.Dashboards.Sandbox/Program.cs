@@ -78,8 +78,15 @@ builder.Services.AddHeadlessDashboard(dashboard =>
     // The Jobs module reads the store AddHeadlessJobs configures below, and inherits the host policies above.
     dashboard.AddJobs();
     // The Messaging module reads the stores AddHeadlessMessaging configures below, and inherits the host policies
-    // above; its inbox and scheduled operations take the signed-in operator's name for the ledger.
-    dashboard.AddMessaging();
+    // above; its inbox and scheduled operations take the signed-in operator's name for the ledger. In host mode only
+    // the operator reads message headers and bodies, so the viewer shows the withheld payload state.
+    dashboard.AddMessaging(messaging =>
+    {
+        if (sandbox.Auth == SandboxAuth.Host)
+        {
+            messaging.PayloadPolicy = SandboxHostAuthentication.OperatePolicy;
+        }
+    });
     dashboard.AddRateLimiting();
     dashboard.AddIdempotency();
     // The Cluster module shows Coordination membership (STORE=postgres only) and this host's health checks.

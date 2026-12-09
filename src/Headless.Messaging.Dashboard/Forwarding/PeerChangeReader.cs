@@ -263,6 +263,7 @@ internal sealed class PeerChangeReader(
                     "/peer/changes/start",
                     user: null,
                     operate: false,
+                    payload: false,
                     json: null,
                     cancellationToken
                 )
@@ -292,6 +293,7 @@ internal sealed class PeerChangeReader(
                     "/peer/changes?cursor=" + Uri.EscapeDataString(cursor),
                     user: null,
                     operate: false,
+                    payload: false,
                     json: null,
                     cancellationToken
                 )

@@ -256,6 +256,7 @@ public sealed class ClearOperationTests : TestBase
             CountLimit = 100_000,
             SampleSize = 5,
             User = new ClaimsPrincipal(),
+            CanReadPayload = true,
         };
 
     private static DashboardOperationChunkRequest _Chunk(
@@ -272,5 +273,6 @@ public sealed class ClearOperationTests : TestBase
             Cursor = cursor,
             ChunkSize = chunkSize,
             User = new ClaimsPrincipal(),
+            CanReadPayload = true,
         };
 }

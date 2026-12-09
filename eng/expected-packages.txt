@@ -16,12 +16,12 @@ Headless.AuditLog.Storage.SqlServer
 Headless.AuditLog.Storage.SqlServer.EntityFramework
 Headless.Blobs
 Headless.Blobs.Abstractions
-Headless.Blobs.Aws
 Headless.Blobs.Azure
 Headless.Blobs.CloudflareR2
 Headless.Blobs.FileSystem
 Headless.Blobs.MultiTenancy
 Headless.Blobs.Redis
+Headless.Blobs.S3
 Headless.Blobs.SignedUrlEndpoint
 Headless.Blobs.SshNet
 Headless.Caching
@@ -219,6 +219,7 @@ Headless.Testing.AspNetCore
 Headless.Testing.Testcontainers
 Headless.Tus
 Headless.Tus.Azure
+Headless.Tus.CloudflareR2
 Headless.Tus.DistributedLocks
 Headless.Tus.FileSystem
 Headless.Tus.S3

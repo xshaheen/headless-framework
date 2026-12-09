@@ -23,6 +23,22 @@ internal static partial class TusS3LoggerExtensions
     internal static partial void LogS3BucketKeptWithForeignObjects(this ILogger logger, string bucket);
 
     [LoggerMessage(
+        EventId = 3331,
+        EventName = "S3R2BucketVerified",
+        Level = LogLevel.Information,
+        Message = "Verified Cloudflare R2 tus upload bucket {Bucket} exists (buckets are managed out of band on R2)"
+    )]
+    internal static partial void LogS3R2BucketVerified(this ILogger logger, string bucket);
+
+    [LoggerMessage(
+        EventId = 3332,
+        EventName = "S3R2BucketDeleteSkipped",
+        Level = LogLevel.Information,
+        Message = "Purged tus upload objects in Cloudflare R2 bucket {Bucket} and skipped bucket deletion (buckets are managed out of band on R2)"
+    )]
+    internal static partial void LogS3R2BucketDeleteSkipped(this ILogger logger, string bucket);
+
+    [LoggerMessage(
         EventId = 3270,
         EventName = "S3FileCreated",
         Level = LogLevel.Information,

@@ -31,6 +31,12 @@ internal static class ForwardingProtocol
     /// <summary>The serving node's decision for the operator: <c>view</c> or <c>operate</c>.</summary>
     public const string AccessHeader = "X-Headless-Forwarded-Access";
 
+    /// <summary>
+    /// The serving node's payload decision for the operator: <c>allowed</c> when they may read the module's payloads.
+    /// Sent only then, and signed with the call, so a peer withholds payloads from a call without it.
+    /// </summary>
+    public const string PayloadHeader = "X-Headless-Forwarded-Payload";
+
     /// <summary>Why a peer refused a forwarded call, so the serving node names the node's state.</summary>
     public const string RefusalHeader = "X-Headless-Forwarding-Refusal";
 
@@ -39,10 +45,12 @@ internal static class ForwardingProtocol
 
     public const string AccessView = "view";
     public const string AccessOperate = "operate";
+    public const string PayloadAllowed = "allowed";
 
     public const string AdmittedClaim = "headless:forwarding:admitted";
     public const string AccessClaim = "headless:forwarding:access";
     public const string FromClaim = "headless:forwarding:from";
+    public const string PayloadClaim = "headless:forwarding:payload";
 
     public const string RefusalKey = "key-rejected";
     public const string RefusalPolicy = "policy-denied";

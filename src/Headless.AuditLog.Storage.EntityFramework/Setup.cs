@@ -69,6 +69,7 @@ public static class SetupAuditLogEntityFramework
         {
             addDatabaseServices?.Invoke(services, dbContextType);
             services.TryAddSingleton(new EfAuditLogDatabase(database));
+            services.TryAddSingleton<EfAuditLogCommittedRows>();
             services.AddOptions<AuditLogStorageOptions, EntityFrameworkAuditLogStorageOptionsValidator>();
             services.TryAddScoped<IAuditLogStore, EfAuditLogStore>();
             services.TryAddScoped(

@@ -8,13 +8,23 @@ namespace Headless.Messaging.Dashboard;
 
 /// <summary>
 /// Settings of the Messaging module of the unified dashboard: the view and operate policies every dashboard module
-/// carries, the name this node writes into object ids, and how the module reads its stores.
+/// carries, the payload policy that guards stored message headers and bodies, the name this node writes into object
+/// ids, and how the module reads its stores.
 /// </summary>
 [PublicAPI]
-public sealed class MessagingDashboardOptions : DashboardModuleOptions
+public sealed class MessagingDashboardOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
 {
     /// <summary>The id the Messaging module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "messaging";
+
+    /// <summary>
+    /// Gets or sets the host authorization policy a user must pass, beside the view policy, to read stored message
+    /// headers and bodies and to search message content. When <see langword="null"/> or empty, the module's view
+    /// policy applies, so every viewer reads payloads. A viewer who does not pass it still sees every message, its
+    /// metadata, its correlation id, and its failure text; the message detail withholds the headers and body, and a
+    /// content search is refused. Basic and API-key authentication share one credential and ignore it.
+    /// </summary>
+    public string? PayloadPolicy { get; set; }
 
     /// <summary>
     /// Gets or sets the name of this node in the ids of the objects it serves, <c>{node}~{store}~{storage id}</c>.
@@ -78,6 +88,10 @@ internal sealed class MessagingDashboardOptionsValidator : AbstractValidator<Mes
         RuleFor(x => x.OperatePolicy)
             .Must(static policy => string.IsNullOrEmpty(policy) || !string.IsNullOrWhiteSpace(policy))
             .WithMessage("OperatePolicy must name a host authorization policy, or be empty to use the view policy.");
+
+        RuleFor(x => x.PayloadPolicy)
+            .Must(static policy => string.IsNullOrEmpty(policy) || !string.IsNullOrWhiteSpace(policy))
+            .WithMessage("PayloadPolicy must name a host authorization policy, or be empty to use the view policy.");
 
         // The node name is the first part of every object id, and '~' separates the parts.
         RuleFor(x => x.NodeName)

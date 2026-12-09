@@ -186,6 +186,7 @@ public sealed class JobsModuleOperationTests : TestBase
             CountLimit = 100_000,
             SampleSize = 5,
             User = _User,
+            CanReadPayload = true,
         };
 
     private static DashboardOperationChunkRequest _Chunk(
@@ -203,6 +204,7 @@ public sealed class JobsModuleOperationTests : TestBase
             Cursor = cursor,
             ChunkSize = chunkSize,
             Reason = "test",
+            CanReadPayload = true,
             User = _User,
         };
 }

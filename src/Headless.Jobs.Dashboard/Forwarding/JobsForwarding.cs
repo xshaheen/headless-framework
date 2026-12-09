@@ -99,6 +99,7 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
                 "/peer/scheduler",
                 user: null,
                 operate: false,
+                payload: false,
                 json: null,
                 cancellationToken
             )
@@ -183,6 +184,7 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
                 "/commands/" + Uri.EscapeDataString(request.CommandId),
                 request.User,
                 operate: true,
+                payload: false,
                 body,
                 cancellationToken
             )

@@ -34,6 +34,7 @@ public abstract class S3StaleWriterTestsBase(IS3TestBackend backend) : TestBase
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         // No HTTP context accessor: each append reads the state itself, as two requests on two hosts would.
         _store = new TusS3Store(_client.S3, _options, loggerFactory: LoggerFactory);

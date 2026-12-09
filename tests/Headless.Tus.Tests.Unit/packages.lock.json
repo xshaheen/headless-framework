@@ -775,6 +775,14 @@
           "Headless.Tus": "[1.0.0, )"
         }
       },
+      "headless.tus.cloudflarer2": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.S3": "[4.1.4, )",
+          "Headless.Tus": "[1.0.0, )",
+          "Headless.Tus.S3": "[1.0.0, )"
+        }
+      },
       "headless.tus.distributedlocks": {
         "type": "Project",
         "dependencies": {

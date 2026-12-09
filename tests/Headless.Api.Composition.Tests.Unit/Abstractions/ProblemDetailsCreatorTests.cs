@@ -8,6 +8,7 @@ using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -35,7 +36,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     private static ProblemDetailsCreator _CreateCreator(
         TimeProvider? timeProvider = null,
         IBuildInformationAccessor? buildInfo = null,
-        IHttpContextAccessor? httpContextAccessor = null
+        IHttpContextAccessor? httpContextAccessor = null,
+        IOptions<ApiBehaviorOptions>? apiBehaviorOptions = null
     )
     {
         timeProvider ??= new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -49,7 +51,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         httpContextAccessor ??= _CreateHttpContextAccessor();
 
-        var apiBehaviorOptions = Options.Create(new ApiBehaviorOptions());
+        apiBehaviorOptions ??= Options.Create(new ApiBehaviorOptions());
 
         return new ProblemDetailsCreator(
             timeProvider,
@@ -455,6 +457,29 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         creator.Normalize(problemDetails);
 
         // then
+        problemDetails.Title.Should().Be(expectedTitle);
+        problemDetails.Type.Should().Be(expectedType);
+        problemDetails.Detail.Should().Be(expectedDetail);
+    }
+
+    [Theory]
+    [MemberData(nameof(BackfilledStatuses))]
+    public void should_backfill_the_framework_title_and_type_when_mvc_maps_the_status(
+        int status,
+        string expectedTitle,
+        string expectedType,
+        string expectedDetail
+    )
+    {
+        // given - with MVC registered, ApiBehaviorOptions maps 413 (and others) in ASP.NET Core's own wording
+        using var services = new ServiceCollection().AddControllers().Services.BuildServiceProvider();
+        var creator = _CreateCreator(apiBehaviorOptions: services.GetRequiredService<IOptions<ApiBehaviorOptions>>());
+        var problemDetails = new ProblemDetails { Status = status };
+
+        // when
+        creator.Normalize(problemDetails);
+
+        // then - the same shape an app without MVC writes
         problemDetails.Title.Should().Be(expectedTitle);
         problemDetails.Type.Should().Be(expectedType);
         problemDetails.Detail.Should().Be(expectedDetail);

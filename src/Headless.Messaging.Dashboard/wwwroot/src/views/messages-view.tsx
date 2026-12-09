@@ -146,6 +146,7 @@ const operationCommands: Readonly<
 
 export function MessagesView({ kind }: { kind: MessageKind }) {
   const { api } = useDashboard()
+  const { canReadPayload } = useModule()
   const format = useFormat()
   const [params, setParams] = useSearchParams()
   const { node } = useNode()
@@ -390,16 +391,19 @@ export function MessagesView({ kind }: { kind: MessageKind }) {
                 </>
               }
               search={
+                // A content search reads stored bodies, so the server refuses it to a user who may not read them.
                 // Restarted with the current text, so clearing a chip empties its box.
-                <SearchField
-                  key={`content-${searchReset}`}
-                  label={`Search ${kind} message content`}
-                  placeholder="Search content"
-                  mode="submit"
-                  compact
-                  defaultValue={search.content}
-                  onSearch={(content) => searchFor({ content })}
-                />
+                canReadPayload ? (
+                  <SearchField
+                    key={`content-${searchReset}`}
+                    label={`Search ${kind} message content`}
+                    placeholder="Search content"
+                    mode="submit"
+                    compact
+                    defaultValue={search.content}
+                    onSearch={(content) => searchFor({ content })}
+                  />
+                ) : undefined
               }
               // The rarer filters sit behind More filters, so the row stays one line beside the title at 1024 px.
               more={

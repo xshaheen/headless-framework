@@ -52,6 +52,10 @@ internal sealed class MessagingCommands(
         "The search ran out of time before it found the next rows, so the Operation stopped incomplete: no row it had "
         + "not reached was changed. Narrow the filters, then run it again.";
 
+    /// <summary>The refusal of an Operation over a content search from a user without the payload permission.</summary>
+    internal const string ContentOperationNeedsPayload =
+        "Needs payload permission: an Operation over a content search reads stored message bodies.";
+
     internal const string NeedsNamedOperator = "Sign in with a named account";
     internal const string Gone = "Gone";
     internal const string OtherNode = "Served by another node";
@@ -344,6 +348,7 @@ internal sealed class MessagingCommands(
     {
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
+        _ThrowWhenSearchingContent(filter, request.CanReadPayload);
         var highWater = await store.Storage.GetLatestMessageChangeMarkerAsync(cancellationToken).ConfigureAwait(false);
         var scope = _Scope(type, kind, filter, highWater ?? DateTimeOffset.MinValue);
 
@@ -424,6 +429,7 @@ internal sealed class MessagingCommands(
     {
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
+        _ThrowWhenSearchingContent(filter, request.CanReadPayload);
         var scope = _Scope(type, kind, filter, _ParseMark(request.HighWaterMark));
         Guid? after = null;
 
@@ -1170,6 +1176,44 @@ internal sealed class MessagingCommands(
             NeedsOperator: false,
             (self, _, _, id, token) => self._ApplyToCircuitAsync(id, rule, changeAsync, unchanged, token)
         );
+
+    /// <summary>
+    /// Refuses an Operation filter that searches message content for a user without the payload permission, before
+    /// anything is counted, sampled, sent to another node, or changed: the scope's count and sample would tell the user
+    /// whether a value appears in any stored message. A filter that does not parse is left to the parse's own refusal.
+    /// </summary>
+    /// <exception cref="ArgumentException">The filter searches content and the user may not read payloads.</exception>
+    internal static void ThrowWhenSearchingContent(JsonElement filter, bool canReadPayload)
+    {
+        if (canReadPayload)
+        {
+            return;
+        }
+
+        MessagingListScope? scope;
+
+        try
+        {
+            scope = filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        if (scope is not null)
+        {
+            _ThrowWhenSearchingContent(scope, canReadPayload);
+        }
+    }
+
+    private static void _ThrowWhenSearchingContent(MessagingListScope filter, bool canReadPayload)
+    {
+        if (!canReadPayload && !string.IsNullOrEmpty(filter.Content))
+        {
+            throw new ArgumentException(ContentOperationNeedsPayload, nameof(filter));
+        }
+    }
 
     private (MessagingStore Store, MessagingListScope Filter) _ParseFilter(MessageType type, JsonElement filter)
     {

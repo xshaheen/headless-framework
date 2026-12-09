@@ -294,6 +294,56 @@ describe('messaging lists', () => {
     }
   })
 
+  it('shows a withheld message’s headers and body as needing payload permission, and keeps its correlation id and trace', async () => {
+    const actor = user()
+    const failed = message('received', 'Failed', { name: 'a.failed' })
+    list(
+      {
+        received: [failed],
+        extra: (request) =>
+          request.path === `messaging/messages/received/${failed.id}`
+            ? {
+                row: failed,
+                headers: {},
+                content: '',
+                correlationId: 'ord-7',
+                payloadWithheld: true,
+                exceptionInfo: 'TimeoutException: The gateway did not answer.',
+              }
+            : undefined,
+      },
+      'received',
+      { permissions: { canReadPayload: false } },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /a\.failed/ }))
+    const panel = screen.getByRole('region', { name: `Message ${failed.id}` })
+    expect(await within(panel).findByRole('tab', { name: 'Exception', selected: true })).toBeTruthy()
+
+    await actor.click(within(panel).getByRole('tab', { name: 'Overview' }))
+    const correlation = await within(panel).findByRole('region', { name: 'Correlation' })
+    expect(within(correlation).getByText('ord-7')).toBeTruthy()
+    expect(within(correlation).getByRole('link', { name: 'Open trace' }).getAttribute('href')).toBe('/trace#ord-7')
+
+    for (const tab of ['Headers', 'Body']) {
+      await actor.click(within(panel).getByRole('tab', { name: tab }))
+      expect(within(panel).getByText('Needs payload permission')).toBeTruthy()
+      expect(within(panel).queryByRole('table', { name: 'Headers' })).toBeNull()
+    }
+  })
+
+  it('offers no content search to a user who may not read payloads, and keeps the correlation search', async () => {
+    const actor = user()
+    list({ received: [message('received', 'Failed', { name: 'a.failed' })] }, 'received', {
+      permissions: { canReadPayload: false },
+    })
+
+    await screen.findByRole('row', { name: /a\.failed/ })
+    expect(screen.queryByRole('searchbox', { name: 'Search received message content' })).toBeNull()
+    await actor.click(screen.getByRole('button', { name: /More filters/ }))
+    expect(await screen.findByRole('searchbox', { name: 'Correlation id' })).toBeTruthy()
+  })
+
   it('shows the server’s reason on an action it refuses', async () => {
     const done = message('received', 'Succeeded', { name: 'a.done' })
     list({ received: [done] }, 'received')

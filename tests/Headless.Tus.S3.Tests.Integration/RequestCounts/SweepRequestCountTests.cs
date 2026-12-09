@@ -29,6 +29,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
     {
         await base.InitializeAsync();
         _options.Provider = _client.Provider;
+        await backend.EnsureBucketExistsAsync(AbortToken);
         await new TusS3BucketProvisioner(_client.S3, _options, LoggerFactory).ProvisionAsync(AbortToken);
         _store = new TusS3Store(_client.S3, _options, loggerFactory: LoggerFactory);
 

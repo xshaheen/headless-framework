@@ -54,6 +54,8 @@ export interface BootstrapModule {
   id: string
   displayName: string
   canOperate: boolean
+  /** Whether the user may read the module's stored payloads; a module without a payload policy follows view. */
+  canReadPayload: boolean
   /** The entry chunk's absolute URL; absent for a refused module. */
   entry?: string
   css: string[]
@@ -190,6 +192,7 @@ function readModule(value: unknown): BootstrapModule | undefined {
     id: value.id,
     displayName: value.displayName,
     canOperate: value.canOperate === true,
+    canReadPayload: value.canReadPayload === true,
     entry: typeof value.entry === 'string' ? value.entry : undefined,
     css,
     routes,
@@ -277,7 +280,7 @@ export async function streamScope(state: BootstrapState, digest: SubtleCrypto = 
     state.authMode,
     state.session.authenticated,
     state.session.name ?? null,
-    state.modules.map((module) => [module.id, module.canOperate]).sort(),
+    state.modules.map((module) => [module.id, module.canOperate, module.canReadPayload]).sort(),
   ])
   const hash = new Uint8Array(await digest.digest('SHA-256', new TextEncoder().encode(identity)))
   const fingerprint = [...hash.slice(0, 12)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -308,7 +311,7 @@ export interface AuthInfo {
   authenticated: boolean
   name?: string | null
   canOperate: boolean
-  modules?: Record<string, { canView: boolean; canOperate: boolean }>
+  modules?: Record<string, { canView: boolean; canOperate: boolean; canReadPayload: boolean }>
 }
 
 export async function fetchAuthInfo(apiBase: string, fetcher: typeof fetch): Promise<AuthInfo> {
@@ -346,7 +349,12 @@ function readAuthInfo(value: unknown): AuthInfo | undefined {
         return undefined
       }
 
-      modules[id] = { canView: access.canView, canOperate: access.canOperate }
+      // A server that predates the payload permission sends none; reading it as refused keeps payloads hidden.
+      modules[id] = {
+        canView: access.canView,
+        canOperate: access.canOperate,
+        canReadPayload: access.canReadPayload === true,
+      }
     }
   }
 
@@ -363,7 +371,7 @@ function readAuthInfo(value: unknown): AuthInfo | undefined {
 
 /**
  * Whether the inlined state shows the same session as `info`: the same sign-in, the same modules, and the same
- * operate permission in each. A refused module's permission is not compared, because its entry never carries one.
+ * operate and payload permissions in each. A refused module's permission is not compared, because its entry never carries one.
  */
 export function sessionMatches(state: BootstrapState, info: AuthInfo) {
   if (state.authMode === 'none') {
@@ -388,7 +396,13 @@ export function sessionMatches(state: BootstrapState, info: AuthInfo) {
     return false
   }
 
-  return state.modules.every((module) => module.refusal || module.canOperate === info.modules?.[module.id]?.canOperate)
+  return state.modules.every((module) => {
+    const access = info.modules?.[module.id]
+
+    return (
+      module.refusal || (module.canOperate === access?.canOperate && module.canReadPayload === access.canReadPayload)
+    )
+  })
 }
 
 export interface SettleSessionOptions {

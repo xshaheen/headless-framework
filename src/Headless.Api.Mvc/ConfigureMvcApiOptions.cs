@@ -19,6 +19,7 @@ namespace Headless.Api.Options;
 ///   <item>Clears the default model-validator providers and substitutes <c>SystemTextJsonValidationMetadataProvider</c>.</item>
 ///   <item>Applies <c>ProblemDetailsOptions.CustomizeProblemDetails</c> once to Headless-normalized MVC problem-details object results.</item>
 ///   <item>Refuses an enum sent as a number in a route, query, header, or form value, as the JSON body does; names bind as MVC binds them, in any casing.</item>
+///   <item>Answers a form over its <c>FormOptions</c> limits with 413, as a Minimal API endpoint does, instead of a 400 model-state error.</item>
 /// </list>
 /// Behavior applied to <see cref="ApiBehaviorOptions"/>:
 /// <list type="bullet">
@@ -55,6 +56,12 @@ internal sealed class ConfigureMvcApiOptions : IConfigureOptions<MvcOptions>, IC
         if (!options.ModelBinderProviders.OfType<EnumNumberRefusingModelBinderProvider>().Any())
         {
             options.ModelBinderProviders.Insert(0, new EnumNumberRefusingModelBinderProvider());
+        }
+
+        // First, so it reads the form before MVC's form value providers turn a limit error into a 400.
+        if (!options.ValueProviderFactories.OfType<FormLimitValueProviderFactory>().Any())
+        {
+            options.ValueProviderFactories.Insert(0, new FormLimitValueProviderFactory());
         }
 
         // Exception mapping is handled globally by HeadlessApiExceptionHandler (registered in

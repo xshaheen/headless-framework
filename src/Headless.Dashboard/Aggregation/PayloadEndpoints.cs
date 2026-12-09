@@ -52,7 +52,8 @@ internal static class PayloadEndpoints
             .GetSessionSnapshotAsync(context)
             .ConfigureAwait(false);
 
-        if (!access.MayView(owner.Id))
+        // Reading a payload needs the view permission and, for a module with a payload policy, that policy too.
+        if (!access.MayReadPayload(owner.Id))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

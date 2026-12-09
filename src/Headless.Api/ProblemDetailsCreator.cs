@@ -200,18 +200,6 @@ internal sealed class ProblemDetailsCreator(
     {
         Argument.IsNotNull(problemDetails);
 
-        if (
-            problemDetails.Status.HasValue
-            && apiOptionsAccessor.Value.ClientErrorMapping.TryGetValue(
-                problemDetails.Status.Value,
-                out var clientErrorData
-            )
-        )
-        {
-            problemDetails.Title ??= clientErrorData.Title;
-            problemDetails.Type ??= clientErrorData.Link;
-        }
-
         switch (problemDetails.Status)
         {
             case 500:
@@ -229,12 +217,11 @@ internal sealed class ProblemDetailsCreator(
                 problemDetails.Detail ??= _EndpointNotFoundDetail();
 
                 break;
-            // 408, 413, and 501 are not in ASP.NET Core's default ApiBehaviorOptions.ClientErrorMapping,
-            // so the lookup above leaves Title and Type null. Backfill from the framework's own
-            // constants here — same path as 500/404 — so empty-body responses written by
-            // RequestTimeoutsMiddleware (408), IdempotencyMiddleware oversize (413), or any middleware
-            // that just sets the status code (501) produce a consistent shape. Detail is also filled,
-            // which ClientErrorMapping cannot carry.
+            // Backfilled from the framework's own constants before the ClientErrorMapping lookup below, so
+            // empty-body responses written by RequestTimeoutsMiddleware (408), a body over a size limit (413),
+            // or any middleware that just sets the status code (501) have the same shape with MVC registered
+            // as without it: MVC's mapping also names 408 and 413, in ASP.NET Core's wording. Detail is also
+            // filled, which ClientErrorMapping cannot carry.
             case 408:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.RequestTimeout;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.RequestTimeout;
@@ -253,6 +240,19 @@ internal sealed class ProblemDetailsCreator(
                 problemDetails.Detail ??= Messages.problem_not_implemented;
 
                 break;
+        }
+
+        // Every other status takes MVC's title and link when it maps one; the statuses above already chose theirs.
+        if (
+            problemDetails.Status.HasValue
+            && apiOptionsAccessor.Value.ClientErrorMapping.TryGetValue(
+                problemDetails.Status.Value,
+                out var clientErrorData
+            )
+        )
+        {
+            problemDetails.Title ??= clientErrorData.Title;
+            problemDetails.Type ??= clientErrorData.Link;
         }
 
         _LocalizeErrors(problemDetails);

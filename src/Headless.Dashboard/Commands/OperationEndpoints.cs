@@ -98,6 +98,10 @@ internal static class OperationEndpoints
                         CountLimit = CommandRules.MaxRows,
                         SampleSize = CommandRules.SampleSize,
                         User = context.User,
+                        CanReadPayload = await context
+                            .RequestServices.GetRequiredService<DashboardPermissions>()
+                            .CanReadPayloadAsync(context, module.Id)
+                            .ConfigureAwait(false),
                     },
                     cancellationToken
                 )
@@ -240,6 +244,10 @@ internal static class OperationEndpoints
                         Arguments = _ParseArguments(token.Arguments),
                         Reason = token.Reason,
                         User = context.User,
+                        CanReadPayload = await context
+                            .RequestServices.GetRequiredService<DashboardPermissions>()
+                            .CanReadPayloadAsync(context, module.Id)
+                            .ConfigureAwait(false),
                     },
                     cancellationToken
                 )
