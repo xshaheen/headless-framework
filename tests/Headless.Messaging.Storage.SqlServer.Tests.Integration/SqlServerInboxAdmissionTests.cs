@@ -28,17 +28,18 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        // The plans are read from this database's Query Store, not the server's plan cache: a read of the plan cache
-        // walks every database's plans on the shared server and fails while another test's database is in transition.
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                "ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);",
-                cancellationToken: AbortToken
-            )
-        );
-
         try
         {
+            // The plans are read from this database's Query Store, not the server's plan cache: a read of the plan
+            // cache walks every database's plans on the shared server and fails while another test's database is in
+            // transition.
+            await connection.ExecuteAsync(
+                new CommandDefinition(
+                    "ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);",
+                    cancellationToken: AbortToken
+                )
+            );
+
             var storage = new RelationalDataStorage(
                 sqlOptions.Value.ToStorage(),
                 messagingOptions,
@@ -167,15 +168,21 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         }
         finally
         {
-            await connection.ExecuteAsync(
-                new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
-            );
-            await connection.ExecuteAsync(
-                new CommandDefinition(
-                    "ALTER DATABASE CURRENT SET QUERY_STORE CLEAR; ALTER DATABASE CURRENT SET QUERY_STORE = OFF;",
-                    cancellationToken: AbortToken
-                )
-            );
+            try
+            {
+                await connection.ExecuteAsync(
+                    new CommandDefinition(
+                        "ALTER DATABASE CURRENT SET QUERY_STORE CLEAR; ALTER DATABASE CURRENT SET QUERY_STORE = OFF;",
+                        cancellationToken: AbortToken
+                    )
+                );
+            }
+            finally
+            {
+                await connection.ExecuteAsync(
+                    new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
+                );
+            }
         }
     }
 

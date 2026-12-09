@@ -130,7 +130,6 @@ public abstract class RetriedPublishConformanceTests : TestBase
         {
             setup.UseInMemory();
             ConfigureStorageThrough(setup, host, port);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(5);
         });
         services.ConfigureMessaging(messaging =>
         {
@@ -164,9 +163,11 @@ public abstract class RetriedPublishConformanceTests : TestBase
             await using var direct = _BuildProvider(DatabaseHost, DatabaseHostPort, new ConsumeState());
             var publish = _TryEnqueueAsync(provider, messageId).AsTask();
 
-            // A publish that ends on its own failed before its insert committed; the caller's precondition reports it.
+            // The publish ends on its own only when it fails before the insert commits, such as on a connection it could
+            // not open or the command timeout; the caller's precondition then reports the missing row. The default
+            // command timeout stays, so that timer is far past any insert the cut has to wait for.
             await Eventually.UntilAsync(
-                async _ => publish.IsCompleted || (await _ReadPublishedAsync(direct, messageId)).Count > 0,
+                async token => publish.IsCompleted || (await _ReadPublishedAsync(direct, messageId, token)).Count > 0,
                 cancellationToken: AbortToken
             );
             await proxy.DisableAsync(AbortToken);
@@ -195,7 +196,14 @@ public abstract class RetriedPublishConformanceTests : TestBase
     private ValueTask<Exception?> _TryEnqueueAsync(IServiceProvider provider, string messageId) =>
         Record.ExceptionAsync(async () => _ = await _EnqueueAsync(provider, messageId));
 
-    private async Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(IServiceProvider provider, string messageId)
+    private static Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(IServiceProvider provider, string messageId) =>
+        _ReadPublishedAsync(provider, messageId, AbortToken);
+
+    private static async Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(
+        IServiceProvider provider,
+        string messageId,
+        CancellationToken cancellationToken
+    )
     {
         var page = await provider
             .GetRequiredService<IDataStorage>()
@@ -208,7 +216,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
                     Lane = MessageLane.Queue,
                     PageSize = 50,
                 },
-                AbortToken
+                cancellationToken
             );
 
         return [.. page.Items.Where(row => string.Equals(row.MessageId, messageId, StringComparison.Ordinal))];
