@@ -244,6 +244,32 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     }
 
     [Fact]
+    public async Task should_map_if_match_required_exception_to_428_if_match_required()
+    {
+        // given
+        var problemDetailsService = Substitute.For<IProblemDetailsService>();
+        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
+        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var httpContext = new DefaultHttpContext();
+
+        // when
+        var result = await handler.TryHandleAsync(httpContext, new IfMatchRequiredException(), AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status428PreconditionRequired);
+        await problemDetailsService
+            .Received(1)
+            .TryWriteAsync(
+                Arg.Is<ProblemDetailsContext>(c =>
+                    c.ProblemDetails.Status == 428
+                    && ((ErrorDescriptor)c.ProblemDetails.Extensions["error"]!).Code
+                        == GeneralErrorCodes.IfMatchRequired
+                )
+            );
+    }
+
+    [Fact]
     public async Task should_map_entity_not_found_exception_to_404()
     {
         // given

@@ -156,9 +156,32 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         ifMatch.IsCreateOnly.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_let_the_action_attribute_decide_create_only_over_a_controller_convention()
+    {
+        var (allowedByAction, allowedIfMatch) = _CreateContext(ifNoneMatch: "*", allowCreateOnly: true);
+        allowedByAction.HttpContext.SetEndpoint(_ConventionEndpoint(new RequireIfMatchAttribute()));
+        var (strictAction, strictIfMatch) = _CreateContext(ifNoneMatch: "*");
+        strictAction.HttpContext.SetEndpoint(
+            _ConventionEndpoint(new RequireIfMatchAttribute { AllowCreateOnly = true })
+        );
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(
+            allowedByAction,
+            () => Task.FromResult(new ActionExecutedContext(allowedByAction, [], new object()))
+        );
+        await new IfMatchActionFilter().OnActionExecutionAsync(strictAction, _Next);
+
+        allowedByAction.Result.Should().BeNull();
+        allowedIfMatch.IsCreateOnly.Should().BeTrue();
+        strictAction.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(428);
+        strictIfMatch.IsCreateOnly.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(null, "\"revision-42\"")]
     [InlineData("\"revision-42\"", "*")]
+    [InlineData(null, "*, \"revision-42\"")]
     public async Task should_return_400_when_a_create_only_action_gets_another_if_none_match(
         string? ifMatchHeader,
         string ifNoneMatch
@@ -242,6 +265,10 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             ifMatch
         );
     }
+
+    // The routed endpoint lists the action's attributes first and a MapControllers() convention's metadata after them.
+    private static Endpoint _ConventionEndpoint(RequireIfMatchAttribute convention) =>
+        new(_ => Task.CompletedTask, new EndpointMetadataCollection(new RequireIfMatchAttribute(), convention), "PUT");
 
     private static Task<ActionExecutedContext> _Next() =>
         throw new InvalidOperationException("Action should not execute.");

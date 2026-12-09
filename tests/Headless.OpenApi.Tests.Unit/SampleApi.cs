@@ -184,6 +184,11 @@ internal static class SampleApi
             "/envelopes/tagged",
             () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<OrderView>(new OrderView()))
         );
+        app.MapGet("/envelopes/tagged-value", () => TypedResults.Ok(new ValueEnvelope<OrderView>(new OrderView())));
+        app.MapGet(
+            "/envelopes/tagged-operations",
+            () => TypedResults.Ok(new OperationsDataEnvelope<OrderView>(new OrderView()))
+        );
         app.MapGet(
             "/envelopes/untagged",
             () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<CreateOrderRequest>(new CreateOrderRequest()))

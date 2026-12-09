@@ -28,23 +28,36 @@ public sealed class EntityTagResponseFilterTests : TestBase
         context.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
     }
 
-    [Fact]
-    public async Task should_emit_the_etag_of_the_value_an_envelope_wraps()
+    [Theory]
+    [InlineData(nameof(DataEnvelope<>))]
+    [InlineData(nameof(ValueEnvelope<>))]
+    [InlineData(nameof(OperationsDataEnvelope<>))]
+    public async Task should_emit_the_etag_of_the_value_an_envelope_wraps(string envelopeType)
     {
-        var tagged = new OkObjectResult(
-            new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(EntityTag.FromUInt32(0x01020304)))
-        );
-        var untagged = new OkObjectResult(new DataEnvelope<string>("untagged"));
-        var taggedContext = _CreateContext(tagged);
-        var untaggedContext = _CreateContext(untagged);
+        var resource = new EntityTaggedResource(EntityTag.FromUInt32(0x01020304));
+        object envelope = envelopeType switch
+        {
+            nameof(DataEnvelope<>) => new DataEnvelope<EntityTaggedResource>(resource),
+            nameof(ValueEnvelope<>) => new ValueEnvelope<EntityTaggedResource>(resource),
+            _ => new OperationsDataEnvelope<EntityTaggedResource>(resource),
+        };
+        var context = _CreateContext(new OkObjectResult(envelope));
 
-        await new EntityTagResponseFilter().OnResultExecutionAsync(taggedContext, () => _Next(taggedContext));
-        await new EntityTagResponseFilter().OnResultExecutionAsync(untaggedContext, () => _Next(untaggedContext));
-        await _StartResponseAsync(taggedContext.HttpContext);
-        await _StartResponseAsync(untaggedContext.HttpContext);
+        await new EntityTagResponseFilter().OnResultExecutionAsync(context, () => _Next(context));
+        await _StartResponseAsync(context.HttpContext);
 
-        taggedContext.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
-        untaggedContext.HttpContext.Response.Headers.Should().NotContainKey("ETag");
+        context.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
+    }
+
+    [Fact]
+    public async Task should_not_emit_an_etag_for_an_envelope_of_an_untagged_value()
+    {
+        var context = _CreateContext(new OkObjectResult(new DataEnvelope<string>("untagged")));
+
+        await new EntityTagResponseFilter().OnResultExecutionAsync(context, () => _Next(context));
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.Should().NotContainKey("ETag");
     }
 
     [Fact]

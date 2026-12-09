@@ -679,15 +679,22 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         document.Operation("/orders", "get")["responses"]!["200"]!["headers"].Should().BeNull();
     }
 
-    [Fact]
-    public async Task should_document_the_entity_tag_header_of_the_value_an_envelope_wraps()
+    [Theory]
+    [InlineData("/envelopes/tagged")]
+    [InlineData("/envelopes/tagged-value")]
+    [InlineData("/envelopes/tagged-operations")]
+    public async Task should_document_the_entity_tag_header_of_the_value_an_envelope_wraps(string path)
     {
         var document = await _GetDocumentAsync();
 
-        document.Operation("/envelopes/tagged", "get")["responses"]!["200"]!["headers"]!
-            .AsObject()
-            .Should()
-            .ContainKey("ETag");
+        document.Operation(path, "get")["responses"]!["200"]!["headers"]!.AsObject().Should().ContainKey("ETag");
+    }
+
+    [Fact]
+    public async Task should_not_document_an_entity_tag_for_an_envelope_of_an_untagged_value()
+    {
+        var document = await _GetDocumentAsync();
+
         document.Operation("/envelopes/untagged", "get")["responses"]!["200"]!["headers"].Should().BeNull();
     }
 
