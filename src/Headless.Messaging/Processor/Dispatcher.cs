@@ -51,8 +51,9 @@ internal sealed class Dispatcher
     private Task? _eventualCleanupTask;
     private Task? _quiesceTask;
 
-    // One set per start: a restarted dispatcher gets fresh sequencers, as it gets fresh channels.
+    // One set per start: a restarted dispatcher gets fresh sequencers and retry queues, as it gets fresh channels.
     private ConsumerKeySequencers? _sequencers;
+    private ConsumerRetryQueues? _retryQueues;
 
     // Volatile because writers (DisposeAsync, _ResetStateIfNeeded) race readers on channel-writer
     // and processing-loop threads. Without the barrier, a stale `false` read can slip past the
@@ -168,6 +169,19 @@ internal sealed class Dispatcher
 
             _sequencers = new ConsumerKeySequencers(
                 _RunSequencedAsync,
+                _storage.DeferReceivedDispatchAsync,
+                _storage.RenewReceiveLeaseAsync,
+                _options.RetryPolicy,
+                _timeProvider,
+                _backoffClock,
+                _logger
+            );
+
+            _retryQueues = new ConsumerRetryQueues(
+                work =>
+                    _ProcessReceivedMessageAsync(
+                        new ReceivedDispatchWork(work.Message, Descriptor: null, work.Attempt)
+                    ),
                 _storage.DeferReceivedDispatchAsync,
                 _storage.RenewReceiveLeaseAsync,
                 _options.RetryPolicy,
@@ -528,31 +542,9 @@ internal sealed class Dispatcher
                 return await _WriteReceivedRetryAsync(message, attempt, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!await _TryStartRetryAsync(attempt).ConfigureAwait(false))
-            {
-                return false;
-            }
-
-            var executionState = new RetryExecutionState { RunsOnPickupTask = true };
-            try
-            {
-                await using var dispatchScope = _scopeFactory.CreateAsyncScope();
-                await _executor
-                    .ExecuteRetryAsync(
-                        message,
-                        dispatchScope.ServiceProvider,
-                        executionState,
-                        descriptor: null,
-                        TasksCts.Token
-                    )
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
-            }
-
-            return true;
+            // Queued behind the consumer's earlier retries and run off the pickup, so a slow handler never holds the
+            // pickup or another consumer's retry.
+            return await _EnqueueRetryAsync(message, attempt).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -568,6 +560,11 @@ internal sealed class Dispatcher
             await attempt.AbandonClaimedAsync().ConfigureAwait(false);
             return false;
         }
+    }
+
+    bool IRetryDispatcher.HasPendingRetries(MessageLane lane, string? consumerIdentity)
+    {
+        return Volatile.Read(ref _retryQueues)?.IsBusy(lane, consumerIdentity) ?? false;
     }
 
     public ValueTask DisposeAsync()
@@ -760,6 +757,7 @@ internal sealed class Dispatcher
             _processingTasks = [];
             _schedulerTask = null;
             _sequencers = null;
+            _retryQueues = null;
             _eventualCleanupTask = null;
             _quiesceTask = null;
             _disposed = false;
@@ -901,6 +899,7 @@ internal sealed class Dispatcher
             var tasksCts = _tasksCts;
             var backgroundTasks = _GetBackgroundTasks();
             var sequencers = _sequencers;
+            var retryQueues = _retryQueues;
 
             if (tasksCts is not null)
             {
@@ -912,6 +911,12 @@ internal sealed class Dispatcher
 
                     // The messages that had started observe the cancelled token and finish with the other loops.
                     backgroundTasks.Add(sequencers.Completion);
+                }
+
+                if (retryQueues is not null)
+                {
+                    await _AbandonQueuedRetryWorkAsync(retryQueues).ConfigureAwait(false);
+                    backgroundTasks.Add(retryQueues.Completion);
                 }
 
                 await cancellationTask.ConfigureAwait(false);
@@ -1190,7 +1195,10 @@ internal sealed class Dispatcher
             return;
         }
 
-        RetryExecutionState? executionState = retryAttempt is null ? null : new RetryExecutionState();
+        // A persisted retry holds its row's claim, so a throttled one is put back rather than waiting for a permit.
+        RetryExecutionState? executionState = retryAttempt is null
+            ? null
+            : new RetryExecutionState { DefersWhenThrottled = true };
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
@@ -1234,6 +1242,12 @@ internal sealed class Dispatcher
     internal Task WhenSequencedWorkIdleAsync()
     {
         return _sequencers?.WhenIdleAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>Completes once every retry handed to a consumer's retry queue has finished.</summary>
+    internal Task WhenRetryQueuesIdleAsync()
+    {
+        return _retryQueues?.WhenIdleAsync() ?? Task.CompletedTask;
     }
 
     /// <summary>
@@ -1508,6 +1522,43 @@ internal sealed class Dispatcher
 
         await _ReleaseAbandonedAsync(unstarted.Select(static work => work.RetryAttempt).OfType<RetryDispatchAttempt>())
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> _EnqueueRetryAsync(MediumMessage message, RetryDispatchAttempt attempt)
+    {
+        if (!attempt.TryQueue())
+        {
+            return false;
+        }
+
+        bool accepting;
+        lock (_retryDispatchGate)
+        {
+            accepting = _acceptingRetryDispatch;
+        }
+
+        if (
+            accepting
+            && _retryQueues is { } queues
+            && queues.Enqueue(new RetryQueueWork(message, message.Origin.GetConsumerIdentity(), attempt))
+        )
+        {
+            return true;
+        }
+
+        await attempt.AbandonQueuedAsync().ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
+    /// Stops the retry queues and releases the claims of their unstarted retries in one batch, so another host or the
+    /// next start picks those rows up without waiting out the claim.
+    /// </summary>
+    private async Task _AbandonQueuedRetryWorkAsync(ConsumerRetryQueues queues)
+    {
+        var unstarted = await queues.StopAsync().ConfigureAwait(false);
+
+        await _ReleaseAbandonedAsync(unstarted.Select(static work => work.Attempt)).ConfigureAwait(false);
     }
 
     private async ValueTask<bool> _TryStartRetryAsync(RetryDispatchAttempt attempt)

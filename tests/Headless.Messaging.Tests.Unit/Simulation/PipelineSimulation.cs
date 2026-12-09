@@ -616,8 +616,13 @@ internal static class PipelineHosts
     /// outrun the attempt's lease. Waiting on the pickup itself keeps every step at rest without waiting real time.
     /// </para>
     /// <para>
-    /// A retry dispatch awaits its attempt, so a pickup that went idle has written the attempt's outcome. A published
-    /// row that never failed is the exception: its pickup hands it to the publish channel, so wait on the send itself.
+    /// A pickup hands each received retry to its consumer's retry queue and returns, so the wait also covers those retries
+    /// until they finish and write their outcomes. A test whose handler is held open passes
+    /// <paramref name="awaitHandedOffWork"/> as <see langword="false"/> and waits on what it needs. A sequential
+    /// consumer's row goes to its sequencer instead, which this wait does not cover; see
+    /// <see cref="RunRetryPickupsUntilAsync"/>. It must not: a test that holds a sequencer's success write on the simulated
+    /// clock can move the clock only after this returns. A published row that never failed is the exception too: its pickup hands it
+    /// to the publish channel, so wait on the send itself.
     /// </para>
     /// </remarks>
     /// <param name="host">The host whose retry pickup runs.</param>
@@ -627,11 +632,13 @@ internal static class PipelineHosts
     /// The claim the released pickup must finish: received rows by default, or
     /// <see cref="StorageOperation.GetPublishedMessagesOfNeedRetry"/> for the outbox relay.
     /// </param>
+    /// <param name="awaitHandedOffWork">Whether to wait for the retries the pickup handed to retry queues to finish.</param>
     public static async Task RunRetryPickupAsync(
         this SimulationHost host,
         TimeSpan advance,
         CancellationToken cancellationToken,
-        StorageOperation claim = StorageOperation.GetReceivedMessagesOfNeedRetry
+        StorageOperation claim = StorageOperation.GetReceivedMessagesOfNeedRetry,
+        bool awaitHandedOffWork = true
     )
     {
         await host.WhenRetryPickupParkedAsync(cancellationToken).ConfigureAwait(false);
@@ -654,6 +661,12 @@ internal static class PipelineHosts
         }
 
         await host.WhenRetryPickupParkedAsync(cancellationToken).ConfigureAwait(false);
+
+        if (awaitHandedOffWork)
+        {
+            var dispatcher = (Dispatcher)host.Services.GetRequiredService<IDispatcher>();
+            await host.WithinBoundAsync(dispatcher.WhenRetryQueuesIdleAsync(), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>

@@ -1290,6 +1290,14 @@ internal static partial class LoggerExtensions
     internal static partial void SequencedDispatchFailed(this ILogger logger, Exception exception, Guid storageId);
 
     [LoggerMessage(
+        EventId = 4148,
+        EventName = "RetryQueueDispatchFailed",
+        Level = LogLevel.Error,
+        Message = "Running the persisted retry of message {StorageId} failed outside its handler; its consumer's next queued retry continues, and the row is recovered by the retry pickup."
+    )]
+    internal static partial void RetryQueueDispatchFailed(this ILogger logger, Exception exception, Guid storageId);
+
+    [LoggerMessage(
         EventId = 4140,
         EventName = "SequenceGateReadFailed",
         Level = LogLevel.Warning,
