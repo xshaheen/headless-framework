@@ -101,7 +101,7 @@ builder.Services.AddSingleton<IErrorDescriptionLocalizer, AppErrorLocalizer>();
 
 #### Vary on the request language
 
-Every problem response written through `AddHeadlessProblemDetails()` carries `Vary: Accept-Language`, because its `detail` and descriptions follow the request culture. That holds whatever the client's `Accept` header: when no problem-details writer accepts the request (`Accept: text/html`, or an app writer that declines), the body that `Results.Problem`, the status-code rewriter, or the exception handler writes instead carries it too. A shared cache or CDN then stores one copy per requested language. The name is appended once, after any names the response already lists.
+Every problem response written through `AddHeadlessProblemDetails()` carries `Vary: Accept-Language`, because its `detail` and descriptions follow the request culture. That holds whatever the client's `Accept` header: when no problem-details writer accepts the request (`Accept: text/html`, or an app writer that declines), the body that `Results.Problem`, the status-code rewriter, or the exception handler writes instead carries it too. An `IProblemDetailsService` you register after `AddHeadless()` replaces the one that adds it on those fallback bodies. A shared cache or CDN then stores one copy per requested language. The name is appended once, after any names the response already lists.
 
 Your own endpoints do not vary by language unless you mark them. Mark each endpoint whose success body is localized:
 
