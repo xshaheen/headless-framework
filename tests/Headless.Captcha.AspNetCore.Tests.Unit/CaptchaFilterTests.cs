@@ -308,6 +308,31 @@ public sealed class CaptchaFilterTests : TestBase
     }
 
     [Fact]
+    public async Task server_request_size_limit_failure_propagates_instead_of_invalid_captcha()
+    {
+        await using var app = await _host.StartAsync(
+            a => a.MapPost("/login", () => "ok").RequireCaptcha(),
+            middleware: a =>
+                a.Use(
+                    (context, next) =>
+                    {
+                        context.Request.Body = new ThrowingStream(
+                            new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge)
+                        );
+                        return next(context);
+                    }
+                ),
+            cancellationToken: AbortToken
+        );
+
+        var act = () => _SendAsync(app.GetTestClient(), "/login", content: _Form("cf-turnstile-response", _Token));
+
+        var error = (await act.Should().ThrowAsync<BadHttpRequestException>()).Which;
+        error.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        _host.DefaultRequests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task malformed_form_and_duplicate_tokens_are_refused_as_invalid()
     {
         await using var app = await _host.StartAsync(
@@ -774,6 +799,37 @@ public sealed class CaptchaFilterTests : TestBase
     private sealed class NonSeekableStream(byte[] bytes) : MemoryStream(bytes)
     {
         public override bool CanSeek => false;
+    }
+
+    /// <summary>A body stream that fails on read, standing in for Kestrel's request-body size limit.</summary>
+    private sealed class ThrowingStream(Exception error) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw error;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(error);
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     #endregion

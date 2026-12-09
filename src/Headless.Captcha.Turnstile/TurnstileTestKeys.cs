@@ -8,8 +8,9 @@ namespace Headless.Captcha;
 /// rejects it.
 /// </summary>
 /// <remarks>
-/// Never configure these in production: <see cref="AlwaysPassesSecret"/> accepts every token. Cloudflare documents the
-/// keys at <c>https://developers.cloudflare.com/turnstile/troubleshooting/testing/</c>.
+/// Never configure these in production: <see cref="AlwaysPassesSecret"/> passes validation for
+/// <see cref="DummyToken"/>, which any client can obtain from a public dummy sitekey. Cloudflare documents the keys at
+/// <c>https://developers.cloudflare.com/turnstile/troubleshooting/testing/</c>.
 /// </remarks>
 [PublicAPI]
 public static class TurnstileTestKeys
@@ -29,7 +30,7 @@ public static class TurnstileTestKeys
     /// <summary>Sitekey for a visible widget that always shows an interactive challenge.</summary>
     public const string ForcesInteractiveChallengeSiteKey = "3x00000000000000000000FF";
 
-    /// <summary>Secret that accepts every token.</summary>
+    /// <summary>Secret that passes validation for <see cref="DummyToken"/>.</summary>
     public const string AlwaysPassesSecret = "1x0000000000000000000000000000000AA";
 
     /// <summary>Secret that rejects every token.</summary>

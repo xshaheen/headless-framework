@@ -107,7 +107,7 @@ internal static class CaptchaTokenExtractor
         {
             return null;
         }
-        catch (IOException) when (!cancellationToken.IsCancellationRequested)
+        catch (IOException e) when (e is not BadHttpRequestException && !cancellationToken.IsCancellationRequested)
         {
             // The buffered body passed BufferBodyLengthLimit.
             return null;
