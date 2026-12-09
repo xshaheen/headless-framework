@@ -35,72 +35,35 @@ public sealed class TusAzureMetadataTests : TestBase
         var metadata = TusAzureMetadata.FromTus(tusString);
 
         // then
-        var user = metadata.ToUser();
-        user.Should().ContainKey("message").WhoseValue.Should().Be("Hello World!");
+        metadata.ToUser().Should().ContainKey("message").WhoseValue.Should().Be("Hello World!");
     }
 
-    [Fact]
-    public void should_handle_empty_metadata_string()
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void should_handle_null_or_empty_metadata_string(string? tusString)
     {
         // when
-        var metadata = TusAzureMetadata.FromTus(string.Empty);
+        var metadata = TusAzureMetadata.FromTus(tusString);
 
         // then
         metadata.ToAzure().Should().BeEmpty();
         metadata.ToUser().Should().BeEmpty();
     }
 
-    [Fact]
-    public void should_handle_null_metadata_string()
+    [Theory]
+    [InlineData("FileName dGVzdC50eHQ=", "FileName")]
+    [InlineData("key-with-dashes dmFsdWU=", "key-with-dashes")]
+    [InlineData("123key dmFsdWU=", "123key")]
+    public void should_preserve_key_format_verbatim(string tusString, string expectedKey)
     {
-        // when
-        var metadata = TusAzureMetadata.FromTus(null);
-
-        // then
-        metadata.ToAzure().Should().BeEmpty();
-        metadata.ToUser().Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_preserve_original_key_casing()
-    {
-        // given - TUS metadata keys are case-sensitive and must round-trip as the client sent them
-        const string tusString = "FileName dGVzdC50eHQ=";
-
+        // given - TUS keys are case-sensitive, may contain dashes or leading digits, and must round-trip untouched
         // when
         var metadata = TusAzureMetadata.FromTus(tusString);
 
         // then
         metadata.ToTusString().Should().Be(tusString);
-        metadata.ToUser().Should().ContainKey("FileName");
-    }
-
-    [Fact]
-    public void should_preserve_keys_with_special_characters()
-    {
-        // given - dashes are legal in TUS keys and must not be rewritten
-        const string tusString = "key-with-dashes dmFsdWU=";
-
-        // when
-        var metadata = TusAzureMetadata.FromTus(tusString);
-
-        // then
-        metadata.ToTusString().Should().Be(tusString);
-        metadata.ToUser().Should().ContainKey("key-with-dashes");
-    }
-
-    [Fact]
-    public void should_preserve_keys_starting_with_number()
-    {
-        // given
-        const string tusString = "123key dmFsdWU=";
-
-        // when
-        var metadata = TusAzureMetadata.FromTus(tusString);
-
-        // then
-        metadata.ToTusString().Should().Be(tusString);
-        metadata.ToUser().Should().ContainKey("123key");
+        metadata.ToUser().Should().ContainKey(expectedKey);
     }
 
     [Fact]
@@ -128,9 +91,9 @@ public sealed class TusAzureMetadataTests : TestBase
 
         // when
         var metadata = TusAzureMetadata.FromTus(tusString);
-        metadata.ExpiresAt.Should().BeNull(); // system state untouched
 
         // then
+        metadata.ExpiresAt.Should().BeNull(); // system state untouched
         metadata.ToTusString().Should().Be(tusString);
         metadata.ToUser().Should().ContainKey(TusAzureMetadata.ExpirationKey);
     }
@@ -162,833 +125,18 @@ public sealed class TusAzureMetadataTests : TestBase
         act.Should().Throw<TusStoreException>();
     }
 
-    [Fact]
-    public void should_reject_non_ascii_metadata_string()
-    {
-        // given - a raw string containing non-ASCII characters (invalid per the TUS spec and not
-        // storable as an Azure metadata value)
-        const string tusString = "ملف dmFsdWU=";
-
-        // when
-        var act = () => TusAzureMetadata.FromTus(tusString);
-
-        // then
-        act.Should().Throw<TusStoreException>().WithMessage("*ASCII*");
-    }
-
-    [Fact]
-    public void should_reject_oversized_metadata_string()
-    {
-        // given - a raw string beyond the Azure 8 KB blob-metadata budget
-        var bigValue = Convert.ToBase64String(new byte[6 * 1024]);
-        var tusString = $"blob {bigValue}";
-
-        // when
-        var act = () => TusAzureMetadata.FromTus(tusString);
-
-        // then
-        act.Should().Throw<TusStoreException>().WithMessage("*too large*");
-    }
-
-    #endregion
-
-    #region ToAzure/FromAzure Conversion
-
-    [Fact]
-    public void should_convert_to_azure_dictionary()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["filename"] = "test.txt",
-            ["custom"] = "value",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var azure = metadata.ToAzure();
-
-        // then
-        azure.Should().BeSameAs(dict);
-        azure.Should().HaveCount(2);
-        azure["filename"].Should().Be("test.txt");
-        azure["custom"].Should().Be("value");
-    }
-
-    #endregion
-
-    #region ToUser Conversion
-
-    [Fact]
-    public void should_convert_to_user_dictionary_excluding_system_keys()
-    {
-        // given - user metadata plus the store's own tracking keys on the same blob
-        var customValue = "custom_value".ToBase64();
-        var anotherValue = "data".ToBase64();
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.RawMetadataKey] = $"custom_key {customValue},another {anotherValue}",
-            [TusAzureMetadata.UploadLengthKey] = "12345",
-            [TusAzureMetadata.ExpirationKey] = "2024-01-01T00:00:00Z",
-            [TusAzureMetadata.CreatedDateKey] = "2024-01-01T00:00:00Z",
-            [TusAzureMetadata.ConcatTypeKey] = "final",
-            [TusAzureMetadata.PartialUploadsKey] = "id1,id2",
-            [TusAzureMetadata.LastChunkBlocksKey] = "block1,block2",
-            [TusAzureMetadata.LastChunkChecksumKey] = "abc123",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var user = metadata.ToUser();
-
-        // then - only the pairs from the raw Upload-Metadata value are surfaced
-        user.Should().HaveCount(2);
-        user.Should().ContainKey("custom_key").WhoseValue.Should().Be("custom_value");
-        user.Should().ContainKey("another").WhoseValue.Should().Be("data");
-    }
-
-    [Fact]
-    public void should_return_empty_user_dictionary_when_only_system_keys()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.UploadLengthKey] = "12345",
-            [TusAzureMetadata.CreatedDateKey] = "2024-01-01T00:00:00Z",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var user = metadata.ToUser();
-
-        // then
-        user.Should().BeEmpty();
-    }
-
-    #endregion
-
-    #region ToTusString Conversion
-
-    [Fact]
-    public void should_return_raw_metadata_verbatim()
-    {
-        // given - mixed-case and dashed keys must round-trip byte-for-byte (HEAD must echo
-        // Upload-Metadata "as specified by the Client")
-        const string tusString = "FileName dGVzdC50eHQ=,x-custom dmFsdWUx";
-        var metadata = TusAzureMetadata.FromTus(tusString);
-
-        // when / then
-        metadata.ToTusString().Should().Be(tusString);
-    }
-
-    [Fact]
-    public void should_exclude_system_keys_from_tus_string()
-    {
-        // given - system tracking keys live next to the raw value on the same blob
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.RawMetadataKey] = "custom dmFsdWU=",
-            [TusAzureMetadata.UploadLengthKey] = "12345",
-            [TusAzureMetadata.CreatedDateKey] = "2024-01-01T00:00:00Z",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var tusString = metadata.ToTusString();
-
-        // then
-        tusString.Should().Be("custom dmFsdWU=");
-    }
-
-    [Fact]
-    public void should_return_empty_string_when_no_metadata()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var tusString = metadata.ToTusString();
-
-        // then
-        tusString.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_return_empty_string_when_only_system_keys()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.UploadLengthKey] = "12345",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var tusString = metadata.ToTusString();
-
-        // then
-        tusString.Should().BeEmpty();
-    }
-
-    #endregion
-
-    #region ToTus Conversion
-
-    [Fact]
-    public void should_convert_to_tus_metadata_dictionary()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromTus($"filename {"test.txt".ToBase64()}");
-
-        // when
-        var tus = metadata.ToTus();
-
-        // then
-        tus.Should().ContainKey("filename");
-        tus["filename"].GetString(Encoding.UTF8).Should().Be("test.txt");
-    }
-
-    [Fact]
-    public void should_throw_when_stored_metadata_is_corrupted()
-    {
-        // given - blob metadata mutated out-of-band into something unparseable
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.RawMetadataKey] = "broken not!!base64",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var act = () => metadata.ToTus();
-
-        // then - fail loudly instead of silently dropping the client's metadata
-        act.Should().Throw<TusStoreException>().WithMessage("*corrupted*");
-    }
-
-    #endregion
-
-    #region Round-Trip Conversion
-
-    [Fact]
-    public void should_round_trip_from_tus_to_tus_string_byte_for_byte()
-    {
-        // given - key order, casing, and separators must all survive the round-trip
-        const string originalTusString = "ZFileName dGVzdC50eHQ=,a-custom dmFsdWUx,is_confidential";
-
-        // when
-        var metadata = TusAzureMetadata.FromTus(originalTusString);
-
-        // then
-        metadata.ToTusString().Should().Be(originalTusString);
-    }
-
-    #endregion
-
-    #region CreatedAt Property
-
-    [Fact]
-    public void should_set_date_created()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-        var date = new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero);
-
-        // when
-        metadata.CreatedAt = date;
-
-        // then
-        metadata.CreatedAt.Should().Be(date);
-        dict.Should().ContainKey(TusAzureMetadata.CreatedDateKey);
-    }
-
-    [Fact]
-    public void should_get_date_created()
-    {
-        // given
-        var date = new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero);
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.CreatedDateKey] = date.ToString("O"),
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.CreatedAt;
-
-        // then
-        result.Should().Be(date);
-    }
-
-    [Fact]
-    public void should_return_null_when_date_created_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.CreatedAt;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_date_created_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.CreatedDateKey] = DateTimeOffset.UtcNow.ToString("O"),
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.CreatedAt = null;
-
-        // then
-        metadata.CreatedAt.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.CreatedDateKey);
-    }
-
-    [Fact]
-    public void should_return_null_for_invalid_date_created_format()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.CreatedDateKey] = "invalid-date",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.CreatedAt;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    #endregion
-
-    #region UploadLength Property
-
-    [Fact]
-    public void should_set_upload_length()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.UploadLength = 12345L;
-
-        // then
-        metadata.UploadLength.Should().Be(12345L);
-        dict.Should().ContainKey(TusAzureMetadata.UploadLengthKey);
-        dict[TusAzureMetadata.UploadLengthKey].Should().Be("12345");
-    }
-
-    [Fact]
-    public void should_get_upload_length()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.UploadLengthKey] = "67890",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.UploadLength;
-
-        // then
-        result.Should().Be(67890L);
-    }
-
-    [Fact]
-    public void should_return_null_when_upload_length_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.UploadLength;
-
-        // then: unknown length must be null (distinct from a zero-byte upload) for the defer-length flow
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_upload_length_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.UploadLengthKey] = "12345",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.UploadLength = null;
-
-        // then
-        dict.Should().NotContainKey(TusAzureMetadata.UploadLengthKey);
-    }
-
-    [Fact]
-    public void should_return_null_for_negative_upload_length()
-    {
-        // given - tusdotnet's Creation-Defer-Length sentinel (-1) persisted by an older version
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal) { [TusAzureMetadata.UploadLengthKey] = "-1" };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.UploadLength;
-
-        // then: a negative length must read as "unknown" so HEAD reports Upload-Defer-Length,
-        // not "Upload-Length: -1", and the too-much-data guard stays inert
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_return_null_for_invalid_upload_length()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.UploadLengthKey] = "not-a-number",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.UploadLength;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    #endregion
-
-    #region FinishedExpiresAt Property
-
-    [Fact]
-    public void should_keep_the_finished_deadline_apart_from_the_expiration_tusdotnet_writes()
-    {
-        // given
-        var expiration = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
-        var deadline = expiration.AddDays(7);
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.ExpiresAt = expiration;
-        metadata.FinishedExpiresAt = deadline;
-
-        // then - each has an entry of its own, and the deadline survives the round trip to blob metadata
-        var read = TusAzureMetadata.FromAzure(metadata.ToAzure());
-        read.ExpiresAt.Should().Be(expiration);
-        read.FinishedExpiresAt.Should().Be(deadline);
-        metadata.ToAzure().Should().ContainKey("tus_finished_expiration");
-
-        // when - the deadline is cleared
-        read.FinishedExpiresAt = null;
-
-        // then - its entry is gone and the other is untouched
-        read.ToAzure().Should().NotContainKey(TusAzureMetadata.FinishedExpirationKey);
-        read.ExpiresAt.Should().Be(expiration);
-    }
-
-    [Fact]
-    public void should_report_no_finished_deadline_when_the_entry_is_missing_or_unreadable()
-    {
-        TusAzureMetadata
-            .FromAzure(new Dictionary<string, string>(StringComparer.Ordinal))
-            .FinishedExpiresAt.Should()
-            .BeNull();
-
-        var unreadable = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.FinishedExpirationKey] = "invalid-date",
-        };
-        TusAzureMetadata.FromAzure(unreadable).FinishedExpiresAt.Should().BeNull();
-    }
-
-    #endregion
-
-    #region ExpiresAt Property
-
-    [Fact]
-    public void should_set_expiration()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-        var expiration = new DateTimeOffset(2024, 12, 31, 23, 59, 59, TimeSpan.Zero);
-
-        // when
-        metadata.ExpiresAt = expiration;
-
-        // then
-        metadata.ExpiresAt.Should().Be(expiration);
-        dict.Should().ContainKey(TusAzureMetadata.ExpirationKey);
-    }
-
-    [Fact]
-    public void should_get_expiration()
-    {
-        // given
-        var expiration = new DateTimeOffset(2024, 12, 31, 23, 59, 59, TimeSpan.Zero);
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.ExpirationKey] = expiration.ToString("O"),
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.ExpiresAt;
-
-        // then
-        result.Should().Be(expiration);
-    }
-
-    [Fact]
-    public void should_return_null_when_expiration_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.ExpiresAt;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_expiration_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.ExpirationKey] = DateTimeOffset.UtcNow.ToString("O"),
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.ExpiresAt = null;
-
-        // then
-        metadata.ExpiresAt.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.ExpirationKey);
-    }
-
-    [Fact]
-    public void should_return_null_for_invalid_expiration_format()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.ExpirationKey] = "invalid-date",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.ExpiresAt;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    #endregion
-
-    #region ConcatType Property
-
-    [Fact]
-    public void should_set_concat_type()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.ConcatType = "final";
-
-        // then
-        metadata.ConcatType.Should().Be("final");
-        dict.Should().ContainKey(TusAzureMetadata.ConcatTypeKey);
-    }
-
-    [Fact]
-    public void should_get_concat_type()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.ConcatTypeKey] = "partial",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.ConcatType;
-
-        // then
-        result.Should().Be("partial");
-    }
-
-    [Fact]
-    public void should_return_null_when_concat_type_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.ConcatType;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_concat_type_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.ConcatTypeKey] = "final",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.ConcatType = null;
-
-        // then
-        metadata.ConcatType.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.ConcatTypeKey);
-    }
-
-    #endregion
-
-    #region PartialUploads Property
-
-    [Fact]
-    public void should_set_partial_uploads()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.PartialUploads = ["id1", "id2", "id3"];
-
-        // then
-        metadata.PartialUploads.Should().BeEquivalentTo(["id1", "id2", "id3"]);
-        dict[TusAzureMetadata.PartialUploadsKey].Should().Be("id1,id2,id3");
-    }
-
-    [Fact]
-    public void should_get_partial_uploads()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.PartialUploadsKey] = "upload1,upload2",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.PartialUploads;
-
-        // then
-        result.Should().BeEquivalentTo(["upload1", "upload2"]);
-    }
-
-    [Fact]
-    public void should_return_null_when_partial_uploads_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.PartialUploads;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_partial_uploads_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.PartialUploadsKey] = "id1,id2",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.PartialUploads = null;
-
-        // then
-        metadata.PartialUploads.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.PartialUploadsKey);
-    }
-
-    [Fact]
-    public void should_remove_partial_uploads_when_set_to_empty_array()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.PartialUploadsKey] = "id1,id2",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.PartialUploads = [];
-
-        // then
-        dict.Should().NotContainKey(TusAzureMetadata.PartialUploadsKey);
-    }
-
-    #endregion
-
-    #region LastChunkBlocks Property
-
-    [Fact]
-    public void should_set_last_chunk_blocks_as_constant_size_triple()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.LastChunkBlocks = new TusStagedBlocks("1a2b3c4d", FirstIndex: 3, Count: 250_000);
-
-        // then - the serialized value stays constant-size regardless of the block count, so the
-        // tracking can never approach Azure's 8 KB blob-metadata cap
-        metadata.LastChunkBlocks.Should().Be(new TusStagedBlocks("1a2b3c4d", 3, 250_000));
-        dict[TusAzureMetadata.LastChunkBlocksKey].Should().Be("1a2b3c4d:3:250000");
-    }
-
-    [Fact]
-    public void should_get_last_chunk_blocks()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkBlocksKey] = "deadbeef:0:3",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.LastChunkBlocks;
-
-        // then
-        result.Should().Be(new TusStagedBlocks("deadbeef", 0, 3));
-    }
-
-    [Fact]
-    public void should_return_null_when_last_chunk_blocks_not_set()
-    {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // when
-        var result = metadata.LastChunkBlocks;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("garbage")]
-    [InlineData("token:1")]
-    [InlineData("token:1:2:3")]
-    [InlineData(":1:2")]
-    [InlineData("token:x:2")]
-    [InlineData("token:1:x")]
-    [InlineData("token:-1:2")]
-    [InlineData("token:1:0")]
-    [InlineData("token:1:-2")]
-    public void should_return_null_when_last_chunk_blocks_is_malformed(string storedValue)
-    {
-        // given - corrupted metadata must degrade to "no staged chunk" rather than throw
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkBlocksKey] = storedValue,
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        var result = metadata.LastChunkBlocks;
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_remove_last_chunk_blocks_when_set_to_null()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkBlocksKey] = "deadbeef:0:2",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.LastChunkBlocks = null;
-
-        // then
-        metadata.LastChunkBlocks.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.LastChunkBlocksKey);
-    }
-
-    [Fact]
-    public void should_remove_last_chunk_blocks_when_set_to_empty_range()
-    {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkBlocksKey] = "deadbeef:0:2",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
-
-        // when
-        metadata.LastChunkBlocks = new TusStagedBlocks("deadbeef", 0, Count: 0);
-
-        // then
-        dict.Should().NotContainKey(TusAzureMetadata.LastChunkBlocksKey);
-    }
-
     #endregion
 
     #region FromTus Guard Rails
 
-    [Fact]
-    public void should_reject_metadata_with_non_ascii_characters()
+    [Theory]
+    [InlineData("filename w6ZibGVy,café dmFsdWU=")]
+    [InlineData("filename\tdmFsdWU=")]
+    public void should_reject_metadata_with_non_printable_ascii_characters(string metadata)
     {
         // given - the raw Upload-Metadata string is persisted as a single Azure metadata value,
-        // which must be ASCII; a spec-conforming header (ASCII keys + base64 values) always is.
-        // tusdotnet's parser only validates structure and base64 values, so a non-ASCII KEY
-        // parses fine and must be stopped by the store's own guard.
-        const string metadata = "filename w6ZibGVy,café dmFsdWU=";
-
-        // when
-        var act = () => TusAzureMetadata.FromTus(metadata);
-
-        // then
-        act.Should().Throw<TusStoreException>().WithMessage("*printable ASCII*");
-    }
-
-    [Fact]
-    public void should_reject_metadata_with_control_characters()
-    {
-        // given
-        const string metadata = "filename\tdmFsdWU=";
-
-        // when
+        // which must be printable ASCII; tusdotnet's parser only validates structure and base64 values,
+        // so non-ASCII keys or control characters must be stopped by the store's own guard.
         var act = () => TusAzureMetadata.FromTus(metadata);
 
         // then
@@ -1027,134 +175,278 @@ public sealed class TusAzureMetadataTests : TestBase
 
     #endregion
 
-    #region LastChunkOffset Property
+    #region Conversions and Round-Trip
 
     [Fact]
-    public void should_set_and_get_last_chunk_offset()
+    public void should_convert_to_azure_dictionary()
     {
         // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        var (dict, metadata) = _FromAzure(("filename", "test.txt"), ("custom", "value"));
 
         // when
-        metadata.LastChunkOffset = 4_096L;
+        var azure = metadata.ToAzure();
 
         // then
-        metadata.LastChunkOffset.Should().Be(4_096L);
-        dict.Should().ContainKey(TusAzureMetadata.LastChunkOffsetKey).WhoseValue.Should().Be("4096");
+        azure.Should().BeSameAs(dict);
+        azure.Should().HaveCount(2);
+        azure["filename"].Should().Be("test.txt");
+        azure["custom"].Should().Be("value");
     }
 
     [Fact]
-    public void should_remove_last_chunk_offset_when_set_to_null()
+    public void should_convert_to_user_dictionary_excluding_system_keys()
     {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkOffsetKey] = "100",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        // given - user metadata plus the store's own tracking keys on the same blob
+        var (_, metadata) = _FromAzure(
+            (TusAzureMetadata.RawMetadataKey, $"custom_key {"custom_value".ToBase64()},another {"data".ToBase64()}"),
+            (TusAzureMetadata.UploadLengthKey, "12345"),
+            (TusAzureMetadata.ExpirationKey, "2024-01-01T00:00:00Z"),
+            (TusAzureMetadata.CreatedDateKey, "2024-01-01T00:00:00Z"),
+            (TusAzureMetadata.ConcatTypeKey, "final"),
+            (TusAzureMetadata.PartialUploadsKey, "id1,id2"),
+            (TusAzureMetadata.LastChunkBlocksKey, "block1,block2"),
+            (TusAzureMetadata.LastChunkChecksumKey, "abc123")
+        );
 
         // when
-        metadata.LastChunkOffset = null;
+        var user = metadata.ToUser();
 
-        // then
-        metadata.LastChunkOffset.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.LastChunkOffsetKey);
+        // then - only the pairs from the raw Upload-Metadata value are surfaced
+        user.Should().HaveCount(2);
+        user.Should().ContainKey("custom_key").WhoseValue.Should().Be("custom_value");
+        user.Should().ContainKey("another").WhoseValue.Should().Be("data");
     }
 
     [Fact]
-    public void should_return_null_for_negative_or_invalid_last_chunk_offset()
+    public void should_return_empty_user_dictionary_when_only_system_keys()
     {
         // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkOffsetKey] = "-5",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        var (_, metadata) = _FromAzure(
+            (TusAzureMetadata.UploadLengthKey, "12345"),
+            (TusAzureMetadata.CreatedDateKey, "2024-01-01T00:00:00Z")
+        );
 
         // when / then
-        metadata.LastChunkOffset.Should().BeNull();
+        metadata.ToUser().Should().BeEmpty();
+    }
 
-        dict[TusAzureMetadata.LastChunkOffsetKey] = "not-a-number";
-        metadata.LastChunkOffset.Should().BeNull();
+    [Theory]
+    [InlineData("FileName dGVzdC50eHQ=,x-custom dmFsdWUx")]
+    [InlineData("ZFileName dGVzdC50eHQ=,a-custom dmFsdWUx,is_confidential")]
+    public void should_round_trip_raw_metadata_verbatim(string originalTusString)
+    {
+        // given - key order, casing, dashes, and separators must all survive the round-trip byte-for-byte
+        // (HEAD must echo Upload-Metadata "as specified by the Client")
+        var metadata = TusAzureMetadata.FromTus(originalTusString);
+
+        // when / then
+        metadata.ToTusString().Should().Be(originalTusString);
+    }
+
+    [Fact]
+    public void should_exclude_system_keys_from_tus_string()
+    {
+        // given - system tracking keys live next to the raw value on the same blob
+        var (_, metadata) = _FromAzure(
+            (TusAzureMetadata.RawMetadataKey, "custom dmFsdWU="),
+            (TusAzureMetadata.UploadLengthKey, "12345"),
+            (TusAzureMetadata.CreatedDateKey, "2024-01-01T00:00:00Z")
+        );
+
+        // when / then
+        metadata.ToTusString().Should().Be("custom dmFsdWU=");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_return_empty_tus_string_when_no_user_metadata(bool includeSystemKeys)
+    {
+        // given
+        var (_, metadata) = includeSystemKeys ? _FromAzure((TusAzureMetadata.UploadLengthKey, "12345")) : _FromAzure();
+
+        // when / then
+        metadata.ToTusString().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_convert_to_tus_metadata_dictionary()
+    {
+        // given
+        var metadata = TusAzureMetadata.FromTus($"filename {"test.txt".ToBase64()}");
+
+        // when
+        var tus = metadata.ToTus();
+
+        // then
+        tus.Should().ContainKey("filename");
+        tus["filename"].GetString(Encoding.UTF8).Should().Be("test.txt");
+    }
+
+    [Fact]
+    public void should_throw_when_stored_metadata_is_corrupted()
+    {
+        // given - blob metadata mutated out-of-band into something unparseable
+        var (_, metadata) = _FromAzure((TusAzureMetadata.RawMetadataKey, "broken not!!base64"));
+
+        // when
+        var act = () => metadata.ToTus();
+
+        // then - fail loudly instead of silently dropping the client's metadata
+        act.Should().Throw<TusStoreException>().WithMessage("*corrupted*");
     }
 
     #endregion
 
-    #region LastChunkChecksum Property
+    #region DateTimeOffset Properties
 
-    [Fact]
-    public void should_set_last_chunk_checksum()
+    [Theory]
+    [InlineData("CreatedAt", TusAzureMetadata.CreatedDateKey)]
+    [InlineData("ExpiresAt", TusAzureMetadata.ExpirationKey)]
+    [InlineData("FinishedExpiresAt", TusAzureMetadata.FinishedExpirationKey)]
+    public void should_round_trip_clear_and_ignore_invalid_timestamp_property(string propertyName, string expectedKey)
     {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        var date = new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero);
 
-        // when
-        metadata.LastChunkChecksum = "abc123xyz";
+        // missing -> null
+        var (dict, metadata) = _FromAzure();
+        _GetTimestamp(metadata, propertyName).Should().BeNull();
 
-        // then
-        metadata.LastChunkChecksum.Should().Be("abc123xyz");
-        dict.Should().ContainKey(TusAzureMetadata.LastChunkChecksumKey);
+        // set -> reads back and writes expected backing key
+        _SetTimestamp(metadata, propertyName, date);
+        _GetTimestamp(metadata, propertyName).Should().Be(date);
+        dict.Should().ContainKey(expectedKey);
+
+        // get from persisted ISO-8601 "O" value
+        var (_, loaded) = _FromAzure((expectedKey, date.ToString("O")));
+        _GetTimestamp(loaded, propertyName).Should().Be(date);
+
+        // set to null -> removes backing key
+        _SetTimestamp(metadata, propertyName, null);
+        _GetTimestamp(metadata, propertyName).Should().BeNull();
+        dict.Should().NotContainKey(expectedKey);
+
+        // invalid stored date -> null
+        var (_, invalid) = _FromAzure((expectedKey, "invalid-date"));
+        _GetTimestamp(invalid, propertyName).Should().BeNull();
     }
 
     [Fact]
-    public void should_get_last_chunk_checksum()
+    public void should_keep_the_finished_deadline_apart_from_the_expiration_tusdotnet_writes()
     {
         // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkChecksumKey] = "checksum123",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        var expiration = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        var deadline = expiration.AddDays(7);
+        var (_, metadata) = _FromAzure();
 
         // when
-        var result = metadata.LastChunkChecksum;
+        metadata.ExpiresAt = expiration;
+        metadata.FinishedExpiresAt = deadline;
 
-        // then
-        result.Should().Be("checksum123");
+        // then - each has an entry of its own, and the deadline survives the round trip to blob metadata
+        var read = TusAzureMetadata.FromAzure(metadata.ToAzure());
+        read.ExpiresAt.Should().Be(expiration);
+        read.FinishedExpiresAt.Should().Be(deadline);
+        metadata.ToAzure().Should().ContainKey("tus_finished_expiration");
+
+        // when - the deadline is cleared
+        read.FinishedExpiresAt = null;
+
+        // then - its entry is gone and the other is untouched
+        read.ToAzure().Should().NotContainKey(TusAzureMetadata.FinishedExpirationKey);
+        read.ExpiresAt.Should().Be(expiration);
     }
 
-    [Fact]
-    public void should_return_null_when_last_chunk_checksum_not_set()
+    #endregion
+
+    #region Non-Negative Long Properties
+
+    [Theory]
+    [InlineData("UploadLength", TusAzureMetadata.UploadLengthKey, 12_345L, "12345", "67890", 67_890L)]
+    [InlineData("LastChunkOffset", TusAzureMetadata.LastChunkOffsetKey, 4_096L, "4096", "100", 100L)]
+    public void should_round_trip_and_clear_non_negative_long_property(
+        string propertyName,
+        string expectedKey,
+        long setValue,
+        string expectedRaw,
+        string rawToRead,
+        long expectedRead
+    )
     {
-        // given
-        var metadata = TusAzureMetadata.FromAzure(new Dictionary<string, string>(StringComparer.Ordinal));
+        // set -> reads back and stores raw decimal string
+        var (dict, metadata) = _FromAzure();
+        _SetLong(metadata, propertyName, setValue);
+        _GetLong(metadata, propertyName).Should().Be(setValue);
+        dict.Should().ContainKey(expectedKey).WhoseValue.Should().Be(expectedRaw);
 
-        // when
-        var result = metadata.LastChunkChecksum;
+        // get from persisted string
+        var (_, loaded) = _FromAzure((expectedKey, rawToRead));
+        _GetLong(loaded, propertyName).Should().Be(expectedRead);
 
-        // then
-        result.Should().BeNull();
+        // set to null -> removes backing key
+        _SetLong(metadata, propertyName, null);
+        _GetLong(metadata, propertyName).Should().BeNull();
+        dict.Should().NotContainKey(expectedKey);
     }
 
-    [Fact]
-    public void should_remove_last_chunk_checksum_when_set_to_null()
+    [Theory]
+    [InlineData("UploadLength", TusAzureMetadata.UploadLengthKey, null)]
+    [InlineData("UploadLength", TusAzureMetadata.UploadLengthKey, "-1")]
+    [InlineData("UploadLength", TusAzureMetadata.UploadLengthKey, "not-a-number")]
+    [InlineData("LastChunkOffset", TusAzureMetadata.LastChunkOffsetKey, null)]
+    [InlineData("LastChunkOffset", TusAzureMetadata.LastChunkOffsetKey, "-5")]
+    [InlineData("LastChunkOffset", TusAzureMetadata.LastChunkOffsetKey, "not-a-number")]
+    public void should_return_null_for_missing_negative_or_invalid_long_property(
+        string propertyName,
+        string key,
+        string? storedValue
+    )
     {
-        // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkChecksumKey] = "checksum",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        // given - missing, legacy negative Creation-Defer-Length sentinel (-1), or non-numeric values read as unknown
+        var (_, metadata) = storedValue is null ? _FromAzure() : _FromAzure((key, storedValue));
 
-        // when
-        metadata.LastChunkChecksum = null;
+        // when / then
+        _GetLong(metadata, propertyName).Should().BeNull();
+    }
 
-        // then
-        metadata.LastChunkChecksum.Should().BeNull();
-        dict.Should().NotContainKey(TusAzureMetadata.LastChunkChecksumKey);
+    #endregion
+
+    #region String Properties
+
+    [Theory]
+    [InlineData("ConcatType", TusAzureMetadata.ConcatTypeKey, "final", "partial")]
+    [InlineData("LastChunkChecksum", TusAzureMetadata.LastChunkChecksumKey, "abc123xyz", "checksum123")]
+    public void should_round_trip_and_clear_string_property(
+        string propertyName,
+        string expectedKey,
+        string setValue,
+        string readValue
+    )
+    {
+        // missing -> null
+        var (dict, metadata) = _FromAzure();
+        _GetString(metadata, propertyName).Should().BeNull();
+
+        // set -> reads back and writes backing key
+        _SetString(metadata, propertyName, setValue);
+        _GetString(metadata, propertyName).Should().Be(setValue);
+        dict.Should().ContainKey(expectedKey);
+
+        // get from persisted entry
+        var (_, loaded) = _FromAzure((expectedKey, readValue));
+        _GetString(loaded, propertyName).Should().Be(readValue);
+
+        // set to null -> removes backing key
+        _SetString(metadata, propertyName, null);
+        _GetString(metadata, propertyName).Should().BeNull();
+        dict.Should().NotContainKey(expectedKey);
     }
 
     [Fact]
     public void should_remove_last_chunk_checksum_when_set_to_empty()
     {
         // given
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [TusAzureMetadata.LastChunkChecksumKey] = "checksum",
-        };
-        var metadata = TusAzureMetadata.FromAzure(dict);
+        var (dict, metadata) = _FromAzure((TusAzureMetadata.LastChunkChecksumKey, "checksum"));
 
         // when
         metadata.LastChunkChecksum = string.Empty;
@@ -1162,6 +454,101 @@ public sealed class TusAzureMetadataTests : TestBase
         // then
         metadata.LastChunkChecksum.Should().BeNull();
         dict.Should().NotContainKey(TusAzureMetadata.LastChunkChecksumKey);
+    }
+
+    #endregion
+
+    #region PartialUploads Property
+
+    [Fact]
+    public void should_round_trip_partial_uploads_and_return_null_when_missing()
+    {
+        // missing -> null
+        var (dict, metadata) = _FromAzure();
+        metadata.PartialUploads.Should().BeNull();
+
+        // set -> comma-joined string
+        metadata.PartialUploads = ["id1", "id2", "id3"];
+        metadata.PartialUploads.Should().BeEquivalentTo(["id1", "id2", "id3"]);
+        dict[TusAzureMetadata.PartialUploadsKey].Should().Be("id1,id2,id3");
+
+        // get from persisted comma-separated string
+        var (_, loaded) = _FromAzure((TusAzureMetadata.PartialUploadsKey, "upload1,upload2"));
+        loaded.PartialUploads.Should().BeEquivalentTo(["upload1", "upload2"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_remove_partial_uploads_when_cleared(bool useEmptyArray)
+    {
+        // given
+        var (dict, metadata) = _FromAzure((TusAzureMetadata.PartialUploadsKey, "id1,id2"));
+
+        // when
+        metadata.PartialUploads = useEmptyArray ? [] : null;
+
+        // then
+        metadata.PartialUploads.Should().BeNull();
+        dict.Should().NotContainKey(TusAzureMetadata.PartialUploadsKey);
+    }
+
+    #endregion
+
+    #region LastChunkBlocks Property
+
+    [Fact]
+    public void should_round_trip_last_chunk_blocks_as_constant_size_triple()
+    {
+        // missing -> null
+        var (dict, metadata) = _FromAzure();
+        metadata.LastChunkBlocks.Should().BeNull();
+
+        // set -> serialized value stays constant-size regardless of the block count, so the
+        // tracking can never approach Azure's 8 KB blob-metadata cap
+        metadata.LastChunkBlocks = new TusStagedBlocks("1a2b3c4d", FirstIndex: 3, Count: 250_000);
+        metadata.LastChunkBlocks.Should().Be(new TusStagedBlocks("1a2b3c4d", 3, 250_000));
+        dict[TusAzureMetadata.LastChunkBlocksKey].Should().Be("1a2b3c4d:3:250000");
+
+        // get from persisted triple
+        var (_, loaded) = _FromAzure((TusAzureMetadata.LastChunkBlocksKey, "deadbeef:0:3"));
+        loaded.LastChunkBlocks.Should().Be(new TusStagedBlocks("deadbeef", 0, 3));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("garbage")]
+    [InlineData("token:1")]
+    [InlineData("token:1:2:3")]
+    [InlineData(":1:2")]
+    [InlineData("token:x:2")]
+    [InlineData("token:1:x")]
+    [InlineData("token:-1:2")]
+    [InlineData("token:1:0")]
+    [InlineData("token:1:-2")]
+    public void should_return_null_when_last_chunk_blocks_is_malformed(string storedValue)
+    {
+        // given - corrupted metadata must degrade to "no staged chunk" rather than throw
+        var (_, metadata) = _FromAzure((TusAzureMetadata.LastChunkBlocksKey, storedValue));
+
+        // when / then
+        metadata.LastChunkBlocks.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_remove_last_chunk_blocks_when_cleared(bool useEmptyRange)
+    {
+        // given
+        var (dict, metadata) = _FromAzure((TusAzureMetadata.LastChunkBlocksKey, "deadbeef:0:2"));
+
+        // when
+        metadata.LastChunkBlocks = useEmptyRange ? new TusStagedBlocks("deadbeef", 0, Count: 0) : null;
+
+        // then
+        metadata.LastChunkBlocks.Should().BeNull();
+        dict.Should().NotContainKey(TusAzureMetadata.LastChunkBlocksKey);
     }
 
     #endregion
@@ -1180,6 +567,96 @@ public sealed class TusAzureMetadataTests : TestBase
         TusAzureMetadata.LastChunkBlocksKey.Should().Be("tus_last_chunk_blocks");
         TusAzureMetadata.LastChunkChecksumKey.Should().Be("tus_last_chunk_checksum");
         TusAzureMetadata.LastChunkOffsetKey.Should().Be("tus_last_chunk_offset");
+    }
+
+    #endregion
+
+    #region Helper Methods
+
+    private static (Dictionary<string, string> Dict, TusAzureMetadata Metadata) _FromAzure(
+        params (string Key, string Value)[] entries
+    )
+    {
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in entries)
+        {
+            dict[key] = value;
+        }
+
+        return (dict, TusAzureMetadata.FromAzure(dict));
+    }
+
+    private static DateTimeOffset? _GetTimestamp(TusAzureMetadata metadata, string propertyName) =>
+        propertyName switch
+        {
+            "CreatedAt" => metadata.CreatedAt,
+            "ExpiresAt" => metadata.ExpiresAt,
+            "FinishedExpiresAt" => metadata.FinishedExpiresAt,
+            _ => throw new ArgumentOutOfRangeException(nameof(propertyName)),
+        };
+
+    private static void _SetTimestamp(TusAzureMetadata metadata, string propertyName, DateTimeOffset? value)
+    {
+        switch (propertyName)
+        {
+            case "CreatedAt":
+                metadata.CreatedAt = value;
+                break;
+            case "ExpiresAt":
+                metadata.ExpiresAt = value;
+                break;
+            case "FinishedExpiresAt":
+                metadata.FinishedExpiresAt = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(propertyName));
+        }
+    }
+
+    private static long? _GetLong(TusAzureMetadata metadata, string propertyName) =>
+        propertyName switch
+        {
+            "UploadLength" => metadata.UploadLength,
+            "LastChunkOffset" => metadata.LastChunkOffset,
+            _ => throw new ArgumentOutOfRangeException(nameof(propertyName)),
+        };
+
+    private static void _SetLong(TusAzureMetadata metadata, string propertyName, long? value)
+    {
+        switch (propertyName)
+        {
+            case "UploadLength":
+                metadata.UploadLength = value;
+                break;
+            case "LastChunkOffset":
+                metadata.LastChunkOffset = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(propertyName));
+        }
+    }
+
+    private static string? _GetString(TusAzureMetadata metadata, string propertyName) =>
+        propertyName switch
+        {
+            "ConcatType" => metadata.ConcatType,
+            "LastChunkChecksum" => metadata.LastChunkChecksum,
+            _ => throw new ArgumentOutOfRangeException(nameof(propertyName)),
+        };
+
+    private static void _SetString(TusAzureMetadata metadata, string propertyName, string? value)
+    {
+        switch (propertyName)
+        {
+            case "ConcatType":
+                metadata.ConcatType = value;
+                break;
+            case "LastChunkChecksum":
+                metadata.LastChunkChecksum = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(propertyName));
+        }
     }
 
     #endregion

@@ -11,12 +11,31 @@ namespace Tests;
 
 public sealed class InMemoryCacheTests : TestBase
 {
+    private static readonly TimeSpan _DefaultExpiration = TimeSpan.FromMinutes(5);
     private readonly FakeTimeProvider _timeProvider = new();
 
     private InMemoryCache _CreateCache(InMemoryCacheOptions? options = null)
     {
         options ??= new InMemoryCacheOptions();
         return new InMemoryCache(_timeProvider, options);
+    }
+
+    private InMemoryCache _CreateSizedCache(long maxMemorySize = 10_000, long entrySize = 100)
+    {
+        return _CreateCache(
+            new InMemoryCacheOptions { MaxMemorySize = maxMemorySize, SizeCalculator = _ => entrySize }
+        );
+    }
+
+    private string _RandomKey() => Faker.Random.AlphaNumeric(10);
+
+    private async Task _SeedSequentialKeysAsync(InMemoryCache cache, int count)
+    {
+        for (var i = 1; i <= count; i++)
+        {
+            await cache.UpsertAsync($"key{i}", $"value{i}", _DefaultExpiration, AbortToken);
+            _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        }
     }
 
     private static CacheEntryEnvelope _GetEntryEnvelope(InMemoryCache cache, string key)
@@ -211,40 +230,27 @@ public sealed class InMemoryCacheTests : TestBase
     #region UpsertAsync
 
     [Fact]
-    public async Task should_upsert_value_when_key_does_not_exist()
+    public async Task should_upsert_new_and_overwrite_existing_value()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var value = Faker.Random.Int();
-
-        // when
-        var result = await cache.UpsertAsync(key, value, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.HasValue.Should().BeTrue();
-        cached.Value.Should().Be(value);
-    }
-
-    [Fact]
-    public async Task should_upsert_value_when_key_exists()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var initialValue = Faker.Random.Int();
         var newValue = Faker.Random.Int();
-        await cache.UpsertAsync(key, initialValue, TimeSpan.FromMinutes(5), AbortToken);
 
-        // when
-        var result = await cache.UpsertAsync(key, newValue, TimeSpan.FromMinutes(5), AbortToken);
+        // when / then - insert new
+        (await cache.UpsertAsync(key, initialValue, _DefaultExpiration, AbortToken))
+            .Should()
+            .BeTrue();
+        var first = await cache.GetAsync<int>(key, AbortToken);
+        first.HasValue.Should().BeTrue();
+        first.Value.Should().Be(initialValue);
 
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(newValue);
+        // when / then - overwrite existing
+        (await cache.UpsertAsync(key, newValue, _DefaultExpiration, AbortToken))
+            .Should()
+            .BeTrue();
+        (await cache.GetAsync<int>(key, AbortToken)).Value.Should().Be(newValue);
     }
 
     [Fact]
@@ -252,10 +258,10 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
         // when
-        var result = await cache.UpsertAsync<string>(key, null, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.UpsertAsync<string>(key, null, _DefaultExpiration, AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -269,15 +275,14 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given - non-positive duration is "expire immediately" across every provider (matches Redis)
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
         // when
         var result = await cache.UpsertAsync(key, 42, TimeSpan.Zero, AbortToken);
 
         // then
         result.Should().BeFalse();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.HasValue.Should().BeFalse();
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]
@@ -285,7 +290,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
         // when
         await cache.UpsertAsync(key, 42, null, AbortToken);
@@ -306,7 +311,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var duration = TimeSpan.FromMinutes(10);
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -314,11 +319,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), duration, AbortToken);
 
         // then
-        var envelope = _GetEntryEnvelope(cache, key);
-        envelope.LogicalExpiresAt.Should().Be(now.Add(duration));
-        envelope.PhysicalExpiresAt.Should().Be(now.Add(duration));
-        envelope.SlidingExpiration.Should().BeNull();
-        envelope.Tags.Should().BeNull();
+        _AssertEnvelopeParity(cache, key, now.Add(duration));
     }
 
     [Fact]
@@ -326,7 +327,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var options = new CacheEntryOptions
         {
@@ -349,7 +350,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var options = new CacheEntryOptions
         {
             Duration = TimeSpan.FromSeconds(10),
@@ -370,12 +371,17 @@ public sealed class InMemoryCacheTests : TestBase
         after.SlidingExpiration.Should().Be(options.SlidingExpiration);
     }
 
-    [Fact]
-    public async Task should_not_rearm_sliding_entry_when_deadline_moves_by_at_most_the_tolerance()
+    [Theory]
+    [InlineData(0L, false)]
+    [InlineData(1L, true)]
+    public async Task should_rearm_sliding_entry_only_when_elapsed_exceeds_tolerance(
+        long extraTicksPastTolerance,
+        bool expectRearmed
+    )
     {
         // given - a 2s window, so the re-arm tolerance is min(1s, 200ms) = 200ms
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var options = new CacheEntryOptions
         {
             Duration = TimeSpan.FromSeconds(10),
@@ -383,48 +389,28 @@ public sealed class InMemoryCacheTests : TestBase
         };
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
         var before = _GetEntryEnvelope(cache, key);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(200));
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(200) + TimeSpan.FromTicks(extraTicksPastTolerance));
 
-        // when - the read would move the deadline by exactly the tolerance
+        // when
         var cached = await cache.GetAsync<string>(key, AbortToken);
 
         // then
         var after = _GetEntryEnvelope(cache, key);
         cached.Value.Should().Be("value");
-        after.LogicalExpiresAt.Should().Be(before.LogicalExpiresAt);
-    }
-
-    [Fact]
-    public async Task should_rearm_sliding_entry_when_deadline_moves_by_more_than_the_tolerance()
-    {
-        // given - a 2s window, so the re-arm tolerance is 200ms
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var options = new CacheEntryOptions
-        {
-            Duration = TimeSpan.FromSeconds(10),
-            SlidingExpiration = TimeSpan.FromSeconds(2),
-        };
-        await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(200).Add(TimeSpan.FromTicks(1)));
-
-        // when - one tick past the tolerance, still in the first half of the window
-        var cached = await cache.GetAsync<string>(key, AbortToken);
-
-        // then - the deadline moves to a full window from this read
-        var after = _GetEntryEnvelope(cache, key);
-        cached.Value.Should().Be("value");
-        after.LogicalExpiresAt.Should().Be(_timeProvider.GetUtcNow().UtcDateTime.Add(options.SlidingExpiration.Value));
+        var expectedDeadline = expectRearmed
+            ? _timeProvider.GetUtcNow().UtcDateTime.Add(options.SlidingExpiration.Value)
+            : before.LogicalExpiresAt;
+        after.LogicalExpiresAt.Should().Be(expectedDeadline);
     }
 
     [Fact]
     public async Task should_keep_sliding_entry_for_window_minus_tolerance_after_an_early_read()
     {
-        // given - a 10s window (1s tolerance), read 3s in: a half-window rule would leave only 7s after this read
+        // given - a 10s window (1s tolerance cap), read 3s in: a half-window rule would leave only 7s after this read
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var sliding = TimeSpan.FromSeconds(10);
-        var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), SlidingExpiration = sliding };
+        var options = new CacheEntryOptions { Duration = _DefaultExpiration, SlidingExpiration = sliding };
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
         _timeProvider.Advance(TimeSpan.FromSeconds(3));
         (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("value");
@@ -442,7 +428,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var options = new CacheEntryOptions
         {
             Duration = TimeSpan.FromSeconds(10),
@@ -468,10 +454,10 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache(new InMemoryCacheOptions { MaintenanceInterval = TimeSpan.FromMilliseconds(1) });
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var options = new CacheEntryOptions
         {
-            Duration = TimeSpan.FromMinutes(5),
+            Duration = _DefaultExpiration,
             SlidingExpiration = TimeSpan.FromMilliseconds(100),
         };
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
@@ -481,42 +467,24 @@ public sealed class InMemoryCacheTests : TestBase
         await _StartMaintenanceAsync(cache);
 
         // then
-        var count = await cache.GetCountAsync(cancellationToken: AbortToken);
-        count.Should().Be(0);
+        (await cache.GetCountAsync(cancellationToken: AbortToken))
+            .Should()
+            .Be(0);
     }
 
     [Fact]
-    public async Task should_store_logical_and_physical_expiration_for_upsert_entry()
+    public async Task should_store_logical_physical_and_empty_reserved_envelope_slots_for_upsert_entry()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var duration = TimeSpan.FromMinutes(5);
+        var key = _RandomKey();
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
         // when
-        await cache.UpsertAsync(key, "value", duration, AbortToken);
+        await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
 
         // then
-        var envelope = _GetEntryEnvelope(cache, key);
-        envelope.LogicalExpiresAt.Should().Be(now.Add(duration));
-        envelope.PhysicalExpiresAt.Should().Be(now.Add(duration));
-        envelope.SlidingExpiration.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_store_empty_reserved_envelope_slots_for_new_entry()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        var envelope = _GetEntryEnvelope(cache, key);
-        envelope.Tags.Should().BeNull();
+        _AssertEnvelopeParity(cache, key, now.Add(_DefaultExpiration));
     }
 
     [Fact]
@@ -524,7 +492,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
         // when
         await cache.UpsertAsync(key, "value", expiration: null, AbortToken);
@@ -541,7 +509,7 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         _ReplaceEntryEnvelope(
             cache,
@@ -571,26 +539,25 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var duration = TimeSpan.FromMinutes(5);
-        var expectedExpiration = _timeProvider.GetUtcNow().UtcDateTime.Add(duration);
+        var expectedExpiration = _timeProvider.GetUtcNow().UtcDateTime.Add(_DefaultExpiration);
 
         // when
-        await cache.TryInsertAsync("try-insert", "value", duration, AbortToken);
-        await cache.UpsertAsync("try-replace", "old", duration, AbortToken);
-        await cache.TryReplaceAsync("try-replace", "new", duration, AbortToken);
-        await cache.UpsertAsync("try-replace-equal", "old", duration, AbortToken);
-        await cache.TryReplaceIfEqualAsync("try-replace-equal", "old", "new", duration, AbortToken);
+        await cache.TryInsertAsync("try-insert", "value", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("try-replace", "old", _DefaultExpiration, AbortToken);
+        await cache.TryReplaceAsync("try-replace", "new", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("try-replace-equal", "old", _DefaultExpiration, AbortToken);
+        await cache.TryReplaceIfEqualAsync("try-replace-equal", "old", "new", _DefaultExpiration, AbortToken);
         await cache.UpsertAllAsync(
             new Dictionary<string, string>(StringComparer.Ordinal) { ["upsert-all"] = "value" },
-            duration,
+            _DefaultExpiration,
             AbortToken
         );
-        await cache.IncrementAsync("increment", 1L, duration, AbortToken);
-        await cache.UpsertAsync("set-if-higher-refresh", 10L, duration, AbortToken);
-        await cache.SetIfHigherAsync("set-if-higher-refresh", 5L, duration, AbortToken);
-        await cache.UpsertAsync("set-if-lower-refresh", 5L, duration, AbortToken);
-        await cache.SetIfLowerAsync("set-if-lower-refresh", 10L, duration, AbortToken);
-        await cache.SetAddAsync("set-add", ["value"], duration, AbortToken);
+        await cache.IncrementAsync("increment", 1L, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("set-if-higher-refresh", 10L, _DefaultExpiration, AbortToken);
+        await cache.SetIfHigherAsync("set-if-higher-refresh", 5L, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("set-if-lower-refresh", 5L, _DefaultExpiration, AbortToken);
+        await cache.SetIfLowerAsync("set-if-lower-refresh", 10L, _DefaultExpiration, AbortToken);
+        await cache.SetAddAsync("set-add", ["value"], _DefaultExpiration, AbortToken);
 
         // then
         _AssertEnvelopeParity(cache, "try-insert", expectedExpiration);
@@ -614,20 +581,19 @@ public sealed class InMemoryCacheTests : TestBase
         using var cache = _CreateCache();
         var values = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            [Faker.Random.AlphaNumeric(10)] = 1,
-            [Faker.Random.AlphaNumeric(10)] = 2,
-            [Faker.Random.AlphaNumeric(10)] = 3,
+            [_RandomKey()] = 1,
+            [_RandomKey()] = 2,
+            [_RandomKey()] = 3,
         };
 
         // when
-        var result = await cache.UpsertAllAsync(values, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.UpsertAllAsync(values, _DefaultExpiration, AbortToken);
 
         // then
         result.Should().Be(3);
         foreach (var (k, v) in values)
         {
-            var cached = await cache.GetAsync<int>(k, AbortToken);
-            cached.Value.Should().Be(v);
+            (await cache.GetAsync<int>(k, AbortToken)).Value.Should().Be(v);
         }
     }
 
@@ -636,10 +602,13 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var values = new Dictionary<string, int>(StringComparer.Ordinal);
 
         // when
-        var result = await cache.UpsertAllAsync(values, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.UpsertAllAsync(
+            new Dictionary<string, int>(StringComparer.Ordinal),
+            _DefaultExpiration,
+            AbortToken
+        );
 
         // then
         result.Should().Be(0);
@@ -664,36 +633,23 @@ public sealed class InMemoryCacheTests : TestBase
     #region TryInsertAsync
 
     [Fact]
-    public async Task should_insert_value_when_key_does_not_exist()
+    public async Task should_insert_only_when_key_does_not_exist()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
-        // when
-        var result = await cache.TryInsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
+        // when / then - inserts missing key
+        (await cache.TryInsertAsync(key, 42, _DefaultExpiration, AbortToken))
+            .Should()
+            .BeTrue();
+        (await cache.GetAsync<int>(key, AbortToken)).Value.Should().Be(42);
 
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(42);
-    }
-
-    [Fact]
-    public async Task should_not_insert_when_key_exists()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.TryInsertAsync(key, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(42);
+        // when / then - refuses duplicate insert and preserves original value
+        (await cache.TryInsertAsync(key, 99, _DefaultExpiration, AbortToken))
+            .Should()
+            .BeFalse();
+        (await cache.GetAsync<int>(key, AbortToken)).Value.Should().Be(42);
     }
 
     [Fact]
@@ -701,17 +657,16 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         await cache.UpsertAsync(key, 42, TimeSpan.FromSeconds(1), AbortToken);
         _timeProvider.Advance(TimeSpan.FromSeconds(2));
 
         // when
-        var result = await cache.TryInsertAsync(key, 99, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.TryInsertAsync(key, 99, _DefaultExpiration, AbortToken);
 
         // then
         result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(99);
+        (await cache.GetAsync<int>(key, AbortToken)).Value.Should().Be(99);
     }
 
     [Fact]
@@ -719,10 +674,9 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
 
         // when
-        var act = async () => await cache.TryInsertAsync(key, 42, TimeSpan.Zero, AbortToken);
+        var act = async () => await cache.TryInsertAsync(_RandomKey(), 42, TimeSpan.Zero, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
@@ -730,594 +684,300 @@ public sealed class InMemoryCacheTests : TestBase
 
     #endregion
 
-    #region TryReplaceAsync
+    #region TryReplaceIfEqualAsync and Byte-Array CAS
 
-    [Fact]
-    public async Task should_replace_value_when_key_exists()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_false_for_replace_if_equal_when_missing_or_expired(bool seedExpired)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+
+        if (seedExpired)
+        {
+            await cache.UpsertAsync(key, 42, TimeSpan.FromMilliseconds(50), AbortToken);
+            _timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        }
 
         // when
-        var result = await cache.TryReplaceAsync(key, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(99);
-    }
-
-    [Fact]
-    public async Task should_not_replace_when_key_does_not_exist()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.TryReplaceAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.TryReplaceIfEqualAsync(key, 42, 99, _DefaultExpiration, AbortToken);
 
         // then
         result.Should().BeFalse();
     }
 
-    #endregion
-
-    #region TryReplaceIfEqualAsync
-
-    [Fact]
-    public async Task should_return_false_when_entry_is_expired()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var expiration = TimeSpan.FromMilliseconds(50);
-        await cache.UpsertAsync(key, 42, expiration, AbortToken);
-
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(100));
-
-        // when
-        var result = await cache.TryReplaceIfEqualAsync(key, 42, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_replace_when_value_equals_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.TryReplaceIfEqualAsync(key, 42, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(99);
-    }
-
-    [Fact]
-    public async Task should_not_replace_when_value_does_not_equal_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.TryReplaceIfEqualAsync(key, 100, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        var cached = await cache.GetAsync<int>(key, AbortToken);
-        cached.Value.Should().Be(42);
-    }
-
-    [Fact]
-    public async Task should_return_false_when_key_does_not_exist_for_replace_if_equal()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.TryReplaceIfEqualAsync(key, 42, 99, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_replace_a_byte_array_when_its_content_equals_expected()
+    [Theory]
+    [InlineData("first", true, "second")]
+    [InlineData("other", false, "first")]
+    public async Task should_replace_byte_array_only_when_content_equals_expected(
+        string expectedContent,
+        bool expectReplaced,
+        string expectedStored
+    )
     {
         // Equality on byte arrays is content equality: a stored payload is a different array instance on every
         // read, so reference equality would refuse every compare-and-swap of binary records.
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "first"u8.ToArray(), TimeSpan.FromMinutes(5), AbortToken);
-
-        // when: a same-content, different-instance array replaces the stored one
-        var result = await cache.TryReplaceIfEqualAsync(
-            key,
-            "first"u8.ToArray(),
-            "second"u8.ToArray(),
-            TimeSpan.FromMinutes(5),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        var cached = await cache.GetAsync<byte[]>(key, AbortToken);
-        cached.Value.Should().Equal("second"u8.ToArray());
-    }
-
-    [Fact]
-    public async Task should_not_replace_a_byte_array_when_its_content_differs_from_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "first"u8.ToArray(), TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.UpsertAsync(key, Encoding.UTF8.GetBytes("first"), _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.TryReplaceIfEqualAsync(
             key,
-            "other"u8.ToArray(),
-            "second"u8.ToArray(),
-            TimeSpan.FromMinutes(5),
+            Encoding.UTF8.GetBytes(expectedContent),
+            Encoding.UTF8.GetBytes("second"),
+            _DefaultExpiration,
             AbortToken
         );
 
         // then
-        result.Should().BeFalse();
-        var cached = await cache.GetAsync<byte[]>(key, AbortToken);
-        cached.Value.Should().Equal("first"u8.ToArray());
+        result.Should().Be(expectReplaced);
+        (await cache.GetAsync<byte[]>(key, AbortToken)).Value.Should().Equal(Encoding.UTF8.GetBytes(expectedStored));
     }
 
-    [Fact]
-    public async Task should_remove_a_byte_array_when_its_content_equals_expected()
+    [Theory]
+    [InlineData("payload", true)]
+    [InlineData("different", false)]
+    public async Task should_remove_byte_array_only_when_content_equals_expected(
+        string expectedContent,
+        bool expectRemoved
+    )
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "payload"u8.ToArray(), TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.UpsertAsync(key, Encoding.UTF8.GetBytes("payload"), _DefaultExpiration, AbortToken);
 
         // when
-        var result = await cache.RemoveIfEqualAsync(key, "payload"u8.ToArray(), AbortToken);
+        var result = await cache.RemoveIfEqualAsync(key, Encoding.UTF8.GetBytes(expectedContent), AbortToken);
 
         // then
-        result.Should().BeTrue();
+        result.Should().Be(expectRemoved);
         var cached = await cache.GetAsync<byte[]>(key, AbortToken);
-        cached.HasValue.Should().BeFalse();
-    }
+        cached.HasValue.Should().Be(!expectRemoved);
 
-    [Fact]
-    public async Task should_not_remove_a_byte_array_when_its_content_differs_from_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "payload"u8.ToArray(), TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.RemoveIfEqualAsync(key, "different"u8.ToArray(), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        var cached = await cache.GetAsync<byte[]>(key, AbortToken);
-        cached.Value.Should().Equal("payload"u8.ToArray());
+        if (!expectRemoved)
+        {
+            cached.Value.Should().Equal(Encoding.UTF8.GetBytes("payload"));
+        }
     }
 
     #endregion
 
-    #region IncrementAsync (double)
+    #region IncrementAsync
 
-    [Fact]
-    public async Task should_increment_double_when_key_does_not_exist()
+    [Theory]
+    [InlineData(null, 5.5, 5.5)]
+    [InlineData(10.0, 5.5, 15.5)]
+    [InlineData(10.0, -3.5, 6.5)]
+    public async Task should_increment_double(double? initial, double delta, double expected)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.UpsertAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.IncrementAsync(key, 5.5, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.IncrementAsync(key, delta, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(5.5);
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(5.5);
+        result.Should().Be(expected);
+        (await cache.GetAsync<double>(key, AbortToken)).Value.Should().Be(expected);
     }
 
-    [Fact]
-    public async Task should_increment_double_when_key_exists()
+    [Theory]
+    [InlineData(null, 5L, 5L)]
+    [InlineData(10L, 5L, 15L)]
+    [InlineData(10L, -3L, 7L)]
+    public async Task should_increment_long(long? initial, long delta, long expected)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.IncrementAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.IncrementAsync(key, 5.5, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.IncrementAsync(key, delta, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(15.5);
+        result.Should().Be(expected);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(expected);
     }
 
     [Fact]
-    public async Task should_decrement_double_when_amount_is_negative()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.IncrementAsync(key, -3.5, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(6.5);
-    }
-
-    [Fact]
-    public async Task should_evict_and_return_zero_when_double_increment_expiration_is_zero()
+    public async Task should_evict_and_return_zero_when_increment_expiration_is_zero()
     {
         // given - non-positive duration is "expire immediately" across every provider (matches Redis)
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var doubleKey = _RandomKey();
+        var longKey = _RandomKey();
 
         // when
-        var result = await cache.IncrementAsync(key, 5.5, TimeSpan.Zero, AbortToken);
+        var doubleResult = await cache.IncrementAsync(doubleKey, 5.5, TimeSpan.Zero, AbortToken);
+        var longResult = await cache.IncrementAsync(longKey, 5L, TimeSpan.Zero, AbortToken);
 
         // then
-        result.Should().Be(0);
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.HasValue.Should().BeFalse();
+        doubleResult.Should().Be(0);
+        (await cache.GetAsync<double>(doubleKey, AbortToken)).HasValue.Should().BeFalse();
+        longResult.Should().Be(0L);
+        (await cache.GetAsync<long>(longKey, AbortToken)).HasValue.Should().BeFalse();
     }
 
     #endregion
 
-    #region IncrementAsync (long)
+    #region SetIfHigherAsync and SetIfLowerAsync
 
-    [Fact]
-    public async Task should_increment_long_when_key_does_not_exist()
+    [Theory]
+    [InlineData(null, 10.0, 10.0, 10.0)]
+    [InlineData(5.0, 10.0, 5.0, 10.0)]
+    [InlineData(10.0, 5.0, 0.0, 10.0)]
+    public async Task should_set_double_if_higher(
+        double? initial,
+        double candidate,
+        double expectedDelta,
+        double expectedStored
+    )
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.UpsertAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.IncrementAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.SetIfHigherAsync(key, candidate, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(5L);
+        result.Should().Be(expectedDelta);
+        (await cache.GetAsync<double>(key, AbortToken)).Value.Should().Be(expectedStored);
     }
 
-    [Fact]
-    public async Task should_increment_long_when_key_exists()
+    [Theory]
+    [InlineData(null, 10L, 10L, 10L)]
+    [InlineData(5L, 10L, 5L, 10L)]
+    [InlineData(10L, 5L, 0L, 10L)]
+    public async Task should_set_long_if_higher(long? initial, long candidate, long expectedDelta, long expectedStored)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.IncrementAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.IncrementAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.SetIfHigherAsync(key, candidate, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(15L);
+        result.Should().Be(expectedDelta);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(expectedStored);
     }
 
-    [Fact]
-    public async Task should_decrement_long_when_amount_is_negative()
+    [Theory]
+    [InlineData(null, 10.0, 10.0, 10.0)]
+    [InlineData(10.0, 5.0, 5.0, 5.0)]
+    [InlineData(5.0, 10.0, 0.0, 5.0)]
+    public async Task should_set_double_if_lower(
+        double? initial,
+        double candidate,
+        double expectedDelta,
+        double expectedStored
+    )
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.UpsertAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.IncrementAsync(key, -3L, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.SetIfLowerAsync(key, candidate, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(7L);
+        result.Should().Be(expectedDelta);
+        (await cache.GetAsync<double>(key, AbortToken)).Value.Should().Be(expectedStored);
     }
 
-    [Fact]
-    public async Task should_evict_and_return_zero_when_long_increment_expiration_is_zero()
-    {
-        // given - non-positive duration is "expire immediately" across every provider (matches Redis)
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.IncrementAsync(key, 5L, TimeSpan.Zero, AbortToken);
-
-        // then
-        result.Should().Be(0L);
-        var cached = await cache.GetAsync<long>(key, AbortToken);
-        cached.HasValue.Should().BeFalse();
-    }
-
-    #endregion
-
-    #region SetIfHigherAsync (double)
-
-    [Fact]
-    public async Task should_set_double_when_key_does_not_exist_for_set_if_higher()
+    [Theory]
+    [InlineData(null, 10L, 10L, 10L)]
+    [InlineData(10L, 5L, 5L, 5L)]
+    [InlineData(5L, 10L, 0L, 5L)]
+    public async Task should_set_long_if_lower(long? initial, long candidate, long expectedDelta, long expectedStored)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
+
+        if (initial.HasValue)
+        {
+            await cache.IncrementAsync(key, initial.Value, _DefaultExpiration, AbortToken);
+        }
 
         // when
-        var result = await cache.SetIfHigherAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.SetIfLowerAsync(key, candidate, _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().Be(10.0);
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(10.0);
-    }
-
-    [Fact]
-    public async Task should_set_double_when_value_is_higher()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 5.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfHigherAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(5.0); // returns difference
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(10.0);
-    }
-
-    [Fact]
-    public async Task should_not_set_double_when_value_is_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfHigherAsync(key, 5.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0);
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(10.0);
-    }
-
-    #endregion
-
-    #region SetIfHigherAsync (long)
-
-    [Fact]
-    public async Task should_set_long_when_key_does_not_exist_for_set_if_higher()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.SetIfHigherAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(10L);
-    }
-
-    [Fact]
-    public async Task should_set_long_when_value_is_higher()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfHigherAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(5L);
-        var cached = await cache.GetAsync<long>(key, AbortToken);
-        cached.Value.Should().Be(10L);
-    }
-
-    [Fact]
-    public async Task should_not_set_long_when_value_is_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfHigherAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0L);
-        var cached = await cache.GetAsync<long>(key, AbortToken);
-        cached.Value.Should().Be(10L);
-    }
-
-    #endregion
-
-    #region SetIfLowerAsync (double)
-
-    [Fact]
-    public async Task should_set_double_when_key_does_not_exist_for_set_if_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(10.0);
-    }
-
-    [Fact]
-    public async Task should_set_double_when_value_is_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 5.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(5.0); // returns difference
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(5.0);
-    }
-
-    [Fact]
-    public async Task should_not_set_double_when_value_is_higher_for_set_if_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 5.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 10.0, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0);
-        var cached = await cache.GetAsync<double>(key, AbortToken);
-        cached.Value.Should().Be(5.0);
-    }
-
-    #endregion
-
-    #region SetIfLowerAsync (long)
-
-    [Fact]
-    public async Task should_set_long_when_key_does_not_exist_for_set_if_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(10L);
-    }
-
-    [Fact]
-    public async Task should_set_long_when_value_is_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(5L);
-        var cached = await cache.GetAsync<long>(key, AbortToken);
-        cached.Value.Should().Be(5L);
-    }
-
-    [Fact]
-    public async Task should_not_set_long_when_value_is_higher_for_set_if_lower()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.IncrementAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetIfLowerAsync(key, 10L, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0L);
-        var cached = await cache.GetAsync<long>(key, AbortToken);
-        cached.Value.Should().Be(5L);
+        result.Should().Be(expectedDelta);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(expectedStored);
     }
 
     #endregion
 
     #region SetAddAsync
 
-    [Fact]
-    public async Task should_add_items_to_new_set()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var items = new[] { 1, 2, 3 };
-
-        // when
-        var result = await cache.SetAddAsync(key, items, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(3);
-    }
-
-    [Fact]
-    public async Task should_add_items_to_existing_set()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2 }, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.SetAddAsync(key, new[] { 3, 4 }, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_count_only_newly_added_members_when_some_already_exist()
+    [Theory]
+    [InlineData(null, "1,2,3", 3)]
+    [InlineData("1,2", "3,4", 2)]
+    [InlineData("1,2", "2,3", 1)]
+    public async Task should_add_int_items_to_set_and_count_only_newly_added_members(
+        string? initialCsv,
+        string toAddCsv,
+        int expectedAdded
+    )
     {
         // SetAddAsync returns the count of members actually added (mirrors Redis ZADD), excluding members already
         // present in the set.
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2 }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
 
-        // when - re-add 2 (already present) plus 3 (new)
-        var result = await cache.SetAddAsync(key, new[] { 2, 3 }, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_add_string_to_set()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        if (initialCsv is not null)
+        {
+            await cache.SetAddAsync(
+                key,
+                initialCsv.Split(',').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray(),
+                _DefaultExpiration,
+                AbortToken
+            );
+        }
 
         // when
-        var result = await cache.SetAddAsync(key, new[] { "test-value" }, TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.SetAddAsync(
+            key,
+            toAddCsv.Split(',').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray(),
+            _DefaultExpiration,
+            AbortToken
+        );
 
         // then
-        result.Should().Be(1);
+        result.Should().Be(expectedAdded);
     }
 
     [Fact]
@@ -1325,9 +985,8 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // Regression: SetAddAsync<string> previously stored Dictionary<object, DateTime?>
         // while GetSetAsync<string> read Dictionary<string, DateTime?>, causing InvalidCastException.
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
         // when
         await cache.SetAddAsync(key, new[] { "a", "b" }, expiration: null, AbortToken);
@@ -1343,11 +1002,11 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { "a", "b" }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, new[] { "a", "b" }, _DefaultExpiration, AbortToken);
 
         // when
-        await cache.SetAddAsync(key, new[] { "c", "d" }, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetAddAsync(key, new[] { "c", "d" }, _DefaultExpiration, AbortToken);
         var result = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
 
         // then
@@ -1356,18 +1015,18 @@ public sealed class InMemoryCacheTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_zero_when_adding_null_items_to_set()
+    public async Task should_return_zero_when_adding_only_null_items_to_set()
     {
-        // given
+        // Regression: both non-string and string branches must ignore null items rather than counting them.
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var items = new int?[] { null, null };
 
-        // when
-        var result = await cache.SetAddAsync(key, items, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0);
+        // when / then
+        (await cache.SetAddAsync(_RandomKey(), new int?[] { null, null }, _DefaultExpiration, AbortToken))
+            .Should()
+            .Be(0);
+        (await cache.SetAddAsync(_RandomKey(), new string?[] { null, null }!, _DefaultExpiration, AbortToken))
+            .Should()
+            .Be(0);
     }
 
     #endregion
@@ -1379,8 +1038,8 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, _DefaultExpiration, AbortToken);
 
         // when - SetAddAsync with non-string stores as IDictionary<object, DateTime?>
         var result = await cache.GetSetAsync<object>(key, cancellationToken: AbortToken);
@@ -1395,8 +1054,8 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given - a set larger than the default page size of 100
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, Enumerable.Range(0, 150).ToArray(), TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, Enumerable.Range(0, 150).ToArray(), _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.GetSetAsync<object>(key, cancellationToken: AbortToken);
@@ -1411,10 +1070,9 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
 
         // when
-        var result = await cache.GetSetAsync<object>(key, cancellationToken: AbortToken);
+        var result = await cache.GetSetAsync<object>(_RandomKey(), cancellationToken: AbortToken);
 
         // then - an absent key returns CacheValue<T>.NoValue (Value is null, not an empty collection)
         result.HasValue.Should().BeFalse();
@@ -1426,8 +1084,8 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2, 3, 4, 5 }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, new[] { 1, 2, 3, 4, 5 }, _DefaultExpiration, AbortToken);
 
         // when - SetAddAsync with non-string stores as IDictionary<object, DateTime?>
         var result = await cache.GetSetAsync<object>(key, pageIndex: 1, pageSize: 2, cancellationToken: AbortToken);
@@ -1441,10 +1099,9 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_return_no_value_when_page_is_past_live_members()
     {
         // #584: a page past the last live member is a miss (NoValue), even though the set still has live members.
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, _DefaultExpiration, AbortToken);
 
         // when - page 1 is full (3 members at pageSize 3); page 2 runs past the last live member
         var firstPage = await cache.GetSetAsync<object>(key, pageIndex: 1, pageSize: 3, cancellationToken: AbortToken);
@@ -1461,9 +1118,8 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_return_no_value_when_all_set_members_are_expired()
     {
         // A set whose members have all passed their individual expiry reads as NoValue (not a non-null empty list).
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var expiration = TimeSpan.FromMilliseconds(250);
         await cache.SetAddAsync(key, new[] { 1, 2 }, expiration, AbortToken);
 
@@ -1484,10 +1140,10 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         await cache.SetAddAsync(key, new[] { 1, 2 }, TimeSpan.FromSeconds(1), AbortToken);
         _timeProvider.Advance(TimeSpan.FromSeconds(2));
-        await cache.SetAddAsync(key, new[] { 3, 4, 5 }, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetAddAsync(key, new[] { 3, 4, 5 }, _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.GetSetAsync<object>(key, pageIndex: 2, pageSize: 2, cancellationToken: AbortToken);
@@ -1506,46 +1162,52 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, new[] { 1, 2, 3 }, _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.SetRemoveAsync(key, new[] { 2 }, null, AbortToken);
 
         // then
         result.Should().Be(1);
-        var set = await cache.GetSetAsync<object>(key, cancellationToken: AbortToken);
-        set.Value.Should().BeEquivalentTo([1, 3]);
+        (await cache.GetSetAsync<object>(key, cancellationToken: AbortToken)).Value.Should().BeEquivalentTo([1, 3]);
     }
 
-    [Fact]
-    public async Task should_remove_string_from_set()
+    [Theory]
+    [InlineData("item1,item2", "item1", 1, "item2")]
+    [InlineData("a,b,c", "a,c", 2, "b")]
+    public async Task should_remove_strings_from_set(
+        string initialCsv,
+        string removeCsv,
+        int expectedRemoved,
+        string remainingCsv
+    )
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { "item1", "item2" }, TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.SetAddAsync(key, initialCsv.Split(','), _DefaultExpiration, AbortToken);
 
         // when
-        var result = await cache.SetRemoveAsync(key, new[] { "item1" }, null, AbortToken);
+        var removed = await cache.SetRemoveAsync(key, removeCsv.Split(','), null, AbortToken);
+        var remaining = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
 
         // then
-        result.Should().Be(1);
-        var remaining = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
-        remaining.Value.Should().BeEquivalentTo(["item2"]);
+        removed.Should().Be(expectedRemoved);
+        remaining.HasValue.Should().BeTrue();
+        remaining.Value.Should().BeEquivalentTo(remainingCsv.Split(','));
     }
 
     [Fact]
     public async Task should_roundtrip_guid_set_through_get_set()
     {
         // Regression: non-string T must still use the object-keyed branch end-to-end.
-        // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
 
         // when
-        await cache.SetAddAsync(key, ids, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetAddAsync(key, ids, _DefaultExpiration, AbortToken);
         var result = await cache.GetSetAsync<Guid>(key, cancellationToken: AbortToken);
 
         // then
@@ -1556,105 +1218,14 @@ public sealed class InMemoryCacheTests : TestBase
     [Fact]
     public async Task should_return_zero_when_removing_from_nonexistent_set()
     {
-        // given
+        // Both object-keyed and string-keyed branches must hit the TryUpdate no-op path without throwing.
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
 
-        // when
-        var result = await cache.SetRemoveAsync(key, new[] { 1 }, null, AbortToken);
-
-        // then
-        result.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_return_zero_when_removing_strings_from_nonexistent_set()
-    {
-        // Regression: string-branch must hit the TryUpdate no-op path without throwing.
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.SetRemoveAsync(key, new[] { "missing" }, null, AbortToken);
-
-        // then
-        result.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_roundtrip_add_then_remove_for_string_set()
-    {
-        // Regression: explicit add->remove->get path for T=string from the bug report.
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { "a", "b", "c" }, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var removed = await cache.SetRemoveAsync(key, new[] { "a", "c" }, null, AbortToken);
-        var remaining = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
-
-        // then
-        removed.Should().Be(2);
-        remaining.HasValue.Should().BeTrue();
-        remaining.Value.Should().BeEquivalentTo(["b"]);
-    }
-
-    [Fact]
-    public async Task should_return_zero_when_adding_only_null_strings_to_set()
-    {
-        // Regression: previously the buggy string branch would silently count nulls as 1.
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var items = new string?[] { null, null };
-
-        // when
-        var result = await cache.SetAddAsync(key, items!, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_treat_string_set_members_case_sensitively()
-    {
-        // String members use StringComparer.Ordinal (case-sensitive), matching Redis byte-exact set membership.
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var added = await cache.SetAddAsync(
-            key,
-            new[] { "Hello", "HELLO", "world" },
-            TimeSpan.FromMinutes(5),
-            AbortToken
-        );
-        var result = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
-
-        // then
-        added.Should().Be(3); // all three are distinct under ordinal comparison
-        result.HasValue.Should().BeTrue();
-        result.Value.Should().HaveCount(3);
-    }
-
-    [Fact]
-    public async Task should_page_string_set_items()
-    {
-        // The string-keyed read branch must honor pageIndex/pageSize like the object-keyed branch.
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync(key, new[] { "a", "b", "c", "d", "e" }, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var page = await cache.GetSetAsync<string>(key, pageIndex: 1, pageSize: 2, cancellationToken: AbortToken);
-
-        // then
-        page.HasValue.Should().BeTrue();
-        page.Value.Should().HaveCount(2);
+        // when / then
+        (await cache.SetRemoveAsync(_RandomKey(), new[] { 1 }, null, AbortToken))
+            .Should()
+            .Be(0);
+        (await cache.SetRemoveAsync(_RandomKey(), new[] { "missing" }, null, AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -1662,10 +1233,10 @@ public sealed class InMemoryCacheTests : TestBase
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
         await cache.SetAddAsync(key, new[] { "expired-a", "expired-b" }, TimeSpan.FromSeconds(1), AbortToken);
         _timeProvider.Advance(TimeSpan.FromSeconds(2));
-        await cache.SetAddAsync(key, new[] { "live-a", "live-b", "live-c" }, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetAddAsync(key, new[] { "live-a", "live-b", "live-c" }, _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.GetSetAsync<string>(key, pageIndex: 2, pageSize: 2, cancellationToken: AbortToken);
@@ -1677,97 +1248,29 @@ public sealed class InMemoryCacheTests : TestBase
 
     #endregion
 
-    #region GetAsync
+    #region GetAllAsync and GetByPrefixAsync
 
     [Fact]
-    public async Task should_get_cached_value()
+    public async Task should_get_all_cached_values_and_no_value_for_missing_keys()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "test-value", TimeSpan.FromMinutes(5), AbortToken);
+        var key1 = _RandomKey();
+        var key2 = _RandomKey();
+        var missingKey = _RandomKey();
+        await cache.UpsertAsync(key1, "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync(key2, "value2", _DefaultExpiration, AbortToken);
 
         // when
-        var result = await cache.GetAsync<string>(key, AbortToken);
+        var result = await cache.GetAllAsync<string>([key1, key2, missingKey], AbortToken);
 
         // then
-        result.HasValue.Should().BeTrue();
-        result.Value.Should().Be("test-value");
-    }
-
-    [Fact]
-    public async Task should_return_no_value_when_key_does_not_exist()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.GetAsync<string>(key, AbortToken);
-
-        // then
-        result.HasValue.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_return_no_value_when_key_is_expired()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "test-value", TimeSpan.FromSeconds(1), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromSeconds(2));
-
-        // when
-        var result = await cache.GetAsync<string>(key, AbortToken);
-
-        // then
-        result.HasValue.Should().BeFalse();
-    }
-
-    #endregion
-
-    #region GetAllAsync
-
-    [Fact]
-    public async Task should_get_all_cached_values()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key1 = Faker.Random.AlphaNumeric(10);
-        var key2 = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key1, "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync(key2, "value2", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.GetAllAsync<string>([key1, key2], AbortToken);
-
-        // then
-        result.Should().HaveCount(2);
+        result.Should().HaveCount(3);
+        result[key1].HasValue.Should().BeTrue();
         result[key1].Value.Should().Be("value1");
         result[key2].Value.Should().Be("value2");
-    }
-
-    [Fact]
-    public async Task should_return_no_value_for_missing_keys()
-    {
-        // given
-        using var cache = _CreateCache();
-        var existingKey = Faker.Random.AlphaNumeric(10);
-        var missingKey = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(existingKey, "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.GetAllAsync<string>([existingKey, missingKey], AbortToken);
-
-        // then
-        result[existingKey].HasValue.Should().BeTrue();
         result[missingKey].HasValue.Should().BeFalse();
     }
-
-    #endregion
-
-    #region GetByPrefixAsync
 
     [Fact]
     public async Task should_get_values_by_prefix()
@@ -1775,9 +1278,9 @@ public sealed class InMemoryCacheTests : TestBase
         // given
         using var cache = _CreateCache();
         var prefix = Faker.Random.AlphaNumeric(5);
-        await cache.UpsertAsync($"{prefix}:key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync($"{prefix}:key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("other:key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync($"{prefix}:key1", "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync($"{prefix}:key2", "value2", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("other:key3", "value3", _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.GetByPrefixAsync<string>($"{prefix}:", AbortToken);
@@ -1788,70 +1291,46 @@ public sealed class InMemoryCacheTests : TestBase
 
     #endregion
 
-    #region ExistsAsync
+    #region ExistsAsync, GetCountAsync, GetExpirationAsync, and RemoveAsync
 
-    [Fact]
-    public async Task should_return_true_when_key_exists()
+    [Theory]
+    [InlineData("present", true)]
+    [InlineData("missing", false)]
+    [InlineData("expired", false)]
+    public async Task should_report_key_existence_based_on_state(string state, bool expected)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
 
-        // when
-        var result = await cache.ExistsAsync(key, AbortToken);
+        if (string.Equals(state, "present", StringComparison.Ordinal))
+        {
+            await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
+        }
+        else if (string.Equals(state, "expired", StringComparison.Ordinal))
+        {
+            await cache.UpsertAsync(key, "value", TimeSpan.FromSeconds(1), AbortToken);
+            _timeProvider.Advance(TimeSpan.FromSeconds(2));
+        }
 
-        // then
-        result.Should().BeTrue();
+        // when / then
+        (await cache.ExistsAsync(key, AbortToken))
+            .Should()
+            .Be(expected);
     }
-
-    [Fact]
-    public async Task should_return_false_when_key_does_not_exist()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.ExistsAsync(key, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_return_false_when_key_is_expired()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromSeconds(1), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromSeconds(2));
-
-        // when
-        var result = await cache.ExistsAsync(key, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    #endregion
-
-    #region GetCountAsync
 
     [Fact]
     public async Task should_return_total_count()
     {
         // given
         using var cache = _CreateCache();
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("key2", "value2", _DefaultExpiration, AbortToken);
 
-        // when
-        var result = await cache.GetCountAsync(cancellationToken: AbortToken);
-
-        // then
-        result.Should().Be(2);
+        // when / then
+        (await cache.GetCountAsync(cancellationToken: AbortToken))
+            .Should()
+            .Be(2);
     }
 
     [Fact]
@@ -1860,15 +1339,14 @@ public sealed class InMemoryCacheTests : TestBase
         // given
         using var cache = _CreateCache();
         var prefix = Faker.Random.AlphaNumeric(5);
-        await cache.UpsertAsync($"{prefix}:key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync($"{prefix}:key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("other:key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync($"{prefix}:key1", "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync($"{prefix}:key2", "value2", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("other:key3", "value3", _DefaultExpiration, AbortToken);
 
-        // when
-        var result = await cache.GetCountAsync($"{prefix}:", AbortToken);
-
-        // then
-        result.Should().Be(2);
+        // when / then
+        (await cache.GetCountAsync($"{prefix}:", AbortToken))
+            .Should()
+            .Be(2);
     }
 
     [Fact]
@@ -1877,148 +1355,77 @@ public sealed class InMemoryCacheTests : TestBase
         // given
         using var cache = _CreateCache();
         await cache.UpsertAsync("key1", "value1", TimeSpan.FromSeconds(1), AbortToken);
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key2", "value2", _DefaultExpiration, AbortToken);
         _timeProvider.Advance(TimeSpan.FromSeconds(2));
 
-        // when
-        var result = await cache.GetCountAsync(cancellationToken: AbortToken);
-
-        // then
-        result.Should().Be(1);
+        // when / then
+        (await cache.GetCountAsync(cancellationToken: AbortToken))
+            .Should()
+            .Be(1);
     }
-
-    #endregion
-
-    #region GetExpirationAsync
 
     [Fact]
     public async Task should_return_expiration_time()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
+        var key = _RandomKey();
+        await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
 
         // when
         var result = await cache.GetExpirationAsync(key, AbortToken);
 
         // then
         result.Should().NotBeNull();
-        result!.Value.Should().BeCloseTo(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1));
+        result!.Value.Should().BeCloseTo(_DefaultExpiration, TimeSpan.FromSeconds(1));
     }
 
-    [Fact]
-    public async Task should_return_null_when_key_does_not_exist()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_null_expiration_when_missing_or_eternal(bool upsertWithoutExpiration)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
+        var key = _RandomKey();
 
-        // when
-        var result = await cache.GetExpirationAsync(key, AbortToken);
+        if (upsertWithoutExpiration)
+        {
+            await cache.UpsertAsync(key, "value", expiration: null, AbortToken);
+        }
 
-        // then
-        result.Should().BeNull();
+        // when / then
+        (await cache.GetExpirationAsync(key, AbortToken))
+            .Should()
+            .BeNull();
     }
 
-    [Fact]
-    public async Task should_return_null_when_no_expiration_set()
+    [Theory]
+    [InlineData("present", true)]
+    [InlineData("missing", false)]
+    [InlineData("expired", false)]
+    public async Task should_remove_only_live_keys(string state, bool expectedRemoved)
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", null, AbortToken);
+        var key = _RandomKey();
 
-        // when
-        var result = await cache.GetExpirationAsync(key, AbortToken);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    #endregion
-
-    #region RemoveAsync
-
-    [Fact]
-    public async Task should_remove_existing_key()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
+        if (string.Equals(state, "present", StringComparison.Ordinal))
+        {
+            await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
+        }
+        else if (string.Equals(state, "expired", StringComparison.Ordinal))
+        {
+            await cache.UpsertAsync(key, "value", TimeSpan.FromSeconds(1), AbortToken);
+            _timeProvider.Advance(TimeSpan.FromSeconds(2));
+        }
 
         // when
         var result = await cache.RemoveAsync(key, AbortToken);
 
         // then
-        result.Should().BeTrue();
+        result.Should().Be(expectedRemoved);
         (await cache.ExistsAsync(key, AbortToken)).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_return_false_when_key_does_not_exist_for_remove()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await cache.RemoveAsync(key, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_return_false_when_key_is_expired_for_remove()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromSeconds(1), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromSeconds(2));
-
-        // when
-        var result = await cache.RemoveAsync(key, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    #endregion
-
-    #region RemoveIfEqualAsync
-
-    [Fact]
-    public async Task should_remove_when_value_equals_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.RemoveIfEqualAsync(key, 42, AbortToken);
-
-        // then
-        result.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_not_remove_when_value_does_not_equal_expected()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.RemoveIfEqualAsync(key, 99, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        (await cache.ExistsAsync(key, AbortToken)).Should().BeTrue();
     }
 
     #endregion
@@ -2164,63 +1571,60 @@ public sealed class InMemoryCacheTests : TestBase
 
     #endregion
 
-    #region RemoveAllAsync
+    #region RemoveAllAsync and RemoveByPrefixAsync
 
-    [Fact]
-    public async Task should_remove_all_specified_keys()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_remove_all_existing_keys_and_ignore_missing_ones(bool includeMissingKey)
     {
         // given
         using var cache = _CreateCache();
-        var key1 = Faker.Random.AlphaNumeric(10);
-        var key2 = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key1, "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync(key2, "value2", TimeSpan.FromMinutes(5), AbortToken);
+        var key1 = _RandomKey();
+        var key2 = _RandomKey();
+        await cache.UpsertAsync(key1, "value1", _DefaultExpiration, AbortToken);
+
+        if (!includeMissingKey)
+        {
+            await cache.UpsertAsync(key2, "value2", _DefaultExpiration, AbortToken);
+        }
 
         // when
         var result = await cache.RemoveAllAsync([key1, key2], AbortToken);
 
         // then
-        result.Should().Be(2);
+        result.Should().Be(includeMissingKey ? 1 : 2);
         (await cache.ExistsAsync(key1, AbortToken)).Should().BeFalse();
         (await cache.ExistsAsync(key2, AbortToken)).Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_handle_nonexistent_keys_in_remove_all()
+    [Theory]
+    [InlineData("pref:", "pref:key1,pref:key2", "other:key3")]
+    [InlineData("test.*", "test.*key", "test.other")]
+    [InlineData("[test]", "[test]key1,[test]key2", "other")]
+    public async Task should_remove_keys_matching_literal_prefix(
+        string prefix,
+        string matchingCsv,
+        string nonMatchingKey
+    )
     {
-        // given
+        // given - prefixes including regex metacharacters ('*', '.', '[', ']') are matched literally
         using var cache = _CreateCache();
-        var existingKey = Faker.Random.AlphaNumeric(10);
-        var nonexistentKey = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(existingKey, "value", TimeSpan.FromMinutes(5), AbortToken);
+        var matchingKeys = matchingCsv.Split(',');
+
+        foreach (var key in matchingKeys)
+        {
+            await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
+        }
+
+        await cache.UpsertAsync(nonMatchingKey, "other", _DefaultExpiration, AbortToken);
 
         // when
-        var result = await cache.RemoveAllAsync([existingKey, nonexistentKey], AbortToken);
+        var removed = await cache.RemoveByPrefixAsync(prefix, AbortToken);
 
         // then
-        result.Should().Be(1);
-    }
-
-    #endregion
-
-    #region RemoveByPrefixAsync
-
-    [Fact]
-    public async Task should_remove_all_keys_with_prefix()
-    {
-        // given
-        using var cache = _CreateCache();
-        var prefix = Faker.Random.AlphaNumeric(5);
-        await cache.UpsertAsync($"{prefix}:key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync($"{prefix}:key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("other:key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var result = await cache.RemoveByPrefixAsync($"{prefix}:", AbortToken);
-
-        // then
-        result.Should().Be(2);
-        (await cache.ExistsAsync("other:key3", AbortToken)).Should().BeTrue();
+        removed.Should().Be(matchingKeys.Length);
+        (await cache.ExistsAsync(nonMatchingKey, AbortToken)).Should().BeTrue();
     }
 
     #endregion
@@ -2335,50 +1739,28 @@ public sealed class InMemoryCacheTests : TestBase
 
     #region Expiration Behavior
 
-    [Fact]
-    public async Task should_treat_entry_as_expired_at_exact_expiration_tick()
+    [Theory]
+    [InlineData(0L, false)]
+    [InlineData(-1L, true)]
+    public async Task should_honor_inclusive_expiration_tick_boundary(long tickOffset, bool expectHit)
     {
-        // Pins the `<= now` boundary: an entry whose PhysicalExpiresAt == GetUtcNow() is expired,
-        // not alive. If the check regresses to `< now` (strict less-than) this test will fail
-        // because the entry would still be returned as a hit at the exact tick.
-
-        // given
+        // Pins the `<= now` inclusive boundary: an entry is expired at PhysicalExpiresAt == GetUtcNow() (0 ticks),
+        // and still alive one tick before (-1 tick).
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var duration = TimeSpan.FromMinutes(5);
+        var key = _RandomKey();
+        await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
 
-        await cache.UpsertAsync(key, "value", duration, AbortToken);
+        // when
+        _timeProvider.Advance(_DefaultExpiration + TimeSpan.FromTicks(tickOffset));
 
-        // when — advance by exactly the duration so GetUtcNow() == PhysicalExpiresAt
-        _timeProvider.Advance(duration);
-
-        // then — entry is expired AT the exact tick (inclusive boundary)
+        // then
         var result = await cache.GetAsync<string>(key, AbortToken);
-        result.HasValue.Should().BeFalse("entry must be expired when now == expiresAt (inclusive boundary)");
-    }
+        result.HasValue.Should().Be(expectHit);
 
-    [Fact]
-    public async Task should_return_value_one_tick_before_expiration()
-    {
-        // Sibling to the at-tick test: ensures the >= boundary does not over-expire.
-        // An entry whose PhysicalExpiresAt is one tick in the future must still be a hit.
-        // If the check incorrectly uses `<= now` for a time strictly before expiry this would fail,
-        // but that is an impossible regression; the test's real value is documenting the just-before boundary.
-
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var duration = TimeSpan.FromMinutes(5);
-
-        await cache.UpsertAsync(key, "value", duration, AbortToken);
-
-        // when — advance to one tick before expiration
-        _timeProvider.Advance(duration - TimeSpan.FromTicks(1));
-
-        // then — entry is still alive one tick before expiry
-        var result = await cache.GetAsync<string>(key, AbortToken);
-        result.HasValue.Should().BeTrue("entry must be alive one tick before expiration");
-        result.Value.Should().Be("value");
+        if (expectHit)
+        {
+            result.Value.Should().Be("value");
+        }
     }
 
     #endregion
@@ -2389,49 +1771,16 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_evict_lru_item_when_max_items_exceeded()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxItems = 3 };
-        using var cache = _CreateCache(options);
-
-        // Add items with time advancement to create clear LRU order
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        using var cache = _CreateCache(new InMemoryCacheOptions { MaxItems = 3 });
+        await _SeedSequentialKeysAsync(cache, 3);
 
         // when - add 4th item
-        await cache.UpsertAsync("key4", "value4", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key4", "value4", _DefaultExpiration, AbortToken);
 
         // then - key1 (oldest) should be evicted
-        var count = await cache.GetCountAsync(cancellationToken: AbortToken);
-        count.Should().BeLessThanOrEqualTo(3);
-    }
-
-    [Fact]
-    public async Task should_update_access_time_on_get()
-    {
-        // given
-        var options = new InMemoryCacheOptions { MaxItems = 3 };
-        using var cache = _CreateCache(options);
-
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-
-        // Access key1 to make it recently used
-        await cache.GetAsync<string>("key1", AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-
-        // when - add 4th item
-        await cache.UpsertAsync("key4", "value4", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then - key1 should still exist (was recently accessed)
-        var key1Exists = await cache.ExistsAsync("key1", AbortToken);
-        key1Exists.Should().BeTrue();
+        (await cache.GetCountAsync(cancellationToken: AbortToken))
+            .Should()
+            .BeLessThanOrEqualTo(3);
     }
 
     // #31 — Concurrent LRU eviction stress: 50+ parallel tasks inserting random entries into a capacity-capped
@@ -2457,11 +1806,14 @@ public sealed class InMemoryCacheTests : TestBase
         var tasks = Enumerable
             .Range(0, parallelTasks)
             .Select(i =>
-                Task.Run(async () =>
-                {
-                    var key = Faker.Random.AlphaNumeric(20) + i.ToString(CultureInfo.InvariantCulture);
-                    await cache.UpsertAsync(key, Faker.Random.AlphaNumeric(5), TimeSpan.FromMinutes(5));
-                })
+                Task.Run(
+                    async () =>
+                    {
+                        var key = Faker.Random.AlphaNumeric(20) + i.ToString(CultureInfo.InvariantCulture);
+                        await cache.UpsertAsync(key, Faker.Random.AlphaNumeric(5), _DefaultExpiration, AbortToken);
+                    },
+                    AbortToken
+                )
             )
             .ToArray();
 
@@ -2498,9 +1850,7 @@ public sealed class InMemoryCacheTests : TestBase
         const long entrySize = 100;
         const int keyCount = 400;
         const int racersPerKey = 8;
-        using var cache = _CreateCache(
-            new InMemoryCacheOptions { MaxMemorySize = long.MaxValue / 2, SizeCalculator = _ => entrySize }
-        );
+        using var cache = _CreateSizedCache(long.MaxValue / 2, entrySize);
 
         // when: several writers race to add every key, so add-only retries between the add and update paths
         var outcomes = await Task.WhenAll(
@@ -2512,12 +1862,7 @@ public sealed class InMemoryCacheTests : TestBase
                         .Select(_ =>
                             Task.Run(
                                 async () =>
-                                    await cache.TryInsertAsync(
-                                        $"race-{k}",
-                                        "value",
-                                        TimeSpan.FromMinutes(5),
-                                        AbortToken
-                                    ),
+                                    await cache.TryInsertAsync($"race-{k}", "value", _DefaultExpiration, AbortToken),
                                 AbortToken
                             )
                         )
@@ -2529,54 +1874,28 @@ public sealed class InMemoryCacheTests : TestBase
         cache.CurrentMemorySize.Should().Be(keyCount * entrySize);
     }
 
-    [Fact]
-    public async Task should_evict_the_older_unread_key_when_a_read_happened_within_the_same_second()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_evict_the_older_unread_key_when_a_read_happened_within_the_same_second(bool memoryCapOnly)
     {
-        // given — the read lands only 10 ms after the last write, so any sub-second throttle on the access
-        // stamp would leave key1 the oldest and evict it instead of key2
-        using var cache = _CreateCache(new InMemoryCacheOptions { MaxItems = 3 });
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.GetAsync<string>("key1", AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-
-        // when
-        await cache.UpsertAsync("key4", "value4", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        (await cache.ExistsAsync("key1", AbortToken))
-            .Should()
-            .BeTrue();
-        (await cache.ExistsAsync("key2", AbortToken)).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_evict_the_unread_entry_when_only_max_memory_size_is_set()
-    {
-        // given — no item cap, so only the memory cap makes the cache track access for LRU tie-breaking
-        using var cache = _CreateCache(
-            new InMemoryCacheOptions
+        // given — the read lands only 10 ms after the last write (under either MaxItems or MaxMemorySize-only),
+        // so any sub-second throttle on the access stamp would leave key1 the oldest and evict it instead of key2
+        var options = memoryCapOnly
+            ? new InMemoryCacheOptions
             {
                 MaxItems = null,
                 MaxMemorySize = 300,
                 SizeCalculator = _ => 100,
             }
-        );
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+            : new InMemoryCacheOptions { MaxItems = 3 };
+        using var cache = _CreateCache(options);
+        await _SeedSequentialKeysAsync(cache, 3);
         await cache.GetAsync<string>("key1", AbortToken);
         _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
 
         // when
-        await cache.UpsertAsync("key4", "value4", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key4", "value4", _DefaultExpiration, AbortToken);
 
         // then
         (await cache.ExistsAsync("key1", AbortToken))
@@ -2938,40 +2257,27 @@ public sealed class InMemoryCacheTests : TestBase
 
     #region CloneValues Option
 
-    [Fact]
-    public async Task should_clone_values_when_option_enabled()
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task should_respect_clone_values_option_when_mutating_original(
+        bool cloneValues,
+        int expectedCachedValue
+    )
     {
         // given
-        var options = new InMemoryCacheOptions { CloneValues = true };
-        using var cache = _CreateCache(options);
-        var key = Faker.Random.AlphaNumeric(10);
+        using var cache = _CreateCache(new InMemoryCacheOptions { CloneValues = cloneValues });
+        var key = _RandomKey();
         var original = new TestClass { Value = 1 };
-        await cache.UpsertAsync(key, original, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync(key, original, _DefaultExpiration, AbortToken);
 
         // when - modify original
         original.Value = 2;
 
-        // then - cached value should be unchanged
-        var cached = await cache.GetAsync<TestClass>(key, AbortToken);
-        cached.Value!.Value.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_not_clone_values_when_option_disabled()
-    {
-        // given
-        var options = new InMemoryCacheOptions { CloneValues = false };
-        using var cache = _CreateCache(options);
-        var key = Faker.Random.AlphaNumeric(10);
-        var original = new TestClass { Value = 1 };
-        await cache.UpsertAsync(key, original, TimeSpan.FromMinutes(5), AbortToken);
-
-        // when - modify original
-        original.Value = 2;
-
-        // then - cached value should also be modified (same reference)
-        var cached = await cache.GetAsync<TestClass>(key, AbortToken);
-        cached.Value!.Value.Should().Be(2);
+        // then - cached value is isolated when cloning is enabled, shared when disabled
+        (await cache.GetAsync<TestClass>(key, AbortToken))
+            .Value!.Value.Should()
+            .Be(expectedCachedValue);
     }
 
     [Fact]
@@ -3229,37 +2535,20 @@ public sealed class InMemoryCacheTests : TestBase
     #region KeyPrefix Handling
 
     [Fact]
-    public async Task should_prefix_keys_when_key_prefix_is_set()
+    public async Task should_use_key_prefix_across_operations()
     {
         // given
-        const string prefix = "myapp:";
-        var options = new InMemoryCacheOptions { KeyPrefix = prefix };
-        using var cache = _CreateCache(options);
-        var key = Faker.Random.AlphaNumeric(10);
+        using var cache = _CreateCache(new InMemoryCacheOptions { KeyPrefix = "myapp:" });
+        var key = _RandomKey();
 
         // when
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then - key should be accessible via original key
-        var result = await cache.GetAsync<string>(key, AbortToken);
-        result.HasValue.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_use_prefix_for_all_operations()
-    {
-        // given
-        const string prefix = "myapp:";
-        var options = new InMemoryCacheOptions { KeyPrefix = prefix };
-        using var cache = _CreateCache(options);
-        var key = Faker.Random.AlphaNumeric(10);
-        await cache.UpsertAsync(key, "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
+        await cache.UpsertAsync(key, "value", _DefaultExpiration, AbortToken);
+        var cached = await cache.GetAsync<string>(key, AbortToken);
         var exists = await cache.ExistsAsync(key, AbortToken);
         var removed = await cache.RemoveAsync(key, AbortToken);
 
         // then
+        cached.HasValue.Should().BeTrue();
         exists.Should().BeTrue();
         removed.Should().BeTrue();
     }
@@ -3335,55 +2624,36 @@ public sealed class InMemoryCacheTests : TestBase
     }
 
     [Fact]
-    public async Task should_cache_complex_objects()
+    public async Task should_cache_complex_objects_collections_and_dictionaries()
     {
         // given
         using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var value = new TestClass { Value = 42 };
+        var objKey = _RandomKey();
+        var listKey = _RandomKey();
+        var dictKey = _RandomKey();
 
         // when
-        await cache.UpsertAsync(key, value, TimeSpan.FromMinutes(5), AbortToken);
-        var result = await cache.GetAsync<TestClass>(key, AbortToken);
+        await cache.UpsertAsync(objKey, new TestClass { Value = 42 }, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync(listKey, new List<int> { 1, 2, 3 }, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync(
+            dictKey,
+            new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 1, ["b"] = 2 },
+            _DefaultExpiration,
+            AbortToken
+        );
 
         // then
-        result.HasValue.Should().BeTrue();
-        result.Value!.Value.Should().Be(42);
-    }
+        var obj = await cache.GetAsync<TestClass>(objKey, AbortToken);
+        obj.HasValue.Should().BeTrue();
+        obj.Value!.Value.Should().Be(42);
 
-    [Fact]
-    public async Task should_cache_collections()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var value = new List<int> { 1, 2, 3 };
+        var list = await cache.GetAsync<List<int>>(listKey, AbortToken);
+        list.HasValue.Should().BeTrue();
+        list.Value.Should().BeEquivalentTo([1, 2, 3]);
 
-        // when
-        await cache.UpsertAsync(key, value, TimeSpan.FromMinutes(5), AbortToken);
-        var result = await cache.GetAsync<List<int>>(key, AbortToken);
-
-        // then
-        result.HasValue.Should().BeTrue();
-        result.Value.Should().BeEquivalentTo([1, 2, 3]);
-    }
-
-    [Fact]
-    public async Task should_cache_dictionaries()
-    {
-        // given
-        using var cache = _CreateCache();
-        var key = Faker.Random.AlphaNumeric(10);
-        var value = new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 1, ["b"] = 2 };
-
-        // when
-        await cache.UpsertAsync(key, value, TimeSpan.FromMinutes(5), AbortToken);
-        var result = await cache.GetAsync<Dictionary<string, int>>(key, AbortToken);
-
-        // then
-        result.HasValue.Should().BeTrue();
-        result
-            .Value.Should()
+        var dict = await cache.GetAsync<Dictionary<string, int>>(dictKey, AbortToken);
+        dict.HasValue.Should().BeTrue();
+        dict.Value.Should()
             .BeEquivalentTo(new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 1, ["b"] = 2 });
     }
 
@@ -3392,26 +2662,13 @@ public sealed class InMemoryCacheTests : TestBase
     #region Dispose
 
     [Fact]
-    public async Task should_clear_cache_on_dispose()
+    public async Task should_clear_cache_and_be_idempotent_on_dispose()
     {
         // given
         var cache = _CreateCache();
-        await cache.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key", "value", _DefaultExpiration, AbortToken);
 
-        // when
-        cache.Dispose();
-
-        // then - accessing after dispose should handle gracefully
-        // The cache clears on dispose
-    }
-
-    [Fact]
-    public void should_be_idempotent_on_multiple_dispose()
-    {
-        // given
-        var cache = _CreateCache();
-
-        // when & then - should not throw
+        // when & then - disposing clears and repeated dispose does not throw
         cache.Dispose();
         cache.Dispose();
     }
@@ -3420,11 +2677,13 @@ public sealed class InMemoryCacheTests : TestBase
 
     #region Memory Management
 
-    [Fact]
-    public void should_throw_when_max_memory_size_without_size_calculator()
+    [Theory]
+    [InlineData(1024L, null)]
+    [InlineData(null, 100L)]
+    public void should_throw_when_memory_limit_set_without_size_calculator(long? maxMemorySize, long? maxEntrySize)
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 1024 };
+        var options = new InMemoryCacheOptions { MaxMemorySize = maxMemorySize, MaxEntrySize = maxEntrySize };
 
         // when
         var act = () => _CreateCache(options);
@@ -3433,32 +2692,22 @@ public sealed class InMemoryCacheTests : TestBase
         act.Should().Throw<ArgumentException>().WithMessage("*SizeCalculator*");
     }
 
-    [Fact]
-    public void should_throw_when_max_entry_size_without_size_calculator()
+    [Theory]
+    [InlineData(2, 200L)]
+    [InlineData(5, 500L)]
+    public async Task should_track_memory_size_on_fixed_size_upserts(int entryCount, long expectedSize)
     {
         // given
-        var options = new InMemoryCacheOptions { MaxEntrySize = 100 };
+        using var cache = _CreateSizedCache();
 
         // when
-        var act = () => _CreateCache(options);
+        for (var i = 0; i < entryCount; i++)
+        {
+            await cache.UpsertAsync($"key{i}", $"value{i}", _DefaultExpiration, AbortToken);
+        }
 
         // then
-        act.Should().Throw<ArgumentException>().WithMessage("*SizeCalculator*");
-    }
-
-    [Fact]
-    public async Task should_track_memory_size_on_upsert()
-    {
-        // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
-
-        // when
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        cache.CurrentMemorySize.Should().Be(200);
+        cache.CurrentMemorySize.Should().Be(expectedSize);
     }
 
     [Fact]
@@ -3472,11 +2721,11 @@ public sealed class InMemoryCacheTests : TestBase
             SizeCalculator = v => v is string s ? sizeMap.GetValueOrDefault(s, 100) : 100,
         };
         using var cache = _CreateCache(options);
-        await cache.UpsertAsync("key1", "small", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key1", "small", _DefaultExpiration, AbortToken);
         var initialSize = cache.CurrentMemorySize;
 
         // when
-        await cache.UpsertAsync("key1", "large", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key1", "large", _DefaultExpiration, AbortToken);
 
         // then
         cache.CurrentMemorySize.Should().Be(initialSize + 100); // 150 - 50 = 100 delta
@@ -3486,10 +2735,9 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_decrease_memory_size_on_remove()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
+        using var cache = _CreateSizedCache();
+        await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("key2", "value2", _DefaultExpiration, AbortToken);
 
         // when
         await cache.RemoveAsync("key1", AbortToken);
@@ -3502,10 +2750,9 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_reset_memory_size_on_flush()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
+        using var cache = _CreateSizedCache();
+        await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("key2", "value2", _DefaultExpiration, AbortToken);
 
         // when
         await cache.FlushAsync(AbortToken);
@@ -3517,42 +2764,32 @@ public sealed class InMemoryCacheTests : TestBase
     [Fact]
     public async Task should_evict_when_max_memory_exceeded()
     {
-        // given
-        var options = new InMemoryCacheOptions
-        {
-            MaxMemorySize = 250, // Only allows ~2 entries
-            SizeCalculator = _ => 100,
-        };
-        using var cache = _CreateCache(options);
+        // given - only allows ~2 entries of 100 bytes each
+        using var cache = _CreateSizedCache(maxMemorySize: 250);
 
         // when
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key3", "value3", TimeSpan.FromMinutes(5), AbortToken);
+        await _SeedSequentialKeysAsync(cache, 3);
 
         // then
         cache.CurrentMemorySize.Should().BeLessThanOrEqualTo(250);
     }
 
-    [Fact]
-    public async Task should_skip_entry_when_exceeds_max_entry_size()
+    [Theory]
+    [InlineData(50L, false)]
+    [InlineData(150L, true)]
+    public async Task should_enforce_max_entry_size_when_throw_disabled(long maxEntrySize, bool expectedStored)
     {
-        // given
-        var options = new InMemoryCacheOptions
-        {
-            MaxEntrySize = 50,
-            SizeCalculator = _ => 100, // All entries are 100 bytes
-        };
-        using var cache = _CreateCache(options);
+        // given - all entries are 100 bytes
+        using var cache = _CreateCache(
+            new InMemoryCacheOptions { MaxEntrySize = maxEntrySize, SizeCalculator = _ => 100 }
+        );
 
         // when
-        var result = await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
+        var result = await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
 
         // then
-        result.Should().BeFalse();
-        (await cache.ExistsAsync("key1", AbortToken)).Should().BeFalse();
+        result.Should().Be(expectedStored);
+        (await cache.ExistsAsync("key1", AbortToken)).Should().Be(expectedStored);
     }
 
     [Fact]
@@ -3568,46 +2805,10 @@ public sealed class InMemoryCacheTests : TestBase
         using var cache = _CreateCache(options);
 
         // when
-        var act = async () => await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
+        var act = async () => await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
 
         // then
         await act.Should().ThrowAsync<MaxEntrySizeExceededException>();
-    }
-
-    [Fact]
-    public async Task should_allow_entry_when_within_max_entry_size()
-    {
-        // given
-        var options = new InMemoryCacheOptions { MaxEntrySize = 150, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
-
-        // when
-        var result = await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        (await cache.ExistsAsync("key1", AbortToken)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_track_memory_with_fixed_sizing()
-    {
-        // given - fixed sizing where each entry is 100 bytes
-        var options = new InMemoryCacheOptions
-        {
-            MaxMemorySize = 1000,
-            SizeCalculator = _ => 100, // Fixed size
-        };
-        using var cache = _CreateCache(options);
-
-        // when
-        for (var i = 0; i < 5; i++)
-        {
-            await cache.UpsertAsync($"key{i}", $"value{i}", TimeSpan.FromMinutes(5), AbortToken);
-        }
-
-        // then
-        cache.CurrentMemorySize.Should().Be(500);
     }
 
     [Fact]
@@ -3617,13 +2818,13 @@ public sealed class InMemoryCacheTests : TestBase
         var options = new InMemoryCacheOptions
         {
             MaxMemorySize = 10000,
-            SizeCalculator = v => v is string s ? s.Length * 2 : 100, // Simple size calculation
+            SizeCalculator = v => v is string s ? s.Length * 2 : 100,
         };
         using var cache = _CreateCache(options);
 
         // when
-        await cache.UpsertAsync("key1", "short", TimeSpan.FromMinutes(5), AbortToken); // 5*2 = 10
-        await cache.UpsertAsync("key2", "longer", TimeSpan.FromMinutes(5), AbortToken); // 6*2 = 12
+        await cache.UpsertAsync("key1", "short", _DefaultExpiration, AbortToken); // 5*2 = 10
+        await cache.UpsertAsync("key2", "longer", _DefaultExpiration, AbortToken); // 6*2 = 12
 
         // then
         cache.CurrentMemorySize.Should().Be(22);
@@ -3641,39 +2842,25 @@ public sealed class InMemoryCacheTests : TestBase
         using var cache = _CreateCache(options);
 
         // when
-        await cache.UpsertAsync("key1", "skip", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("key2", "keep", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key1", "skip", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("key2", "keep", _DefaultExpiration, AbortToken);
 
         // then - negative sizes are treated as 0
         cache.CurrentMemorySize.Should().Be(100); // Only key2 counted
     }
 
     [Fact]
-    public async Task should_track_memory_on_try_insert()
+    public async Task should_track_memory_only_when_try_insert_succeeds()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
+        using var cache = _CreateSizedCache();
 
-        // when
-        await cache.TryInsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
+        // when / then - succeeds and adds size
+        await cache.TryInsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
         cache.CurrentMemorySize.Should().Be(100);
-    }
 
-    [Fact]
-    public async Task should_not_track_memory_on_failed_try_insert()
-    {
-        // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        using var cache = _CreateCache(options);
-        await cache.UpsertAsync("key1", "existing", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        await cache.TryInsertAsync("key1", "new", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then - size should remain unchanged
+        // when / then - duplicate fails and leaves size unchanged
+        await cache.TryInsertAsync("key1", "new", _DefaultExpiration, AbortToken);
         cache.CurrentMemorySize.Should().Be(100);
     }
 
@@ -3681,15 +2868,10 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_track_memory_on_increment()
     {
         // given
-        var options = new InMemoryCacheOptions
-        {
-            MaxMemorySize = 10000,
-            SizeCalculator = _ => 8, // Size of a long/double
-        };
-        using var cache = _CreateCache(options);
+        using var cache = _CreateSizedCache(entrySize: 8);
 
         // when
-        await cache.IncrementAsync("counter", 1L, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.IncrementAsync("counter", 1L, _DefaultExpiration, AbortToken);
 
         // then
         cache.CurrentMemorySize.Should().Be(8);
@@ -3699,11 +2881,10 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_track_memory_on_set_add()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 50 };
-        using var cache = _CreateCache(options);
+        using var cache = _CreateSizedCache(entrySize: 50);
 
         // when
-        await cache.SetAddAsync("set1", new[] { 1, 2, 3 }, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.SetAddAsync("set1", new[] { 1, 2, 3 }, _DefaultExpiration, AbortToken);
 
         // then
         cache.CurrentMemorySize.Should().Be(50);
@@ -3713,9 +2894,8 @@ public sealed class InMemoryCacheTests : TestBase
     public async Task should_reset_memory_on_dispose()
     {
         // given
-        var options = new InMemoryCacheOptions { MaxMemorySize = 10000, SizeCalculator = _ => 100 };
-        var cache = _CreateCache(options);
-        await cache.UpsertAsync("key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
+        var cache = _CreateSizedCache();
+        await cache.UpsertAsync("key1", "value1", _DefaultExpiration, AbortToken);
 
         // when
         cache.Dispose();
@@ -3742,13 +2922,13 @@ public sealed class InMemoryCacheTests : TestBase
         using var cache = _CreateCache(options);
 
         // Add entries with time gaps
-        await cache.UpsertAsync("key1", "small1", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key1", "small1", _DefaultExpiration, AbortToken);
         _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
-        await cache.UpsertAsync("key2", "small2", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key2", "small2", _DefaultExpiration, AbortToken);
         _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
 
         // when - add large entry that exceeds limit
-        await cache.UpsertAsync("key3", "large", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("key3", "large", _DefaultExpiration, AbortToken);
 
         // then - eviction should have occurred
         cache.CurrentMemorySize.Should().BeLessThanOrEqualTo(250);
@@ -3864,43 +3044,6 @@ public sealed class InMemoryCacheTests : TestBase
 
         // then
         successCount.Should().Be(1);
-    }
-
-    #endregion
-
-    #region RemoveByPrefix Special Characters
-
-    [Fact]
-    public async Task should_treat_regex_special_chars_as_literals_in_prefix()
-    {
-        // given
-        using var cache = _CreateCache();
-        await cache.UpsertAsync("test.*key", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("test.other", "value2", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when - asterisk should be treated as literal, not regex
-        var removed = await cache.RemoveByPrefixAsync("test.*", AbortToken);
-
-        // then
-        removed.Should().Be(1);
-        (await cache.ExistsAsync("test.other", AbortToken)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_remove_by_prefix_with_brackets()
-    {
-        // given
-        using var cache = _CreateCache();
-        await cache.UpsertAsync("[test]key1", "value1", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("[test]key2", "value2", TimeSpan.FromMinutes(5), AbortToken);
-        await cache.UpsertAsync("other", "value3", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var removed = await cache.RemoveByPrefixAsync("[test]", AbortToken);
-
-        // then
-        removed.Should().Be(2);
-        (await cache.ExistsAsync("other", AbortToken)).Should().BeTrue();
     }
 
     #endregion

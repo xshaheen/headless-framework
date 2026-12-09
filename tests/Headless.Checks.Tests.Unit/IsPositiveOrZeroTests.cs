@@ -36,20 +36,13 @@ public sealed class IsPositiveOrZeroTests
         TimeSpan,
     }
 
-    // Serializable enum discriminator (xUnit1045) instead of a mixed-type TheoryData<object>; each
-    // kind is mapped to the typed guard call inside the test so Test Explorer can enumerate the rows.
-    public static readonly TheoryData<NumericKind> NegativeData =
-    [
-        NumericKind.Short,
-        NumericKind.Int,
-        NumericKind.Long,
-        NumericKind.Float,
-        NumericKind.Double,
-        NumericKind.TimeSpan,
-    ];
-
     [Theory]
-    [MemberData(nameof(NegativeData))]
+    [InlineData(NumericKind.Short)]
+    [InlineData(NumericKind.Int)]
+    [InlineData(NumericKind.Long)]
+    [InlineData(NumericKind.Float)]
+    [InlineData(NumericKind.Double)]
+    [InlineData(NumericKind.TimeSpan)]
     public void should_throw_argument_out_of_range_exception_when_is_positive_or_zero_negative(NumericKind kind)
     {
         Action action = kind switch
@@ -59,8 +52,7 @@ public sealed class IsPositiveOrZeroTests
             NumericKind.Long => () => Argument.IsPositiveOrZero(-5L),
             NumericKind.Float => () => Argument.IsPositiveOrZero(-5.5f),
             NumericKind.Double => () => Argument.IsPositiveOrZero(-7.5),
-            NumericKind.TimeSpan => () =>
-                Argument.IsPositiveOrZero(TimeSpan.Parse("-00:00:10", CultureInfo.InvariantCulture)),
+            NumericKind.TimeSpan => () => Argument.IsPositiveOrZero(TimeSpan.FromSeconds(-10)),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 

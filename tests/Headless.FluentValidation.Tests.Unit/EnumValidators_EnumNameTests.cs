@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using FluentValidation.TestHelper;
 
 namespace Tests;
 
@@ -14,132 +13,37 @@ public sealed class EnumValidatorsEnumNameTests
         Blue,
     }
 
-    private sealed class Model
-    {
-        public string? Value { get; init; }
-    }
+    private static readonly InlineValidator<Box<string?>> _CaseSensitive = ValidatorAssert.Rule<string?>(r =>
+        r.EnumName(typeof(Color))
+    );
 
-    private sealed class ModelValidator : AbstractValidator<Model>
-    {
-        public ModelValidator()
-        {
-            RuleFor(x => x.Value).EnumName(typeof(Color));
-        }
-    }
-
-    private sealed class IgnoreCaseModelValidator : AbstractValidator<Model>
-    {
-        public IgnoreCaseModelValidator()
-        {
-            RuleFor(x => x.Value).EnumName(typeof(Color), ignoreCase: true);
-        }
-    }
-
-    #region Valid Names (case-sensitive)
+    private static readonly InlineValidator<Box<string?>> _CaseInsensitive = ValidatorAssert.Rule<string?>(r =>
+        r.EnumName(typeof(Color), ignoreCase: true)
+    );
 
     [Theory]
-    [InlineData("Red")]
-    [InlineData("Green")]
-    [InlineData("Blue")]
-    public void should_not_have_error_when_string_is_valid_enum_name(string value)
+    [InlineData(false, null, true)]
+    [InlineData(false, "Red", true)]
+    [InlineData(false, "Green", true)]
+    [InlineData(false, "Blue", true)]
+    [InlineData(false, "red", false)]
+    [InlineData(false, "RED", false)]
+    [InlineData(false, "Yellow", false)]
+    [InlineData(false, "0", false)]
+    [InlineData(false, "1", false)]
+    [InlineData(false, "", false)]
+    [InlineData(false, " ", false)]
+    [InlineData(true, "red", true)]
+    [InlineData(true, "RED", true)]
+    [InlineData(true, "green", true)]
+    [InlineData(true, "Blue", true)]
+    [InlineData(true, "Yellow", false)]
+    [InlineData(true, "purple", false)]
+    [InlineData(true, "0", false)]
+    [InlineData(true, "", false)]
+    public void should_validate_enum_name(bool ignoreCase, string? value, bool isValid)
     {
-        var validator = new ModelValidator();
-        var model = new Model { Value = value };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldNotHaveValidationErrorFor(x => x.Value);
+        var validator = ignoreCase ? _CaseInsensitive : _CaseSensitive;
+        validator.AssertValid(value, isValid, "g:invalid_enum_name");
     }
-
-    #endregion
-
-    #region Invalid Names (case-sensitive)
-
-    [Theory]
-    [InlineData("red")]
-    [InlineData("RED")]
-    [InlineData("Yellow")]
-    [InlineData("0")]
-    [InlineData("1")]
-    [InlineData("")]
-    [InlineData(" ")]
-    public void should_have_error_when_string_is_not_valid_enum_name(string value)
-    {
-        var validator = new ModelValidator();
-        var model = new Model { Value = value };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldHaveValidationErrorFor(x => x.Value);
-    }
-
-    #endregion
-
-    #region Valid Names (case-insensitive)
-
-    [Theory]
-    [InlineData("red")]
-    [InlineData("RED")]
-    [InlineData("green")]
-    [InlineData("Blue")]
-    public void should_not_have_error_when_string_is_valid_enum_name_ignoring_case(string value)
-    {
-        var validator = new IgnoreCaseModelValidator();
-        var model = new Model { Value = value };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldNotHaveValidationErrorFor(x => x.Value);
-    }
-
-    #endregion
-
-    #region Invalid Names (case-insensitive)
-
-    [Theory]
-    [InlineData("Yellow")]
-    [InlineData("purple")]
-    [InlineData("0")]
-    [InlineData("")]
-    public void should_have_error_when_string_is_not_valid_enum_name_ignoring_case(string value)
-    {
-        var validator = new IgnoreCaseModelValidator();
-        var model = new Model { Value = value };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldHaveValidationErrorFor(x => x.Value);
-    }
-
-    #endregion
-
-    #region Null Value
-
-    [Fact]
-    public void should_not_have_error_when_value_is_null()
-    {
-        var validator = new ModelValidator();
-        var model = new Model { Value = null };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldNotHaveValidationErrorFor(x => x.Value);
-    }
-
-    #endregion
-
-    #region Error Code
-
-    [Fact]
-    public void should_have_correct_error_code()
-    {
-        var validator = new ModelValidator();
-        var model = new Model { Value = "Yellow" };
-
-        var result = validator.TestValidate(model);
-
-        result.ShouldHaveValidationErrorFor(x => x.Value).WithErrorCode("g:invalid_enum_name");
-    }
-
-    #endregion
 }

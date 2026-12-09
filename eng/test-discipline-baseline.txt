@@ -304,4 +304,3 @@ wall-clock 4 tests/Headless.Tus.S3.Tests.Integration/Store/TusS3StoreTests.cs
 wall-clock 12 tests/Headless.Tus.Tests.Harness/TusExpirationConformanceTestsBase.cs
 wall-clock 4 tests/Headless.Tus.Tests.Harness/TusStoreConformanceTestsBase.cs
 wall-clock 2 tests/Headless.Tus.Tests.Unit/Azure/TusAzureFileTests.cs
-wall-clock 2 tests/Headless.Tus.Tests.Unit/Azure/TusAzureMetadataTests.cs

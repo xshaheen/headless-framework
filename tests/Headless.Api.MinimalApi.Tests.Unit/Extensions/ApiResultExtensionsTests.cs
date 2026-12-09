@@ -16,63 +16,52 @@ namespace Tests.Extensions;
 
 public sealed class ApiResultExtensionsTests : TestBase
 {
-    [Fact]
-    public void should_publish_only_the_success_response_for_valued_results()
+    #region OpenAPI metadata
+
+    [Theory]
+    [InlineData("valued", StatusCodes.Status200OK, true, "application/json")]
+    [InlineData("unit", StatusCodes.Status204NoContent, false, "")]
+    [InlineData("async-valued", StatusCodes.Status200OK, false, null)]
+    public void should_publish_only_the_success_response_metadata(
+        string endpointKind,
+        int expectedStatus,
+        bool assertStringType,
+        string? expectedContentType
+    )
     {
         // given
         var builder = _CreateEndpointBuilder();
+        Delegate endpoint = endpointKind switch
+        {
+            "valued" => (Func<ApiResultHttpResult<string>>)_GenericEndpoint,
+            "unit" => (Func<ApiResultHttpResult>)_UnitEndpoint,
+            "async-valued" => (Func<Task<ApiResultHttpResult<string>>>)_GenericAsyncEndpoint,
+            _ => throw new ArgumentOutOfRangeException(nameof(endpointKind), endpointKind, message: null),
+        };
 
         // when
-        _ = RequestDelegateFactory.Create(
-            (Func<ApiResultHttpResult<string>>)_GenericEndpoint,
-            new RequestDelegateFactoryOptions { EndpointBuilder = builder }
-        );
+        _ = RequestDelegateFactory.Create(endpoint, new RequestDelegateFactoryOptions { EndpointBuilder = builder });
 
         // then
-        var responses = builder.Metadata.OfType<IProducesResponseTypeMetadata>().ToList();
-        responses.Select(response => response.StatusCode).Should().Equal([200]);
-        var success = responses.Single(response => response.StatusCode == 200);
-        success.Type.Should().Be<string>();
-        success.ContentTypes.Should().Equal("application/json");
+        var response = builder.Metadata.OfType<IProducesResponseTypeMetadata>().Should().ContainSingle().Subject;
+        response.StatusCode.Should().Be(expectedStatus);
+
+        if (assertStringType)
+        {
+            response.Type.Should().Be<string>();
+        }
+
+        if (expectedContentType is "")
+        {
+            response.ContentTypes.Should().BeEmpty();
+        }
+        else if (expectedContentType is not null)
+        {
+            response.ContentTypes.Should().Equal(expectedContentType);
+        }
     }
 
-    [Fact]
-    public void should_publish_only_the_success_response_for_unit_results()
-    {
-        // given
-        var builder = _CreateEndpointBuilder();
-
-        // when
-        _ = RequestDelegateFactory.Create(
-            (Func<ApiResultHttpResult>)_UnitEndpoint,
-            new RequestDelegateFactoryOptions { EndpointBuilder = builder }
-        );
-
-        // then
-        var responses = builder.Metadata.OfType<IProducesResponseTypeMetadata>().ToList();
-        responses.Select(response => response.StatusCode).Should().Equal([204]);
-        responses.Single(response => response.StatusCode == 204).ContentTypes.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_publish_openapi_metadata_for_async_valued_results()
-    {
-        // given
-        var builder = _CreateEndpointBuilder();
-
-        // when
-        _ = RequestDelegateFactory.Create(
-            (Func<Task<ApiResultHttpResult<string>>>)_GenericAsyncEndpoint,
-            new RequestDelegateFactoryOptions { EndpointBuilder = builder }
-        );
-
-        // then
-        builder
-            .Metadata.OfType<IProducesResponseTypeMetadata>()
-            .Select(response => response.StatusCode)
-            .Should()
-            .Equal([200]);
-    }
+    #endregion
 
     #region Error description localization
 
@@ -109,117 +98,80 @@ public sealed class ApiResultExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResult<T> Tests
+    #region ApiResult<T> and ApiResult Tests
 
-    [Fact]
-    public void should_return_ok_with_value_when_success()
+    [Theory]
+    [InlineData(true, true, StatusCodes.Status200OK)]
+    [InlineData(true, false, StatusCodes.Status409Conflict)]
+    [InlineData(false, true, StatusCodes.Status204NoContent)]
+    [InlineData(false, false, StatusCodes.Status409Conflict)]
+    public void should_convert_api_result_to_http_result(bool hasValue, bool isSuccess, int expectedStatus)
     {
         // given
-        const string expectedValue = "test-value";
-        var result = ApiResult<string>.Ok(expectedValue);
+        var error = new ConflictError("test:error", "Test error message");
 
         // when
-        var httpResult = result.ToHttpResult();
+        IResult httpResult = (hasValue, isSuccess) switch
+        {
+            (true, true) => ApiResult<string>.Ok("test-value").ToHttpResult(),
+            (true, false) => ApiResult<string>.Fail(error).ToHttpResult(),
+            (false, true) => ApiResult.Ok().ToHttpResult(),
+            (false, false) => ApiResult.Fail(error).ToHttpResult(),
+        };
 
         // then
-        httpResult.Should().BeOfType<ApiResultHttpResult<string>>();
-        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(StatusCodes.Status200OK);
-        ((IValueHttpResult)httpResult).Value.Should().Be(expectedValue);
+        httpResult.Should().BeOfType(hasValue ? typeof(ApiResultHttpResult<string>) : typeof(ApiResultHttpResult));
+        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(expectedStatus);
+
+        if (hasValue && isSuccess)
+        {
+            ((IValueHttpResult)httpResult).Value.Should().Be("test-value");
+        }
     }
 
-    [Fact]
-    public void should_return_problem_when_error_for_generic_result()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_throw_clear_error_when_mapping_default_result(bool hasValue)
     {
-        // given
-        var result = ApiResult<string>.Fail(new ConflictError("test:error", "Test error message"));
-
         // when
-        var httpResult = result.ToHttpResult();
+        Action action = hasValue
+            ? () => _ = default(ApiResult<string>).ToHttpResult()
+            : () => _ = default(ApiResult).ToHttpResult();
 
         // then
-        httpResult.Should().BeOfType<ApiResultHttpResult<string>>();
-        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(StatusCodes.Status409Conflict);
-    }
-
-    #endregion
-
-    #region ApiResult (void) Tests
-
-    [Fact]
-    public void should_return_no_content_when_success()
-    {
-        // given
-        var result = ApiResult.Ok();
-
-        // when
-        var httpResult = result.ToHttpResult();
-
-        // then
-        httpResult.Should().BeOfType<ApiResultHttpResult>();
-        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(StatusCodes.Status204NoContent);
-    }
-
-    [Fact]
-    public void should_return_problem_when_error_for_void_result()
-    {
-        // given
-        var result = ApiResult.Fail(new ConflictError("test:error", "Test error message"));
-
-        // when
-        var httpResult = result.ToHttpResult();
-
-        // then
-        httpResult.Should().BeOfType<ApiResultHttpResult>();
-        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        action.Should().Throw<InvalidOperationException>();
     }
 
     #endregion
 
     #region ApiResultError Mapping Tests
 
-    [Fact]
-    public void should_map_not_found_error_to_404()
+    [Theory]
+    [InlineData("not-found", StatusCodes.Status404NotFound)]
+    [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
+    [InlineData("forbidden", StatusCodes.Status403Forbidden)]
+    [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
+    [InlineData("aggregate", StatusCodes.Status409Conflict)]
+    [InlineData("conflict", StatusCodes.Status409Conflict)]
+    [InlineData("unknown", StatusCodes.Status409Conflict)]
+    public void should_map_error_to_problem_http_result_with_expected_status(string errorCase, int expectedStatus)
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var error = new NotFoundError { Entity = "User", Key = "123" };
+        var error = _CreateErrorCase(errorCase);
 
         // when
         var httpResult = error.ToHttpResult(_RequestFor(creator));
 
         // then
         httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-    }
+        httpResult.StatusCode.Should().Be(expectedStatus);
 
-    [Fact]
-    public void should_map_validation_error_to_422()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = ValidationError.FromFields(("Name", "Name is required"));
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
-    }
-
-    [Fact]
-    public void should_map_forbidden_error_to_403()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied"));
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        if (string.Equals(errorCase, "not-found", StringComparison.Ordinal))
+        {
+            creator.Received(1).EntityNotFound();
+        }
     }
 
     [Fact]
@@ -237,21 +189,6 @@ public sealed class ApiResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_map_unauthorized_error_to_401()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = UnauthorizedError.Instance;
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
-    }
-
-    [Fact]
     public void should_preserve_unauthorized_descriptor_when_mapping_to_401()
     {
         // given
@@ -263,39 +200,6 @@ public sealed class ApiResultExtensionsTests : TestBase
 
         // then
         creator.Received(1).Unauthorized(error: descriptor);
-    }
-
-    [Fact]
-    public void should_map_aggregate_error_to_409()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
-        };
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-    }
-
-    [Fact]
-    public void should_map_conflict_error_to_409()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new ConflictError("duplicate:email", "Email already exists");
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
     }
 
     [Fact]
@@ -323,10 +227,9 @@ public sealed class ApiResultExtensionsTests : TestBase
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var error = new OrderLockedError(OrderId: 42);
 
         // when
-        _ = error.ToHttpResult(_RequestFor(creator));
+        _ = new OrderLockedError(OrderId: 42).ToHttpResult(_RequestFor(creator));
 
         // then
         creator
@@ -341,16 +244,19 @@ public sealed class ApiResultExtensionsTests : TestBase
             );
     }
 
-    [Fact]
-    public void should_map_aggregate_of_validation_errors_to_422()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_map_validation_aggregate_to_422(bool nested)
     {
         // given
         var creator = _CreateProblemDetailsCreator();
+        ApiResultError first = ValidationError.FromFields(("email", "Email is required"));
         var error = new AggregateError
         {
             Errors =
             [
-                ValidationError.FromFields(("email", "Email is required")),
+                nested ? new AggregateError { Errors = [first] } : first,
                 ValidationError.FromFields(("name", "Name is required")),
             ],
         };
@@ -369,34 +275,6 @@ public sealed class ApiResultExtensionsTests : TestBase
             .UnprocessableEntity(
                 Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(actual =>
                     actual.Count == 2 && actual.ContainsKey("email") && actual.ContainsKey("name")
-                )
-            );
-    }
-
-    [Fact]
-    public void should_map_nested_validation_aggregate_to_422()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                new AggregateError { Errors = [ValidationError.FromFields(("email", "Email is required"))] },
-                ValidationError.FromFields(("name", "Name is required")),
-            ],
-        };
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
-        creator
-            .Received(1)
-            .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(actual =>
-                    actual.ContainsKey("email") && actual.ContainsKey("name")
                 )
             );
     }
@@ -421,61 +299,6 @@ public sealed class ApiResultExtensionsTests : TestBase
         // then
         httpResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
         creator.Received(1).Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Count == 2));
-    }
-
-    [Fact]
-    public void should_throw_clear_error_when_mapping_default_result()
-    {
-        // given
-        // when
-        var action = () => default(ApiResult).ToHttpResult();
-
-        // then
-        action.Should().Throw<InvalidOperationException>();
-    }
-
-    [Fact]
-    public void should_throw_clear_error_when_mapping_default_generic_result()
-    {
-        // given
-        // when
-        var action = () => default(ApiResult<string>).ToHttpResult();
-
-        // then
-        action.Should().Throw<InvalidOperationException>();
-    }
-
-    [Fact]
-    public void should_map_unknown_error_to_409()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = ApiResultError.Custom("custom:error", "Custom error message");
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-    }
-
-    #endregion
-
-    #region Edge Cases
-
-    [Fact]
-    public void should_invoke_entity_not_found_factory_for_not_found_error()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new NotFoundError { Entity = "Order", Key = "ORD-456" };
-
-        // when
-        _ = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        creator.Received(1).EntityNotFound();
     }
 
     [Fact]
@@ -533,30 +356,6 @@ public sealed class ApiResultExtensionsTests : TestBase
             );
     }
 
-    #endregion
-
-    #region Helper Methods
-
-    // Resolves the real creator through the public registration so the test also proves that a
-    // localizer registered by the application replaces the framework's no-op default.
-    private static IProblemDetailsCreator _CreateLocalizingCreator(IErrorDescriptionLocalizer localizer)
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(Substitute.For<IBuildInformationAccessor>());
-        services.AddHttpContextAccessor();
-        services.AddSingleton(localizer);
-        services.AddHeadlessProblemDetails();
-
-        return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
-    }
-
-    private sealed class OutOfStockLocalizer : IErrorDescriptionLocalizer
-    {
-        public string? Localize(ErrorDescriptor error) =>
-            string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
-    }
-
     [Fact]
     public void should_map_an_error_the_application_mapped_with_its_status()
     {
@@ -577,6 +376,48 @@ public sealed class ApiResultExtensionsTests : TestBase
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
             .Be("app:quota");
+    }
+
+    #endregion
+
+    #region Helper Methods
+
+    private static ApiResultError _CreateErrorCase(string errorCase)
+    {
+        return errorCase switch
+        {
+            "not-found" => new NotFoundError { Entity = "User", Key = "123" },
+            "validation" => ValidationError.FromFields(("Name", "Name is required")),
+            "forbidden" => new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied")),
+            "unauthorized" => UnauthorizedError.Instance,
+            "aggregate" => new AggregateError
+            {
+                Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
+            },
+            "conflict" => new ConflictError("duplicate:email", "Email already exists"),
+            "unknown" => ApiResultError.Custom("custom:error", "Custom error message"),
+            _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
+        };
+    }
+
+    // Resolves the real creator through the public registration so the test also proves that a
+    // localizer registered by the application replaces the framework's no-op default.
+    private static IProblemDetailsCreator _CreateLocalizingCreator(IErrorDescriptionLocalizer localizer)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(Substitute.For<IBuildInformationAccessor>());
+        services.AddHttpContextAccessor();
+        services.AddSingleton(localizer);
+        services.AddHeadlessProblemDetails();
+
+        return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
+    }
+
+    private sealed class OutOfStockLocalizer : IErrorDescriptionLocalizer
+    {
+        public string? Localize(ErrorDescriptor error) =>
+            string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
     private sealed record QuotaError : ApiResultError

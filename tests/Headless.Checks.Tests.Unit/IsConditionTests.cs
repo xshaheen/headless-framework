@@ -7,24 +7,34 @@ namespace Tests;
 public sealed class IsConditionTests
 {
     [Fact]
-    public void should_not_throw_when_is_condition_is_true()
+    public void should_not_throw_when_conditions_match()
     {
         Argument.IsTrue(1 < 2);
+        Argument.IsFalse(1 > 2);
     }
 
     [Fact]
-    public void should_throw_when_is_condition_is_false()
+    public void should_throw_when_conditions_fail()
     {
         const int value = 5;
-        var action = () => Argument.IsTrue(value > 10);
-        var actionWithMessage = () => Argument.IsTrue(value > 10, "value too small");
 
-        action
+        ((Action)(() => Argument.IsTrue(value > 10)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage("The condition \"value > 10\" must be true. (Parameter 'value > 10')");
+        ((Action)(() => Argument.IsTrue(value > 10, "value too small")))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage("value too small*");
 
-        actionWithMessage.Should().ThrowExactly<ArgumentException>().WithMessage("value too small*");
+        ((Action)(() => Argument.IsFalse(value < 10)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage("The condition \"value < 10\" must be false. (Parameter 'value < 10')");
+        ((Action)(() => Argument.IsFalse(value < 10, "value too large")))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage("value too large*");
     }
 
     [Fact]
@@ -42,17 +52,15 @@ public sealed class IsConditionTests
     {
         const int value = 5;
         const int minimum = 10;
-        var action = () => Argument.IsTrue(value > minimum, $"{value} is below {minimum}.", nameof(value));
-        var actionWithCapturedName = () => Argument.IsTrue(value > minimum, $"{value} is below {minimum}.");
 
-        action
+        ((Action)(() => Argument.IsTrue(value > minimum, $"{value} is below {minimum}.", nameof(value))))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage("5 is below 10. (Parameter 'value')")
             .Which.ParamName.Should()
             .Be("value");
 
-        actionWithCapturedName
+        ((Action)(() => Argument.IsTrue(value > minimum, $"{value} is below {minimum}.")))
             .Should()
             .ThrowExactly<ArgumentException>()
             .Which.ParamName.Should()
@@ -60,25 +68,4 @@ public sealed class IsConditionTests
     }
 
     private static int _CountFormat(ref int formatted) => ++formatted;
-
-    [Fact]
-    public void should_not_throw_when_is_false_condition_is_false()
-    {
-        Argument.IsFalse(1 > 2);
-    }
-
-    [Fact]
-    public void should_throw_when_is_false_condition_is_true()
-    {
-        const int value = 5;
-        var action = () => Argument.IsFalse(value < 10);
-        var actionWithMessage = () => Argument.IsFalse(value < 10, "value too large");
-
-        action
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage("The condition \"value < 10\" must be false. (Parameter 'value < 10')");
-
-        actionWithMessage.Should().ThrowExactly<ArgumentException>().WithMessage("value too large*");
-    }
 }

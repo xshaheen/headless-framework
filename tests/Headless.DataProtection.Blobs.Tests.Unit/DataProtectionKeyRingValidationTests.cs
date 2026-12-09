@@ -27,20 +27,17 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
     {
         // given: a provisioned key ring.
         var stored = await _SeedKeyRingAsync();
-        var services = _CreateServices();
         var storage = InMemoryKeyStorage.Fake(stored);
         var manager = _Manager();
-        services.AddDataProtection().PersistKeysToBlobStorage(storage, manager).ValidateKeyRing();
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildWarmupProvider(storage, manager);
 
         // when
         await _GetWarmup(provider).WarmUpAsync(AbortToken);
 
         // then: one existence read and the key-ring read; nothing created, uploaded, or deleted.
         await manager.Received(1).ContainerExistsAsync("DataProtection", Arg.Any<CancellationToken>());
-        await manager.DidNotReceiveWithAnyArgs().EnsureContainerAsync(default!, CancellationToken.None);
-        await storage.Received().ListAsync(Arg.Any<BlobQuery>(), Arg.Any<CancellationToken>());
+        await manager.DidNotReceiveWithAnyArgs().EnsureContainerAsync(default!, AbortToken);
+        await storage.ReceivedWithAnyArgs().ListAsync(default!, AbortToken);
         _AssertNothingWritten(storage);
     }
 
@@ -48,14 +45,8 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
     public async Task should_fail_naming_resources_provision_without_reading_keys_when_the_container_is_missing()
     {
         // given
-        var services = _CreateServices();
         var storage = InMemoryKeyStorage.Fake();
-        services
-            .AddDataProtection()
-            .PersistKeysToBlobStorage(storage, _Manager(containerExists: false))
-            .ValidateKeyRing();
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildWarmupProvider(storage, _Manager(containerExists: false));
         var sut = _GetWarmup(provider);
 
         // when
@@ -67,7 +58,7 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*'DataProtection' blob container does not exist*")
             .WithMessage("*resources provision -k DataProtectionKeys*");
-        await storage.DidNotReceiveWithAnyArgs().ListAsync(default!, CancellationToken.None);
+        await storage.DidNotReceiveWithAnyArgs().ListAsync(default!, AbortToken);
     }
 
     [Fact]
@@ -75,11 +66,8 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
     {
         // given: a fresh deployment whose provision step never ran. AutoGenerateKeys keeps its default (true), which
         // used to make the validation create and upload the first key itself.
-        var services = _CreateServices();
         var storage = InMemoryKeyStorage.Fake();
-        services.AddDataProtection().PersistKeysToBlobStorage(storage, _Manager()).ValidateKeyRing();
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildWarmupProvider(storage);
 
         // when
         var act = async () => await _GetWarmup(provider).WarmUpAsync(AbortToken);
@@ -96,10 +84,7 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
     public async Task should_throw_actionable_error_with_cause_when_the_store_cannot_be_read_and_mode_is_gate_readiness()
     {
         // given
-        var services = _CreateServices();
-        services.AddDataProtection().PersistKeysToBlobStorage(_CreateUnreadableStorage(), _Manager()).ValidateKeyRing();
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildWarmupProvider(_CreateUnreadableStorage());
 
         // when
         var act = async () => await _GetWarmup(provider).WarmUpAsync(AbortToken);
@@ -114,18 +99,19 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
             .WithMessage("*Simulated read failure*");
     }
 
-    [Fact]
-    public async Task should_log_critical_and_complete_without_gating_when_the_store_cannot_be_read_and_mode_is_log_only()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_log_critical_and_complete_without_gating_when_mode_is_log_only(bool unreadableStore)
     {
-        // given
-        var services = _CreateServices();
-        var logger = _RegisterCapturingLogger(services);
-        services
-            .AddDataProtection()
-            .PersistKeysToBlobStorage(_CreateUnreadableStorage(), _Manager())
-            .ValidateKeyRing(options => options.Check = KeyRingCheck.LogOnly);
-
-        await using var provider = services.BuildServiceProvider();
+        // given: either an unreadable store or an empty key ring under LogOnly mode.
+        var storage = unreadableStore ? _CreateUnreadableStorage() : InMemoryKeyStorage.Fake();
+        ILogger? logger = null;
+        await using var provider = _BuildWarmupProvider(
+            storage,
+            configure: options => options.Check = KeyRingCheck.LogOnly,
+            configureServices: services => logger = _RegisterCapturingLogger(services)
+        );
         var sut = _GetWarmup(provider);
 
         // when
@@ -134,51 +120,29 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
         // then: the warm-up completes (so the runner never retries it) and the failure is logged at Critical.
         sut.GatesReadiness.Should().BeFalse();
         await act.Should().NotThrowAsync();
-        _CriticalCount(logger).Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_log_critical_when_the_key_ring_is_empty_and_mode_is_log_only()
-    {
-        // given
-        var services = _CreateServices();
-        var logger = _RegisterCapturingLogger(services);
-        services
-            .AddDataProtection()
-            .PersistKeysToBlobStorage(InMemoryKeyStorage.Fake(), _Manager())
-            .ValidateKeyRing(options => options.Check = KeyRingCheck.LogOnly);
-
-        await using var provider = services.BuildServiceProvider();
-
-        // when
-        var act = async () => await _GetWarmup(provider).WarmUpAsync(AbortToken);
-
-        // then
-        await act.Should().NotThrowAsync();
-        _CriticalCount(logger).Should().Be(1);
+        _CriticalCount(logger!).Should().Be(1);
     }
 
     [Fact]
     public async Task should_propagate_cancellation_when_the_host_stops_during_validation()
     {
         // given: LogOnly would swallow a validation failure, but a stop request is not one.
-        var services = _CreateServices();
-        var logger = _RegisterCapturingLogger(services);
         var manager = _Manager();
         manager
-            .ContainerExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+            .ContainerExistsAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 call.Arg<CancellationToken>().ThrowIfCancellationRequested();
 
                 return ValueTask.FromResult(true);
             });
-        services
-            .AddDataProtection()
-            .PersistKeysToBlobStorage(InMemoryKeyStorage.Fake(), manager)
-            .ValidateKeyRing(options => options.Check = KeyRingCheck.LogOnly);
-
-        await using var provider = services.BuildServiceProvider();
+        ILogger? logger = null;
+        await using var provider = _BuildWarmupProvider(
+            InMemoryKeyStorage.Fake(),
+            manager,
+            configure: options => options.Check = KeyRingCheck.LogOnly,
+            configureServices: services => logger = _RegisterCapturingLogger(services)
+        );
         using var stopping = new CancellationTokenSource();
         await stopping.CancelAsync();
 
@@ -187,7 +151,7 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
-        _CriticalCount(logger).Should().Be(0);
+        _CriticalCount(logger!).Should().Be(0);
     }
 
     [Fact]
@@ -336,6 +300,29 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
         services.AddLogging(logging => logging.AddProvider(LoggerProvider));
 
         return services;
+    }
+
+    private ServiceProvider _BuildWarmupProvider(
+        IBlobStorage storage,
+        IBlobContainerManager? manager = null,
+        Action<DataProtectionKeyRingValidationOptions>? configure = null,
+        Action<ServiceCollection>? configureServices = null
+    )
+    {
+        var services = _CreateServices();
+        configureServices?.Invoke(services);
+        var builder = services.AddDataProtection().PersistKeysToBlobStorage(storage, manager ?? _Manager());
+
+        if (configure is null)
+        {
+            builder.ValidateKeyRing();
+        }
+        else
+        {
+            builder.ValidateKeyRing(configure);
+        }
+
+        return services.BuildServiceProvider();
     }
 
     private IHost _BuildHost(Action<HostApplicationBuilder> configure, bool removeFrameworkKeyRingLoad = false)

@@ -8,76 +8,10 @@ namespace Tests;
 public sealed class ComparableTypesTests
 {
     [Fact]
-    public void should_return_argument_when_is_less_than_or_equal_to_less_than_or_equal()
+    public void should_return_argument_when_comparison_guards_pass()
     {
-        // given
-        InputsTestArgument inputsTestArgument = new();
-        InputsTestArgument expected = new();
-        inputsTestArgument.IntValue = 1;
-
-        // when & then
-        Argument.IsLessThanOrEqualTo(inputsTestArgument, expected).Should().Be(inputsTestArgument);
-    }
-
-    [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_less_than_or_equal_to_greater_than()
-    {
-        // given
-        const int argument = 15;
-        const int expected = 10;
-        var customMessage = $"Error {nameof(argument)} greater than {nameof(expected)}";
-
-        // when
-        Action action = () => Argument.IsLessThanOrEqualTo(argument, expected);
-        Action actionWithCustomMessage = () => Argument.IsLessThanOrEqualTo(argument, expected, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage("The argument \"argument\" must be less than or equal to 10. (Parameter 'argument')");
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
-    }
-
-    [Fact]
-    public void should_return_argument_when_is_greater_than_or_equal_to_greater_than_or_equal()
-    {
-        // when & then
-        Argument.IsGreaterThanOrEqualTo(10, 5).Should().Be(10);
-    }
-
-    [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_greater_than_or_equal_to_less_than()
-    {
-        // given
-        const int argument = 3;
-        const int expected = 5;
-        var customMessage = $"Error {nameof(argument)} less than {nameof(expected)}";
-
-        // when & then
-        Action action = () => Argument.IsGreaterThanOrEqualTo(argument, expected);
-        Action actionWithCustomMessage = () => Argument.IsGreaterThanOrEqualTo(argument, expected, customMessage);
-
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage("The argument \"argument\" must be greater than or equal to 5. (Parameter 'argument')");
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
-    }
-
-    [Fact]
-    public void should_return_argument_when_is_less_than_less_than()
-    {
-        // given
-        InputsTestArgument argument = new()
+        InputsTestArgument lessOrEqual = new() { IntValue = 1 };
+        InputsTestArgument less = new()
         {
             IntValue = 1,
             DecimalValue = 1m,
@@ -85,243 +19,156 @@ public sealed class ComparableTypesTests
             FloatValue = 1,
             TimeSpanValue = TimeSpan.Zero,
         };
-
         InputsTestArgument expected = new();
 
-        // when & then
-        Argument.IsLessThan(argument, expected).Should().Be(argument);
+        Argument.IsLessThanOrEqualTo(lessOrEqual, expected).Should().Be(lessOrEqual);
+        Argument.IsGreaterThanOrEqualTo(10, 5).Should().Be(10);
+        Argument.IsLessThan(less, expected).Should().Be(less);
+        Argument.IsGreaterThan(10, 5).Should().Be(10);
+        Argument.Range(5, 10);
+        Argument.IsInclusiveBetween(5, 3, 10).Should().Be(5);
+        Argument.IsInclusiveBetween(3, 3, 10).Should().Be(3);
+        Argument.IsInclusiveBetween(10, 3, 10).Should().Be(10);
+        Argument.IsExclusiveBetween(5, 3, 10).Should().Be(5);
+        Argument.IsLessThanOrEqualTo(1.0, 1.0).Should().Be(1.0);
+        Argument.IsLessThan(0.5f, 1f).Should().Be(0.5f);
     }
 
     [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_less_than_greater_than_or_equal()
+    public void should_throw_when_is_less_than_or_equal_to_greater_than()
     {
-        // given
+        const int argument = 15;
+        const int expected = 10;
+        const string customMessage = $"Error {nameof(argument)} greater than {nameof(expected)}";
+
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsLessThanOrEqualTo(argument, expected),
+            () => Argument.IsLessThanOrEqualTo(argument, expected, customMessage),
+            "The argument \"argument\" must be less than or equal to 10. (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
+    }
+
+    [Fact]
+    public void should_throw_when_is_greater_than_or_equal_to_less_than()
+    {
+        const int argument = 3;
+        const int expected = 5;
+        const string customMessage = $"Error {nameof(argument)} less than {nameof(expected)}";
+
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsGreaterThanOrEqualTo(argument, expected),
+            () => Argument.IsGreaterThanOrEqualTo(argument, expected, customMessage),
+            "The argument \"argument\" must be greater than or equal to 5. (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
+    }
+
+    [Fact]
+    public void should_throw_when_is_less_than_greater_than_or_equal()
+    {
         const int argument = 5;
         const int expected = 5;
         var customMessage =
             $"Error {nameof(argument)} is equal {nameof(expected)} must be {nameof(argument)} less than {expected}";
 
-        // when
-        Action action = () => Argument.IsLessThan(argument, expected);
-        Action actionWithCustomMessage = () => Argument.IsLessThan(argument, expected, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage("The argument \"argument\" must be less than 5. (Parameter 'argument')");
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsLessThan(argument, expected),
+            () => Argument.IsLessThan(argument, expected, customMessage),
+            "The argument \"argument\" must be less than 5. (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
     }
 
     [Fact]
-    public void should_return_argument_when_is_greater_than_greater_than()
+    public void should_throw_when_is_greater_than_less_than_or_equal()
     {
-        // when
-        Argument.IsGreaterThan(10, 5).Should().Be(10);
-    }
-
-    [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_greater_than_less_than_or()
-    {
-        // given
         const int argument = 3;
         const int expected = 5;
-        var customMessage = $"Error {nameof(argument)} less than {nameof(expected)}.";
+        const string customMessage = $"Error {nameof(argument)} less than {nameof(expected)}.";
 
-        // when
-
-        Action action = () => Argument.IsGreaterThan(argument, expected);
-        Action actionWithCustomMessage = () => Argument.IsGreaterThan(argument, expected, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage("The argument \"argument\" must be greater than 5. (Parameter 'argument')");
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsGreaterThan(argument, expected),
+            () => Argument.IsGreaterThan(argument, expected, customMessage),
+            "The argument \"argument\" must be greater than 5. (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
     }
 
     [Fact]
-    public void should_throw_argument_exception_when_range_minimum_is_greater_than_maximum()
+    public void should_throw_when_range_minimum_is_greater_than_maximum()
     {
-        // given
         const int minimumValue = 10;
         const int maximumValue = 5;
-        var customMessage = $"Error on range {nameof(minimumValue)} must less or equal {nameof(maximumValue)}.";
+        const string customMessage =
+            $"Error on range {nameof(minimumValue)} must less or equal {nameof(maximumValue)}.";
 
-        // when
-        var action = () => Argument.Range(minimumValue, maximumValue);
-        var actionWithCustomMessage = () => Argument.Range(minimumValue, maximumValue, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage(
-                "The argument \"minimumValue\" should be less or equal than \"maximumValue\". (Parameter 'minimumValue')"
-            );
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentException>()
-            .WithMessage($"{customMessage} (Parameter 'minimumValue')");
+        _AssertThrows<ArgumentException>(
+            () => Argument.Range(minimumValue, maximumValue),
+            () => Argument.Range(minimumValue, maximumValue, customMessage),
+            "The argument \"minimumValue\" should be less or equal than \"maximumValue\". (Parameter 'minimumValue')",
+            $"{customMessage} (Parameter 'minimumValue')"
+        );
     }
 
     [Fact]
-    public void should_not_throw_when_range_minimum_is_less_than_maximum()
+    public void should_throw_when_is_inclusive_between_out_of_range()
     {
-        // given
-        const int minimumValue = 5;
-        const int maximumValue = 10;
-
-        // when & then
-        Argument.Range(minimumValue, maximumValue);
-    }
-
-    [Fact]
-    public void should_return_argument_when_is_inclusive_between_in_range()
-    {
-        // when
-        Argument.IsInclusiveBetween(5, 3, 10).Should().Be(5);
-    }
-
-    [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_inclusive_between_out_of_range()
-    {
-        // given
         const int argument = 5;
         const int minimumValue = 10;
         const int maximumValue = 20;
-        var customMessage = $"Error {nameof(argument)} not between {nameof(minimumValue)} and {nameof(maximumValue)}.";
+        const string customMessage =
+            $"Error {nameof(argument)} not between {nameof(minimumValue)} and {nameof(maximumValue)}.";
 
-        // when
-        Action action = () => Argument.IsInclusiveBetween(argument, minimumValue, maximumValue);
-        Action actionWithCustomMessage = () =>
-            Argument.IsInclusiveBetween(argument, minimumValue, maximumValue, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage(
-                "The argument argument = 5 must be between 10 and 20 inclusively (10, 20). (Parameter 'argument')"
-            );
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsInclusiveBetween(argument, minimumValue, maximumValue),
+            () => Argument.IsInclusiveBetween(argument, minimumValue, maximumValue, customMessage),
+            "The argument argument = 5 must be between 10 and 20 inclusively (10, 20). (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
     }
 
     [Fact]
-    public void should_return_argument_when_is_exclusive_between_in_range()
+    public void should_throw_when_is_exclusive_between_out_of_range()
     {
-        // when & then
-        Argument.IsExclusiveBetween(5, 3, 10).Should().Be(5);
-    }
-
-    [Fact]
-    public void should_throw_argument_out_of_range_exception_when_is_exclusive_between_out_of_range()
-    {
-        // given
         const int argument = 1;
         const int minimumValue = 3;
         const int maximumValue = 10;
-        var customMessage =
+        const string customMessage =
             $"Error {nameof(minimumValue)} not between {nameof(minimumValue)} and {nameof(maximumValue)}.";
 
-        // when
-        Action action = () => Argument.IsExclusiveBetween(argument, minimumValue, maximumValue);
-        Action actionWithCustomMessage = () =>
-            Argument.IsExclusiveBetween(argument, minimumValue, maximumValue, customMessage);
-
-        // then
-        action
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage(
-                "The argument argument = 1 must be between 3 and 10 exclusively (3, 10). (Parameter 'argument')"
-            );
-
-        actionWithCustomMessage
-            .Should()
-            .ThrowExactly<ArgumentOutOfRangeException>()
-            .WithMessage($"{customMessage} (Parameter 'argument')");
+        _AssertThrows<ArgumentOutOfRangeException>(
+            () => Argument.IsExclusiveBetween(argument, minimumValue, maximumValue),
+            () => Argument.IsExclusiveBetween(argument, minimumValue, maximumValue, customMessage),
+            "The argument argument = 1 must be between 3 and 10 exclusively (3, 10). (Parameter 'argument')",
+            $"{customMessage} (Parameter 'argument')"
+        );
     }
 
-    [Fact]
-    public void should_throw_is_exclusive_between_when_value_equals_lower_bound()
+    [Theory]
+    [InlineData(3)]
+    [InlineData(10)]
+    public void should_throw_is_exclusive_between_when_value_equals_bound(int argument)
     {
-        // given - exclusive means boundary values are NOT allowed
-        const int argument = 3;
-        const int minimumValue = 3;
-        const int maximumValue = 10;
-
-        // when
-        Action action = () => Argument.IsExclusiveBetween(argument, minimumValue, maximumValue);
-
-        // then
+        Action action = () => Argument.IsExclusiveBetween(argument, 3, 10);
         action.Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
-    public void should_throw_is_exclusive_between_when_value_equals_upper_bound()
+    public void should_work_with_datetime_and_timespan()
     {
-        // given - exclusive means boundary values are NOT allowed
-        const int argument = 10;
-        const int minimumValue = 3;
-        const int maximumValue = 10;
-
-        // when
-        Action action = () => Argument.IsExclusiveBetween(argument, minimumValue, maximumValue);
-
-        // then
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void should_accept_is_inclusive_between_when_value_equals_bounds()
-    {
-        // given - inclusive means boundary values ARE allowed
-        const int lowerBound = 3;
-        const int upperBound = 10;
-
-        // when & then
-        Argument.IsInclusiveBetween(lowerBound, lowerBound, upperBound).Should().Be(lowerBound);
-        Argument.IsInclusiveBetween(upperBound, lowerBound, upperBound).Should().Be(upperBound);
-    }
-
-    [Fact]
-    public void should_work_with_datetime()
-    {
-        // given
         var now = DateTime.UtcNow;
         var past = now.AddDays(-1);
         var future = now.AddDays(1);
 
-        // when & then
         Argument.IsInclusiveBetween(now, past, future).Should().Be(now);
         Argument.IsGreaterThan(now, past).Should().Be(now);
         Argument.IsLessThan(now, future).Should().Be(now);
-    }
 
-    [Fact]
-    public void should_work_with_timespan()
-    {
-        // given
         var oneHour = TimeSpan.FromHours(1);
         var thirtyMinutes = TimeSpan.FromMinutes(30);
         var twoHours = TimeSpan.FromHours(2);
 
-        // when & then
         Argument.IsInclusiveBetween(oneHour, thirtyMinutes, twoHours).Should().Be(oneHour);
         Argument.IsGreaterThan(oneHour, thirtyMinutes).Should().Be(oneHour);
         Argument.IsLessThan(oneHour, twoHours).Should().Be(oneHour);
@@ -330,28 +177,29 @@ public sealed class ComparableTypesTests
     [Fact]
     public void should_throw_when_comparison_guard_receives_nan()
     {
-        // given - IComparable orders NaN below every number, which used to let NaN through the "less than" guards
-
-        // when
-        var lessThanOrEqual = () => Argument.IsLessThanOrEqualTo(double.NaN, 1.0);
-        var lessThan = () => Argument.IsLessThan(float.NaN, 1f);
-        var greaterThanOrEqual = () => Argument.IsGreaterThanOrEqualTo(double.NaN, 0.0);
-        var greaterThan = () => Argument.IsGreaterThan(Half.NaN, Half.Zero);
-        var nanBound = () => Argument.IsGreaterThan(5.0, double.NaN);
-
-        // then
-        lessThanOrEqual.Should().ThrowExactly<ArgumentOutOfRangeException>();
-        lessThan.Should().ThrowExactly<ArgumentOutOfRangeException>();
-        greaterThanOrEqual.Should().ThrowExactly<ArgumentOutOfRangeException>();
-        greaterThan.Should().ThrowExactly<ArgumentOutOfRangeException>();
-        nanBound.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        // IComparable orders NaN below every number, which used to let NaN through the "less than" guards.
+        ((Action)(() => Argument.IsLessThanOrEqualTo(double.NaN, 1.0)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsLessThan(float.NaN, 1f))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsGreaterThanOrEqualTo(double.NaN, 0.0)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsGreaterThan(Half.NaN, Half.Zero)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsGreaterThan(5.0, double.NaN))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
-    [Fact]
-    public void should_return_argument_when_comparison_guard_receives_ordered_floating_point()
+    private static void _AssertThrows<TException>(
+        Action defaultCall,
+        Action customCall,
+        string defaultMessage,
+        string customMessage
+    )
+        where TException : Exception
     {
-        // when / then
-        Argument.IsLessThanOrEqualTo(1.0, 1.0).Should().Be(1.0);
-        Argument.IsLessThan(0.5f, 1f).Should().Be(0.5f);
+        defaultCall.Should().ThrowExactly<TException>().WithMessage(defaultMessage);
+        customCall.Should().ThrowExactly<TException>().WithMessage(customMessage);
     }
 }
