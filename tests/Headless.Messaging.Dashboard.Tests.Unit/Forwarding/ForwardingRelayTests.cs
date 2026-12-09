@@ -284,14 +284,43 @@ public sealed class ForwardingRelayTests : TestBase
     }
 
     [Theory]
-    [InlineData("""{"content":"x"}""", true)]
-    [InlineData("\uFEFF{\"content\":\"x\"}", true)]
-    [InlineData("""{"content":""}""", false)]
-    [InlineData("""{"correlationId":"corr-1"}""", false)]
-    [InlineData("not json", true)]
-    public void should_read_whether_a_relayed_search_body_may_search_content(string body, bool expected)
+    [InlineData("""{"content":"x"}""", "x")]
+    [InlineData("\uFEFF{\"content\":\"x\"}", "x")]
+    [InlineData("""{"correlationId":"corr-1"}""", null)]
+    public void should_read_a_relayed_search_body_with_or_without_a_byte_order_mark(string body, string? content)
     {
-        NodeRelayFilter.SearchesContent(Encoding.UTF8.GetBytes(body)).Should().Be(expected);
+        NodeRelayFilter
+            .ReadSearch(Encoding.UTF8.GetBytes(body))
+            .Should()
+            .NotBeNull()
+            .And.Match<MessagingSearchRequest>(search => search.Content == content);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_unreadable_relayed_search_body_from_a_viewer_as_the_local_search_does_and_call_no_node()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{_Api}/published/search?node=node-b", UriKind.Relative)
+        )
+        {
+            Content = new StringContent("not json", Encoding.UTF8, "application/json"),
+        };
+        request.Headers.TryAddWithoutValidation("Cookie", viewer);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        problem.RootElement.GetProperty("rules").GetProperty("body").GetString().Should().Be("json");
+        _network.Calls.Should().BeEmpty();
     }
 
     [Fact]

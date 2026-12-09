@@ -154,12 +154,26 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
                 );
             }
 
-            if (!payload && SearchesContent(body))
+            // A body this node cannot read is refused rather than relayed, because a peer on another build may read
+            // it as a content search; it gets the refusal the local search endpoint gives it.
+            if (!payload)
             {
-                return Results.Problem(
-                    detail: MessagingModuleApi.ContentSearchNeedsPayload,
-                    statusCode: StatusCodes.Status403Forbidden
-                );
+                if (ReadSearch(body) is not { } search)
+                {
+                    return DashboardValidation.Problem(
+                        DashboardValidation.BodyField,
+                        DashboardValidation.JsonRule,
+                        "The body must be a search: { content, correlationId, and the list's filters }."
+                    );
+                }
+
+                if (!string.IsNullOrEmpty(search.Content))
+                {
+                    return Results.Problem(
+                        detail: MessagingModuleApi.ContentSearchNeedsPayload,
+                        statusCode: StatusCodes.Status403Forbidden
+                    );
+                }
             }
 
             response = await forwarding
@@ -200,11 +214,8 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
         return new RelayedResult(response.Status, response.Body);
     }
 
-    /// <summary>
-    /// Returns whether a relayed search body may ask for a content search: it does, or it is not a search this node can
-    /// read. A body this node cannot read is refused rather than relayed, because a peer on another build may read it.
-    /// </summary>
-    internal static bool SearchesContent(byte[] body)
+    /// <summary>Reads a relayed search body, or returns <see langword="null"/> when it is not a search.</summary>
+    internal static MessagingSearchRequest? ReadSearch(byte[] body)
     {
         try
         {
@@ -212,12 +223,11 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
             return JsonSerializer.Deserialize(
                 body.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? body.AsSpan(Encoding.UTF8.Preamble.Length) : body,
                 MessagingDashboardJsonContext.Default.MessagingSearchRequest
-            )
-                is not { Content: null or "" };
+            );
         }
         catch (JsonException)
         {
-            return true;
+            return null;
         }
     }
 
