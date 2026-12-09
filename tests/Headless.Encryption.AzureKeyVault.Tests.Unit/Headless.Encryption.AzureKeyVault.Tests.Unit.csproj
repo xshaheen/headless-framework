@@ -1,0 +1,15 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Azure.Security.KeyVault.Keys" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Encryption.AzureKeyVault\Headless.Encryption.AzureKeyVault.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+    <ProjectReference Include="..\Headless.Encryption.Tests.Harness\Headless.Encryption.Tests.Harness.csproj" />
+  </ItemGroup>
+</Project>

@@ -1170,46 +1170,20 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     // -------------------------------------------------------------------------
 
     [Fact]
-    public async Task should_defer_a_row_whose_consumer_has_no_permit_and_dispatch_the_row_behind_it()
+    public async Task should_hand_over_a_rate_limited_row_without_taking_its_permit()
     {
         var limited = _LeasedMessage("limited-consumer");
         var other = _LeasedMessage("other-consumer");
         var h = _Harness(supportsDeferral: true);
-        h.WithRateLimited(exhaustPermit: true);
-        h.WithReceived(limited, other);
-        h.WithDeferralAccepted();
-
-        await h.RunQuadrantAsync(MessageType.Subscribe);
-
-        await h.VerifyEnqueuedAsync(other);
-        await h.VerifyNotEnqueuedAsync(limited);
-        limited.HoldsRateLimitPermit.Should().BeFalse();
-        await h
-            .DeferralStorage.Received(1)
-            .DeferReceivedRetryAsync(
-                Arg.Is<CircuitRetryDeferral>(r =>
-                    r.Identity.StorageId == limited.StorageId
-                    && r.Identity.Generation == limited.Lease.Generation
-                    // Waits the dispatch grace rather than the hour window so another host or restart finds it soon.
-                    && r.Delay == new MessagingOptions().RetryPolicy.InitialDispatchGrace
-                ),
-                CancellationToken.None
-            );
-    }
-
-    [Fact]
-    public async Task should_dispatch_a_rate_limited_row_on_the_permit_the_pickup_took()
-    {
-        var limited = _LeasedMessage("limited-consumer");
-        var h = _Harness(supportsDeferral: true);
         var descriptor = h.WithRateLimited();
-        h.WithReceived(limited);
+        h.WithReceived(limited, other);
 
         await h.RunQuadrantAsync(MessageType.Subscribe);
 
+        // Both rows are handed over, and the one permit is still there for the attempt to take when it starts.
         await h.VerifyEnqueuedAsync(limited);
-        limited.HoldsRateLimitPermit.Should().BeTrue();
-        h.RateLimiters.TryAcquire(descriptor).Should().BeFalse();
+        await h.VerifyEnqueuedAsync(other);
+        h.RateLimiters.TryAcquire(descriptor).Should().BeTrue();
         await h.VerifyNotDeferredAsync();
     }
 
@@ -1238,39 +1212,133 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     }
 
     [Fact]
-    public async Task should_give_back_an_acquired_probe_when_its_consumer_has_no_permit()
+    public async Task should_ask_whether_a_consumer_is_busy_on_the_lane_it_picks_up()
     {
-        var limited = _LeasedMessage("limited-consumer");
-        var h = _Harness(supportsDeferral: true, withStateManager: true);
-        h.WithRateLimited(exhaustPermit: true);
-        h.WithReceived(limited);
+        var poll = TimeSpan.FromMilliseconds(7);
+        var busy = _LeasedMessage("busy-consumer", lane: MessageLane.Queue);
+        var h = _Harness(
+            baseInterval: poll,
+            adaptivePolling: false,
+            supportsDeferral: true,
+            supportsRetryDispatch: true
+        );
+        h.WithReceived(MessageLane.Queue, busy);
         h.WithDeferralAccepted();
-        h.WithCircuitDecision("limited-consumer", new(CircuitRetryDecisionKind.ProbeAcquired, null, null, 57L));
+        h.RetryDispatcher.HasPendingRetries(MessageLane.Queue, "busy-consumer").Returns(true);
+        h.Sut.SetCurrentIntervalForTest(MessageType.Subscribe, MessageLane.Queue, poll);
 
-        await h.RunQuadrantAsync(MessageType.Subscribe);
+        await h.RunQuadrantAsync(MessageType.Subscribe, MessageLane.Queue);
 
-        h.StateManager!.Received(1).ReleaseHalfOpenProbe(_CircuitKey("limited-consumer"), 57L);
-        await h.VerifyNotEnqueuedAsync(limited);
-        await h.VerifyDeferredAsync(limited.StorageId);
+        await h.RetryDispatcher.DidNotReceiveWithAnyArgs().DispatchReceivedAsync(default!, AbortToken);
+        await h.VerifyDeferredAsync(busy.StorageId);
     }
 
     [Fact]
-    public async Task should_release_a_throttled_claim_when_the_store_cannot_defer_it()
+    public async Task should_defer_a_busy_consumers_rows_by_one_poll_and_hand_over_another_consumers_row()
     {
-        var limited = _LeasedMessage("limited-consumer");
-        var h = _Harness(supportsRelease: true);
-        h.WithRateLimited(exhaustPermit: true);
-        h.WithReceived(limited);
+        var poll = TimeSpan.FromMilliseconds(7);
+        var busy = _LeasedMessage("busy-consumer");
+        var busyAgain = _LeasedMessage("busy-consumer");
+        var other = _LeasedMessage("other-consumer");
+        var h = _Harness(
+            baseInterval: poll,
+            adaptivePolling: false,
+            supportsDeferral: true,
+            supportsRetryDispatch: true
+        );
+        h.WithReceived(busy, other, busyAgain);
+        h.WithDeferralAccepted();
+        h.RetryDispatcher.HasPendingRetries(MessageLane.Bus, "busy-consumer").Returns(true);
+        h.RetryDispatcher.DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        h.Sut.SetCurrentIntervalForTest(MessageType.Subscribe, MessageLane.Bus, poll);
 
         await h.RunQuadrantAsync(MessageType.Subscribe);
 
-        await h.VerifyNotEnqueuedAsync(limited);
+        await h.RetryDispatcher.Received(1).DispatchReceivedAsync(other, Arg.Any<CancellationToken>());
+        await h.RetryDispatcher.DidNotReceive().DispatchReceivedAsync(busy, Arg.Any<CancellationToken>());
+        await h.RetryDispatcher.DidNotReceive().DispatchReceivedAsync(busyAgain, Arg.Any<CancellationToken>());
+
+        foreach (var row in new[] { busy, busyAgain })
+        {
+            await h
+                .DeferralStorage.Received(1)
+                .DeferReceivedRetryAsync(
+                    Arg.Is<CircuitRetryDeferral>(request =>
+                        request.Identity.StorageId == row.StorageId
+                        && request.Identity.Generation == row.Lease.Generation
+                        && request.Delay == poll
+                    ),
+                    CancellationToken.None
+                );
+        }
+
+        h.RetryDispatcher.Received(1).HasPendingRetries(MessageLane.Bus, "busy-consumer");
+        h.RetryDispatcher.Received(1).HasPendingRetries(MessageLane.Bus, "other-consumer");
+    }
+
+    [Fact]
+    public async Task should_hand_over_all_of_one_claims_rows_of_a_consumer_that_was_idle_when_the_pickup_began()
+    {
+        var first = _LeasedMessage("orders");
+        var second = _LeasedMessage("orders");
+        var h = _Harness(supportsDeferral: true, supportsRetryDispatch: true, withStateManager: true);
+        h.WithReceived(first, second);
+        var handedOver = false;
+        h.RetryDispatcher.HasPendingRetries(MessageLane.Bus, "orders").Returns(_ => handedOver);
+        h.RetryDispatcher.DispatchReceivedAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                handedOver = true;
+                return ValueTask.FromResult(true);
+            });
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        Received.InOrder(() =>
+        {
+            _ = h.RetryDispatcher.DispatchReceivedAsync(first, Arg.Any<CancellationToken>());
+            _ = h.RetryDispatcher.DispatchReceivedAsync(second, Arg.Any<CancellationToken>());
+        });
+        await h.VerifyNotDeferredAsync();
+    }
+
+    [Fact]
+    public async Task should_release_a_busy_consumers_claim_when_the_store_cannot_defer_it()
+    {
+        var busy = _LeasedMessage("busy-consumer");
+        var h = _Harness(supportsRelease: true, supportsRetryDispatch: true, withStateManager: true);
+        h.WithReceived(busy);
+        h.RetryDispatcher.HasPendingRetries(MessageLane.Bus, "busy-consumer").Returns(true);
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        await h.RetryDispatcher.DidNotReceive().DispatchReceivedAsync(busy, Arg.Any<CancellationToken>());
         await h
             .ReleaseStorage.Received(1)
             .ReleaseReceivedLeaseAsync(
-                Arg.Is<MessageLeaseIdentity>(i => i.StorageId == limited.StorageId),
+                Arg.Is<MessageLeaseIdentity>(identity => identity.StorageId == busy.StorageId),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_hand_over_a_busy_consumers_acquired_probe()
+    {
+        var probe = _LeasedMessage("probe-consumer");
+        var h = _Harness(supportsDeferral: true, supportsRetryDispatch: true, withStateManager: true);
+        h.WithReceived(probe);
+        h.WithCircuitDecision("probe-consumer", new(CircuitRetryDecisionKind.ProbeAcquired, null, null, 11L));
+        h.RetryDispatcher.HasPendingRetries(MessageLane.Bus, "probe-consumer").Returns(true);
+        h.RetryDispatcher.DispatchReceivedAsync(probe, Arg.Any<Action?>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+
+        await h.RunQuadrantAsync(MessageType.Subscribe);
+
+        await h
+            .RetryDispatcher.Received(1)
+            .DispatchReceivedAsync(probe, Arg.Any<Action?>(), Arg.Any<CancellationToken>());
+        await h.VerifyNotDeferredAsync();
     }
 
     [Fact]

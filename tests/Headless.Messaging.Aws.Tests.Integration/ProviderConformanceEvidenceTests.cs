@@ -91,7 +91,11 @@ public sealed class ProviderConformanceEvidenceTests(LocalStackTestFixture fixtu
                     nameof(NetworkFaults.should_stop_consuming_while_the_proxy_is_cut_and_resume_once_after)
                 )
             ),
-            .. ForBrokerFaults<AmazonSqsBrokerFaultTests>(ConsumerPauseRecovery, BrokerInterruptionRecovery),
+            .. ForBrokerFaults<AmazonSqsBrokerFaultTests>(
+                ConsumerPauseRecovery,
+                BrokerInterruptionRecovery,
+                ReadFaultEndsListening
+            ),
             .. For<RawPayload>(
                 (
                     RawPayloadConsumption,

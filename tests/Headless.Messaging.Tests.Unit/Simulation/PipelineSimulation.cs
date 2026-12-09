@@ -1,11 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Tests.Simulation;
 
@@ -166,6 +169,115 @@ internal sealed class PipelineCircuitChanges : ICircuitStateObserver
     }
 }
 
+/// <summary>One event <see cref="RegisterEventLog"/> recorded.</summary>
+internal sealed record RegisterEvent(DateTimeOffset At, string Name, string Message)
+{
+    public override string ToString() => $"{At:HH:mm:ss.fff} {Name}: {Message}";
+}
+
+/// <summary>
+/// Records, at simulated time, the events that say who held a subscription's intake lease and what the transport check
+/// found, so a failure message names the holder instead of leaving it to be inferred from broker events, and a test can
+/// wait for the register to reach a point that raises no broker event.
+/// </summary>
+internal sealed class RegisterEventLog(TimeProvider clock) : ILoggerProvider, ILogger
+{
+    private static readonly FrozenSet<string> _Events = new[]
+    {
+        "SequentialIntakeAcquired",
+        "SequentialIntakeLost",
+        "SequentialIntakeAcquireFailed",
+        "ConsumerTopologyMissing",
+        "ConsumerClientStoppedListening",
+        "TransportChecking",
+        "TransportUnhealthy",
+        "TransportHealthy",
+        "LeaseMonitorStateChanged",
+        "LeaseMonitorFaulted",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private readonly Lock _gate = new();
+    private readonly List<RegisterEvent> _entries = [];
+
+    private readonly List<(Func<IReadOnlyList<RegisterEvent>, bool> Reached, TaskCompletionSource Signal)> _waiters =
+    [];
+
+    /// <summary>Gets each recorded event, oldest first.</summary>
+    public IReadOnlyList<RegisterEvent> Entries
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _entries];
+            }
+        }
+    }
+
+    /// <summary>Adds the log to <paramref name="services"/>, at the debug level its lease-monitor events need.</summary>
+    public static void AddTo(IServiceCollection services)
+    {
+        services.AddSingleton<RegisterEventLog>();
+        services.AddSingleton<ILoggerProvider>(static provider => provider.GetRequiredService<RegisterEventLog>());
+        services.Configure<LoggerFilterOptions>(static options =>
+            options.AddFilter<RegisterEventLog>(category: null, LogLevel.Debug)
+        );
+    }
+
+    /// <summary>Completes once the events recorded so far, oldest first, satisfy <paramref name="reached"/>.</summary>
+    public Task WhenAsync(Func<IReadOnlyList<RegisterEvent>, bool> reached)
+    {
+        lock (_gate)
+        {
+            if (reached(_entries))
+            {
+                return Task.CompletedTask;
+            }
+
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Add((reached, signal));
+            return signal.Task;
+        }
+    }
+
+    public ILogger CreateLogger(string categoryName) => this;
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter
+    )
+    {
+        if (eventId.Name is not { } name || !_Events.Contains(name))
+        {
+            return;
+        }
+
+        var entry = new RegisterEvent(clock.GetUtcNow(), name, formatter(state, exception));
+        lock (_gate)
+        {
+            _entries.Add(entry);
+            for (var i = _waiters.Count - 1; i >= 0; i--)
+            {
+                if (_waiters[i].Reached(_entries))
+                {
+                    _waiters[i].Signal.TrySetResult();
+                    _waiters.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    public void Dispose() { }
+}
+
 /// <summary>Starts simulation hosts that run <see cref="PipelineOrderConsumer"/> through the real pipeline.</summary>
 internal static class PipelineHosts
 {
@@ -221,6 +333,7 @@ internal static class PipelineHosts
     )
     {
         services.AddSingleton(probe);
+        RegisterEventLog.AddTo(services);
         services.AddSingleton<PipelineCircuitChanges>();
         services.AddSingleton<ICircuitStateObserver>(static provider =>
             provider.GetRequiredService<PipelineCircuitChanges>()
@@ -503,8 +616,13 @@ internal static class PipelineHosts
     /// outrun the attempt's lease. Waiting on the pickup itself keeps every step at rest without waiting real time.
     /// </para>
     /// <para>
-    /// A retry dispatch awaits its attempt, so a pickup that went idle has written the attempt's outcome. A published
-    /// row that never failed is the exception: its pickup hands it to the publish channel, so wait on the send itself.
+    /// A pickup hands each received retry to its consumer's retry queue and returns, so the wait also covers those retries
+    /// until they finish and write their outcomes. A test whose handler is held open passes
+    /// <paramref name="awaitHandedOffWork"/> as <see langword="false"/> and waits on what it needs. A sequential
+    /// consumer's row goes to its sequencer instead, which this wait does not cover; see
+    /// <see cref="RunRetryPickupsUntilAsync"/>. It must not: a test that holds a sequencer's success write on the simulated
+    /// clock can move the clock only after this returns. A published row that never failed is the exception too: its pickup hands it
+    /// to the publish channel, so wait on the send itself.
     /// </para>
     /// </remarks>
     /// <param name="host">The host whose retry pickup runs.</param>
@@ -514,14 +632,17 @@ internal static class PipelineHosts
     /// The claim the released pickup must finish: received rows by default, or
     /// <see cref="StorageOperation.GetPublishedMessagesOfNeedRetry"/> for the outbox relay.
     /// </param>
+    /// <param name="awaitHandedOffWork">Whether to wait for the retries the pickup handed to retry queues to finish.</param>
     public static async Task RunRetryPickupAsync(
         this SimulationHost host,
         TimeSpan advance,
         CancellationToken cancellationToken,
-        StorageOperation claim = StorageOperation.GetReceivedMessagesOfNeedRetry
+        StorageOperation claim = StorageOperation.GetReceivedMessagesOfNeedRetry,
+        bool awaitHandedOffWork = true
     )
     {
         await host.WhenRetryPickupParkedAsync(cancellationToken).ConfigureAwait(false);
+        await host.WaitForOwedLeaseRenewalsAsync(advance, cancellationToken).ConfigureAwait(false);
 
         var claims = host.Storage.CallsFinished(claim);
         host.Advance(advance);
@@ -540,6 +661,12 @@ internal static class PipelineHosts
         }
 
         await host.WhenRetryPickupParkedAsync(cancellationToken).ConfigureAwait(false);
+
+        if (awaitHandedOffWork)
+        {
+            var dispatcher = (Dispatcher)host.Services.GetRequiredService<IDispatcher>();
+            await host.WithinBoundAsync(dispatcher.WhenRetryQueuesIdleAsync(), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -580,6 +707,49 @@ internal static class PipelineHosts
             await host.RunRetryPickupAsync(PollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Waits, without moving time, until no lease monitor's loss deadline falls within <paramref name="advance"/>, so the
+    /// advance cannot report a held lease lost while the renewal that would have moved its deadline is still owed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A lease monitor renews on a thread-pool continuation after its cadence fires, while its loss deadline is a timer
+    /// that fires inline on the thread that advances the clock. The renewal queues behind the continuations of whoever
+    /// drives the clock, so steps taken back to back can outrun it, and a 30-second auto-extended lease is lost at 27
+    /// seconds with its first renewal still queued. Production runs on the real clock, which cannot jump past a pending
+    /// renewal, so the loss would be the simulation's alone.
+    /// </para>
+    /// <para>
+    /// Only the deadline is held: the renewal may land on any step before it, so a test must not assert when a lease
+    /// renews. A lease whose monitor never renews, because its store refuses the renewal, still holds the clock here
+    /// until <see cref="WithinBoundAsync"/> fails the test with the locks it held.
+    /// </para>
+    /// <para>
+    /// The advance must be shorter than the gap between a held lease's renewal cadence and its loss deadline (17 seconds
+    /// for a 30-second lease): a longer one reaches a deadline whose renewal only that same advance would release, so it
+    /// waits out <see cref="WithinBoundAsync"/>. Step a host that holds a lease in poll intervals, as
+    /// <see cref="RunForAsync"/> does.
+    /// </para>
+    /// </remarks>
+    public static Task WaitForOwedLeaseRenewalsAsync(
+        this SimulationHost host,
+        TimeSpan advance,
+        CancellationToken cancellationToken
+    ) =>
+        host.WithinBoundAsync(
+            host.Clock.WhenNoTimerDueWithinAsync(advance, _IsLeaseLossDeadline, cancellationToken),
+            cancellationToken
+        );
+
+    // The lease monitor's loss deadline is the only timer created with this state; the monitor is internal to the
+    // distributed-lock package, so it is matched by name. LeaseRenewalStepTests fails if the name stops matching.
+    private static bool _IsLeaseLossDeadline(object? state) =>
+        string.Equals(
+            state?.GetType().FullName,
+            "Headless.DistributedLocks.LeaseMonitor+DeadlineTimerState",
+            StringComparison.Ordinal
+        );
 
     /// <summary>
     /// Completes once retry pickup is at rest: no quadrant is picking up, and its next poll is armed. A poll is never
@@ -690,11 +860,18 @@ internal static class PipelineHosts
         }
     }
 
-    /// <summary>Describes the host's received rows and the broker's record, for a failure message.</summary>
+    /// <summary>
+    /// Describes the host's received rows, the broker's record, the messaging locks held, and the register's lease and
+    /// transport-check events, for a failure message.
+    /// </summary>
     public static async Task<string> DescribeAsync(this SimulationHost host, CancellationToken cancellationToken)
     {
         var received = await host.ReceivedRowsAsync(cancellationToken).ConfigureAwait(false);
         var published = await host.PublishedRowsAsync(cancellationToken).ConfigureAwait(false);
+        var locks = host.Services.GetKeyedService<IDistributedLock>(MessagingKeys.LockProvider) is { } lockProvider
+            ? await lockProvider.ListActiveLocksAsync(cancellationToken).ConfigureAwait(false)
+            : [];
+        var events = host.Services.GetService<RegisterEventLog>()?.Entries ?? [];
         var lines = received
             .Select(row => ("received", row))
             .Concat(published.Select(row => ("published", row)))
@@ -706,7 +883,9 @@ internal static class PipelineHosts
                 host.Broker.Events.Select(e =>
                     $"  broker {e.At:HH:mm:ss.fff} {e.Kind} {e.Subscription} {e.MessageId} #{e.DeliveryCount}"
                 )
-            );
+            )
+            .Concat(locks.Select(l => $"  lock {l.Resource} held by {l.LeaseId}, expires in {l.TimeToLive}"))
+            .Concat(events.Select(entry => $"  log {entry}"));
 
         var pending = string.Join(", ", host.Clock.PendingWaitsArmedSince(0));
         var timeline = host.Services.GetService<PipelineProbe>()?.Timeline ?? [];

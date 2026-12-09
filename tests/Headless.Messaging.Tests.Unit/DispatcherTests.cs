@@ -97,6 +97,10 @@ public sealed class DispatcherTests : TestBase
         else
         {
             await retryDispatcher.DispatchReceivedAsync(message, AbortToken);
+            if (!queued)
+            {
+                await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
+            }
         }
 
         if (queued)
@@ -365,6 +369,7 @@ public sealed class DispatcherTests : TestBase
         else
         {
             await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
+            await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
 
             await _executor
                 .Received(1)

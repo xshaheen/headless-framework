@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Serialization;
 using Headless.Serializer.Converters;
 
 namespace Tests.Converters;
@@ -168,4 +169,100 @@ public sealed class ObjectToInferredTypesJsonConverterTests
         json.Should().Contain("\"Name\":\"Test\"");
         json.Should().Contain("\"Age\":30");
     }
+
+    [Fact]
+    public void should_write_the_type_discriminator_when_the_value_is_a_listed_subtype_of_a_polymorphic_base()
+    {
+        // given — a value typed as object, whose runtime type the base lists
+        object value = new PriceFound(42m);
+
+        // when
+        var json = JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then — the discriminator is what lets a reader of the base type pick the subtype
+        json.Should().Be("""{"$type":"found","Price":42}""");
+        JsonSerializer.Deserialize<PriceLookup>(json, _jsonOptions).Should().Be(new PriceFound(42m));
+    }
+
+    [Fact]
+    public void should_write_the_type_discriminator_when_the_polymorphic_base_is_an_interface()
+    {
+        // given
+        object value = new Circle(2);
+
+        // when
+        var json = JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then
+        json.Should().Be("""{"$type":"circle","Radius":2}""");
+    }
+
+    [Fact]
+    public void should_write_the_type_discriminator_of_a_polymorphic_value_held_by_an_object_member()
+    {
+        // given
+        var value = new Holder(new PriceNotFound("sku-1"));
+
+        // when
+        var json = JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then
+        json.Should().Be("""{"Value":{"$type":"not-found","Sku":"sku-1"}}""");
+    }
+
+    [Fact]
+    public void should_write_a_non_polymorphic_value_without_a_discriminator()
+    {
+        // given
+        object value = new Holder("plain");
+
+        // when
+        var json = JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then
+        json.Should().Be("""{"Value":"plain"}""");
+    }
+
+    [Fact]
+    public void should_write_an_empty_object_when_the_value_is_a_bare_object()
+    {
+        // given
+        var value = new object();
+
+        // when
+        var json = JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then
+        json.Should().Be("{}");
+    }
+
+    [Fact]
+    public void should_refuse_a_subtype_its_polymorphic_base_does_not_list()
+    {
+        // given — a subtype of a listed subtype, which the base cannot name on read
+        object value = new DiscountedPriceFound(40m, 10m);
+
+        // when
+        var act = () => JsonSerializer.Serialize(value, _jsonOptions);
+
+        // then — refused on write, rather than stored in a form no reader of the base can read back
+        act.Should().Throw<NotSupportedException>();
+    }
+
+    [JsonDerivedType(typeof(PriceFound), "found")]
+    [JsonDerivedType(typeof(PriceNotFound), "not-found")]
+    private abstract record PriceLookup;
+
+    private record PriceFound(decimal Price) : PriceLookup;
+
+    private sealed record DiscountedPriceFound(decimal Price, decimal Discount) : PriceFound(Price);
+
+    private sealed record PriceNotFound(string Sku) : PriceLookup;
+
+    [JsonDerivedType(typeof(Circle), "circle")]
+    private interface IShape;
+
+    private sealed record Circle(int Radius) : IShape;
+
+    private sealed record Holder(object Value);
 }

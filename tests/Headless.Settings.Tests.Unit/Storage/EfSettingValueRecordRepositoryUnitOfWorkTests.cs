@@ -255,6 +255,57 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         SettingValueVersion.Compute("Tenant", "t1", names, current).Should().NotBe(version);
     }
 
+    [Fact]
+    public async Task should_drop_the_entry_when_the_cache_refresh_after_a_direct_write_fails()
+    {
+        // given a cache that rejects every write
+        await using var owner = await CreateOwnerAsync();
+        var key = SettingValueCacheItem.CalculateCacheKey("App.Theme", "Tenant", "t1");
+        FailCacheWrites(new InvalidOperationException("cache down"));
+
+        // when
+        var act = () => Repository.InsertAsync(_Value("App.Theme"), AbortToken);
+
+        // then the write succeeds and its stale entry goes, so the next read loads the stored row
+        await act.Should().NotThrowAsync();
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_drop_the_entry_when_the_cache_refresh_after_a_versioned_save_fails()
+    {
+        // given a cache that rejects every write
+        await using var owner = await CreateOwnerAsync();
+        HashSet<string> names = ["App.Theme"];
+        var key = SettingValueCacheItem.CalculateCacheKey("App.Theme", "Tenant", "t1");
+        FailCacheWrites(new InvalidOperationException("cache down"));
+
+        // when
+        await Repository.SaveIfVersionAsync(
+            names,
+            "Tenant",
+            "t1",
+            SettingValueVersion.Compute("Tenant", "t1", names, []),
+            [_Value("App.Theme")],
+            [],
+            [],
+            AbortToken
+        );
+
+        // then
+        await _cache
+            .Received(1)
+            .RemoveAllAsync(
+                Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private static SettingValueRecord _Value(string name)
     {
         return new SettingValueRecord(Guid.NewGuid(), name, "dark", "Tenant", "t1");

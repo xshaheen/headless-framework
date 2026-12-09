@@ -22,13 +22,13 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     [Fact]
     public async Task should_keep_membership_through_a_starting_async_longer_than_the_dead_threshold()
     {
-        // given
+        // given: the beats and the store's dead deadline both run on real elapsed time, which the fake stands in for
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var options = new CoordinationOptions();
         var store = new ClockedMembershipStore(timeProvider, options.DeadThreshold);
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<TimeProvider>(timeProvider);
+        builder.Services.AddKeyedSingleton<TimeProvider>(CoordinationRealTimeClock.ServiceKey, timeProvider);
         builder.Services.AddSingleton(store);
         builder.Services.AddHeadlessHostIdentity(identity => identity.HostName = "slow-node");
         builder.Services.AddHeadlessCoordination(setup =>
@@ -64,7 +64,7 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
     }
 
     /// <summary>
-    /// Steps the app clock one beat interval at a time and waits for the heartbeat loop to park on its next delay
+    /// Steps real time one beat interval at a time and waits for the heartbeat loop to park on its next delay
     /// before stepping again, so every step fires exactly one beat.
     /// </summary>
     private sealed class SlowStartingService(

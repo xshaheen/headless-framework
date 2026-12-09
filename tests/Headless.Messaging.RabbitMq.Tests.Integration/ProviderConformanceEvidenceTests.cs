@@ -79,7 +79,11 @@ public sealed class ProviderConformanceEvidenceTests(RabbitMqFixture fixture) : 
                 )
             ),
             .. ForNetworkFaults<RabbitMqNetworkFaultTests>(),
-            .. ForBrokerFaults<RabbitMqBrokerFaultTests>(ConsumerPauseRecovery, BrokerInterruptionRecovery),
+            .. ForBrokerFaults<RabbitMqBrokerFaultTests>(
+                ConsumerPauseRecovery,
+                BrokerInterruptionRecovery,
+                ReadFaultEndsListening
+            ),
             .. For<RawPayload>(
                 (
                     RawPayloadConsumption,

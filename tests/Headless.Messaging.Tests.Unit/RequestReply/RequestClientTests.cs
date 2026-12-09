@@ -85,6 +85,102 @@ public sealed class RequestClientTests : TestBase
         reply.CorrelationId.Should().Be("corr-1");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_complete_the_call_with_the_derived_response_when_the_response_contract_is_polymorphic(
+        bool found
+    )
+    {
+        // given — the host's own responder half answers under the declared abstract base, as a responder host does
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        PriceLookup answer = found ? new PriceFound(42m) : new PriceNotFound("sku-1");
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    answer,
+                    typeof(PriceLookup),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var lookup = await _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
+
+        // then — the caller gets the concrete subtype back, not a base it cannot construct
+        lookup.Should().BeOfType(answer.GetType()).And.Be(answer);
+    }
+
+    [Fact]
+    public async Task should_fault_the_call_as_response_not_sent_when_the_responder_returns_an_unlisted_subtype()
+    {
+        // given — the responder answers with a subtype its own base does not list, which it cannot serialize
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    new PriceUnlisted("discontinued"),
+                    typeof(PriceLookup),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+
+        // then — the caller learns the work ran without an answer, instead of waiting out its timeout
+        var thrown = await act.Should().ThrowAsync<RequestFaultedException>();
+        thrown.Which.Code.Should().Be(RequestFaultCodes.ResponseNotSent);
+    }
+
+    [Fact]
+    public async Task should_fail_the_call_as_unreadable_when_the_reply_names_a_subtype_the_caller_does_not_know()
+    {
+        // given — a responder on a newer contract answers with a discriminator this caller's base does not list
+        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        _responder.OnRequest = request => new ValueTask(
+            Replies.SendOkAsync(
+                provider,
+                request,
+                new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["$type"] = "discontinued",
+                    ["sku"] = "sku-1",
+                },
+                headers =>
+                {
+                    headers[Headers.MessageName] = PriceLookupContract.Name;
+                    headers[Headers.ContractVersion] = PriceLookupContract.Version;
+                }
+            )
+        );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+
+        // then — the work ran, so the call ends with the unreadable-body error rather than a timeout
+        var thrown = await act.Should().ThrowAsync<MessageDeserializationException>();
+        thrown.Which.InnerException.Should().BeAssignableTo<JsonException>();
+    }
+
     [Fact]
     public async Task should_stamp_a_deadline_one_timeout_after_the_call_started()
     {
@@ -974,6 +1070,9 @@ public sealed class RequestClientTests : TestBase
     }
 
     private static IRequestClient _Client(IServiceProvider provider) => provider.GetRequiredService<IRequestClient>();
+
+    private static void _DeclarePriceLookup(IServiceCollection services) =>
+        services.ConfigureMessaging(m => m.Message<PriceLookup>(PriceLookupContract.Name, PriceLookupContract.Version));
 
     private static PendingRequests _Pending(IServiceProvider provider) =>
         provider.GetRequiredService<PendingRequests>();

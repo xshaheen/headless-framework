@@ -66,7 +66,7 @@ using (currentTenant.Change(tenantId))
 
 #### Cron Fan-Out
 
-Cron definitions and occurrences are always system scope. Scheduling a cron definition with a non-null `TenantId` throws `JobValidatorException`. For recurring per-tenant work, list tenants in a system-scope cron handler and schedule one time job per tenant with an explicit `JobOptions.TenantId`:
+Cron definitions and occurrences are always system scope. Scheduling a cron definition with a non-null `TenantId` throws `JobValidatorException`. For recurring per-tenant work, list tenants in a system-scope cron handler and schedule one time job per tenant with an explicit `JobOptions.TenantId`. Key each enqueue by the cron occurrence: the handler can run again for the same occurrence (a retry, a crash re-run, or a requeue), and an unkeyed enqueue schedules every tenant's job a second time.
 
 ```csharp
 using Headless.Jobs;
@@ -92,6 +92,10 @@ public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirec
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
     {
+        // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
+        // and the next night's occurrence sees a new one.
+        var occurrenceKey = $"nightly-report:{context.ScheduledFor:O}";
+
         foreach (var tenant in await tenants.GetAllAsync(ct))
         {
             if (!tenant.IsEnabled)
@@ -104,7 +108,15 @@ public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirec
             // inside a cron handler would silently persist tenantless jobs.
             await scheduler.EnqueueAsync(
                 new TenantReportRequest("nightly"),
-                new JobOptions { TenantId = tenant.Id, Description = $"nightly-report-{tenant.Id}" },
+                new JobOptions
+                {
+                    TenantId = tenant.Id,
+                    Description = $"nightly-report-{tenant.Id}",
+                    // The reservation is scoped per tenant, so one key per occurrence serves every tenant.
+                    IdempotencyKey = occurrenceKey,
+                    // Required with a key. Longer than the one-day cron period, so a late re-run still finds it.
+                    IdempotencyTtl = TimeSpan.FromDays(2),
+                },
                 ct
             );
         }
@@ -112,9 +124,11 @@ public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirec
 }
 ```
 
+When the occurrence runs again inside the TTL, each `EnqueueAsync` returns the job id the first run created and schedules nothing new. [Run jobs per tenant](../jobs/tenancy.md#cron-fan-out) explains the key, its tenant scope, and the TTL.
+
 `ITenantDirectory.GetAllAsync()` is implemented by every shipped catalog store (in-memory, configuration, EF Core) and exists only when a catalog is configured. It returns the tenant list and nothing more: Headless ships no per-tenant cron rows, per-tenant cron expressions, batching, or fan-out scheduling. If your application already has its own tenant-directory abstraction with a similar name, keep the two apart: only the framework's `ITenantDirectory` reads the catalog stores.
 
-**Verify:** after one fan-out run, the job store holds one time job per enabled tenant, each with its `TenantId`.
+**Verify:** after one fan-out run, the job store holds one time job per enabled tenant, each with its `TenantId`. Run the same occurrence again: the store still holds one time job per enabled tenant for it.
 
 #### Startup Diagnostics
 

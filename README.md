@@ -168,7 +168,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, `UseCache` |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
-| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault` |
+| Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault`, `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`, `UseSqlServerEntityFramework<TContext>`, `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
@@ -372,7 +372,7 @@ Field-level envelope encryption for personal data: per-tenant data keys wrapped 
 |---------|-------------|
 | [Headless.Encryption.Abstractions](src/Headless.Encryption.Abstractions/README.md) | `IFieldEncryptor`, the `EncryptedValue` frame, `IDataKeyManager`, and the provider interfaces |
 | [Headless.Encryption](src/Headless.Encryption/README.md) | Registration, AES-256-GCM under HKDF subkeys, the key cache, and the local key-encryption key |
-| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Azure Key Vault key-encryption key with RSA-OAEP-256 |
+| [Headless.Encryption.AzureKeyVault](src/Headless.Encryption.AzureKeyVault/README.md) | Azure Key Vault key-encryption key: RSA-OAEP-256, or AES key wrap in a Premium vault or Managed HSM |
 | [Headless.Encryption.EntityFramework](src/Headless.Encryption.EntityFramework/README.md) | Maps `EncryptedValue` properties to binary columns in EF Core |
 | [Headless.Encryption.PostgreSql](src/Headless.Encryption.PostgreSql/README.md) | PostgreSQL store for the wrapped data keys |
 | [Headless.Encryption.SqlServer](src/Headless.Encryption.SqlServer/README.md) | SQL Server store for the wrapped data keys |

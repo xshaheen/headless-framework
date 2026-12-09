@@ -62,7 +62,11 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
             ),
             .. _For<BrokerFaults>(
                 (ConsumerPauseRecovery, nameof(BrokerFaults.should_resume_delivery_once_after_consumer_pause)),
-                (BrokerInterruptionRecovery, nameof(BrokerFaults.should_resume_delivery_once_after_broker_restart))
+                (BrokerInterruptionRecovery, nameof(BrokerFaults.should_resume_delivery_once_after_broker_restart)),
+                (
+                    ReadFaultEndsListening,
+                    nameof(BrokerFaults.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription)
+                )
             ),
             .. _For<NetworkFaults>(
                 (

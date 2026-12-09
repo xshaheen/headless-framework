@@ -229,7 +229,7 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             await client.SubscribeAsync(["orders.created"], AbortToken);
             var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
             await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            var consumer = _GetRegisteredConsumer<IAsyncBasicConsumer>();
+            var consumer = _ConsumerPassedToBasicConsume();
 
             // An operator deleted the queue: the broker cancels the consumer and the channel stays open.
             await consumer.HandleBasicCancelAsync("amq.ctag-every", AbortToken);
@@ -243,6 +243,89 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         {
             await client.DisposeAsync();
         }
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Queue)]
+    [InlineData(MessageLane.Bus)]
+    public async Task should_end_listening_without_reporting_an_outage_when_the_broker_cancels_a_competing_consumer(
+        MessageLane lane
+    )
+    {
+        // given
+        var client = new RabbitMqConsumerClient(
+            "test-group",
+            1,
+            _pool,
+            _options,
+            _serviceProvider,
+            provisionsTopology: false,
+            lane: lane
+        );
+
+        try
+        {
+            _ConfigureBasicConsume("amq.ctag-1");
+            client.AttachCallbacks(onMessage: (_, _) => Task.CompletedTask, onLog: _ => { });
+            await client.SubscribeAsync(["orders.created"], AbortToken);
+            var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
+            await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+            // when - the queue was deleted or its node went away: the broker cancels the consumer, the channel stays
+            // open
+            await _ConsumerPassedToBasicConsume().HandleBasicCancelAsync("amq.ctag-1", AbortToken);
+
+            // then - not a BrokerConnectionException, which the core would count as a broker outage
+            var act = () => listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).WithMessage(
+                "*'test-group'*the broker cancelled consumer 'amq.ctag-1'*"
+            );
+        }
+        finally
+        {
+            await client.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_listening_when_the_broker_confirms_its_own_cancel_on_pause()
+    {
+        // given
+        await using var client = new RabbitMqConsumerClient(
+            "test-group",
+            1,
+            _pool,
+            _options,
+            _serviceProvider,
+            provisionsTopology: false,
+            lane: MessageLane.Queue
+        );
+        _ConfigureBasicConsume("amq.ctag-1");
+        client.AttachCallbacks(onMessage: (_, _) => Task.CompletedTask, onLog: _ => { });
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // when - the pause cancels the consumer, and the broker answers with basic.cancel-ok
+        await client.PauseAsync(AbortToken);
+        await _ConsumerPassedToBasicConsume().HandleBasicCancelOkAsync("amq.ctag-1", AbortToken);
+
+        // then - the cancel was the client's own, so listening ends only when the caller stops it, without a fault
+        await cts.CancelAsync();
+        await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+    }
+
+    private IAsyncBasicConsumer _ConsumerPassedToBasicConsume()
+    {
+        return _channel
+            .ReceivedCalls()
+            .First(c =>
+                string.Equals(c.GetMethodInfo().Name, nameof(IChannel.BasicConsumeAsync), StringComparison.Ordinal)
+            )
+            .GetArguments()
+            .OfType<IAsyncBasicConsumer>()
+            .Single();
     }
 
     [Fact]

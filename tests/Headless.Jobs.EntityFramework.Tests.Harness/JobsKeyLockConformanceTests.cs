@@ -90,7 +90,8 @@ public abstract class JobsKeyLockConformanceTests(Action<DbContextOptionsBuilder
     // A short budget keeps these cases fast; the default only changes how long production writers wait.
     private static readonly TimeSpan _ShortLockTimeout = TimeSpan.FromMilliseconds(2500);
 
-    // The server measures the budget on its own clock, so allow for a coarse server timer.
+    // The server spends the budget on its own clock and the test measures it on the host's, so allow for the two clocks
+    // drifting apart. A wait that ends early by the server's own clock is a defect, not tolerance.
     private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMilliseconds(100);
 
     public virtual async Task contention_timeout_preserves_caller_work_and_timeout_policy(bool keyed)

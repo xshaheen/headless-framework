@@ -45,15 +45,9 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
         await _broker.Container.StopAsync(cancellationToken);
     }
 
-    protected override async Task RestoreBrokerAsync(CancellationToken cancellationToken)
+    protected override Task RestoreBrokerAsync(CancellationToken cancellationToken)
     {
-        await _broker.PortCheck.StartAsync(_broker.Container, cancellationToken);
-
-        using var sqs = _CreateSqsClient();
-        foreach (var queueName in _queueNames)
-        {
-            await sqs.CreateQueueAsync(queueName, cancellationToken);
-        }
+        return _broker.StartRestoringQueuesAsync(_queueNames, cancellationToken);
     }
 
     protected override ValueTask StopBrokerAsync()
@@ -95,6 +89,38 @@ internal sealed class FixedPortLocalStackFixture : HeadlessLocalStackFixture
     public ValueTask StartAsync()
     {
         return InitializeAsync();
+    }
+
+    /// <summary>
+    /// Starts the stopped container and creates <paramref name="queueNames"/> again before any client reaches it, as a
+    /// real SQS outage would leave them. LocalStack keeps its queues in memory, and a client that received before they
+    /// came back would find its queue deleted, which ends its listening.
+    /// </summary>
+    public async Task StartRestoringQueuesAsync(
+        IReadOnlyCollection<string> queueNames,
+        CancellationToken cancellationToken
+    )
+    {
+        _forwarder.RefusesConnections = true;
+
+        try
+        {
+            await PortCheck.StartAsync(Container, cancellationToken);
+
+            using var sqs = new AmazonSQSClient(
+                new BasicAWSCredentials("test", "test"),
+                new AmazonSQSConfig { ServiceURL = Container.GetConnectionString(), AuthenticationRegion = "us-east-1" }
+            );
+
+            foreach (var queueName in queueNames)
+            {
+                await sqs.CreateQueueAsync(queueName, cancellationToken);
+            }
+        }
+        finally
+        {
+            _forwarder.RefusesConnections = false;
+        }
     }
 
     protected override async ValueTask DisposeAsyncCore()

@@ -11,6 +11,8 @@ public sealed class PostgreSqlRetriedPublishTests(PostgreSqlTestFixture fixture)
 {
     private readonly string _schema = $"retried_publish_{Guid.NewGuid():N}";
 
+    protected override string DatabaseHost => fixture.Container.Hostname;
+
     protected override int DatabaseHostPort => fixture.Container.GetMappedPublicPort(PostgreSqlBuilder.PostgreSqlPort);
 
     protected override void ConfigureStorageThrough(MessagingSetupBuilder setup, string host, int port)

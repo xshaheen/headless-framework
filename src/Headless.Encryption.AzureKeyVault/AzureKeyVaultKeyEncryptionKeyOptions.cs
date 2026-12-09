@@ -4,7 +4,7 @@ using FluentValidation;
 
 namespace Headless.Encryption.AzureKeyVault;
 
-/// <summary>Chooses the Key Vault key that wraps data keys.</summary>
+/// <summary>Chooses the Key Vault RSA key that wraps data keys.</summary>
 [PublicAPI]
 public sealed class AzureKeyVaultKeyEncryptionKeyOptions
 {
@@ -21,11 +21,6 @@ internal sealed class AzureKeyVaultKeyEncryptionKeyOptionsValidator
 {
     public AzureKeyVaultKeyEncryptionKeyOptionsValidator()
     {
-        // Key Vault object names: 1 to 127 characters, letters, digits, and dashes.
-        RuleFor(x => x.KeyName)
-            .NotEmpty()
-            .MaximumLength(127)
-            .Matches("^[0-9A-Za-z-]+$")
-            .WithMessage("KeyName must be a Key Vault key name: letters, digits, and dashes.");
+        RuleFor(static x => x.KeyName).KeyVaultKeyName();
     }
 }

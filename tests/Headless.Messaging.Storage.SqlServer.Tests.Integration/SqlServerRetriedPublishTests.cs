@@ -5,10 +5,12 @@ using Microsoft.Data.SqlClient;
 
 namespace Tests;
 
-[Collection<SqlServerTestFixture>]
+[Collection<SqlServerServerWideStateCollection>]
 public sealed class SqlServerRetriedPublishTests(SqlServerTestFixture fixture) : RetriedPublishConformanceTests
 {
     private readonly string _schema = $"retried_publish_{Guid.NewGuid():N}";
+
+    protected override string DatabaseHost => fixture.Container.Hostname;
 
     protected override int DatabaseHostPort => fixture.HostPort;
 

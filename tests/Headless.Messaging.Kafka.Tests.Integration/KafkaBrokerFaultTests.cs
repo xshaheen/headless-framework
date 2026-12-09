@@ -43,20 +43,23 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
         ).Build();
         await admin.DeleteTopicsAsync([topic]).WaitAsync(cancellationToken);
 
-        // The broker finishes a delete in the background. A create that lands before it finishes is answered with
-        // TopicAlreadyExists and then loses its topic, so wait until the topic is gone, as a deploy that restores it
-        // would come after the delete.
-        using var deleteWindow = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deleteWindow.CancelAfter(TimeSpan.FromSeconds(10));
-
-        while (!await _IsMissingAsync(admin, topic, deleteWindow.Token))
-        {
-            // real-wait: the delete is the broker's state, read over the wire; no client event announces it.
-            await Task.Delay(TimeSpan.FromMilliseconds(100), deleteWindow.Token);
-        }
+        // The broker finishes a delete in the background, and a create that lands before it finishes is answered with
+        // TopicAlreadyExists and then loses its topic. The topic leaves the metadata a describe reads before the
+        // delete finishes (a ZooKeeper-mode broker drops it from metadata first and from ZooKeeper last), so "describe
+        // says missing" is not "the name is free". Wait until the broker would accept a create, as a deploy that
+        // restores the topic would come after the delete.
+        await Eventually.UntilAsync(
+            token => _AcceptsCreateAsync(admin, topic, token),
+            static accepted => accepted,
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: cancellationToken
+        );
     }
 
-    private static async Task<bool> _IsMissingAsync(
+    // A validate-only create runs the broker's create checks, which refuse a name still marked for deletion, and
+    // creates nothing.
+    private static async Task<bool> _AcceptsCreateAsync(
         IAdminClient admin,
         string topic,
         CancellationToken cancellationToken
@@ -64,15 +67,25 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
     {
         try
         {
-            var result = await admin
-                .DescribeTopicsAsync(TopicCollection.OfTopicNames([topic]))
+            await admin
+                .CreateTopicsAsync(
+                    [
+                        new TopicSpecification
+                        {
+                            Name = topic,
+                            NumPartitions = 1,
+                            ReplicationFactor = 1,
+                        },
+                    ],
+                    new CreateTopicsOptions { ValidateOnly = true }
+                )
                 .WaitAsync(cancellationToken);
 
-            return result.TopicDescriptions.TrueForAll(static t => t.Error.Code is ErrorCode.UnknownTopicOrPart);
+            return true;
         }
-        catch (DescribeTopicsException e)
+        catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
         {
-            return e.Results.TopicDescriptions.TrueForAll(static t => t.Error.Code is ErrorCode.UnknownTopicOrPart);
+            return false;
         }
     }
 

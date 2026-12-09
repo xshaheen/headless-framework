@@ -194,7 +194,7 @@ Every `Headless.Jobs.SourceGenerator` rule is a compile error in category `Headl
 | Rule | Reported when | Fix |
 | --- | --- | --- |
 | <a id="hf001"></a>HF001 | The `[Job]` class is neither public nor internal, or is `file`-local. | Make the class `public` or `internal` (no modifier on a top-level class is internal). |
-| <a id="hf003"></a>HF003 | The `Cron` value is not a valid six-field (seconds-first) expression. A value starting with `%` names a configuration key and is checked at startup instead. | Use six fields, for example `"0 */5 * * * *"`, or a `%Section:Key` configuration key. |
+| <a id="hf003"></a>HF003 | The `Cron` value is not a valid six-field (seconds-first) expression. A value starting with `%` names a configuration key and is checked at startup instead. | Use six fields, for example `"0 */5 * * * *"` or `"0 0 9 * * MON-FRI"`, or a `%Section:Key` configuration key. Month and day names follow the [cron rules](jobs/recurring.md#cron-expressions-and-time-zones). |
 | <a id="hf004"></a>HF004 | The identity is not in `owner.name` form: it is empty, longer than 200 characters, has no `.` separator or an empty segment, has surrounding white space, or contains a control character. | Pass an identity such as `"billing.close-day"`, whose first segment names the owning module. |
 | <a id="hf005"></a>HF005 | Two `[Job]` classes in one compilation use the same identity. Nothing is generated. | Give each job a unique identity; use `ContractVersion` to version one job, not a second identity. |
 | <a id="hf007"></a>HF007 | The `[Job]` class is abstract or generic, so a run cannot construct it. | Put `[Job]` on a concrete, non-generic class. |
@@ -224,7 +224,7 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 | Scheduling a job now, later, or at an instant; setting per-call or startup options; deduplicating enqueues; scheduling a keyed deadline; cancelling a job; building a job chain; or using `ITimeJobManager` or `ICronJobManager` | [scheduling.md](jobs/scheduling.md) |
 | Committing a job in the same transaction as business writes, or deciding between `unit.Jobs` and the injected scheduler | [atomic-enqueue.md](jobs/atomic-enqueue.md) |
 | Running jobs in a multi-tenant host, or fanning a cron job out per tenant | [tenancy.md](jobs/tenancy.md) |
-| Adding a cron job, seeding recurring jobs, creating one at run time, pausing or resuming one, or handling missed runs, overlap, time zones, or DST | [recurring.md](jobs/recurring.md) |
+| Adding a cron job, seeding recurring jobs, creating one at run time, publishing a message from one, pausing or resuming one, or handling missed runs, overlap, time zones, or DST | [recurring.md](jobs/recurring.md) |
 | Configuring retries and failure policies, handling exceptions, alerting on failed runs, choosing what a node crash does, or requeueing a failed run | [failures.md](jobs/failures.md) |
 | Limiting concurrency per node or across the cluster, reporting progress, sizing leases, draining on shutdown, or diagnosing node identity and dead-node recovery | [execution.md](jobs/execution.md) |
 | Choosing or wiring the durable store, the PostgreSQL or SQL Server claim package, the schema, or a model you manage yourself | [storage.md](jobs/storage.md) |
