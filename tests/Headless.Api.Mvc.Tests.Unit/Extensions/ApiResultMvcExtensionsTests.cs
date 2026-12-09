@@ -22,38 +22,61 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
     #region OpenAPI metadata
 
-    [Fact]
-    public void should_publish_only_the_success_response_for_valued_results()
+    [Theory]
+    [InlineData("valued", StatusCodes.Status200OK, true, "application/json")]
+    [InlineData("unit", StatusCodes.Status204NoContent, false, "")]
+    [InlineData("created", StatusCodes.Status201Created, true, null)]
+    [InlineData("accepted-valued", StatusCodes.Status202Accepted, true, null)]
+    [InlineData("accepted-unit", StatusCodes.Status202Accepted, false, null)]
+    public void should_publish_only_the_success_response_metadata(
+        string kind,
+        int expectedStatus,
+        bool hasValue,
+        string? expectedContentType
+    )
     {
         // given
-        var builder = new RouteEndpointBuilder(_ => Task.CompletedTask, RoutePatternFactory.Parse("/"), order: 0);
+        var builder = new RouteEndpointBuilder(
+            static _ => Task.CompletedTask,
+            RoutePatternFactory.Parse("/"),
+            order: 0
+        );
 
         // when
-        ApiActionResult<string>.PopulateMetadata(_ActionMethod, builder);
+        switch (kind)
+        {
+            case "valued":
+                ApiActionResult<string>.PopulateMetadata(_ActionMethod, builder);
+                break;
+            case "unit":
+                ApiActionResult.PopulateMetadata(_ActionMethod, builder);
+                break;
+            case "created":
+                ApiCreatedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
+                break;
+            case "accepted-valued":
+                ApiAcceptedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
+                break;
+            case "accepted-unit":
+                ApiAcceptedActionResult.PopulateMetadata(_ActionMethod, builder);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null);
+        }
 
         // then
-        var responses = builder.Metadata.OfType<IProducesResponseTypeMetadata>().ToList();
-        responses.Select(response => response.StatusCode).Should().Equal([200]);
-        var success = responses.Single(response => response.StatusCode == 200);
-        success.Type.Should().Be<string>();
-        success.ContentTypes.Should().Equal("application/json");
-    }
+        var response = builder.Metadata.OfType<IProducesResponseTypeMetadata>().Should().ContainSingle().Subject;
+        response.StatusCode.Should().Be(expectedStatus);
+        response.Type.Should().Be(hasValue ? typeof(string) : typeof(void));
 
-    [Fact]
-    public void should_publish_a_bodyless_204_for_unit_results()
-    {
-        // given
-        var builder = new RouteEndpointBuilder(_ => Task.CompletedTask, RoutePatternFactory.Parse("/"), order: 0);
-
-        // when
-        ApiActionResult.PopulateMetadata(_ActionMethod, builder);
-
-        // then
-        var responses = builder.Metadata.OfType<IProducesResponseTypeMetadata>().ToList();
-        responses.Select(response => response.StatusCode).Should().Equal([204]);
-        var success = responses.Single(response => response.StatusCode == 204);
-        success.Type.Should().Be(typeof(void));
-        success.ContentTypes.Should().BeEmpty();
+        if (expectedContentType is "")
+        {
+            response.ContentTypes.Should().BeEmpty();
+        }
+        else if (expectedContentType is not null)
+        {
+            response.ContentTypes.Should().Equal(expectedContentType);
+        }
     }
 
     #endregion
@@ -72,12 +95,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var actionResult = result.ToActionResult(controller, creator);
 
         // then
-        var body = actionResult
-            .Result.Should()
-            .BeOfType<ConflictObjectResult>()
-            .Which.Value.Should()
-            .BeOfType<ProblemDetails>()
-            .Subject;
+        var body = _AssertProblemResult<ConflictObjectResult>(actionResult.Result, StatusCodes.Status409Conflict);
         body.Extensions["errors"]
             .Should()
             .BeAssignableTo<IReadOnlyCollection<ErrorDescriptor>>()
@@ -89,19 +107,18 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResult<T> Tests
+    #region ApiResult<T> and ApiResult Tests
 
     [Fact]
-    public void should_return_ok_with_value_when_success()
+    public void should_return_ok_with_value_when_valued_result_succeeds()
     {
         // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
         const string expectedValue = "test-value";
-        var result = ApiResult<string>.Ok(expectedValue);
 
         // when
-        var actionResult = result.ToActionResult(controller, creator);
+        var actionResult = ApiResult<string>
+            .Ok(expectedValue)
+            .ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
 
         // then
         var okResult = actionResult.Result.Should().BeOfType<OkObjectResult>().Subject;
@@ -111,37 +128,10 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_return_problem_when_error_for_generic_result()
+    public void should_return_no_content_when_unit_result_succeeds()
     {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var result = ApiResult<string>.Fail(new ConflictError("test:error", "Test error message"));
-
         // when
-        var actionResult = result.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Result.Should().BeOfType<ConflictObjectResult>();
-        var conflictResult = (ConflictObjectResult)actionResult.Result!;
-        conflictResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        conflictResult.Value.Should().BeOfType<ProblemDetails>();
-    }
-
-    #endregion
-
-    #region ApiResult (void) Tests
-
-    [Fact]
-    public void should_return_no_content_when_success()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var result = ApiResult.Ok();
-
-        // when
-        var actionResult = result.ToActionResult(controller, creator);
+        var actionResult = ApiResult.Ok().ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
 
         // then
         var noContentResult = actionResult.Result.Should().BeOfType<NoContentResult>().Subject;
@@ -149,20 +139,41 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         ((IConvertToActionResult)actionResult).Convert().Should().BeSameAs(noContentResult);
     }
 
-    [Fact]
-    public void should_return_problem_when_error_for_void_result()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_return_problem_when_result_fails(bool hasValue)
     {
         // given
         var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
-        var result = ApiResult.Fail(new ConflictError("test:error", "Test error message"));
+        var error = new ConflictError("test:error", "Test error message");
 
         // when
-        var actionResult = result.ToActionResult(controller, creator);
+        var innerResult = hasValue
+            ? ApiResult<string>.Fail(error).ToActionResult(controller, creator).Result
+            : ApiResult.Fail(error).ToActionResult(controller, creator).Result;
 
         // then
-        var conflictResult = actionResult.Result.Should().BeOfType<ConflictObjectResult>().Subject;
-        conflictResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        _AssertProblemResult<ConflictObjectResult>(innerResult, StatusCodes.Status409Conflict);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_throw_clear_error_when_mapping_default_result(bool hasValue)
+    {
+        // given
+        var controller = _CreateController();
+        var creator = _CreateProblemDetailsCreator();
+
+        // when
+        Action action = hasValue
+            ? () => _ = default(ApiResult<string>).ToActionResult(controller, creator)
+            : () => _ = default(ApiResult).ToActionResult(controller, creator);
+
+        // then
+        action.Should().Throw<InvalidOperationException>();
     }
 
     #endregion
@@ -172,16 +183,10 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     [Fact]
     public void should_return_created_with_location_and_value_when_success()
     {
-        // given
-        var controller = _CreateController();
-        var result = ApiResult<string>.Ok("a1");
-
         // when
-        var actionResult = result.ToCreatedActionResult(
-            controller,
-            _CreateProblemDetailsCreator(),
-            id => $"/items/{id}"
-        );
+        var actionResult = ApiResult<string>
+            .Ok("a1")
+            .ToCreatedActionResult(_CreateController(), _CreateProblemDetailsCreator(), id => $"/items/{id}");
 
         // then
         var created = actionResult.Result.Should().BeOfType<CreatedResult>().Subject;
@@ -195,81 +200,54 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     public void should_not_build_a_location_when_created_fails()
     {
         // given
-        var controller = _CreateController();
-        var result = ApiResult<string>.Fail(new NotFoundError { Entity = "Item", Key = "a1" });
         var locationCalls = 0;
 
         // when
-        var actionResult = result.ToCreatedActionResult(
-            controller,
-            _CreateProblemDetailsCreator(),
-            id =>
-            {
-                locationCalls++;
-                return $"/items/{id}";
-            }
-        );
+        var actionResult = ApiResult<string>
+            .Fail(new NotFoundError { Entity = "Item", Key = "a1" })
+            .ToCreatedActionResult(
+                _CreateController(),
+                _CreateProblemDetailsCreator(),
+                id =>
+                {
+                    locationCalls++;
+                    return $"/items/{id}";
+                }
+            );
 
         // then
         locationCalls.Should().Be(0);
         actionResult.Result.Should().BeOfType<NotFoundObjectResult>();
     }
 
-    [Fact]
-    public void should_return_accepted_with_the_value_and_no_location_when_success()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "/jobs/job-1")]
+    [InlineData(false, null)]
+    [InlineData(false, "/jobs/job-1")]
+    public void should_return_accepted_for_valued_and_unit_success(bool hasValue, string? expectedLocation)
     {
-        // given - a string value must stay the body, not become the Location
-        var controller = _CreateController();
-        var result = ApiResult<string>.Ok("job-1");
-
-        // when
-        var actionResult = result.ToAcceptedActionResult(controller, _CreateProblemDetailsCreator());
-
-        // then
-        var accepted = actionResult.Result.Should().BeOfType<AcceptedResult>().Subject;
-        accepted.StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        accepted.Value.Should().Be("job-1");
-        accepted.Location.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_return_accepted_with_location_when_success()
-    {
-        // given
-        var controller = _CreateController();
-        var result = ApiResult<string>.Ok("job-1");
-
-        // when
-        var actionResult = result.ToAcceptedActionResult(
-            controller,
-            _CreateProblemDetailsCreator(),
-            id => $"/jobs/{id}"
-        );
-
-        // then
-        var accepted = actionResult.Result.Should().BeOfType<AcceptedResult>().Subject;
-        accepted.Location.Should().Be("/jobs/job-1");
-        accepted.Value.Should().Be("job-1");
-    }
-
-    [Fact]
-    public void should_return_bodyless_accepted_for_a_unit_success()
-    {
-        // given
+        // given - a string value without a location factory must stay the body, not become Location
         var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        var withoutLocation = ApiResult.Ok().ToAcceptedActionResult(controller, creator);
-        var withLocation = ApiResult.Ok().ToAcceptedActionResult(controller, creator, "/jobs/job-1");
+        IActionResult? innerResult = (hasValue, expectedLocation) switch
+        {
+            (true, null) => ApiResult<string>.Ok("job-1").ToAcceptedActionResult(controller, creator).Result,
+            (true, not null) => ApiResult<string>
+                .Ok("job-1")
+                .ToAcceptedActionResult(controller, creator, id => $"/jobs/{id}")
+                .Result,
+            (false, null) => ApiResult.Ok().ToAcceptedActionResult(controller, creator).Result,
+            (false, not null) => ApiResult.Ok().ToAcceptedActionResult(controller, creator, expectedLocation).Result,
+        };
 
         // then
-        var bare = withoutLocation.Result.Should().BeOfType<AcceptedResult>().Subject;
-        bare.Value.Should().BeNull();
-        bare.Location.Should().BeNull();
-        var located = withLocation.Result.Should().BeOfType<AcceptedResult>().Subject;
-        located.Value.Should().BeNull();
-        located.Location.Should().Be("/jobs/job-1");
+        var accepted = innerResult.Should().BeOfType<AcceptedResult>().Subject;
+        accepted.StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        accepted.Value.Should().Be(hasValue ? "job-1" : null);
+        accepted.Location.Should().Be(expectedLocation);
     }
 
     [Fact]
@@ -278,14 +256,11 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         // given
         var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
+        var error = new ConflictError("job:busy", "Busy.");
 
         // when
-        var valued = ApiResult<string>
-            .Fail(new ConflictError("job:busy", "Busy."))
-            .ToAcceptedActionResult(controller, creator);
-        var unit = ApiResult
-            .Fail(new ConflictError("job:busy", "Busy."))
-            .ToAcceptedActionResult(controller, creator, "/jobs/x");
+        var valued = ApiResult<string>.Fail(error).ToAcceptedActionResult(controller, creator);
+        var unit = ApiResult.Fail(error).ToAcceptedActionResult(controller, creator, "/jobs/x");
 
         // then
         valued.Result.Should().BeOfType<ConflictObjectResult>();
@@ -311,186 +286,51 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         unit.Should().Throw<ArgumentNullException>();
     }
 
-    [Fact]
-    public void should_publish_the_created_and_accepted_success_responses()
-    {
-        // given
-        var created = new RouteEndpointBuilder(_ => Task.CompletedTask, RoutePatternFactory.Parse("/"), order: 0);
-        var accepted = new RouteEndpointBuilder(_ => Task.CompletedTask, RoutePatternFactory.Parse("/"), order: 0);
-        var acceptedUnit = new RouteEndpointBuilder(_ => Task.CompletedTask, RoutePatternFactory.Parse("/"), order: 0);
-
-        // when
-        ApiCreatedActionResult<string>.PopulateMetadata(_ActionMethod, created);
-        ApiAcceptedActionResult<string>.PopulateMetadata(_ActionMethod, accepted);
-        ApiAcceptedActionResult.PopulateMetadata(_ActionMethod, acceptedUnit);
-
-        // then
-        var createdResponse = created.Metadata.OfType<IProducesResponseTypeMetadata>().Should().ContainSingle().Subject;
-        createdResponse.StatusCode.Should().Be(201);
-        createdResponse.Type.Should().Be<string>();
-        var acceptedResponse = accepted
-            .Metadata.OfType<IProducesResponseTypeMetadata>()
-            .Should()
-            .ContainSingle()
-            .Subject;
-        acceptedResponse.StatusCode.Should().Be(202);
-        acceptedResponse.Type.Should().Be<string>();
-        var unitResponse = acceptedUnit
-            .Metadata.OfType<IProducesResponseTypeMetadata>()
-            .Should()
-            .ContainSingle()
-            .Subject;
-        unitResponse.StatusCode.Should().Be(202);
-        unitResponse.Type.Should().Be(typeof(void));
-    }
-
     #endregion
 
     #region ApiResultError Mapping Tests
 
-    [Fact]
-    public void should_map_not_found_error_to_404()
+    [Theory]
+    [InlineData("not-found", StatusCodes.Status404NotFound)]
+    [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
+    [InlineData("forbidden", StatusCodes.Status403Forbidden)]
+    [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
+    [InlineData("aggregate", StatusCodes.Status409Conflict)]
+    [InlineData("conflict", StatusCodes.Status409Conflict)]
+    [InlineData("unknown", StatusCodes.Status409Conflict)]
+    public void should_map_error_to_expected_action_result_and_problem_details(string errorCase, int expectedStatus)
     {
         // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = new NotFoundError { Entity = "User", Key = "123" };
+        var (error, expectedResultType) = _CreateErrorCase(errorCase);
 
         // when
-        var actionResult = error.ToActionResult(controller, creator);
+        var actionResult = error.ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
 
         // then
-        actionResult.Should().BeOfType<NotFoundObjectResult>();
-        var notFoundResult = (NotFoundObjectResult)actionResult;
-        notFoundResult.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-        notFoundResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)notFoundResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status404NotFound);
-    }
-
-    [Fact]
-    public void should_map_validation_error_to_422()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = ValidationError.FromFields(("Name", "Name is required"));
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<UnprocessableEntityObjectResult>();
-        var unprocessableResult = (UnprocessableEntityObjectResult)actionResult;
-        unprocessableResult.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
-        unprocessableResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)unprocessableResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
-    }
-
-    [Fact]
-    public void should_map_forbidden_error_to_403()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied"));
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<ObjectResult>();
+        actionResult.Should().BeOfType(expectedResultType);
         var objectResult = (ObjectResult)actionResult;
-        objectResult.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
-        objectResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)objectResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status403Forbidden);
-    }
-
-    [Fact]
-    public void should_map_unauthorized_error_to_401()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = UnauthorizedError.Instance;
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<UnauthorizedObjectResult>();
-        var unauthorizedResult = (UnauthorizedObjectResult)actionResult;
-        unauthorizedResult.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
-        unauthorizedResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)unauthorizedResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status401Unauthorized);
+        objectResult.StatusCode.Should().Be(expectedStatus);
+        objectResult.Value.Should().BeOfType<ProblemDetails>().Which.Status.Should().Be(expectedStatus);
     }
 
     [Fact]
     public void should_preserve_unauthorized_descriptor_when_mapping_to_401()
     {
         // given
-        var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
         var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
 
         // when
-        _ = new UnauthorizedError(descriptor).ToActionResult(controller, creator);
+        _ = new UnauthorizedError(descriptor).ToActionResult(_CreateController(), creator);
 
         // then
         creator.Received(1).Unauthorized(error: descriptor);
     }
 
     [Fact]
-    public void should_map_aggregate_error_to_409()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
-        };
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<ConflictObjectResult>();
-        var conflictResult = (ConflictObjectResult)actionResult;
-        conflictResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        conflictResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)conflictResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status409Conflict);
-    }
-
-    [Fact]
-    public void should_map_conflict_error_to_409()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = new ConflictError("duplicate:email", "Email already exists");
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<ConflictObjectResult>();
-        var conflictResult = (ConflictObjectResult)actionResult;
-        conflictResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        conflictResult.Value.Should().BeOfType<ProblemDetails>();
-        var problemDetails = (ProblemDetails)conflictResult.Value!;
-        problemDetails.Status.Should().Be(StatusCodes.Status409Conflict);
-    }
-
-    [Fact]
     public void should_preserve_all_conflict_descriptors_when_mapping_to_409()
     {
         // given
-        var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
         var errors = new[]
         {
@@ -499,7 +339,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         };
 
         // when
-        _ = new ConflictError(errors).ToActionResult(controller, creator);
+        _ = new ConflictError(errors).ToActionResult(_CreateController(), creator);
 
         // then
         creator
@@ -507,23 +347,25 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
             .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.SequenceEqual(errors)));
     }
 
-    [Fact]
-    public void should_map_aggregate_of_validation_errors_to_422()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_map_validation_aggregate_to_422(bool nested)
     {
         // given
-        var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
+        ApiResultError first = ValidationError.FromFields(("email", "Email is required"));
         var error = new AggregateError
         {
             Errors =
             [
-                ValidationError.FromFields(("email", "Email is required")),
+                nested ? new AggregateError { Errors = [first] } : first,
                 ValidationError.FromFields(("name", "Name is required")),
             ],
         };
 
         // when
-        var actionResult = error.ToActionResult(controller, creator);
+        var actionResult = error.ToActionResult(_CreateController(), creator);
 
         // then
         actionResult.Should().BeOfType<UnprocessableEntityObjectResult>();
@@ -537,39 +379,9 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_map_nested_validation_aggregate_to_422()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                new AggregateError { Errors = [ValidationError.FromFields(("email", "Email is required"))] },
-                ValidationError.FromFields(("name", "Name is required")),
-            ],
-        };
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<UnprocessableEntityObjectResult>();
-        creator
-            .Received(1)
-            .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(actual =>
-                    actual.ContainsKey("email") && actual.ContainsKey("name")
-                )
-            );
-    }
-
-    [Fact]
     public void should_map_mixed_nested_aggregate_to_409()
     {
         // given
-        var controller = _CreateController();
         var creator = _CreateProblemDetailsCreator();
         var error = new AggregateError
         {
@@ -581,57 +393,11 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         };
 
         // when
-        var actionResult = error.ToActionResult(controller, creator);
+        var actionResult = error.ToActionResult(_CreateController(), creator);
 
         // then
         actionResult.Should().BeOfType<ConflictObjectResult>();
         creator.Received(1).Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Count == 2));
-    }
-
-    [Fact]
-    public void should_throw_clear_error_when_mapping_default_result()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-
-        // when
-        var action = () => default(ApiResult).ToActionResult(controller, creator);
-
-        // then
-        action.Should().Throw<InvalidOperationException>();
-    }
-
-    [Fact]
-    public void should_throw_clear_error_when_mapping_default_generic_result()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-
-        // when
-        var action = () => default(ApiResult<string>).ToActionResult(controller, creator);
-
-        // then
-        action.Should().Throw<InvalidOperationException>();
-    }
-
-    [Fact]
-    public void should_map_unknown_error_to_409()
-    {
-        // given
-        var controller = _CreateController();
-        var creator = _CreateProblemDetailsCreator();
-        var error = ApiResultError.Custom("custom:error", "Custom error message");
-
-        // when
-        var actionResult = error.ToActionResult(controller, creator);
-
-        // then
-        actionResult.Should().BeOfType<ConflictObjectResult>();
-        var conflictResult = (ConflictObjectResult)actionResult;
-        conflictResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        conflictResult.Value.Should().BeOfType<ProblemDetails>();
     }
 
     [Fact]
@@ -657,9 +423,8 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         );
 
         // then
-        var objectResult = actionResult.Should().BeOfType<ObjectResult>().Subject;
-        objectResult.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
-        objectResult.Value.Should().BeOfType<ProblemDetails>().Which.Detail.Should().Be("The quota is used up.");
+        var problem = _AssertProblemResult<ObjectResult>(actionResult, StatusCodes.Status429TooManyRequests);
+        problem.Detail.Should().Be("The quota is used up.");
     }
 
     private sealed record QuotaError : ApiResultError
@@ -672,6 +437,41 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     #endregion
 
     #region Helper Methods
+
+    private static (ApiResultError Error, Type ExpectedResultType) _CreateErrorCase(string errorCase)
+    {
+        return errorCase switch
+        {
+            "not-found" => (new NotFoundError { Entity = "User", Key = "123" }, typeof(NotFoundObjectResult)),
+            "validation" => (
+                ValidationError.FromFields(("Name", "Name is required")),
+                typeof(UnprocessableEntityObjectResult)
+            ),
+            "forbidden" => (
+                new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied")),
+                typeof(ObjectResult)
+            ),
+            "unauthorized" => (UnauthorizedError.Instance, typeof(UnauthorizedObjectResult)),
+            "aggregate" => (
+                new AggregateError
+                {
+                    Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
+                },
+                typeof(ConflictObjectResult)
+            ),
+            "conflict" => (new ConflictError("duplicate:email", "Email already exists"), typeof(ConflictObjectResult)),
+            "unknown" => (ApiResultError.Custom("custom:error", "Custom error message"), typeof(ConflictObjectResult)),
+            _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
+        };
+    }
+
+    private static ProblemDetails _AssertProblemResult<TResult>(IActionResult? actionResult, int expectedStatus)
+        where TResult : ObjectResult
+    {
+        var objectResult = actionResult.Should().BeOfType<TResult>().Subject;
+        objectResult.StatusCode.Should().Be(expectedStatus);
+        return objectResult.Value.Should().BeOfType<ProblemDetails>().Subject;
+    }
 
     private static IProblemDetailsCreator _CreateProblemDetailsCreator()
     {

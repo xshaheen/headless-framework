@@ -11,82 +11,16 @@ public sealed class BlobStorageHelpersTests : TestBase
 {
     #region NormalizePath Tests
 
-    [Fact]
-    public void should_return_null_for_null_when_normalizing_path()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("a/b/c", "a/b/c")]
+    [InlineData("a\\b\\c", "a/b/c")]
+    [InlineData("a/b\\c/d", "a/b/c/d")]
+    [InlineData("", "")]
+    [InlineData("\\", "/")]
+    public void should_normalize_path_separators(string? path, string? expected)
     {
-        // Arrange
-        const string? path = null;
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_preserve_unix_slashes_when_path_uses_forward_slashes()
-    {
-        // Arrange
-        const string path = "a/b/c";
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().Be("a/b/c");
-    }
-
-    [Fact]
-    public void should_convert_backslashes_to_forward_when_path_uses_backslashes()
-    {
-        // Arrange
-        const string path = "a\\b\\c";
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().Be("a/b/c");
-    }
-
-    [Fact]
-    public void should_handle_mixed_slashes_when_path_has_both_slash_types()
-    {
-        // Arrange
-        const string path = "a/b\\c/d";
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().Be("a/b/c/d");
-    }
-
-    [Fact]
-    public void should_preserve_empty_string_when_path_is_empty()
-    {
-        // Arrange
-        const string path = "";
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().Be("");
-    }
-
-    [Fact]
-    public void should_handle_single_backslash_when_path_is_single_separator()
-    {
-        // Arrange
-        const string path = "\\";
-
-        // Act
-        var result = BlobStorageHelpers.NormalizePath(path);
-
-        // Assert
-        result.Should().Be("/");
+        BlobStorageHelpers.NormalizePath(path).Should().Be(expected);
     }
 
     #endregion
@@ -94,28 +28,11 @@ public sealed class BlobStorageHelpersTests : TestBase
     #region Metadata Key Constants Tests
 
     [Fact]
-    public void should_have_correct_upload_date_metadata_key()
+    public void should_expose_expected_framework_metadata_keys_and_sidecar_detection()
     {
-        // Assert
         BlobStorageHelpers.UploadDateMetadataKey.Should().Be("uploadDate");
-    }
-
-    [Fact]
-    public void should_have_correct_extension_metadata_key()
-    {
-        // Assert
         BlobStorageHelpers.ExtensionMetadataKey.Should().Be("extension");
-    }
-
-    [Fact]
-    public void should_detect_reserved_sidecar_suffix_case_insensitively()
-    {
         BlobStorageHelpers.IsSidecarKey("report.HLMETA").Should().BeTrue();
-    }
-
-    [Fact]
-    public void should_detect_reserved_sidecar_suffix_on_any_key_segment()
-    {
         BlobStorageHelpers.HasSidecarSegment("folder/report.hlmeta/file.txt").Should().BeTrue();
         BlobStorageHelpers.HasSidecarSegment("folder/report.txt").Should().BeFalse();
     }
@@ -201,27 +118,13 @@ public sealed class BlobStorageHelpersTests : TestBase
     [InlineData("logs/*.log", "other/app.log", false)]
     [InlineData("exact.txt", "exact.txt", true)]
     [InlineData("exact.txt", "exact.txt.bak", false)]
+    [InlineData("file[1].txt", "file[1].txt", true)]
+    [InlineData("file[1].txt", "fileX.txt", false)]
     public void should_match_glob_pattern_against_whole_key(string pattern, string key, bool expected)
     {
-        // Arrange
         var matcher = BlobStorageHelpers.CreateGlobMatcher(pattern);
 
-        // Act
-        var isMatch = matcher(key);
-
-        // Assert
-        isMatch.Should().Be(expected);
-    }
-
-    [Fact]
-    public void should_treat_regex_special_chars_as_literals_in_glob()
-    {
-        // Arrange - '.' and '[' are literal in a glob, not regex metacharacters
-        var matcher = BlobStorageHelpers.CreateGlobMatcher("file[1].txt");
-
-        // Act & Assert
-        matcher("file[1].txt").Should().BeTrue();
-        matcher("fileX.txt").Should().BeFalse();
+        matcher(key).Should().Be(expected);
     }
 
     #endregion
@@ -237,11 +140,7 @@ public sealed class BlobStorageHelpersTests : TestBase
     [InlineData("a/b/c", "a/b/c")]
     public void should_return_literal_head_before_first_wildcard(string pattern, string expected)
     {
-        // Act
-        var prefix = BlobStorageHelpers.GetLiteralPrefix(pattern);
-
-        // Assert
-        prefix.Should().Be(expected);
+        BlobStorageHelpers.GetLiteralPrefix(pattern).Should().Be(expected);
     }
 
     #endregion
@@ -258,43 +157,28 @@ public sealed class BlobStorageHelpersTests : TestBase
     [InlineData("reports/2026/summary.txt", "reports/2026/")]
     public void should_return_the_prefix_directory_when_the_prefix_names_one(string? prefix, string expected)
     {
-        // when
-        var directory = BlobStorageHelpers.GetPrefixDirectory(prefix);
-
-        // then
-        directory.Should().Be(expected);
+        BlobStorageHelpers.GetPrefixDirectory(prefix).Should().Be(expected);
     }
 
     #endregion
 
     #region BuildAttachmentContentDisposition Tests
 
-    [Fact]
-    public void should_quote_the_name_and_repeat_it_in_filename_star_when_the_name_is_ascii()
+    [Theory]
+    [InlineData("q3 report.pdf", "attachment; filename=\"q3 report.pdf\"; filename*=UTF-8''q3%20report.pdf")]
+    [InlineData(
+        "تقرير مارس.pdf",
+        "attachment; filename=\"_____ ____.pdf\"; filename*=UTF-8''%D8%AA%D9%82%D8%B1%D9%8A%D8%B1%20%D9%85%D8%A7%D8%B1%D8%B3.pdf"
+    )]
+    [InlineData("\U0001F600.png", "attachment; filename=\"_.png\"; filename*=UTF-8''%F0%9F%98%80.png")]
+    public void should_format_attachment_content_disposition_with_fallback_and_filename_star(
+        string fileName,
+        string expectedHeader
+    )
     {
-        // when
-        var header = BlobStorageHelpers.BuildAttachmentContentDisposition("q3 report.pdf");
-
-        // then
-        header.Should().Be("attachment; filename=\"q3 report.pdf\"; filename*=UTF-8''q3%20report.pdf");
-    }
-
-    [Fact]
-    public void should_carry_an_arabic_name_in_filename_star_when_the_name_is_not_ascii()
-    {
-        // given
-        const string fileName = "تقرير مارس.pdf";
-
-        // when
         var header = BlobStorageHelpers.BuildAttachmentContentDisposition(fileName);
 
-        // then
-        header
-            .Should()
-            .Be(
-                "attachment; filename=\"_____ ____.pdf\"; "
-                    + "filename*=UTF-8''%D8%AA%D9%82%D8%B1%D9%8A%D8%B1%20%D9%85%D8%A7%D8%B1%D8%B3.pdf"
-            );
+        header.Should().Be(expectedHeader);
         var parsed = ContentDispositionHeaderValue.Parse(header);
         parsed.DispositionType.Should().Be("attachment");
         parsed.FileNameStar.Should().Be(fileName);
@@ -303,37 +187,19 @@ public sealed class BlobStorageHelpersTests : TestBase
     [Fact]
     public void should_replace_quote_backslash_and_percent_in_the_fallback_when_the_name_contains_them()
     {
-        // given
         const string fileName = "a\"b\\c%d.txt";
 
-        // when
         var header = BlobStorageHelpers.BuildAttachmentContentDisposition(fileName);
 
-        // then
         header.Should().StartWith("attachment; filename=\"a_b_c_d.txt\"; ");
         ContentDispositionHeaderValue.Parse(header).FileNameStar.Should().Be(fileName);
     }
 
     [Fact]
-    public void should_replace_a_surrogate_pair_with_one_underscore_in_the_fallback()
-    {
-        // given
-        const string fileName = "\U0001F600.png";
-
-        // when
-        var header = BlobStorageHelpers.BuildAttachmentContentDisposition(fileName);
-
-        // then
-        header.Should().Be("attachment; filename=\"_.png\"; filename*=UTF-8''%F0%9F%98%80.png");
-    }
-
-    [Fact]
     public void should_reject_a_whitespace_name_when_building_content_disposition()
     {
-        // when
         var act = () => BlobStorageHelpers.BuildAttachmentContentDisposition("  ");
 
-        // then
         act.Should().Throw<ArgumentException>();
     }
 

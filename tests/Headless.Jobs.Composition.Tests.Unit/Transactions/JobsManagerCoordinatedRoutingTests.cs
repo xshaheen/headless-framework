@@ -2,7 +2,6 @@
 
 using System.Data;
 using System.Data.Common;
-using System.Linq.Expressions;
 using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
@@ -27,8 +26,16 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 {
     private const string _FunctionName = "routing-test-fn";
 
+    // The refusal the enlisted receiver raises over a resource-less unit: it names the missing relational resource.
+    private const string _NoRelationalResourceRefusal =
+        "*requires the unit of work to carry a live relational resource*";
+
     // Every wait on worker progress is bounded so a regression fails the test instead of hanging the run.
     private static readonly TimeSpan _WaitTimeout = TimeSpan.FromSeconds(30);
+
+    // A store anchor far from any plausible node clock, so a store-anchored seed is unmistakable in an assertion.
+    private static readonly DateTime _StoreAnchorUtc = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+
     private readonly List<JobsPostCommitSignalService> _workers = [];
     private readonly List<UnitOfWorkProbe> _scopes = [];
 
@@ -51,41 +58,63 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await base.DisposeAsyncCore();
     }
 
-    [Fact]
-    public async Task time_job_without_coordinator_takes_direct_path()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task without_coordinator_takes_direct_path(bool isCron)
     {
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
 
-        var result = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+        if (isCron)
+        {
+            var result = await sut.Cron.AddAsync(_CronJob(), AbortToken);
 
-        result.Should().NotBeNull();
-        await sut.Persistence.Received(1).AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.Received(1).AddTimeJobNotifyAsync(Arg.Any<Guid>());
+            result.Should().NotBeNull();
+            await sut
+                .Persistence.Received(1)
+                .InsertCronJobsAsync(
+                    Arg.Any<CronJobEntity[]>(),
+                    Arg.Any<CronSchedulePositionSeeder>(),
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        else
+        {
+            var result = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+
+            result.Should().NotBeNull();
+            await sut
+                .Persistence.Received(1)
+                .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
+            sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
+            await sut.Notification.Received(1).AddTimeJobNotifyAsync(Arg.Any<Guid>());
+        }
     }
 
     [Fact]
     public async Task immediate_dispatch_threads_the_persisted_tenant_into_the_dispatched_state()
     {
         // #278: the immediate-dispatch branch builds JobExecutionState from the ACQUIRED row via
-        // _BuildContextFromNonGeneric (JobsManager.cs:532). The execute middleware restores the tenant from that state,
-        // so a copy-paste slip on the TenantId assignment would silently dispatch the job system-scope. Pin it here.
+        // _BuildContextFromNonGeneric. The execute middleware restores the tenant from that state, so a copy-paste
+        // slip on the TenantId assignment would silently dispatch the job system-scope. Pin it here.
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, dispatcherEnabled: true);
-        var acquiredChild = new TimeJobEntity
-        {
-            Id = Guid.NewGuid(),
-            Function = _FunctionName,
-            TenantId = "t-child",
-        };
         var acquired = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = _FunctionName,
             TenantId = "t-root",
-            ExecutionTime = DateTime.UtcNow,
-            Children = [acquiredChild],
+            ExecutionTime = _StoreAnchorUtc,
+            Children =
+            [
+                new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = _FunctionName,
+                    TenantId = "t-child",
+                },
+            ],
         };
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([acquired]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([acquired]);
         JobExecutionState[]? dispatched = null;
         sut.Dispatcher.DispatchAsync(
                 Arg.Do<JobExecutionState[]>(states => dispatched = states),
@@ -104,7 +133,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     public async Task add_stamps_the_entire_chain_with_injected_identity_and_time_services()
     {
         var now = new DateTimeOffset(2026, 7, 18, 9, 30, 0, TimeSpan.Zero);
-        var timeProvider = new FakeTimeProvider(now);
         var rootId = Guid.Parse("01981f40-29c0-7000-8000-000000000001");
         var childId = Guid.Parse("01981f40-29c0-7000-8000-000000000002");
         var grandChildId = Guid.Parse("01981f40-29c0-7000-8000-000000000003");
@@ -113,12 +141,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var sut = _CreateSut(
             CoordinatorMode.None,
             withWriter: false,
-            timeProvider: timeProvider,
+            timeProvider: new FakeTimeProvider(now),
             guidGenerator: guidGenerator
         );
         // A pre-built root -> child -> grandchild tree with no ids or parent links, but every node carries distinct
-        // stale (non-now) CreatedAt/UpdatedAt. The manager must OVERWRITE those with its injected clock — asserted
-        // below — not merely fill defaults on unstamped nodes.
+        // stale (non-now) CreatedAt/UpdatedAt. The manager must OVERWRITE those with its injected clock — not merely
+        // fill defaults on unstamped nodes.
         var stale = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var job = new TimeJobEntity
         {
@@ -158,53 +186,37 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         child.ParentId.Should().Be(rootId);
         grandChild.Id.Should().Be(grandChildId);
         grandChild.ParentId.Should().Be(childId);
-        foreach (var item in new[] { result, child, grandChild })
+        TimeJobEntity[] chain = [result, child, grandChild];
+        foreach (var item in chain)
         {
             item.CreatedAt.Should().Be(now);
             item.UpdatedAt.Should().Be(now);
         }
     }
 
-    [Fact]
-    public async Task schedule_middleware_that_omits_next_rejects_before_direct_or_coordinated_write()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task schedule_middleware_that_omits_next_rejects_before_any_write(bool isBatch)
     {
-        using (_ReplaceScheduleDispatch((_, _, _) => Task.CompletedTask))
+        using (_ReplaceScheduleDispatch(static (_, _, _) => Task.CompletedTask))
         {
-            var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-
-            var act = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+            var sut = _CreateSut(isBatch ? CoordinatorMode.None : CoordinatorMode.LiveRelational, withWriter: !isBatch);
+            Func<Task> act = isBatch
+                ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), _FutureTimeJob()], AbortToken)
+                : async () => _ = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
             await act.Should().ThrowAsync<JobValidatorException>();
-            await sut
-                .Persistence.DidNotReceive()
-                .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-            await sut
-                .Writer.DidNotReceive()
-                .WriteTimeJobsAsync(
-                    Arg.Any<TimeJobEntity[]>(),
-                    Arg.Any<TimeJobDueTimeSeeder?>(),
-                    Arg.Any<IRelationalUnitOfWorkResource>(),
-                    Arg.Any<CancellationToken>()
-                );
-            sut.Coordinator!.OnCommitCount.Should().Be(0);
-            sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
-        }
-    }
-
-    [Fact]
-    public async Task Schedule_middleware_that_omits_next_aborts_the_entire_batch_before_one_writer_call()
-    {
-        using (_ReplaceScheduleDispatch((_, _, _) => Task.CompletedTask))
-        {
-            var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-
-            var act = () => sut.Time.AddBatchAsync([_FutureTimeJob(), _FutureTimeJob()], AbortToken);
-
-            await act.Should().ThrowAsync<JobValidatorException>();
-            await sut
-                .Persistence.DidNotReceive()
-                .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-            await sut.Notification.DidNotReceive().AddTimeJobsBatchNotifyAsync();
+            await _AssertNoTimeJobWritesAsync(sut, checkWriter: !isBatch);
+            if (isBatch)
+            {
+                await sut.Notification.DidNotReceive().AddTimeJobsBatchNotifyAsync();
+            }
+            else
+            {
+                sut.Coordinator!.OnCommitCount.Should().Be(0);
+                sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
+            }
         }
     }
 
@@ -223,8 +235,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         )
         {
             var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-            var job = _FutureTimeJob();
-            job.ExecutionTime = null;
+            var job = _RunNowTimeJob();
 
             await sut.Time.AddBatchAsync([job], AbortToken);
 
@@ -238,7 +249,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         using (
             _ReplaceScheduleDispatch(
-                (context, next, token) =>
+                static (context, next, token) =>
                 {
                     ((CronJobEntity)context.Job).Expression = "0 0 0 * * *";
                     return next(token);
@@ -267,48 +278,57 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var act = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage(_NoRelationalResourceRefusal);
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
+        await _AssertNoTimeJobWritesAsync(sut, checkWriter: true);
         sut.Coordinator!.OnCommitCount.Should().Be(0);
-        await sut
-            .Writer.DidNotReceive()
-            .WriteTimeJobsAsync(
-                Arg.Any<TimeJobEntity[]>(),
-                Arg.Any<TimeJobDueTimeSeeder?>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
     }
 
-    [Fact]
-    public async Task time_job_dead_transaction_throws_and_persists_nothing()
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public async Task dead_transaction_or_non_coordinated_provider_throws_and_persists_nothing(
+        bool isCron,
+        bool isBatch,
+        bool deadTransaction
+    )
     {
-        var sut = _CreateSut(CoordinatorMode.DeadRelational, withWriter: true);
-
-        var act = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+        // Covers both fail-loud cases across single and batch time/cron paths: a closed/dead transaction resource,
+        // and a live relational coordinator paired with a provider that does not implement ICoordinatedJobWriter.
+        var sut = _CreateSut(
+            deadTransaction ? CoordinatorMode.DeadRelational : CoordinatorMode.LiveRelational,
+            withWriter: deadTransaction
+        );
+        Func<Task> act = (isCron, isBatch) switch
+        {
+            (false, false) => async () => _ = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken),
+            (false, true) => async () =>
+                _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), _FutureTimeJob()], AbortToken),
+            (true, false) => async () => _ = await sut.Cron.AddAsync(_CronJob(), AbortToken),
+            (true, true) => async () => _ = await sut.Cron.AddBatchAsync([_CronJob(), _CronJob()], AbortToken),
+        };
 
         await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-        await sut
-            .Writer.DidNotReceive()
-            .WriteTimeJobsAsync(
-                Arg.Any<TimeJobEntity[]>(),
-                Arg.Any<TimeJobDueTimeSeeder?>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
+        if (isCron)
+        {
+            await _AssertNoCronJobWritesAsync(sut, checkWriter: deadTransaction);
+        }
+        else
+        {
+            await _AssertNoTimeJobWritesAsync(sut, checkWriter: deadTransaction);
+        }
     }
 
     [Fact]
     public async Task time_job_unit_of_work_completed_during_schedule_pipeline_throws_and_persists_nothing()
     {
         // The drift re-validation. The capture happens synchronously before the schedule middleware runs; if
-        // the SAME unit of work completes underneath the in-flight schedule (racing completion elsewhere in the
-        // scope), the write must refuse to enlist in a unit that already reached its outcome rather than silently
-        // falling back to the direct path.
+        // the SAME unit of work completes underneath the in-flight schedule, the write must refuse to enlist in a unit
+        // that already reached its outcome rather than silently falling back to the direct path.
         Sut? sut = null;
         using var dispatch = _ReplaceScheduleDispatch(
             async (_, next, ct) =>
@@ -322,73 +342,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var act = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no longer active*");
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-        await sut
-            .Writer.DidNotReceive()
-            .WriteTimeJobsAsync(
-                Arg.Any<TimeJobEntity[]>(),
-                Arg.Any<TimeJobDueTimeSeeder?>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task time_job_relational_coordinator_but_non_coordinated_provider_throws_mis_wire()
-    {
-        // Live relational coordinator, but the provider cannot write inside the ambient transaction (in-memory shape).
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: false);
-
-        var act = () => sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task cron_dead_transaction_throws_and_persists_nothing()
-    {
-        var sut = _CreateSut(CoordinatorMode.DeadRelational, withWriter: true);
-
-        var act = () => sut.Cron.AddAsync(_CronJob(), AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
-        await sut
-            .Writer.DidNotReceive()
-            .WriteCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task cron_relational_coordinator_but_non_coordinated_provider_throws_mis_wire()
-    {
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: false);
-
-        var act = () => sut.Cron.AddAsync(_CronJob(), AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertNoTimeJobWritesAsync(sut, checkWriter: true);
     }
 
     [Fact]
@@ -401,12 +355,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         update.Id = current.Id;
         update.Expression = current.Expression;
         sut.Persistence.GetCronJobByIdAsync(current.Id, AbortToken).Returns(current);
-        sut.Persistence.UpdateCronJobsAtomicallyAsync(
-                Arg.Any<CronJobAtomicUpdate<CronJobEntity>[]>(),
-                Arg.Any<DateTimeOffset>(),
-                AbortToken
-            )
-            .Returns([update]);
+        sut.Persistence.UpdateCronJobsAtomicallyAsync(default!, default, AbortToken).ReturnsForAnyArgs([update]);
         var failure = new InvalidOperationException("notification offline");
         sut.Notification.UpdateCronJobNotifyAsync(update).Returns(_ => throw failure);
 
@@ -416,86 +365,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         result.Result.Should().BeSameAs(update);
         result.AffectedRows.Should().Be(1);
         sut.Logger.Entries.Should().ContainSingle(x => x.Level == LogLevel.Warning && x.Exception == failure);
-    }
-
-    [Fact]
-    public async Task time_job_batch_dead_transaction_throws_and_persists_nothing()
-    {
-        var sut = _CreateSut(CoordinatorMode.DeadRelational, withWriter: true);
-        var jobs = new List<TimeJobEntity> { _FutureTimeJob(), _FutureTimeJob() };
-
-        var act = () => sut.Time.AddBatchAsync(jobs, AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-        await sut
-            .Writer.DidNotReceive()
-            .WriteTimeJobsAsync(
-                Arg.Any<TimeJobEntity[]>(),
-                Arg.Any<TimeJobDueTimeSeeder?>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task time_job_batch_relational_coordinator_but_non_coordinated_provider_throws_mis_wire()
-    {
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: false);
-        var jobs = new List<TimeJobEntity> { _FutureTimeJob(), _FutureTimeJob() };
-
-        var act = () => sut.Time.AddBatchAsync(jobs, AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task cron_batch_dead_transaction_throws_and_persists_nothing()
-    {
-        var sut = _CreateSut(CoordinatorMode.DeadRelational, withWriter: true);
-        var crons = new List<CronJobEntity> { _CronJob(), _CronJob() };
-
-        var act = () => sut.Cron.AddBatchAsync(crons, AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
-        await sut
-            .Writer.DidNotReceive()
-            .WriteCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task cron_batch_relational_coordinator_but_non_coordinated_provider_throws_mis_wire()
-    {
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: false);
-        var crons = new List<CronJobEntity> { _CronJob(), _CronJob() };
-
-        var act = () => sut.Cron.AddBatchAsync(crons, AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
     }
 
     [Theory]
@@ -538,19 +407,17 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         sut.Coordinator!.OnCommitCount.Should().Be(1);
 
         // Side effects must NOT have fired synchronously and the row must NOT have gone through the direct insert.
-        await sut
-            .Persistence.DidNotReceive()
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.DidNotReceive().AddTimeJobNotifyAsync(Arg.Any<Guid>());
+        await _AssertNoTimeJobWritesAsync(sut);
+        sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
+        await sut.Notification.DidNotReceiveWithAnyArgs().AddTimeJobNotifyAsync(default);
 
         await sut.Coordinator.CommitAsync();
 
         // The commit callback only hands the worker a signal: it completes synchronously and runs nothing itself.
         sut.Coordinator.SynchronousCommitCallbacks.Should().Be(1);
         sut.Signals.PendingCount.Should().Be(1);
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.DidNotReceive().AddTimeJobNotifyAsync(Arg.Any<Guid>());
+        sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
+        await sut.Notification.DidNotReceiveWithAnyArgs().AddTimeJobNotifyAsync(default);
 
         await _StartWorkerAsync(sut);
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
@@ -572,15 +439,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
         var boom = new InvalidOperationException("restamp boom");
-        sut.Writer.RestampChangesAsync(Arg.Any<JobChangeKind>(), Arg.Any<Guid[]>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException(boom));
+        sut.Writer.RestampChangesAsync(default, default!, AbortToken).ReturnsForAnyArgs(Task.FromException(boom));
         var job = _FutureTimeJob();
         var notified = _NotifiedTimeJob(sut);
 
         await sut.Time.AddAsync(job, AbortToken);
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
         sut.Scheduler.Received(1).RestartIfNeeded(job.ExecutionTime!.Value);
         var entry = await sut.SignalsLogger.WaitForAsync(e => e.Exception is not null, AbortToken);
@@ -596,7 +460,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // polling sweep recovers.
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
         var boom = new InvalidOperationException("post-commit side effect boom");
-        sut.Notification.AddTimeJobNotifyAsync(Arg.Any<Guid>()).Returns(Task.FromException(boom));
+        sut.Notification.AddTimeJobNotifyAsync(default).ReturnsForAnyArgs(Task.FromException(boom));
 
         await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
@@ -616,8 +480,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
         var job = _ImmediateTimeJob();
         // AddAsync re-stamps the entity id, so the acquired row is built from the id the manager actually asks for.
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
                 [
                     new TimeJobEntity
                     {
@@ -630,9 +494,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var notified = _NotifiedTimeJob(sut);
 
         await sut.Time.AddAsync(job, AbortToken);
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
         await sut
             .Dispatcher.Received(1)
@@ -651,23 +513,23 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var notified = _NotifiedTimeJob(sut);
 
         await sut.Time.AddAsync(job, AbortToken);
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
         sut.Scheduler.Received(1).RestartIfNeeded(job.ExecutionTime!.Value);
-        await sut
-            .Admission.DidNotReceive()
-            .QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>());
+        await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
     }
 
-    [Fact]
-    public async Task worker_dispatches_a_delayed_job_whose_delay_elapsed_between_write_and_commit()
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(600, false)]
+    public async Task worker_routes_a_delayed_job_by_whether_its_delay_elapsed_between_write_and_commit(
+        int delaySeconds,
+        bool expectedImmediate
+    )
     {
-        // Written five seconds before commit, due five seconds after the store's instant: at the write it is a "later"
-        // job; by the time the worker runs, the elapsed time covers the delay, so it must be acquired rather than
-        // scheduled. The store anchor is years from this node's clock, so a decision that compared the store-stamped
-        // due time with node-now would schedule it instead.
+        // The store anchor is years from this node's clock, so a decision that compared the store-stamped due time
+        // with node-now would take the wrong branch. Advancing the node clock by 5s makes a 5s delay due at commit
+        // while leaving a 10m delay scheduled for the store's due time.
         var nodeClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 13, 12, 0, 0, TimeSpan.Zero));
         var sut = _CreateSut(
             CoordinatorMode.LiveRelational,
@@ -676,46 +538,31 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             timeProvider: nodeClock
         );
         var job = _RunNowTimeJob();
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var notified = _NotifiedTimeJob(sut);
 
-        await sut.Manager.AddTimeJobAfterAsync(job, TimeSpan.FromSeconds(5), sut.Coordinator, AbortToken);
+        await sut.Manager.AddTimeJobAfterAsync(job, TimeSpan.FromSeconds(delaySeconds), sut.Coordinator, AbortToken);
         nodeClock.Advance(TimeSpan.FromSeconds(5));
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
-        job.ExecutionTime.Should().Be(_StoreAnchorUtc.AddSeconds(5));
-        await sut
-            .Admission.Received(1)
-            .QueueImmediateTimeJobsAsync(Arg.Is<Guid[]>(ids => ids.Single() == job.Id), Arg.Any<CancellationToken>());
-        // The unacquired due row is handed to the scheduler with an unconditional wake, never a timed one.
-        sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
-    }
-
-    [Fact]
-    public async Task worker_arms_the_restart_from_the_store_due_time_for_a_delayed_job_whose_delay_has_not_elapsed()
-    {
-        var nodeClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 13, 12, 0, 0, TimeSpan.Zero));
-        var sut = _CreateSut(
-            CoordinatorMode.LiveRelational,
-            withWriter: true,
-            dispatcherEnabled: true,
-            timeProvider: nodeClock
-        );
-        var job = _RunNowTimeJob();
-        var notified = _NotifiedTimeJob(sut);
-
-        await sut.Manager.AddTimeJobAfterAsync(job, TimeSpan.FromMinutes(10), sut.Coordinator, AbortToken);
-        nodeClock.Advance(TimeSpan.FromSeconds(5));
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
-
-        sut.Scheduler.Received(1).RestartIfNeeded(_StoreAnchorUtc.AddMinutes(10));
-        await sut
-            .Admission.DidNotReceive()
-            .QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>());
+        var expectedDueUtc = _StoreAnchorUtc.AddSeconds(delaySeconds);
+        job.ExecutionTime.Should().Be(expectedDueUtc);
+        if (expectedImmediate)
+        {
+            await sut
+                .Admission.Received(1)
+                .QueueImmediateTimeJobsAsync(
+                    Arg.Is<Guid[]>(ids => ids.Single() == job.Id),
+                    Arg.Any<CancellationToken>()
+                );
+            // The unacquired due row is handed to the scheduler with an unconditional wake, never a timed one.
+            sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
+        }
+        else
+        {
+            sut.Scheduler.Received(1).RestartIfNeeded(expectedDueUtc);
+            await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
+        }
     }
 
     // The node clock sits on either side of the store anchor: a run-now job must be stamped from the store and taken
@@ -730,7 +577,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         var nodeClock = new FakeTimeProvider(new DateTimeOffset(_StoreAnchorUtc).AddDays(nodeOffsetDays));
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, dispatcherEnabled: true, timeProvider: nodeClock);
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var job = _RunNowTimeJob();
 
         var result = await sut.Time.AddAsync(job, AbortToken);
@@ -747,11 +594,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         var nodeClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 13, 12, 0, 0, TimeSpan.Zero));
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, dispatcherEnabled: true, timeProvider: nodeClock);
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var absoluteTime = nodeClock.GetUtcNow().UtcDateTime.AddHours(1);
-        var runNow = new List<TimeJobEntity> { _RunNowTimeJob(), _RunNowTimeJob(), _RunNowTimeJob() };
-        var absolute = _RunNowTimeJob();
-        absolute.ExecutionTime = absoluteTime;
+        TimeJobEntity[] runNow = [_RunNowTimeJob(), _RunNowTimeJob(), _RunNowTimeJob()];
+        var absolute = _CreateTimeJob(absoluteTime);
 
         var result = await sut.Time.AddBatchAsync([.. runNow, absolute], AbortToken);
 
@@ -777,15 +623,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             dispatcherEnabled: true,
             timeProvider: nodeClock
         );
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var notified = _NotifiedTimeJob(sut);
         var job = _RunNowTimeJob();
 
         var result = await sut.Time.AddAsync(job, AbortToken);
         nodeClock.Advance(TimeSpan.FromSeconds(3));
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
         result.ExecutionTime.Should().Be(_StoreAnchorUtc);
         await sut
@@ -801,18 +645,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // reading, taken inside the write, not a value the manager computed before handing the row over.
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 13, 12, 0, 0, TimeSpan.Zero));
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, timeProvider: clock);
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(
-            new ServiceCollection()
-                .AddSingleton<TimeProvider>(clock)
-                .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
-                .BuildServiceProvider()
-        );
-        sut.Persistence.AddTimeJobsAsync(
-                Arg.Any<TimeJobEntity[]>(),
-                Arg.Any<TimeJobDueTimeSeeder>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
+        await using var storeServices = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
+            .BuildServiceProvider();
+        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(storeServices);
+        sut.Persistence.AddTimeJobsAsync([], default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 clock.Advance(TimeSpan.FromMinutes(1));
                 return store.AddTimeJobsAsync(
@@ -831,37 +670,35 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         result.ExecutionTime.Should().Be(stored.ExecutionTime);
     }
 
-    [Fact]
-    public async Task full_signal_channel_drops_the_time_job_signal_and_the_commit_still_completes()
-    {
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        _FillSignalChannel(sut);
-
-        await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
-        var drain = () => sut.Coordinator!.CommitAsync();
-
-        await drain.Should().NotThrowAsync();
-        sut.Coordinator!.SynchronousCommitCallbacks.Should().Be(1);
-        sut.Signals.PendingCount.Should().Be(JobsPostCommitSignalService.Capacity);
-        sut.SignalsLogger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning && e.Exception == null);
-    }
-
-    [Fact]
-    public async Task full_signal_channel_drops_the_cron_signal_with_its_cache_invalidation_and_the_commit_completes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task full_signal_channel_drops_signal_and_the_commit_still_completes(bool isCron)
     {
         // The cron-expressions cache feeds only the fingerprint sweep's zone set, which tolerates a stale entry until
-        // it expires, so the invalidation rides the drop-on-full channel like every other side effect.
+        // it expires, so its invalidation rides the drop-on-full channel like every other side effect.
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
         _FillSignalChannel(sut);
 
-        await sut.Cron.AddAsync(_CronJob(), AbortToken);
+        if (isCron)
+        {
+            await sut.Cron.AddAsync(_CronJob(), AbortToken);
+        }
+        else
+        {
+            await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+        }
+
         var drain = () => sut.Coordinator!.CommitAsync();
 
         await drain.Should().NotThrowAsync();
         sut.Coordinator!.SynchronousCommitCallbacks.Should().Be(1);
-        await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
         sut.Signals.PendingCount.Should().Be(JobsPostCommitSignalService.Capacity);
         sut.SignalsLogger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning && e.Exception == null);
+        if (isCron)
+        {
+            await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
+        }
     }
 
     [Fact]
@@ -883,7 +720,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // The registered clock never advances; the bound still fires because it waits real time.
         await sut.SignalsLogger.WaitForAsync(e => e.Level == LogLevel.Warning && e.Exception == null, AbortToken);
         sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.DidNotReceive().AddCronJobNotifyAsync(Arg.Any<CronJobEntity>());
+        await sut.Notification.DidNotReceiveWithAnyArgs().AddCronJobNotifyAsync(default!);
         neverCompletes.SetResult();
     }
 
@@ -931,28 +768,48 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
     }
 
-    [Fact]
-    public async Task cron_enqueue_in_a_rolled_back_scope_leaves_no_signal_and_no_cache_invalidation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task coordinated_enqueue_runs_nothing_when_the_scope_rolls_back(bool isCron)
     {
+        // Coordinated side effects must fire only on commit — a rollback discards the row, so nothing may reach the
+        // worker, the cache invalidation, or the scheduler for work that was rolled back.
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        var cron = _CronJob();
+        CronJobEntity? cron = null;
 
-        await sut.Cron.AddAsync(cron, AbortToken);
-        await sut.Coordinator!.RollbackAsync();
+        if (isCron)
+        {
+            cron = _CronJob();
+            await sut.Cron.AddAsync(cron, AbortToken);
+        }
+        else
+        {
+            await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
+        }
 
-        // The row went into the caller's transaction (and is discarded with it); nothing else happened.
-        await sut
-            .Writer.Received(1)
-            .WriteCronJobsAsync(
-                Arg.Is<CronJobEntity[]>(a => a.Single().Id == cron.Id),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-        await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
+        sut.Coordinator!.OnCommitCount.Should().Be(1);
+        await sut.Coordinator.RollbackAsync();
+
         sut.Signals.PendingCount.Should().Be(0);
         sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
-        await sut.Notification.DidNotReceive().AddCronJobNotifyAsync(Arg.Any<CronJobEntity>());
+        if (isCron)
+        {
+            await sut
+                .Writer.Received(1)
+                .WriteCronJobsAsync(
+                    Arg.Is<CronJobEntity[]>(a => a.Single().Id == cron!.Id),
+                    Arg.Any<CronSchedulePositionSeeder>(),
+                    Arg.Any<IRelationalUnitOfWorkResource>(),
+                    Arg.Any<CancellationToken>()
+                );
+            await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
+            await sut.Notification.DidNotReceiveWithAnyArgs().AddCronJobNotifyAsync(default!);
+        }
+        else
+        {
+            await sut.Notification.DidNotReceiveWithAnyArgs().AddTimeJobNotifyAsync(default);
+        }
     }
 
     [Fact]
@@ -960,22 +817,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
         var runId = Guid.NewGuid();
-        sut.Writer.WriteKeyedTimeJobAsync(
-                Arg.Any<JobKey>(),
-                Arg.Any<TimeJobEntity>(),
-                Arg.Any<long?>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle));
-        sut.Writer.CancelKeyedTimeJobAsync(
-                Arg.Any<JobKeyScope>(),
-                Arg.Any<JobKey>(),
-                Arg.Any<long>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(new JobScheduleResult(JobScheduleDisposition.Cancelled, runId, 2, JobStatus.Cancelled));
+        sut.Writer.WriteKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle));
+        sut.Writer.CancelKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Cancelled, runId, 2, JobStatus.Cancelled));
         var restarts = 0;
         var restarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         sut.Scheduler.When(x => x.Restart())
@@ -1017,7 +862,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
         var due = _ImmediateTimeJob();
         var later = _FutureTimeJob();
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         // The batch path notifies FIRST and arms the restart LAST, so the restart is the completion hook here.
         var restarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         sut.Scheduler.When(x => x.RestartIfNeeded(Arg.Any<DateTime?>())).Do(_ => restarted.TrySetResult());
@@ -1032,7 +877,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await restarted.Task.WaitAsync(_WaitTimeout, AbortToken);
 
         await sut.Notification.Received(1).AddTimeJobsBatchNotifyAsync();
-
         await sut
             .Admission.Received(1)
             .QueueImmediateTimeJobsAsync(Arg.Is<Guid[]>(ids => ids.Single() == due.Id), Arg.Any<CancellationToken>());
@@ -1045,18 +889,15 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // DisableBackgroundServices(): the dispatcher and scheduler are no-ops, but the callback shape is uniform —
         // the worker still runs the signal (notify only) and nothing surfaces to the caller.
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: false);
-        var job = _ImmediateTimeJob();
         var notified = _NotifiedTimeJob(sut);
 
-        await sut.Time.AddAsync(job, AbortToken);
+        await sut.Time.AddAsync(_ImmediateTimeJob(), AbortToken);
         var drain = () => sut.Coordinator!.CommitAsync();
         await drain.Should().NotThrowAsync();
         await _StartWorkerAsync(sut);
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
-        await sut
-            .Admission.DidNotReceive()
-            .QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>());
+        await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
         await sut.Dispatcher.DidNotReceiveWithAnyArgs().DispatchAsync(default!, AbortToken);
         sut.SignalsLogger.Entries.Should().BeEmpty();
     }
@@ -1064,9 +905,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [Fact]
     public void jobs_host_registers_the_post_commit_worker_even_with_background_services_disabled()
     {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
+        var services = _BuildJobsOnlyServices();
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>().Should().NotBeNull();
@@ -1079,40 +918,19 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     }
 
     [Fact]
-    public async Task coordinated_enqueue_runs_nothing_when_the_scope_rolls_back()
-    {
-        // Coordinated side effects must fire only on commit — a rollback discards the row, so nothing may reach the
-        // worker or the scheduler for work that was rolled back.
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-
-        await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
-        sut.Coordinator!.OnCommitCount.Should().Be(1);
-
-        await sut.Coordinator.RollbackAsync();
-
-        sut.Signals.PendingCount.Should().Be(0);
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.DidNotReceive().AddTimeJobNotifyAsync(Arg.Any<Guid>());
-    }
-
-    [Fact]
     public async Task time_job_live_coordinator_defers_immediate_dispatch_to_the_worker()
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
-        sut.Admission.QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>()).Returns([]);
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var notified = _NotifiedTimeJob(sut);
 
         await sut.Time.AddAsync(_ImmediateTimeJob(), AbortToken);
 
         // The immediate-acquire probe is part of the post-commit side effects, not the synchronous enqueue — and not
         // the commit callback either.
-        await sut
-            .Admission.DidNotReceive()
-            .QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>());
+        await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
         await sut.Coordinator!.CommitAsync();
-        await sut
-            .Admission.DidNotReceive()
-            .QueueImmediateTimeJobsAsync(Arg.Any<Guid[]>(), Arg.Any<CancellationToken>());
+        await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
 
         await _StartWorkerAsync(sut);
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
@@ -1124,13 +942,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     public async Task time_job_batch_live_coordinator_routes_all_and_signals_side_effects_once()
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        var jobs = new List<TimeJobEntity> { _FutureTimeJob(), _FutureTimeJob() };
+        List<TimeJobEntity> jobs = [_FutureTimeJob(), _FutureTimeJob()];
         var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         sut.Notification.AddTimeJobsBatchNotifyAsync()
             .Returns(_ =>
             {
                 notified.TrySetResult();
-
                 return Task.CompletedTask;
             });
 
@@ -1157,158 +974,82 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut.Notification.Received(1).AddTimeJobsBatchNotifyAsync();
     }
 
-    [Fact]
-    public async Task time_job_chain_with_negative_descendant_retries_is_rejected_before_persistence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task time_job_with_negative_descendant_retries_is_rejected_before_persistence(bool isBatch)
     {
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var job = _FutureTimeJob();
-        job.Children =
-        [
-            new TimeJobEntity
-            {
-                Function = _FunctionName,
-                ExecutionTime = DateTime.UtcNow.AddHours(2),
-                Retries = -1,
-            },
-        ];
-
-        var act = () => sut.Time.AddAsync(job, AbortToken);
-
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Retries must be >= 0*");
-        await sut.Persistence.DidNotReceive().AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), AbortToken);
-    }
-
-    [Fact]
-    public async Task time_job_batch_with_negative_descendant_retries_is_rejected_atomically()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var validJob = _FutureTimeJob();
         var invalidJob = _FutureTimeJob();
         invalidJob.Children =
         [
             new TimeJobEntity
             {
                 Function = _FunctionName,
-                ExecutionTime = DateTime.UtcNow.AddHours(2),
+                ExecutionTime = _StoreAnchorUtc,
                 Retries = -1,
             },
         ];
-
-        var act = () => sut.Time.AddBatchAsync([validJob, invalidJob], AbortToken);
+        Func<Task> act = isBatch
+            ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), invalidJob], AbortToken)
+            : async () => _ = await sut.Time.AddAsync(invalidJob, AbortToken);
 
         (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Retries must be >= 0*");
-        await sut.Persistence.DidNotReceive().AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), AbortToken);
-        await sut.Notification.DidNotReceive().AddTimeJobsBatchNotifyAsync();
+        await _AssertNoTimeJobWritesAsync(sut);
+        if (isBatch)
+        {
+            await sut.Notification.DidNotReceive().AddTimeJobsBatchNotifyAsync();
+        }
     }
 
-    [Fact]
-    public async Task cron_without_coordinator_takes_direct_path()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-
-        var result = await sut.Cron.AddAsync(_CronJob(), AbortToken);
-
-        result.Should().NotBeNull();
-        await sut
-            .Persistence.Received(1)
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task cron_live_coordinator_writes_in_transaction_and_invalidates_the_cache_after_commit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task cron_live_coordinator_writes_in_transaction_and_signals_side_effects_once(bool isBatch)
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        var cron = _CronJob();
-        var notified = _NotifiedCronJob(sut, cron);
+        List<CronJobEntity> crons = isBatch ? [_CronJob(), _CronJob()] : [_CronJob()];
+        var notified = _NotifiedCronJob(sut, crons[^1]);
 
-        var result = await sut.Cron.AddAsync(cron, AbortToken);
+        if (isBatch)
+        {
+            var result = await sut.Cron.AddBatchAsync(crons, AbortToken);
+            result.Should().HaveCount(2);
+        }
+        else
+        {
+            var result = await sut.Cron.AddAsync(crons[0], AbortToken);
+            result.Should().BeSameAs(crons[0]);
+        }
 
-        result.Should().BeSameAs(cron);
+        // The batch reaches the seam as one array in insertion order.
         await sut
             .Writer.Received(1)
             .WriteCronJobsAsync(
-                Arg.Is<CronJobEntity[]>(a => a.Length == 1 && a[0].Id == cron.Id),
+                Arg.Is<CronJobEntity[]>(a => a.Select(x => x.Id).SequenceEqual(crons.Select(x => x.Id))),
                 Arg.Any<CronSchedulePositionSeeder>(),
                 Arg.Any<IRelationalUnitOfWorkResource>(),
                 Arg.Any<CancellationToken>()
             );
         sut.Coordinator!.OnCommitCount.Should().Be(1);
 
-        // Cache invalidation + scheduler + notify must be deferred — never on a pre-commit snapshot.
+        // Cache invalidation + scheduler + per-entity notify must be deferred — never on a pre-commit snapshot.
         await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
+        await _AssertNoCronJobWritesAsync(sut);
+        sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
+        await sut.Notification.DidNotReceiveWithAnyArgs().AddCronJobNotifyAsync(default!);
 
         await sut.Coordinator.CommitAsync();
 
         // Every side effect, the cache invalidation included, is handed to the worker; the commit runs none.
         await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
         sut.Signals.PendingCount.Should().Be(1);
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
+        sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
 
         await _StartWorkerAsync(sut);
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
         await sut.Writer.Received(1).InvalidateCronExpressionsCacheAsync();
-        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.Received(1).AddCronJobNotifyAsync(cron);
-    }
-
-    [Fact]
-    public async Task cron_batch_live_coordinator_routes_all_and_signals_side_effects_once()
-    {
-        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        var crons = new List<CronJobEntity> { _CronJob(), _CronJob() };
-        var notified = _NotifiedCronJob(sut, crons[1]);
-
-        var result = await sut.Cron.AddBatchAsync(crons, AbortToken);
-
-        result.Should().HaveCount(2);
-        // The batch reaches the seam as one array in insertion order (AddRange preserves it downstream).
-        await sut
-            .Writer.Received(1)
-            .WriteCronJobsAsync(
-                Arg.Is<CronJobEntity[]>(a => a.Length == 2 && a[0].Id == crons[0].Id && a[1].Id == crons[1].Id),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<IRelationalUnitOfWorkResource>(),
-                Arg.Any<CancellationToken>()
-            );
-        sut.Coordinator!.OnCommitCount.Should().Be(1);
-
-        // Cache invalidation + scheduler + per-entity notify must be deferred to commit, never on a pre-commit snapshot.
-        await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
-        await sut
-            .Persistence.DidNotReceive()
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            );
-        sut.Scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime>());
-        await sut.Notification.DidNotReceive().AddCronJobNotifyAsync(Arg.Any<CronJobEntity>());
-
-        await sut.Coordinator.CommitAsync();
-
-        // One signal carries the whole batch, cache invalidation included.
-        await sut.Writer.DidNotReceive().InvalidateCronExpressionsCacheAsync();
-        sut.Signals.PendingCount.Should().Be(1);
-
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
-
-        await sut.Writer.Received(1).InvalidateCronExpressionsCacheAsync();
-
-        // Scheduler restarts once; notify fires per entity.
         sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
         foreach (var cron in crons)
         {
@@ -1316,104 +1057,117 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task cron_batch_with_negative_retries_is_rejected_atomically()
+    [Theory]
+    [InlineData("single-missed-run")]
+    [InlineData("single-overlap")]
+    [InlineData("batch-negative-retries")]
+    [InlineData("batch-recovery-settings")]
+    public async Task cron_add_rejects_invalid_settings_before_persistence(string scenario)
     {
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var validCron = _CronJob();
-        var invalidCron = _CronJob();
-        invalidCron.Retries = -1;
+        Func<Task> act;
+        string[] expectedFragments;
 
-        var act = () => sut.Cron.AddBatchAsync([validCron, invalidCron], AbortToken);
-
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Retries must be >= 0*");
-        await sut.Persistence.DidNotReceive().InsertCronJobsAsync(Arg.Any<CronJobEntity[]>(), AbortToken);
-    }
-
-    [Fact]
-    public async Task cron_add_rejects_an_undefined_missed_run_policy_before_persistence()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var cron = _CronJob();
-        cron.OnMissedRun = (MissedRunPolicy)999;
-
-        var act = () => sut.Cron.AddAsync(cron, AbortToken);
-
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*not defined*");
-        await sut.Persistence.DidNotReceive().InsertCronJobsAsync(Arg.Any<CronJobEntity[]>(), AbortToken);
-    }
-
-    [Fact]
-    public async Task cron_add_rejects_an_undefined_overlap_policy_before_persistence()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var cron = _CronJob();
-        cron.OnOverlap = (CronOverlapPolicy)999;
-
-        var act = () => sut.Cron.AddAsync(cron, AbortToken);
-
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Overlap policy*not defined*");
-        await sut.Persistence.DidNotReceive().InsertCronJobsAsync(Arg.Any<CronJobEntity[]>(), AbortToken);
-    }
-
-    [Fact]
-    public async Task cron_update_rejects_an_undefined_overlap_policy_before_reading_storage()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var cron = _CronJob();
-        cron.OnOverlap = (CronOverlapPolicy)999;
-
-        var result = await sut.Cron.UpdateAsync(cron, AbortToken);
-
-        result.IsSucceeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<JobValidatorException>().Which.Message.Should().Contain("Overlap policy");
-        await sut.Persistence.DidNotReceive().GetCronJobByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task cron_update_rejects_non_positive_missed_run_grace_before_reading_storage()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var cron = _CronJob();
-        cron.MissedRunGraceSeconds = 0;
-
-        var result = await sut.Cron.UpdateAsync(cron, AbortToken);
-
-        result.IsSucceeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<JobValidatorException>().Which.Message.Should().Contain("greater than zero");
-        await sut.Persistence.DidNotReceive().GetCronJobByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task cron_add_batch_aggregates_invalid_recovery_settings_and_writes_nothing()
-    {
-        var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
-        var invalidPolicy = _CronJob();
-        invalidPolicy.OnMissedRun = (MissedRunPolicy)999;
-        var invalidGrace = _CronJob();
-        invalidGrace.MissedRunGraceSeconds = -1;
-
-        var act = () => sut.Cron.AddBatchAsync([invalidPolicy, invalidGrace], AbortToken);
+        switch (scenario)
+        {
+            case "single-missed-run":
+            {
+                var cron = _CronJob();
+                cron.OnMissedRun = (MissedRunPolicy)999;
+                act = async () => _ = await sut.Cron.AddAsync(cron, AbortToken);
+                expectedFragments = ["not defined"];
+                break;
+            }
+            case "single-overlap":
+            {
+                var cron = _CronJob();
+                cron.OnOverlap = (CronOverlapPolicy)999;
+                act = async () => _ = await sut.Cron.AddAsync(cron, AbortToken);
+                expectedFragments = ["Overlap policy", "not defined"];
+                break;
+            }
+            case "batch-negative-retries":
+            {
+                var invalidCron = _CronJob();
+                invalidCron.Retries = -1;
+                act = async () => _ = await sut.Cron.AddBatchAsync([_CronJob(), invalidCron], AbortToken);
+                expectedFragments = ["Retries must be >= 0"];
+                break;
+            }
+            case "batch-recovery-settings":
+            {
+                var invalidPolicy = _CronJob();
+                invalidPolicy.OnMissedRun = (MissedRunPolicy)999;
+                var invalidGrace = _CronJob();
+                invalidGrace.MissedRunGraceSeconds = -1;
+                act = async () => _ = await sut.Cron.AddBatchAsync([invalidPolicy, invalidGrace], AbortToken);
+                expectedFragments = ["not defined", "greater than zero"];
+                break;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
 
         var exception = (await act.Should().ThrowAsync<JobValidatorException>()).Which;
-        exception.Message.Should().Contain("not defined").And.Contain("greater than zero");
-        await sut.Persistence.DidNotReceive().InsertCronJobsAsync(Arg.Any<CronJobEntity[]>(), AbortToken);
+        foreach (var fragment in expectedFragments)
+        {
+            exception.Message.Should().Contain(fragment);
+        }
+
+        await _AssertNoCronJobWritesAsync(sut);
     }
 
-    [Fact]
-    public async Task cron_update_batch_rejects_invalid_recovery_settings_before_reading_storage()
+    [Theory]
+    [InlineData("single-overlap", "Overlap policy", false)]
+    [InlineData("single-grace", "greater than zero", false)]
+    [InlineData("batch-missed-run", "not defined", true)]
+    public async Task cron_update_rejects_invalid_settings_before_reading_storage(
+        string scenario,
+        string expectedFragment,
+        bool isBatch
+    )
     {
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false);
         var cron = _CronJob();
-        cron.OnMissedRun = (MissedRunPolicy)999;
+        switch (scenario)
+        {
+            case "single-overlap":
+                cron.OnOverlap = (CronOverlapPolicy)999;
+                break;
+            case "single-grace":
+                cron.MissedRunGraceSeconds = 0;
+                break;
+            case "batch-missed-run":
+                cron.OnMissedRun = (MissedRunPolicy)999;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
 
-        var result = await sut.Cron.UpdateBatchAsync([cron], AbortToken);
+        if (isBatch)
+        {
+            var result = await sut.Cron.UpdateBatchAsync([cron], AbortToken);
 
-        result.IsSucceeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<JobValidatorException>().Which.Message.Should().Contain("not defined");
-        await sut
-            .Persistence.DidNotReceive()
-            .GetCronJobsAsync(Arg.Any<Expression<Func<CronJobEntity, bool>>>(), Arg.Any<CancellationToken>());
+            result.IsSucceeded.Should().BeFalse();
+            result
+                .Exception.Should()
+                .BeOfType<JobValidatorException>()
+                .Which.Message.Should()
+                .Contain(expectedFragment);
+            await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobsAsync(default, AbortToken);
+        }
+        else
+        {
+            var result = await sut.Cron.UpdateAsync(cron, AbortToken);
+
+            result.IsSucceeded.Should().BeFalse();
+            result
+                .Exception.Should()
+                .BeOfType<JobValidatorException>()
+                .Which.Message.Should()
+                .Contain(expectedFragment);
+            await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobByIdAsync(default, AbortToken);
+        }
     }
 
     [Fact]
@@ -1421,9 +1175,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         // The injected manager is the autonomous receiver: a singleton bound to no unit of work, resolvable from
         // the root and from any scope alike — the direct-path condition — even when the host never begins one.
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
+        var services = _BuildJobsOnlyServices();
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
 
@@ -1433,46 +1185,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             .Single(d => d.ServiceType == typeof(IUnitOfWorkFactory))
             .Lifetime.Should()
             .Be(ServiceLifetime.Singleton);
-    }
-
-    // The refusal the enlisted receiver raises over a resource-less unit: it names the missing relational resource.
-    private const string _NoRelationalResourceRefusal =
-        "*requires the unit of work to carry a live relational resource*";
-
-    private static TimeJobEntity _FutureTimeJob()
-    {
-        return new()
-        {
-            Id = Guid.NewGuid(),
-            Function = _FunctionName,
-            Description = _FunctionName,
-            Request = [],
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
-        };
-    }
-
-    // No ExecutionTime: the job runs now and the store stamps it inside the write.
-    private static TimeJobEntity _RunNowTimeJob()
-    {
-        return new()
-        {
-            Id = Guid.NewGuid(),
-            Function = _FunctionName,
-            Description = _FunctionName,
-            Request = [],
-        };
-    }
-
-    private static TimeJobEntity _ImmediateTimeJob()
-    {
-        return new()
-        {
-            Id = Guid.NewGuid(),
-            Function = _FunctionName,
-            Description = _FunctionName,
-            Request = [],
-            ExecutionTime = DateTime.UtcNow,
-        };
     }
 
     [Fact]
@@ -1503,9 +1215,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var hourly = _CronJob();
         hourly.Expression = "0 0 * * * *";
         var daily = _CronJob();
-        var crons = new List<CronJobEntity> { daily, hourly };
 
-        await sut.Cron.AddBatchAsync(crons, AbortToken);
+        await sut.Cron.AddBatchAsync([daily, hourly], AbortToken);
 
         hourly.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
         daily.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
@@ -1526,17 +1237,39 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut.Cron.AddAsync(cron, AbortToken);
         sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
 
-        await sut.Coordinator!.CommitAsync();
-        await _StartWorkerAsync(sut);
-        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await _CommitAndWaitAsync(sut, notified);
 
         cron.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
     }
 
-    private static CronJobEntity _CronJob()
+    private static ServiceCollection _BuildJobsOnlyServices()
     {
-        return new()
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
+        return services;
+    }
+
+    private static TimeJobEntity _CreateTimeJob(DateTime? executionTime) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Function = _FunctionName,
+            Description = _FunctionName,
+            Request = [],
+            ExecutionTime = executionTime,
+        };
+
+    private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(DateTime.UtcNow.AddHours(1));
+
+    // No ExecutionTime: the job runs now and the store stamps it inside the write.
+    private static TimeJobEntity _RunNowTimeJob() => _CreateTimeJob(executionTime: null);
+
+    private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(DateTime.UtcNow);
+
+    private static CronJobEntity _CronJob() =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = _FunctionName,
@@ -1545,6 +1278,32 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             Expression = "0 0 0 * * *",
             Request = [],
         };
+
+    private static async Task _CommitAndWaitAsync(Sut sut, TaskCompletionSource completion)
+    {
+        await sut.Coordinator!.CommitAsync();
+        await _StartWorkerAsync(sut);
+        await completion.Task.WaitAsync(_WaitTimeout, AbortToken);
+    }
+
+    private static async Task _AssertNoTimeJobWritesAsync(Sut sut, bool checkWriter = false)
+    {
+        await sut.Persistence.DidNotReceiveWithAnyArgs().AddTimeJobsAsync(default!, AbortToken);
+        await sut.Persistence.DidNotReceiveWithAnyArgs().AddTimeJobsAsync(default!, default!, AbortToken);
+        if (checkWriter)
+        {
+            await sut.Writer.DidNotReceiveWithAnyArgs().WriteTimeJobsAsync(default!, default, default!, AbortToken);
+        }
+    }
+
+    private static async Task _AssertNoCronJobWritesAsync(Sut sut, bool checkWriter = false)
+    {
+        await sut.Persistence.DidNotReceiveWithAnyArgs().InsertCronJobsAsync(default!, AbortToken);
+        await sut.Persistence.DidNotReceiveWithAnyArgs().InsertCronJobsAsync(default!, default!, AbortToken);
+        if (checkWriter)
+        {
+            await sut.Writer.DidNotReceiveWithAnyArgs().WriteCronJobsAsync(default!, default!, default!, AbortToken);
+        }
     }
 
     private enum CoordinatorMode
@@ -1589,49 +1348,30 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             >();
         var effectiveTimeProvider = timeProvider ?? TimeProvider.System;
 
-        // Both cron creation paths are seeded writes: the provider supplies the STORE's anchor, the manager's seeder
-        // derives the position from it, and the manager arms its restart from what came back. The stubs therefore run
-        // the seeder for real against an anchor that is deliberately NOT this node's clock, so a manager that quietly
-        // went back to its own TimeProvider shows up as a wrong assertion rather than as a passing default.
+        // Seeded writes supply the STORE's anchor, never this node's clock, so a manager that quietly fell back
+        // to its own TimeProvider shows up as a wrong assertion rather than a passing default.
         persistence
-            .InsertCronJobsAsync(
-                Arg.Any<CronJobEntity[]>(),
-                Arg.Any<CronSchedulePositionSeeder>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
+            .InsertCronJobsAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
                 Task.FromResult(_ApplySeed(call.Arg<CronJobEntity[]>(), call.Arg<CronSchedulePositionSeeder>()))
             );
-
-        // A run-now job is stamped the same way: the provider hands the seeder the STORE's anchor, never this node's
-        // clock, so a manager that stamped from its own TimeProvider fails an assertion on the anchor.
         persistence
-            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<TimeJobDueTimeSeeder>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+            .AddTimeJobsAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
                 Task.FromResult(_ApplyDueTimeSeed(call.Arg<TimeJobEntity[]>(), call.Arg<TimeJobDueTimeSeeder?>()))
             );
 
         if (withWriter)
         {
-            ((ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)persistence)
-                .WriteTimeJobsAsync(
-                    Arg.Any<TimeJobEntity[]>(),
-                    Arg.Any<TimeJobDueTimeSeeder?>(),
-                    Arg.Any<IRelationalUnitOfWorkResource>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(call =>
+            var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)persistence;
+            writer
+                .WriteTimeJobsAsync(default!, default, default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
                     Task.FromResult(_ApplyDueTimeSeed(call.Arg<TimeJobEntity[]>(), call.Arg<TimeJobDueTimeSeeder?>()))
                 );
-
-            ((ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)persistence)
-                .WriteCronJobsAsync(
-                    Arg.Any<CronJobEntity[]>(),
-                    Arg.Any<CronSchedulePositionSeeder>(),
-                    Arg.Any<IRelationalUnitOfWorkResource>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(call =>
+            writer
+                .WriteCronJobsAsync(default!, default!, default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
                     Task.FromResult(_ApplySeed(call.Arg<CronJobEntity[]>(), call.Arg<CronSchedulePositionSeeder>()))
                 );
         }
@@ -1642,8 +1382,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         dispatcher.IsEnabled.Returns(dispatcherEnabled);
 
         // A real IUnitOfWorkFactory opened through the production factory (AddUnitOfWork), wrapped only so a test
-        // can observe how many OnCompleted callbacks the manager registered and whether each completed
-        // synchronously — mirrors the pre-existing CommitScopeProbe shape one-for-one.
+        // can observe how many OnCompleted callbacks the manager registered and whether each completed synchronously.
         var unitOfWorkServices = new ServiceCollection().AddUnitOfWork().BuildServiceProvider();
         var unitOfWorkFactory = unitOfWorkServices.GetRequiredService<IUnitOfWorkFactory>();
 
@@ -1654,30 +1393,23 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 unitOfWorkServices,
                 _AwaitSync(unitOfWorkFactory.BeginAsync())
             ),
-            CoordinatorMode.LiveRelational => new UnitOfWorkProbe(
+            CoordinatorMode.LiveRelational => _OpenRelationalProbe(
                 unitOfWorkServices,
-                _AwaitSync(
-                    unitOfWorkFactory.BeginAsync(
-                        _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeRelationalResource(_LiveTransaction())),
-                        cancellationToken: default
-                    )
-                )
+                unitOfWorkFactory,
+                ConnectionState.Open
             ),
 #pragma warning disable CA2000 // The fake transaction wraps a substitute connection and holds nothing to release; an observed (isOwned: false) resource is never disposed by the unit, by design.
             CoordinatorMode.ObservedRelational => new UnitOfWorkProbe(
                 unitOfWorkServices,
-                unitOfWorkFactory.Enlist(new FakeRelationalResource(_LiveTransaction(), isOwned: false))
+                unitOfWorkFactory.Enlist(
+                    new FakeRelationalResource(_CreateTransaction(ConnectionState.Open), isOwned: false)
+                )
             ),
 #pragma warning restore CA2000
-            CoordinatorMode.DeadRelational => new UnitOfWorkProbe(
+            CoordinatorMode.DeadRelational => _OpenRelationalProbe(
                 unitOfWorkServices,
-                _AwaitSync(
-                    unitOfWorkFactory.BeginAsync(
-                        _ =>
-                            ValueTask.FromResult<IUnitOfWorkResource>(new FakeRelationalResource(_ClosedTransaction())),
-                        cancellationToken: default
-                    )
-                )
+                unitOfWorkFactory,
+                ConnectionState.Closed
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
@@ -1733,23 +1465,39 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         };
     }
 
+    private static UnitOfWorkProbe _OpenRelationalProbe(
+        ServiceProvider services,
+        IUnitOfWorkFactory factory,
+        ConnectionState connectionState
+    )
+    {
+        return new UnitOfWorkProbe(
+            services,
+            _AwaitSync(
+                factory.BeginAsync(
+                    _ =>
+                        ValueTask.FromResult<IUnitOfWorkResource>(
+                            new FakeRelationalResource(_CreateTransaction(connectionState))
+                        ),
+                    cancellationToken: default
+                )
+            )
+        );
+    }
+
     private static IUnitOfWork _AwaitSync(ValueTask<IUnitOfWork> pending) => pending.GetAwaiter().GetResult();
 
-    private static Task _StartWorkerAsync(Sut sut)
-    {
-        return sut.Signals.StartAsync(AbortToken);
-    }
+    private static Task _StartWorkerAsync(Sut sut) => sut.Signals.StartAsync(AbortToken);
 
     // Notify is the last step of every time-job side-effect path, so its completion is the deterministic "the worker
     // processed the signal" hook without polling the mocks.
     private static TaskCompletionSource _NotifiedTimeJob(Sut sut)
     {
         var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        sut.Notification.AddTimeJobNotifyAsync(Arg.Any<Guid>())
-            .Returns(_ =>
+        sut.Notification.AddTimeJobNotifyAsync(default)
+            .ReturnsForAnyArgs(_ =>
             {
                 notified.TrySetResult();
-
                 return Task.CompletedTask;
             });
 
@@ -1763,7 +1511,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             .Returns(_ =>
             {
                 notified.TrySetResult();
-
                 return Task.CompletedTask;
             });
 
@@ -1808,7 +1555,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                     {
                         CronExpression = "0 0 * * *",
                         Priority = JobPriority.LongRunning,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 1,
                         JobType = typeof(RoutingJob),
                     }
@@ -1833,9 +1580,6 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     {
         public void Dispose() => owner._registry = _BuildRegistry();
     }
-
-    // A store anchor far from any plausible node clock, so a store-anchored seed is unmistakable in an assertion.
-    private static readonly DateTime _StoreAnchorUtc = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
 
     private static CronSchedulePositionSeedResult _ApplySeed(CronJobEntity[] jobs, CronSchedulePositionSeeder seeder)
     {
@@ -1906,19 +1650,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public IJobImmediateAdmission<CronJobEntity> Admission => (IJobImmediateAdmission<CronJobEntity>)Persistence;
     }
 
-    private static DbTransaction _LiveTransaction()
+    private static DbTransaction _CreateTransaction(ConnectionState state)
     {
         var connection = Substitute.For<DbConnection>();
-        connection.State.Returns(ConnectionState.Open);
-        return new LiveTransaction(connection);
-    }
-
-    // The "incompatible/dead resource" case: a connection that reports Closed, which
-    // CapturedRelationalResource.Validate() rejects.
-    private static DbTransaction _ClosedTransaction()
-    {
-        var connection = Substitute.For<DbConnection>();
-        connection.State.Returns(ConnectionState.Closed);
+        connection.State.Returns(state);
         return new LiveTransaction(connection);
     }
 
@@ -1950,9 +1685,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     }
 
     // A real IUnitOfWork opened through the production UnitOfWorkFactory (AddUnitOfWork), wrapped only so a test can
-    // observe how many OnCompleted callbacks the manager registered and whether each completed synchronously — the
-    // wrapper never drives anything itself: CommitAsync/RollbackAsync forward to the real unit's own
-    // CompleteAsync/RollbackAsync, exactly as a provider extension (BeginAsync/RunAsync) would drive them.
+    // observe how many OnCompleted callbacks the manager registered and whether each completed synchronously.
     private sealed class UnitOfWorkProbe(ServiceProvider services, IUnitOfWork inner) : IUnitOfWork, IAsyncDisposable
     {
         public int OnCommitCount { get; private set; }

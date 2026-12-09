@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Data.Common;
 using Headless.EntityFramework.Testing;
 using Headless.Jobs;
@@ -8,10 +7,8 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -94,30 +91,15 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     },
                     AbortToken
                 );
+            await _RunCommitOrRollbackAsync(operation, commit);
+            await _AssertRowCountsAsync(probeRows: commit ? 2 : 0, timeJobs: commit ? 3 : 0);
             if (commit)
             {
-                await operation();
-            }
-            else
-            {
-                await operation.Should().ThrowAsync<InjectedFailureException>();
-            }
-
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(commit ? 2 : 0);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(commit ? 3 : 0);
-            if (commit)
-            {
-                var observed = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken,
-                    policy: originalPolicy
-                );
+                var observed = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken, policy: originalPolicy);
                 observed.IsProvisional.Should().BeFalse();
                 observed.Disposition.Should().Be(JobScheduleDisposition.Existing);
                 observed.State.Should().Be(JobStatus.Cancelled);
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                var store = host.Persistence;
                 var original = await store.GetTimeJobByIdAsync(originalId!.Value, AbortToken);
                 var current = await store.GetTimeJobByIdAsync(observed.RunId!.Value, AbortToken);
                 JobsKeyedPolicyScenarios.AssertPolicy(original!, originalPolicy);
@@ -148,8 +130,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     .BeTrue();
             }
 
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
+            await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
         });
 
     [Fact]
@@ -174,14 +155,8 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     RetryIntervals = [19],
                     OnNodeDeath = NodeDeathPolicy.MarkFailed,
                 };
-                var first = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken,
-                    policy: originalPolicy
-                );
-                var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                var first = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken, policy: originalPolicy);
+                var store = host.Persistence;
                 var before = await store.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 await fixture.RunCoordinatedTransactionAsync(
                     host.Services,
@@ -200,16 +175,13 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     AbortToken
                 );
                 fault.FailureCount.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-                var retained = await host
-                    .Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-                    .GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
+                await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
+                var retained = await store.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 retained!.IsCurrentGeneration.Should().BeTrue();
                 retained.Status.Should().Be(JobStatus.Idle);
                 retained.Should().BeEquivalentTo(before);
             },
-            fault
+            interceptors: [fault]
         );
     }
 
@@ -254,23 +226,16 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
 
                 fault.Enabled = false;
                 calls.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(afterCommit ? 1 : 0);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(afterCommit ? 1 : 0);
+                var expected = afterCommit ? 1 : 0;
+                await _AssertRowCountsAsync(probeRows: expected, timeJobs: expected);
                 if (afterCommit)
                 {
-                    (
-                        await _ScheduleAsync(
-                            host.Services.GetRequiredService<IJobScheduler>(),
-                            new JobKey("commit-fault"),
-                            "first",
-                            AbortToken
-                        )
-                    )
+                    (await _ScheduleAsync(host.Scheduler, new JobKey("commit-fault"), "first", AbortToken))
                         .Disposition.Should()
                         .Be(JobScheduleDisposition.Existing);
                 }
             },
-            fault
+            interceptors: [fault]
         );
     }
 
@@ -281,7 +246,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             await using var strategyContext = await _ContextAsync(host);
             var strategy = new KnownRollbackStrategy(strategyContext);
             var attempts = 0;
-            var contexts = new HashSet<DbContextId>();
+            HashSet<DbContextId> contexts = [];
             await strategy.ExecuteAsync(async () =>
             {
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
@@ -307,14 +272,8 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             });
             attempts.Should().Be(2);
             contexts.Should().HaveCount(2);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-            (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
-            var observed = await _ScheduleAsync(
-                host.Services.GetRequiredService<IJobScheduler>(),
-                new JobKey("known-retry"),
-                "first",
-                AbortToken
-            );
+            await _AssertRowCountsAsync(probeRows: 1, timeJobs: 1);
+            var observed = await _ScheduleAsync(host.Scheduler, new JobKey("known-retry"), "first", AbortToken);
             observed.Generation.Should().Be(1);
             observed.Disposition.Should().Be(JobScheduleDisposition.Existing);
         });
@@ -339,10 +298,9 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     );
                 await operation.Should().ThrowAsync<InjectedFailureException>();
                 fault.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(0);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
             },
-            fault
+            interceptors: [fault]
         );
     }
 
@@ -357,12 +315,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             async host =>
             {
                 var key = new JobKey("rollback-required");
-                var first = await _ScheduleAsync(
-                    host.Services.GetRequiredService<IJobScheduler>(),
-                    key,
-                    "first",
-                    AbortToken
-                );
+                var first = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken);
                 var operation = () =>
                     fixture.RunCoordinatedTransactionAsync(
                         host.Services,
@@ -387,60 +340,68 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                     .HaveCount(2);
                 insertFailure.FailureCount.Should().Be(1);
                 rollbackFailure.Failures.Should().Be(1);
-                (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
-                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
-                var retained = await host
-                    .Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-                    .GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 1);
+                var retained = await host.Persistence.GetTimeJobByIdAsync(first.RunId!.Value, AbortToken);
                 retained!.IsCurrentGeneration.Should().BeTrue();
                 retained.Status.Should().Be(JobStatus.Idle);
             },
-            insertFailure,
-            configureServices: services => services.AddSingleton<IInterceptor>(rollbackFailure)
+            interceptors: [insertFailure, rollbackFailure]
         );
     }
 
     private async Task _WithHostAsync(
-        Func<IHost, Task> body,
-        IInterceptor? interceptor = null,
+        Func<StartedJobsHost, Task> body,
+        IInterceptor[]? interceptors = null,
         TimeProvider? clock = null,
         Action<IServiceCollection>? configureServices = null
     )
     {
         await fixture.ResetDatabaseAsync(AbortToken);
-        IServiceProvider? services = null;
-        using var host = fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(
-            "transactional-keyed",
-            options =>
-            {
-                options.AddInterceptors(services!.GetServices<IInterceptor>());
-                if (interceptor is not null)
+        await using var host = new StartedJobsHost(
+            fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(
+                "transactional-keyed",
+                options =>
                 {
-                    options.AddInterceptors(interceptor);
+                    if (interceptors is { Length: > 0 })
+                    {
+                        options.AddInterceptors(interceptors);
+                    }
+                },
+                timeProvider: clock,
+                configureServices: registrations =>
+                {
+                    registrations.AddEntityFrameworkUnitOfWork();
+                    configureServices?.Invoke(registrations);
                 }
-            },
-            timeProvider: clock,
-            configureServices: registrations =>
-            {
-                registrations.AddEntityFrameworkUnitOfWork();
-                configureServices?.Invoke(registrations);
-            }
+            ),
+            started: false
         );
-        services = host.Services;
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host.Host, AbortToken);
         await fixture.CreateProbeTableAsync(AbortToken);
-        await host.StartAsync(AbortToken);
-        try
+        await host.Host.StartAsync(AbortToken);
+        host.MarkStarted();
+        await body(host);
+    }
+
+    private static async Task _RunCommitOrRollbackAsync(Func<Task> operation, bool commit)
+    {
+        if (commit)
         {
-            await body(host);
+            await operation();
         }
-        finally
+        else
         {
-            await host.StopAsync(AbortToken);
+            await operation.Should().ThrowAsync<InjectedFailureException>();
         }
     }
 
-    private Task<JobsDbContext> _ContextAsync(IHost host) =>
+    private async Task _AssertRowCountsAsync(int probeRows, int timeJobs)
+    {
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(probeRows);
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(timeJobs);
+    }
+
+    private Task<JobsDbContext> _ContextAsync(StartedJobsHost host) =>
         host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
     // Takes the receiver directly: a coordinated block passes its unit's `unit.Jobs` so the write enlists in that

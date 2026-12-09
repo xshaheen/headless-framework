@@ -198,6 +198,23 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_a_cached_grant_when_the_refresh_after_a_revoke_cannot_read_the_store()
+    {
+        // given a cached grant
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+        _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+        // when a revoke lands but its cache refresh cannot read the store
+        await _sut.RevokeAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+
+        // then the next check loads the revoke instead of the cached grant
+        (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Prohibited);
+    }
+
+    [Fact]
     public async Task should_replace_cached_statuses_on_an_explicit_refresh()
     {
         // given a cached grant and a revoke written straight to storage, bypassing the store
@@ -210,6 +227,26 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
         await _sut.RefreshAsync(_ProviderName, _ProviderKey, AbortToken);
 
         // then
+        (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Prohibited);
+    }
+
+    [Fact]
+    public async Task should_throw_and_drop_cached_statuses_when_an_explicit_refresh_cannot_read_the_store()
+    {
+        // given a cached grant, a revoke written straight to storage, and a refresh whose store read fails
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
+        _repository.Rows.Clear();
+        _repository.Rows.Add(_Grant(_Permission, isGranted: false));
+        _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+        // when
+        var act = () => _sut.RefreshAsync(_ProviderName, _ProviderKey, AbortToken);
+
+        // then the caller sees the fault, and the next check loads the revoke instead of the cached grant
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("store down");
         (await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Prohibited);

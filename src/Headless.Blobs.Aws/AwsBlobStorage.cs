@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Amazon.Util;
 using Headless.Checks;
 using Headless.IO;
 using Headless.Primitives;
@@ -1539,8 +1540,11 @@ internal class AwsBlobStorage(
             BucketName = bucket,
             Key = key,
             Verb = verb,
-            // SigV4 presigning is performed locally; Expires is the absolute deadline.
-            Expires = timeProvider.GetUtcNow().Add(expiry).UtcDateTime,
+            // AWSSDK.S3 stamps X-Amz-Date and computes X-Amz-Expires = Expires - AWSSDKUtils.CorrectedUtcNow
+            // against its own wall-clock source rather than DI's TimeProvider. Computing Expires from the same
+            // clock avoids negative X-Amz-Expires or SigV4 7-day cap exceptions when a FakeTimeProvider is
+            // skewed from wall-clock UTC.
+            Expires = AWSSDKUtils.CorrectedUtcNow.Add(expiry),
         };
 
         if (contentType is not null)

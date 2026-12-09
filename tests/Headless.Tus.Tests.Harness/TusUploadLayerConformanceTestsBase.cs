@@ -74,6 +74,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         await base.DisposeAsyncCore();
     }
 
+    [Fact]
     public virtual async Task should_answer_not_found_to_another_owner_and_leave_the_upload_untouched()
     {
         // given - alice's upload with its first 100 bytes stored
@@ -92,6 +93,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(own).Should().Be(100);
     }
 
+    [Fact]
     public virtual async Task should_give_the_application_the_creators_finished_upload_and_nothing_to_another_owner()
     {
         // given - alice's finished upload
@@ -110,6 +112,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         foreign.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_give_a_request_with_no_tenant_nothing_when_uploads_are_scoped_by_tenant()
     {
         // given - a finished upload of the acme tenant
@@ -126,6 +129,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         claim.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_clients_delete_of_a_finished_upload_and_leave_nothing_once_the_application_deletes_it()
     {
         // given - a finished upload of the acme tenant
@@ -153,6 +157,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         head.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
     public virtual async Task should_refuse_a_clients_delete_of_an_upload_that_finished_after_the_request_first_read_it()
     {
         // given - an upload that lacks its last 200 bytes
@@ -174,6 +179,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_keep_an_upload_that_finished_while_a_refused_write_to_it_was_waiting()
     {
         // given - an endpoint that accepts only PNG images, and an upload on it that holds no bytes yet
@@ -198,6 +204,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(head).Should().Be(png.Length);
     }
 
+    [Fact]
     public virtual async Task should_keep_the_bytes_another_write_stored_while_a_refused_write_to_it_was_waiting()
     {
         // given - an endpoint that accepts only PNG images, and an upload on it that holds no bytes yet
@@ -222,6 +229,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         _OffsetOf(head).Should().Be(5000);
     }
 
+    [Fact]
     public virtual async Task should_find_an_upload_that_finished_after_the_same_request_first_looked_it_up()
     {
         // given - an upload that lacks its last 200 bytes
@@ -241,6 +249,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("first=null;second=300");
     }
 
+    [Fact]
     public virtual async Task should_keep_each_tenants_uploads_from_the_other_when_uploads_are_scoped_by_tenant()
     {
         // given - the same user starts an upload in each of two tenants, so only the tenant tells the two apart
@@ -285,6 +294,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             .And.OnlyContain(static name => name.Contains("/.tenants/globex/"));
     }
 
+    [Fact]
     public virtual async Task should_read_and_delete_a_tenants_finished_upload_after_its_tenant_scope_ended()
     {
         // given - a finished upload of the acme tenant, found by trusted code inside that tenant
@@ -328,6 +338,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             .BeEmpty();
     }
 
+    [Fact]
     public virtual async Task should_remove_a_tenants_finished_upload_after_its_deadline_unless_the_application_kept_it()
     {
         // given - an endpoint that gives a finished upload a deadline, and two finished uploads of the acme tenant
@@ -382,6 +393,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         (await claim.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
     }
 
+    [Fact]
     public virtual async Task should_return_the_clients_metadata_unchanged_and_without_the_servers_entries()
     {
         // given - a non-ASCII value, a key without a value, and a mixed-case key, from a caller who has a tenant,
@@ -402,6 +414,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         stored.Should().Contain("headless-");
     }
 
+    [Fact]
     public virtual async Task should_keep_metadata_that_fills_the_stores_limit_until_the_upload_finishes()
     {
         // given - what the endpoint adds to this caller's metadata, measured on a first upload

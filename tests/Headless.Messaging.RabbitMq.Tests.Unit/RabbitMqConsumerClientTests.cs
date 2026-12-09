@@ -54,17 +54,8 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_have_correct_broker_address()
     {
-        // given, When
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // then
         client.BrokerAddress.Name.Should().Be("rabbitmq");
         client.BrokerAddress.Endpoint.Should().Be("localhost:5672");
     }
@@ -72,24 +63,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_create_channel_on_connect()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // when
         await client.ConnectAsync(AbortToken);
 
-        // then
-        await _connection
-            .Received(1)
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>());
-
+        await _connection.ReceivedWithAnyArgs(1).CreateChannelAsync(default, AbortToken);
         await _channel
             .Received(1)
             .ExchangeDeclareAsync(
@@ -107,26 +85,13 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_use_consumer_prefetch_config_for_basic_qos()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true,
-            new RabbitMqConsumerConfig(20)
-        );
+        await using var client = _CreateClient(consumerConfig: new RabbitMqConsumerConfig(20));
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
-        // when
         await client.ListeningAsync(TimeSpan.Zero, cts.Token);
 
-        // then
         await _channel.Received(1).BasicQosAsync(0, 20, false, Arg.Any<CancellationToken>());
-        await _channel
-            .Received(1)
-            .BasicQosAsync(Arg.Any<uint>(), Arg.Any<ushort>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        await _channel.ReceivedWithAnyArgs(1).BasicQosAsync(0u, 0, false, AbortToken);
     }
 
     [Theory]
@@ -139,194 +104,97 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         ushort expectedPrefetch
     )
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            concurrency,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient(concurrency: concurrency);
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
-        // when
         await client.ListeningAsync(TimeSpan.Zero, cts.Token);
 
-        // then
         await _channel.Received(1).BasicQosAsync(0, expectedPrefetch, false, Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task should_open_every_instance_client_on_its_own_connection_without_declaring_a_queue()
     {
-        // given
-        var ownedConnection = Substitute.For<IConnection>();
-        ownedConnection
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(_channel);
-        _pool.CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>()).Returns(ownedConnection);
+        var ownedConnection = _UseOwnedConnectionWithServerNamedQueue();
         await using var client = _CreateEveryInstanceClient();
 
-        // when
         await client.ConnectAsync(AbortToken);
 
-        // then: the topology-only client the core opens stops here, so nothing per process may exist yet
-        await _pool.DidNotReceive().GetConnectionAsync(Arg.Any<CancellationToken>());
-        await ownedConnection
-            .Received(1)
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>());
+        // The topology-only client the core opens stops here, so nothing per process may exist yet.
+        await _pool.DidNotReceiveWithAnyArgs().GetConnectionAsync(AbortToken);
+        await ownedConnection.ReceivedWithAnyArgs(1).CreateChannelAsync(default, AbortToken);
         await _channel
             .DidNotReceiveWithAnyArgs()
-            .QueueDeclareAsync(default!, default, default, default, default, default, default, AbortToken);
+            .QueueDeclareAsync(string.Empty, false, false, false, null, false, false, AbortToken);
     }
 
     [Fact]
     public async Task should_bind_every_routing_key_to_one_server_named_exclusive_queue_when_every_instance_subscribes()
     {
-        // given
-        var ownedConnection = Substitute.For<IConnection>();
-        ownedConnection
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(_channel);
-        _pool.CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>()).Returns(ownedConnection);
-        _channel
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<IDictionary<string, object?>?>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(new QueueDeclareOk("amq.gen-every", 0, 0));
+        _UseOwnedConnectionWithServerNamedQueue();
         await using var client = _CreateEveryInstanceClient();
 
-        // when
         await client.SubscribeAsync(["orders.created", "orders.cancelled"], AbortToken);
 
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                string.Empty,
-                false, // durable
-                true, // exclusive
-                false, // autoDelete: pausing cancels the only consumer and must not delete the queue
-                Arg.Is<IDictionary<string, object?>?>(d => d != null && d.Count == 1 && d.ContainsKey("x-message-ttl")),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "amq.gen-every",
-                "test.exchange.bus",
-                "bus.orders.created",
-                Arg.Any<IDictionary<string, object?>?>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            );
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "amq.gen-every",
-                "test.exchange.bus",
-                "bus.orders.cancelled",
-                Arg.Any<IDictionary<string, object?>?>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            );
+        var declared = _SingleQueueDeclareCall();
+        declared.Queue.Should().BeEmpty();
+        declared.Durable.Should().BeFalse();
+        declared.Exclusive.Should().BeTrue();
+        // Pausing cancels the only consumer and must not delete the queue.
+        declared.AutoDelete.Should().BeFalse();
+        declared.Passive.Should().BeFalse();
+        declared.NoWait.Should().BeFalse();
+        declared.Arguments.Should().ContainSingle().Which.Key.Should().Be("x-message-ttl");
+        await _AssertQueueBoundAsync("amq.gen-every", "test.exchange.bus", "bus.orders.created");
+        await _AssertQueueBoundAsync("amq.gen-every", "test.exchange.bus", "bus.orders.cancelled");
     }
 
     [Fact]
     public async Task should_close_its_own_connection_when_every_instance_client_disposes()
     {
-        // given
-        var ownedConnection = Substitute.For<IConnection>();
-        ownedConnection
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(_channel);
-        _pool.CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>()).Returns(ownedConnection);
-        var client = _CreateEveryInstanceClient();
+        var ownedConnection = _UseOwnedConnectionWithServerNamedQueue();
+        await using var client = _CreateEveryInstanceClient();
         await client.ConnectAsync(AbortToken);
 
-        // when
         await client.DisposeAsync();
 
-        // then
-        await ownedConnection
-            .Received(1)
-            .CloseAsync(
-                Arg.Any<ushort>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            );
+        await ownedConnection.ReceivedWithAnyArgs(1).CloseAsync(0, string.Empty, TimeSpan.Zero, false, AbortToken);
         await ownedConnection.Received(1).DisposeAsync();
     }
 
     [Fact]
     public async Task should_declare_every_instance_queue_with_a_one_minute_ttl_whatever_the_competing_queue_arguments()
     {
-        // given - competing queue arguments that must not reach a per-process queue
-        var options = Options.Create(
-            new RabbitMqMessagingOptions
-            {
-                HostName = "localhost",
-                UserName = "test_user",
-                Password = "test_pass",
-                QueueArguments = new RabbitMqMessagingOptions.QueueArgumentsOptions
-                {
-                    MessageTTL = 864000000,
-                    QueueMode = "lazy",
-                    QueueType = "quorum",
-                },
-            }
-        );
+        // Competing queue arguments that must not reach a per-process queue.
+        var options = _CreateOptions(args =>
+        {
+            args.MessageTTL = 864000000;
+            args.QueueMode = "lazy";
+            args.QueueType = "quorum";
+        });
         _UseOwnedConnectionWithServerNamedQueue();
-        await using var client = new RabbitMqConsumerClient(
-            "billing.cache",
-            1,
-            _pool,
-            options,
-            _serviceProvider,
-            provisionsTopology: true,
-            lane: MessageLane.Bus,
-            kind: ConsumerSubscriptionKind.EveryInstance
-        );
+        await using var client = _CreateEveryInstanceClient(options);
 
-        // when
         await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        // then - a stalled or paused queue never replays more than a minute of per-process state
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                string.Empty,
-                false,
-                true,
-                false,
-                Arg.Is<IDictionary<string, object?>?>(d =>
-                    d != null && d.Count == 1 && Equals(d["x-message-ttl"], 60_000)
-                ),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
+        // A stalled or paused queue never replays more than a minute of per-process state.
+        var declared = _SingleQueueDeclareCall();
+        declared.Queue.Should().BeEmpty();
+        declared.Durable.Should().BeFalse();
+        declared.Exclusive.Should().BeTrue();
+        declared.AutoDelete.Should().BeFalse();
+        declared
+            .Arguments.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new KeyValuePair<string, object?>("x-message-ttl", 60_000));
     }
 
     [Fact]
     public async Task should_fail_every_instance_listening_for_a_rebuild_when_its_channel_shuts_down()
     {
-        // given
         _UseOwnedConnectionWithServerNamedQueue();
         var client = _CreateEveryInstanceClient();
-
         try
         {
             client.AttachCallbacks(onMessage: (_, _) => Task.CompletedTask, onLog: _ => { });
@@ -334,13 +202,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
             await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            // when
             _channel.ChannelShutdownAsync += Raise.Event<AsyncEventHandler<ShutdownEventArgs>>(
                 _channel,
                 new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED")
             );
 
-            // then
             var act = () => listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
             (await act.Should().ThrowAsync<BrokerConnectionException>())
                 .WithInnerException<InvalidOperationException>()
@@ -355,10 +221,8 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_fail_every_instance_listening_for_a_rebuild_when_the_broker_cancels_its_consumer()
     {
-        // given
         _UseOwnedConnectionWithServerNamedQueue();
         var client = _CreateEveryInstanceClient();
-
         try
         {
             client.AttachCallbacks(onMessage: (_, _) => Task.CompletedTask, onLog: _ => { });
@@ -367,10 +231,9 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
             var consumer = _ConsumerPassedToBasicConsume();
 
-            // when - an operator deleted the queue: the broker cancels the consumer and the channel stays open
+            // An operator deleted the queue: the broker cancels the consumer and the channel stays open.
             await consumer.HandleBasicCancelAsync("amq.ctag-every", AbortToken);
 
-            // then
             var act = () => listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
             (await act.Should().ThrowAsync<BrokerConnectionException>())
                 .WithInnerException<InvalidOperationException>()
@@ -468,21 +331,10 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_map_each_bound_routing_key_to_its_message_name_when_subscribing()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "orders.created",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true,
-            lane: MessageLane.Queue
-        );
+        await using var client = _CreateClient("orders.created", lane: MessageLane.Queue);
 
-        // when
         await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        // then
         client
             .ArrivalNames.Should()
             .BeEquivalentTo(
@@ -496,14 +348,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_map_each_bound_routing_key_to_its_message_name_when_every_instance_subscribes()
     {
-        // given
         _UseOwnedConnectionWithServerNamedQueue();
         await using var client = _CreateEveryInstanceClient();
 
-        // when
         await client.SubscribeAsync(["orders.created", "orders.cancelled"], AbortToken);
 
-        // then
         client
             .ArrivalNames.Should()
             .BeEquivalentTo(
@@ -515,190 +364,80 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             );
     }
 
-    private void _UseOwnedConnectionWithServerNamedQueue()
-    {
-        var ownedConnection = Substitute.For<IConnection>();
-        ownedConnection
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(_channel);
-        _pool.CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>()).Returns(ownedConnection);
-        _channel.IsClosed.Returns(false);
-        _channel
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<IDictionary<string, object?>?>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(new QueueDeclareOk("amq.gen-every", 0, 0));
-    }
-
     [Fact]
     public void should_refuse_every_instance_client_on_the_queue_lane()
     {
         var act = () =>
-            new RabbitMqConsumerClient(
-                "orders.created",
-                1,
-                _pool,
-                _options,
-                _serviceProvider,
-                provisionsTopology: true,
-                lane: MessageLane.Queue,
-                kind: ConsumerSubscriptionKind.EveryInstance
-            );
+            _CreateClient("orders.created", lane: MessageLane.Queue, kind: ConsumerSubscriptionKind.EveryInstance);
 
         act.Should().Throw<ArgumentException>();
     }
 
-    private RabbitMqConsumerClient _CreateEveryInstanceClient() =>
-        new(
-            "billing.cache",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true,
-            lane: MessageLane.Bus,
-            kind: ConsumerSubscriptionKind.EveryInstance
-        );
-
     [Fact]
-    public async Task should_declare_queue_with_default_options()
+    public async Task should_declare_shared_queue_as_durable_with_default_options()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // when
         await client.ConnectAsync(AbortToken);
 
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                "bus.test-group",
-                true, // durable
-                false, // exclusive
-                false, // autoDelete
-                Arg.Is<Dictionary<string, object?>>(d => d.ContainsKey("x-message-ttl")),
-                cancellationToken: Arg.Any<CancellationToken>()
-            );
+        var declared = _SingleQueueDeclareCall();
+        declared.Queue.Should().Be("bus.test-group");
+        declared.Durable.Should().BeTrue();
+        declared.Exclusive.Should().BeFalse();
+        declared.AutoDelete.Should().BeFalse();
+        declared.Passive.Should().BeFalse();
+        declared.NoWait.Should().BeFalse();
+        declared.Arguments.Should().ContainKey("x-message-ttl");
     }
 
     [Fact]
     public async Task should_declare_queue_with_custom_ttl()
     {
-        // given
-        var options = Options.Create(
-            new RabbitMqMessagingOptions
-            {
-                HostName = "localhost",
-                Port = 5672,
-                UserName = "test_user",
-                Password = "test_pass",
-                QueueArguments = new RabbitMqMessagingOptions.QueueArgumentsOptions { MessageTTL = 3600000 },
-            }
-        );
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient(options: _CreateOptions(args => args.MessageTTL = 3600000));
 
-        // when
         await client.ConnectAsync(AbortToken);
 
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Is<Dictionary<string, object?>>(d => (int)d["x-message-ttl"]! == 3600000),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
+        _SingleQueueDeclareCall().Arguments.Should().Contain("x-message-ttl", 3600000);
+    }
+
+    [Theory]
+    [InlineData("lazy", null, "x-queue-mode", "lazy")]
+    [InlineData(null, "quorum", "x-queue-type", "quorum")]
+    public async Task should_declare_queue_with_configured_queue_argument(
+        string? queueMode,
+        string? queueType,
+        string expectedKey,
+        string expectedValue
+    )
+    {
+        var options = _CreateOptions(args =>
+        {
+            args.QueueMode = queueMode;
+            args.QueueType = queueType;
+        });
+        await using var client = _CreateClient(options: options);
+
+        await client.ConnectAsync(AbortToken);
+
+        _SingleQueueDeclareCall().Arguments.Should().Contain(expectedKey, expectedValue);
     }
 
     [Fact]
     public async Task should_bind_topics_on_subscribe()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        var topics = new[] { "topic1", "topic2", "topic3" };
+        await using var client = _CreateClient();
 
-        // when
-        await client.SubscribeAsync(topics, AbortToken);
+        await client.SubscribeAsync(["topic1", "topic2", "topic3"], AbortToken);
 
-        // then
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "bus.test-group",
-                "test.exchange.bus",
-                "bus.topic1",
-                null,
-                false,
-                Arg.Any<CancellationToken>()
-            );
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "bus.test-group",
-                "test.exchange.bus",
-                "bus.topic2",
-                null,
-                false,
-                Arg.Any<CancellationToken>()
-            );
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "bus.test-group",
-                "test.exchange.bus",
-                "bus.topic3",
-                null,
-                false,
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertQueueBoundAsync("bus.test-group", "test.exchange.bus", "bus.topic1");
+        await _AssertQueueBoundAsync("bus.test-group", "test.exchange.bus", "bus.topic2");
+        await _AssertQueueBoundAsync("bus.test-group", "test.exchange.bus", "bus.topic3");
     }
 
     [Fact]
     public async Task should_propagate_exact_token_through_connection_channel_exchange_queue_and_binding()
     {
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true,
-            lane: MessageLane.Queue
-        );
+        await using var client = _CreateClient(lane: MessageLane.Queue);
         using var cts = new CancellationTokenSource();
 
         await client.SubscribeAsync(["orders.created"], cts.Token);
@@ -717,375 +456,117 @@ public sealed class RabbitMqConsumerClientTests : TestBase
                 false,
                 cts.Token
             );
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                "queue.orders.created",
-                true,
-                false,
-                false,
-                Arg.Any<IDictionary<string, object?>>(),
-                false,
-                false,
-                cts.Token
-            );
-        await _channel
-            .Received(1)
-            .QueueBindAsync(
-                "queue.orders.created",
-                "test.exchange.queue",
-                "queue.orders.created",
-                null,
-                false,
-                cts.Token
-            );
+        var declared = _SingleQueueDeclareCall();
+        declared.Queue.Should().Be("queue.orders.created");
+        declared.Durable.Should().BeTrue();
+        declared.Exclusive.Should().BeFalse();
+        declared.AutoDelete.Should().BeFalse();
+        declared.Passive.Should().BeFalse();
+        declared.NoWait.Should().BeFalse();
+        declared.CancellationToken.Should().Be(cts.Token);
+        await _AssertQueueBoundAsync("queue.orders.created", "test.exchange.queue", "queue.orders.created", cts.Token);
     }
 
-    [Fact]
-    public void should_use_consumer_identity_queue_for_bus_intent()
+    [Theory]
+    [InlineData("workers", "orders.created", MessageLane.Bus, "bus.workers")]
+    [InlineData("billing.invoice-projection", "orders.created", MessageLane.Bus, "bus.billing.invoice-projection")]
+    [InlineData("workers", "orders.created", MessageLane.Queue, "queue.orders.created")]
+    public void should_resolve_queue_name_for_lane(string group, string topic, MessageLane lane, string expected)
     {
-        RabbitMqConsumerClient.GetQueueName("workers", "orders.created", MessageLane.Bus).Should().Be("bus.workers");
-    }
-
-    [Fact]
-    public void should_keep_consumer_identity_unchanged_when_it_is_a_valid_queue_name()
-    {
-        RabbitMqConsumerClient
-            .GetQueueName("billing.invoice-projection", "orders.created", MessageLane.Bus)
-            .Should()
-            .Be("bus.billing.invoice-projection");
-    }
-
-    [Fact]
-    public void should_use_topic_queue_for_queue_intent()
-    {
-        RabbitMqConsumerClient
-            .GetQueueName("workers", "orders.created", MessageLane.Queue)
-            .Should()
-            .Be("queue.orders.created");
+        RabbitMqConsumerClient.GetQueueName(group, topic, lane).Should().Be(expected);
     }
 
     [Fact]
     public async Task should_reuse_existing_channel_on_multiple_connects()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
 
-        // when
         await client.ConnectAsync(AbortToken);
         await client.ConnectAsync(AbortToken);
 
-        // then
-        await _connection
-            .Received(1)
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>());
+        await _connection.ReceivedWithAnyArgs(1).CreateChannelAsync(default, AbortToken);
     }
 
     [Fact]
     public async Task should_create_new_channel_when_closed()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // when
         _channel.IsClosed.Returns(false);
         await client.ConnectAsync(AbortToken);
         _channel.IsClosed.Returns(true);
         await client.ConnectAsync(AbortToken);
 
-        // then
-        await _connection
-            .Received(2)
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>());
+        await _connection.ReceivedWithAnyArgs(2).CreateChannelAsync(default, AbortToken);
     }
 
-    [Fact]
-    public async Task should_handle_queue_declare_timeout()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_rethrow_queue_declare_timeout_and_log_when_callback_is_attached(bool attachLogCallback)
     {
-        // given
         var logInvoked = false;
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        client.OnLogCallback = args =>
+        if (attachLogCallback)
         {
-            logInvoked = true;
-            args.LogType.Should().Be(MqLogType.ConsumerShutdown);
-            args.Reason.Should().Contain(nameof(IChannel.QueueDeclareAsync));
-        };
+            client.OnLogCallback = args =>
+            {
+                logInvoked = true;
+                args.LogType.Should().Be(MqLogType.ConsumerShutdown);
+                args.Reason.Should().Contain(nameof(IChannel.QueueDeclareAsync));
+            };
+        }
 
         _channel
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<Dictionary<string, object?>>(),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<QueueDeclareOk>>(_ => throw new TimeoutException("Queue declare timeout"));
+            .QueueDeclareAsync(string.Empty, false, false, false, null, false, false, AbortToken)
+            .ReturnsForAnyArgs<Task<QueueDeclareOk>>(_ => throw new TimeoutException("Queue declare timeout"));
 
-        // when
-        var act = async () => await client.ConnectAsync();
-
-        // then
-        await act.Should().ThrowAsync<TimeoutException>();
-        logInvoked.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_rethrow_queue_declare_timeout_when_no_log_callback_is_attached()
-    {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-
-        _channel
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<Dictionary<string, object?>>(),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<Task<QueueDeclareOk>>(_ => throw new TimeoutException("Queue declare timeout"));
-
-        // when
         var act = async () => await client.ConnectAsync(AbortToken);
 
-        // then
         await act.Should().ThrowExactlyAsync<TimeoutException>().WithMessage("Queue declare timeout");
+        logInvoked.Should().Be(attachLogCallback);
     }
 
     [Fact]
     public async Task should_release_connect_semaphore_when_channel_setup_throws()
     {
-        // given
         var firstChannel = Substitute.For<IChannel>();
         var secondChannel = Substitute.For<IChannel>();
-        _connection
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(firstChannel, secondChannel);
+        _connection.CreateChannelAsync(default, AbortToken).ReturnsForAnyArgs(firstChannel, secondChannel);
         firstChannel
-            .ExchangeDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<IDictionary<string, object?>>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => throw new InvalidOperationException("exchange declare failed"));
+            .ExchangeDeclareAsync(string.Empty, string.Empty, false, false, null, false, false, AbortToken)
+            .ReturnsForAnyArgs(_ => throw new InvalidOperationException("exchange declare failed"));
 
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // when
-        await client.Invoking(x => x.ConnectAsync()).Should().ThrowAsync<InvalidOperationException>();
+        await client.Invoking(x => x.ConnectAsync(AbortToken)).Should().ThrowAsync<InvalidOperationException>();
         await client.ConnectAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
 
-        // then
-        await _connection
-            .Received(2)
-            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>());
+        await _connection.ReceivedWithAnyArgs(2).CreateChannelAsync(default, AbortToken);
         await firstChannel.Received(1).DisposeAsync();
     }
 
     [Fact]
     public async Task should_throw_when_subscribing_with_null_topics()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // when
-        var act = async () => await client.SubscribeAsync(null!);
+        var act = async () => await client.SubscribeAsync(null!, AbortToken);
 
-        // then
         await act.Should().ThrowAsync<ArgumentNullException>();
-    }
-
-    [Fact]
-    public async Task should_declare_queue_with_queue_mode_when_specified()
-    {
-        // given
-        var options = Options.Create(
-            new RabbitMqMessagingOptions
-            {
-                HostName = "localhost",
-                Port = 5672,
-                UserName = "test_user",
-                Password = "test_pass",
-                QueueArguments = new RabbitMqMessagingOptions.QueueArgumentsOptions { QueueMode = "lazy" },
-            }
-        );
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-
-        // when
-        await client.ConnectAsync(AbortToken);
-
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Is<Dictionary<string, object?>>(d =>
-                    d.ContainsKey("x-queue-mode") && (string)d["x-queue-mode"]! == "lazy"
-                ),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_declare_queue_with_queue_type_when_specified()
-    {
-        // given
-        var options = Options.Create(
-            new RabbitMqMessagingOptions
-            {
-                HostName = "localhost",
-                Port = 5672,
-                UserName = "test_user",
-                Password = "test_pass",
-                QueueArguments = new RabbitMqMessagingOptions.QueueArgumentsOptions { QueueType = "quorum" },
-            }
-        );
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-
-        // when
-        await client.ConnectAsync(AbortToken);
-
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Is<Dictionary<string, object?>>(d =>
-                    d.ContainsKey("x-queue-type") && (string)d["x-queue-type"]! == "quorum"
-                ),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_declare_shared_queue_as_durable_and_not_tied_to_its_connection()
-    {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-
-        // when
-        await client.ConnectAsync(AbortToken);
-
-        // then
-        await _channel
-            .Received(1)
-            .QueueDeclareAsync(
-                "bus.test-group",
-                true, // durable
-                false, // exclusive
-                false, // autoDelete
-                Arg.Any<Dictionary<string, object?>>(),
-                false,
-                false,
-                Arg.Any<CancellationToken>()
-            );
     }
 
     [Fact]
     public async Task should_dispose_channel_and_semaphore()
     {
-        // given
-        var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         await client.ConnectAsync(AbortToken);
 
-        // when
         await client.DisposeAsync();
 
-        // then - should be idempotent (calling dispose again should not throw)
+        // Calling dispose again should be idempotent and not throw.
         await client.DisposeAsync();
     }
 
@@ -1093,246 +574,113 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     // PauseAsync / ResumeAsync
     // -------------------------------------------------------------------------
 
-    [Fact]
-    public async Task pause_async_is_noop_when_consumer_tag_is_null()
+    [Theory]
+    [InlineData("before_listening")]
+    [InlineData("when_already_paused")]
+    [InlineData("after_disposal")]
+    public async Task pause_async_is_noop_without_an_active_consumer(string scenario)
     {
-        // _consumerTag is null before ListeningAsync — PauseAsync should be a no-op
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        await client.ConnectAsync(AbortToken);
+        await using var client = _CreateClient();
+
+        switch (scenario)
+        {
+            case "before_listening":
+                await client.ConnectAsync(AbortToken);
+                break;
+            case "when_already_paused":
+                await client.ConnectAsync(AbortToken);
+                await client.PauseAsync(AbortToken);
+                _channel.ClearReceivedCalls();
+                break;
+            case "after_disposal":
+                await client.DisposeAsync();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
+        }
 
         await client.PauseAsync(AbortToken);
 
-        // BasicCancelAsync should NOT have been called
-        _channel.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicCancelAsync));
+        _HasChannelCall(nameof(IChannel.BasicCancelAsync)).Should().BeFalse();
     }
 
-    [Fact]
-    public async Task resume_async_is_noop_when_not_paused()
+    [Theory]
+    [InlineData("when_not_paused")]
+    [InlineData("when_already_resumed")]
+    [InlineData("after_disposal")]
+    [InlineData("when_paused_before_listening")]
+    public async Task resume_async_is_noop_without_a_paused_consumer(string scenario)
     {
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
 
-        // not paused — ResumeAsync should be no-op, no BasicConsumeAsync call
+        switch (scenario)
+        {
+            case "when_not_paused":
+                break;
+            case "when_already_resumed":
+                await client.PauseAsync(AbortToken);
+                await client.ResumeAsync(AbortToken);
+                _channel.ClearReceivedCalls();
+                break;
+            case "after_disposal":
+                await client.DisposeAsync();
+                break;
+            case "when_paused_before_listening":
+                // Pre-pausing before ListeningAsync builds the consumer must not register a null consumer on Resume.
+                await client.ConnectAsync(AbortToken);
+                await client.PauseAsync(AbortToken);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
+        }
+
         await client.ResumeAsync(AbortToken);
 
-        _channel.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
-    }
-
-    [Fact]
-    public async Task pause_async_is_idempotent_when_called_twice()
-    {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        await client.ConnectAsync(AbortToken);
-
-        // when
-        await client.PauseAsync(AbortToken);
-        _channel.ClearReceivedCalls();
-        await client.PauseAsync(AbortToken); // second call — should be a no-op
-
-        // then — no broker interaction on the second call
-        _channel.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicCancelAsync));
-    }
-
-    [Fact]
-    public async Task resume_async_is_idempotent_after_resume()
-    {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-
-        await client.PauseAsync(AbortToken);
-        await client.ResumeAsync(AbortToken);
-        _channel.ClearReceivedCalls();
-
-        // when — second resume should be a no-op
-        await client.ResumeAsync(AbortToken);
-
-        // then
-        _channel
-            .ReceivedCalls()
-            .Should()
-            .NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
-    }
-
-    [Fact]
-    public async Task pause_async_is_noop_after_disposal()
-    {
-        // given
-        var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        await client.DisposeAsync();
-
-        // when — should not throw or interact with channel
-        await client.PauseAsync(AbortToken);
-
-        // then
-        _channel.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicCancelAsync));
-    }
-
-    [Fact]
-    public async Task resume_async_is_noop_after_disposal()
-    {
-        // given
-        var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        await client.DisposeAsync();
-
-        // when — should not throw or interact with channel
-        await client.ResumeAsync(AbortToken);
-
-        // then
-        _channel
-            .ReceivedCalls()
-            .Should()
-            .NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
-    }
-
-    [Fact]
-    public async Task resume_async_is_noop_when_paused_before_listening_started()
-    {
-        // given — the register pre-pauses a client while the circuit is open, which lands before
-        // ListeningAsync has built the consumer. ConnectAsync has already populated the queue list.
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
-        await client.ConnectAsync(AbortToken);
-        await client.PauseAsync(AbortToken);
-
-        // when
-        await client.ResumeAsync(AbortToken);
-
-        // then — registering here would pass a null consumer to the broker; ListeningAsync owns the
-        // registration once it passes the gate
-        _channel
-            .ReceivedCalls()
-            .Should()
-            .NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
+        _HasChannelCall(nameof(IChannel.BasicConsumeAsync)).Should().BeFalse();
     }
 
     [Fact]
     public async Task should_re_register_consumers_when_resumed_after_listening_started()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
-        using var cts = new CancellationTokenSource();
 
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        await _WhileListeningAsync(
+            client,
+            async () =>
+            {
+                _CountBasicConsumeCalls().Should().Be(1);
 
-        try
-        {
-            await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            _CountBasicConsumeCalls().Should().Be(1);
+                await client.PauseAsync(AbortToken);
+                await client.ResumeAsync(AbortToken);
 
-            // when
-            await client.PauseAsync(AbortToken);
-            await client.ResumeAsync(AbortToken);
-
-            // then — the consumer built by ListeningAsync is registered again after the cancel
-            _channel
-                .ReceivedCalls()
-                .Should()
-                .Contain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicCancelAsync));
-            _CountBasicConsumeCalls().Should().Be(2);
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask;
-        }
+                // The consumer built by ListeningAsync is registered again after the cancel.
+                _HasChannelCall(nameof(IChannel.BasicCancelAsync)).Should().BeTrue();
+                _CountBasicConsumeCalls().Should().Be(2);
+            }
+        );
     }
 
     [Fact]
     public async Task should_wait_for_resume_when_listening_async_group_is_paused_before_startup()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
 
         using var cts = new CancellationTokenSource();
         await client.PauseAsync(AbortToken);
 
-        // when
         var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
         try
         {
-            // then - startup remains gated while paused. The channel fakes complete at once, so ListeningAsync has run
-            // synchronously up to its pause gate by now: it has set the prefetch and, being gated, not yet consumed.
-            _channel.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicQosAsync));
-            _channel
-                .ReceivedCalls()
-                .Should()
-                .NotContain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
+            // The channel fakes complete at once, so ListeningAsync has run up to its pause gate:
+            // prefetch is set and, being gated, BasicConsumeAsync has not run yet.
+            _HasChannelCall(nameof(IChannel.BasicQosAsync)).Should().BeTrue();
+            _HasChannelCall(nameof(IChannel.BasicConsumeAsync)).Should().BeFalse();
 
             await client.ResumeAsync(AbortToken);
-
-            // Deterministic: _ready completes right after BasicConsumeAsync registers, so waiting
-            // on it (instead of a fixed delay) guarantees the resumed startup finished and the
-            // final cancel lands in the keep-alive delay, which completes gracefully.
             await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            _channel
-                .ReceivedCalls()
-                .Should()
-                .Contain(c => c.GetMethodInfo().Name == nameof(IChannel.BasicConsumeAsync));
             _CountBasicConsumeCalls().Should().Be(1, "the resumed startup registers exactly once");
         }
         finally
@@ -1345,31 +693,22 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_not_start_consuming_when_pause_wins_after_startup_gate()
     {
-        // given
         var beforeStartLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allowStartLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var startDeferred = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true,
-            lifecycleCheckpointAsync: async checkpoint =>
+        await using var client = _CreateClient(lifecycleCheckpointAsync: async checkpoint =>
+        {
+            if (checkpoint == RabbitMqConsumerLifecycleCheckpoint.BeforeStartLock)
             {
-                if (checkpoint == RabbitMqConsumerLifecycleCheckpoint.BeforeStartLock)
-                {
-                    beforeStartLock.TrySetResult();
-                    await allowStartLock.Task.Bounded();
-                }
-                else
-                {
-                    startDeferred.TrySetResult();
-                }
+                beforeStartLock.TrySetResult();
+                await allowStartLock.Task.Bounded();
             }
-        );
+            else
+            {
+                startDeferred.TrySetResult();
+            }
+        });
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
         using var cts = new CancellationTokenSource();
@@ -1380,12 +719,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         {
             await beforeStartLock.Task.Bounded();
 
-            // when - ListeningAsync has passed the outer gate, but PauseAsync wins the lifecycle lock.
+            // ListeningAsync has passed the outer gate, but PauseAsync wins the lifecycle lock.
             await client.PauseAsync(AbortToken);
             allowStartLock.TrySetResult();
             await startDeferred.Task.Bounded();
 
-            // then
             _CountBasicConsumeCalls().Should().Be(0);
 
             await client.ResumeAsync(AbortToken);
@@ -1404,192 +742,101 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_finish_pause_after_gate_transition_when_caller_is_cancelled()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        using var listeningCts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.Zero, listeningCts.Token).AsTask();
+        await _WhileListeningAsync(
+            client,
+            async () =>
+            {
+                var cancellationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var allowCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var brokerCancellationToken = new TaskCompletionSource<CancellationToken>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _channel
+                    .BasicCancelAsync(string.Empty, false, AbortToken)
+                    .ReturnsForAnyArgs(callInfo =>
+                    {
+                        brokerCancellationToken.TrySetResult(callInfo.ArgAt<CancellationToken>(2));
+                        cancellationStarted.TrySetResult();
+                        return allowCancellation.Task;
+                    });
+                using var pauseCts = new CancellationTokenSource();
 
-        try
-        {
-            await client.WaitUntilReadyAsync(AbortToken);
+                var pauseTask = client.PauseAsync(pauseCts.Token).AsTask();
+                await cancellationStarted.Task.Bounded();
+                await pauseCts.CancelAsync();
+                allowCancellation.TrySetResult();
+                await pauseTask;
 
-            var cancellationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var allowCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var brokerCancellationToken = new TaskCompletionSource<CancellationToken>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            _channel
-                .BasicCancelAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-                .Returns(callInfo =>
-                {
-                    brokerCancellationToken.TrySetResult(callInfo.ArgAt<CancellationToken>(2));
-                    cancellationStarted.TrySetResult();
-                    return allowCancellation.Task;
-                });
-            using var pauseCts = new CancellationTokenSource();
-
-            // when
-            var pauseTask = client.PauseAsync(pauseCts.Token).AsTask();
-            await cancellationStarted.Task.Bounded();
-            await pauseCts.CancelAsync();
-            allowCancellation.TrySetResult();
-            await pauseTask;
-
-            // then
-            (await brokerCancellationToken.Task.Bounded())
-                .Should()
-                .Be(CancellationToken.None);
-            await client.ResumeAsync(AbortToken);
-            _CountBasicConsumeCalls().Should().Be(2);
-        }
-        finally
-        {
-            await listeningCts.CancelAsync();
-            await listeningTask;
-        }
+                (await brokerCancellationToken.Task.Bounded()).Should().Be(CancellationToken.None);
+                await client.ResumeAsync(AbortToken);
+                _CountBasicConsumeCalls().Should().Be(2);
+            }
+        );
     }
 
     [Fact]
     public async Task should_restore_resumed_state_when_broker_cancellation_fails()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.Zero, cts.Token).AsTask();
+        await _WhileListeningAsync(
+            client,
+            async () =>
+            {
+                _channel
+                    .BasicCancelAsync(string.Empty, false, AbortToken)
+                    .ReturnsForAnyArgs(_ => Task.FromException(new InvalidOperationException("cancel failed")));
 
-        try
-        {
-            await client.WaitUntilReadyAsync(AbortToken);
-            _channel
-                .BasicCancelAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-                .Returns(_ => Task.FromException(new InvalidOperationException("cancel failed")));
+                var act = async () => await client.PauseAsync(AbortToken);
 
-            // when
-            var act = async () => await client.PauseAsync(AbortToken);
-
-            // then
-            await act.Should().ThrowAsync<InvalidOperationException>();
-            await client.ResumeAsync(AbortToken);
-            _CountBasicConsumeCalls().Should().Be(1, "failed pause restores the prior resumed registration");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask;
-        }
+                await act.Should().ThrowAsync<InvalidOperationException>();
+                await client.ResumeAsync(AbortToken);
+                _CountBasicConsumeCalls().Should().Be(1, "failed pause restores the prior resumed registration");
+            }
+        );
     }
 
     [Fact]
     public async Task should_remain_paused_when_broker_registration_fails_during_resume()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.Zero, cts.Token).AsTask();
+        await _WhileListeningAsync(
+            client,
+            async () =>
+            {
+                await client.PauseAsync(AbortToken);
+                _channel
+                    .BasicConsumeAsync(string.Empty, false, string.Empty, false, false, null, default!, AbortToken)
+                    .ReturnsForAnyArgs(_ =>
+                        Task.FromException<string>(new InvalidOperationException("consume failed"))
+                    );
 
-        try
-        {
-            await client.WaitUntilReadyAsync(AbortToken);
-            await client.PauseAsync(AbortToken);
-            _channel
-                .BasicConsumeAsync(
-                    Arg.Any<string>(),
-                    Arg.Any<bool>(),
-                    Arg.Any<string>(),
-                    Arg.Any<bool>(),
-                    Arg.Any<bool>(),
-                    Arg.Any<IDictionary<string, object?>>(),
-                    Arg.Any<IAsyncBasicConsumer>(),
-                    Arg.Any<CancellationToken>()
-                )
-                .Returns(_ => Task.FromException<string>(new InvalidOperationException("consume failed")));
+                var act = async () => await client.ResumeAsync(AbortToken);
 
-            // when
-            var act = async () => await client.ResumeAsync(AbortToken);
+                await act.Should().ThrowAsync<InvalidOperationException>();
 
-            // then
-            await act.Should().ThrowAsync<InvalidOperationException>();
-
-            _ConfigureBasicConsume("resumed-tag");
-            await client.ResumeAsync(AbortToken);
-            _CountBasicConsumeCalls().Should().Be(3, "the failed resume leaves the gate available for retry");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask;
-        }
-    }
-
-    private void _ConfigureBasicConsume(string consumerTag)
-    {
-        _channel
-            .BasicConsumeAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<IDictionary<string, object?>>(),
-                Arg.Any<IAsyncBasicConsumer>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(Task.FromResult(consumerTag));
-    }
-
-    private int _CountBasicConsumeCalls()
-    {
-        return _channel
-            .ReceivedCalls()
-            .Count(c =>
-                string.Equals(c.GetMethodInfo().Name, nameof(IChannel.BasicConsumeAsync), StringComparison.Ordinal)
-            );
+                _ConfigureBasicConsume("resumed-tag");
+                await client.ResumeAsync(AbortToken);
+                _CountBasicConsumeCalls().Should().Be(3, "the failed resume leaves the gate available for retry");
+            }
+        );
     }
 
     [Fact]
     public async Task should_ack_running_handler_before_closing_channel_on_shutdown()
     {
-        // given
         _channel.IsOpen.Returns(true);
         _channel.IsClosed.Returns(false);
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            2,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: true
-        );
+        await using var client = _CreateClient(concurrency: 2);
         var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.AttachCallbacks(
@@ -1597,21 +844,14 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             {
                 handlerStarted.TrySetResult();
                 await releaseHandler.Task.Bounded();
-                await client.CommitAsync(sender, CancellationToken.None);
+                await client.CommitAsync(sender, AbortToken);
             },
             _ => { }
         );
         using var cts = new CancellationTokenSource();
         var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
         await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        var consumer = _channel
-            .ReceivedCalls()
-            .Where(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IChannel.BasicConsumeAsync), StringComparison.Ordinal)
-            )
-            .SelectMany(call => call.GetArguments())
-            .OfType<RabbitMqBasicConsumer>()
-            .First();
+        var consumer = _GetRegisteredConsumer<RabbitMqBasicConsumer>();
 
         await consumer.HandleBasicDeliverAsync(
             "consumerTag",
@@ -1621,16 +861,15 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             "bus.orders",
             _CreateDeliveryProperties(),
             "body"u8.ToArray(),
-            CancellationToken.None
+            AbortToken
         );
         await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         await cts.CancelAsync();
         await listeningTask;
 
-        // when
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
 
-        // then — the channel stays open while the handler runs, and its ack lands before the channel closes
+        // The channel stays open while the handler runs, and its ack lands before the channel closes.
         shutdown.IsCompleted.Should().BeFalse();
         _channel.DidNotReceive().Dispose();
 
@@ -1649,21 +888,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [InlineData(MessageLane.Bus)]
     public async Task should_declare_nothing_when_a_registered_subscription_connects_and_subscribes(MessageLane lane)
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: false,
-            lane: lane
-        );
+        await using var client = _CreateClient(provisionsTopology: false, lane: lane);
 
-        // when
         await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        // then - the host's topology warm-up checks the shared objects once; a client makes no round trip for them
+        // The host's topology warm-up checks the shared objects once; a client makes no round trip for them.
         _channel
             .ReceivedCalls()
             .Select(call => call.GetMethodInfo().Name)
@@ -1681,30 +910,12 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_fail_listening_naming_resources_setup_when_a_registered_queue_is_missing()
     {
-        // given
-        await using var client = new RabbitMqConsumerClient(
-            "test-group",
-            1,
-            _pool,
-            _options,
-            _serviceProvider,
-            provisionsTopology: false,
-            lane: MessageLane.Queue
-        );
+        await using var client = _CreateClient(provisionsTopology: false, lane: MessageLane.Queue);
         var refused = false;
         _channel.IsClosed.Returns(_ => refused);
         _channel
-            .BasicConsumeAsync(
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<string>(),
-                Arg.Any<bool>(),
-                Arg.Any<bool>(),
-                Arg.Any<IDictionary<string, object?>>(),
-                Arg.Any<IAsyncBasicConsumer>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ =>
+            .BasicConsumeAsync(string.Empty, false, string.Empty, false, false, null, default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 // The broker answers a consume on a missing queue by closing the channel.
                 refused = true;
@@ -1717,10 +928,8 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             });
         await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        // when
         var listening = () => client.ListeningAsync(TimeSpan.Zero, AbortToken).AsTask();
 
-        // then
         await listening
             .Should()
             .ThrowAsync<ResourceProvisioningException>()
@@ -1729,13 +938,152 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             .Awaiting(() => client.WaitUntilReadyAsync(AbortToken).AsTask())
             .Should()
             .ThrowAsync<ResourceProvisioningException>();
+        _HasChannelCall(nameof(IChannel.BasicCancelAsync))
+            .Should()
+            .BeFalse("the closed channel took its consumers with it");
+    }
+
+    private RabbitMqConsumerClient _CreateClient(
+        string subscriptionName = "test-group",
+        byte concurrency = 1,
+        IOptions<RabbitMqMessagingOptions>? options = null,
+        bool provisionsTopology = true,
+        RabbitMqConsumerConfig? consumerConfig = null,
+        MessageLane lane = MessageLane.Bus,
+        Func<RabbitMqConsumerLifecycleCheckpoint, ValueTask>? lifecycleCheckpointAsync = null,
+        ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing
+    ) =>
+        new(
+            subscriptionName,
+            concurrency,
+            _pool,
+            options ?? _options,
+            _serviceProvider,
+            provisionsTopology,
+            consumerConfig,
+            lane,
+            lifecycleCheckpointAsync,
+            kind
+        );
+
+    private RabbitMqConsumerClient _CreateEveryInstanceClient(IOptions<RabbitMqMessagingOptions>? options = null) =>
+        _CreateClient("billing.cache", options: options, kind: ConsumerSubscriptionKind.EveryInstance);
+
+    private static IOptions<RabbitMqMessagingOptions> _CreateOptions(
+        Action<RabbitMqMessagingOptions.QueueArgumentsOptions>? configureQueueArguments = null
+    )
+    {
+        var options = new RabbitMqMessagingOptions
+        {
+            HostName = "localhost",
+            Port = 5672,
+            UserName = "test_user",
+            Password = "test_pass",
+        };
+        configureQueueArguments?.Invoke(options.QueueArguments);
+        return Options.Create(options);
+    }
+
+    private IConnection _UseOwnedConnectionWithServerNamedQueue()
+    {
+        var ownedConnection = Substitute.For<IConnection>();
+        ownedConnection.CreateChannelAsync(default, AbortToken).ReturnsForAnyArgs(_channel);
+        _pool.CreateNonRecoveringConnectionAsync(AbortToken).ReturnsForAnyArgs(ownedConnection);
+        _channel.IsClosed.Returns(false);
         _channel
+            .QueueDeclareAsync(string.Empty, false, false, false, null, false, false, AbortToken)
+            .ReturnsForAnyArgs(new QueueDeclareOk("amq.gen-every", 0, 0));
+        return ownedConnection;
+    }
+
+    private (
+        string Queue,
+        bool Durable,
+        bool Exclusive,
+        bool AutoDelete,
+        IDictionary<string, object?> Arguments,
+        bool Passive,
+        bool NoWait,
+        CancellationToken CancellationToken
+    ) _SingleQueueDeclareCall()
+    {
+        var args = _channel
             .ReceivedCalls()
             .Should()
-            .NotContain(
-                c => c.GetMethodInfo().Name == nameof(IChannel.BasicCancelAsync),
-                "the closed channel took its consumers with it"
+            .ContainSingle(c =>
+                string.Equals(c.GetMethodInfo().Name, nameof(IChannel.QueueDeclareAsync), StringComparison.Ordinal)
+            )
+            .Subject.GetArguments();
+
+        return (
+            (string)args[0]!,
+            (bool)args[1]!,
+            (bool)args[2]!,
+            (bool)args[3]!,
+            args[4].Should().BeAssignableTo<IDictionary<string, object?>>().Subject,
+            (bool)args[5]!,
+            (bool)args[6]!,
+            (CancellationToken)args[7]!
+        );
+    }
+
+    private Task _AssertQueueBoundAsync(
+        string queue,
+        string exchange,
+        string routingKey,
+        CancellationToken? cancellationToken = null
+    ) =>
+        _channel
+            .Received(1)
+            .QueueBindAsync(
+                queue,
+                exchange,
+                routingKey,
+                null,
+                false,
+                cancellationToken ?? Arg.Any<CancellationToken>()
             );
+
+    private void _ConfigureBasicConsume(string consumerTag) =>
+        _channel
+            .BasicConsumeAsync(string.Empty, false, string.Empty, false, false, null, default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(consumerTag));
+
+    private int _CountChannelCalls(string methodName) =>
+        _channel
+            .ReceivedCalls()
+            .Count(c => string.Equals(c.GetMethodInfo().Name, methodName, StringComparison.Ordinal));
+
+    private bool _HasChannelCall(string methodName) => _CountChannelCalls(methodName) > 0;
+
+    private int _CountBasicConsumeCalls() => _CountChannelCalls(nameof(IChannel.BasicConsumeAsync));
+
+    private T _GetRegisteredConsumer<T>()
+        where T : IAsyncBasicConsumer =>
+        _channel
+            .ReceivedCalls()
+            .Where(c =>
+                string.Equals(c.GetMethodInfo().Name, nameof(IChannel.BasicConsumeAsync), StringComparison.Ordinal)
+            )
+            .SelectMany(c => c.GetArguments())
+            .OfType<T>()
+            .Single();
+
+    private static async Task _WhileListeningAsync(RabbitMqConsumerClient client, Func<Task> action)
+    {
+        using var cts = new CancellationTokenSource();
+        var listeningTask = client.ListeningAsync(TimeSpan.Zero, cts.Token).AsTask();
+
+        try
+        {
+            await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            await action();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await listeningTask;
+        }
     }
 
     private static IReadOnlyBasicProperties _CreateDeliveryProperties()

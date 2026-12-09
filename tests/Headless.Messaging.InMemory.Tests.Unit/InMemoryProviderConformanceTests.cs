@@ -27,6 +27,10 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
         TransportKeySequencingConformance.AssertAsync(CreateDriver(), AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertOnFakeClockAsync(CreateDriver(), AbortToken);
+
+    [Fact]
     public Task should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete()
     {
         return TransportProviderConformance.AssertBusConsumerIdentitiesAsync(CreateDriver(), AbortToken);
@@ -109,6 +113,13 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
             "InMemory"
         ];
 
+        // Scales short in-process observation, redelivery, and shutdown-drain waits (<= 1s) by 10x while leaving
+        // multi-second receive and shutdown ceilings unscaled so parallel load never trips them.
+        private static readonly TimeProvider _FastClock = new ScaledInMemoryTimeProvider(
+            divisor: 10,
+            maxScaledDuration: TimeSpan.FromSeconds(1)
+        );
+
         public override string ProviderName => _Profile.Provider;
 
         public override TransportMalformedEnvelopeBound MalformedEnvelopeBound => _Profile.MalformedEnvelopeBound!;
@@ -159,7 +170,7 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
                 _ => throw new ArgumentOutOfRangeException(nameof(endpoint), endpoint.Lane, null),
             };
 #pragma warning restore CA2000
-            var consumer = await new InMemoryConsumerClientFactory(queue, TimeProvider.System).CreateAsync(
+            var consumer = await new InMemoryConsumerClientFactory(queue, _FastClock).CreateAsync(
                 endpoint.ToRequest(concurrency),
                 cancellationToken
             );
@@ -170,8 +181,27 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
                 producer,
                 consumer,
                 TimeSpan.FromSeconds(1),
-                createReplacementSession: token => CreateSessionAsync(endpoint, concurrency, token)
+                createReplacementSession: token => CreateSessionAsync(endpoint, concurrency, token),
+                timeProvider: _FastClock
             );
+        }
+
+        private sealed class ScaledInMemoryTimeProvider(int divisor, TimeSpan maxScaledDuration) : TimeProvider
+        {
+            public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                return base.CreateTimer(callback, state, _Scale(dueTime), _Scale(period));
+            }
+
+            private TimeSpan _Scale(TimeSpan value)
+            {
+                if (value == Timeout.InfiniteTimeSpan || value <= TimeSpan.Zero || value > maxScaledDuration)
+                {
+                    return value;
+                }
+
+                return TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, value.Ticks / divisor));
+            }
         }
     }
 }

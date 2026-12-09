@@ -1,9 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Jobs;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -24,12 +22,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_refuses_and_changes_nothing_when_the_row_is_owned_running_or_finished(int status)
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
         await Fixture.SeedTimeJobAsync(
@@ -59,12 +54,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_applies_to_an_idle_unowned_row_and_keeps_its_stored_runtime_state()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
         await Fixture.SeedTimeJobAsync(id, "Guarded", (int)JobStatus.Idle, ownerId: null, ct);
@@ -93,72 +85,57 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_releases_a_preclaimed_queued_job_and_its_former_owner_cannot_start_it()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await Fixture.StartHostAsync("node-a", ct);
+        var owner = host.OwnerTag;
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
+        var job = new TimeJobEntity
         {
-            var owner = host.Services.GetRequiredService<INodeMembership>().GetOwnerTag()!;
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var job = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "Guarded",
-                // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
-                ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
-            };
-            await persistence.AddTimeJobsAsync([job], ct);
-            var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
-            (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
-            (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Queued, owner));
+            Id = Guid.NewGuid(),
+            Function = "Guarded",
+            // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
+            ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
+        };
+        await persistence.AddTimeJobsAsync([job], ct);
+        var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
+        (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Queued, owner));
 
-            var copy = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
-            var newTime = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
-            copy.ExecutionTime = newTime;
+        var copy = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
+        var newTime = new DateTime(2035, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+        copy.ExecutionTime = newTime;
 
-            _ShouldSucceed(await manager.UpdateAsync(copy, ct));
+        _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
-            // The edit returns the row to Idle and ends the claim's lease, so that claim can no longer write.
-            var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(job.Id, ct);
-            status.Should().Be((int)JobStatus.Idle);
-            lease.State.Should().NotBe(RowLeaseState.Active);
-            (await persistence.GetTimeJobByIdAsync(job.Id, ct))!.ExecutionTime.Should().Be(newTime);
+        // The edit returns the row to Idle and ends the claim's lease, so that claim can no longer write.
+        var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(job.Id, ct);
+        status.Should().Be((int)JobStatus.Idle);
+        lease.State.Should().NotBe(RowLeaseState.Active);
+        (await persistence.GetTimeJobByIdAsync(job.Id, ct))!.ExecutionTime.Should().Be(newTime);
 
-            var start = new JobExecutionState { FunctionName = string.Empty, ClaimOwner = owner }.SetProperty(
-                x => x.Status,
-                JobStatus.InProgress
-            );
-            (
-                await persistence.UpdateTimeJobsWithUnifiedContextAsync(
-                    [JobsLeaseTables.TimeJob(job.Id, lease.Generation)],
-                    start,
-                    ct
-                )
+        var start = new JobExecutionState { FunctionName = string.Empty, ClaimOwner = owner }.SetProperty(
+            x => x.Status,
+            JobStatus.InProgress
+        );
+        (
+            await persistence.UpdateTimeJobsWithUnifiedContextAsync(
+                [JobsLeaseTables.TimeJob(job.Id, lease.Generation)],
+                start,
+                ct
             )
-                .Should()
-                .BeEmpty();
-            (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Idle, null));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        )
+            .Should()
+            .BeEmpty();
+        (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Idle, null));
     }
 
     [Fact]
     public virtual async Task update_batch_with_one_refused_row_rolls_back_every_row()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
 
         var editableId = Guid.NewGuid();
         var runningId = Guid.NewGuid();
@@ -172,12 +149,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             lockedUntil: DateTime.UtcNow.AddMinutes(5)
         );
 
+        var nextHour = DateTime.UtcNow.AddHours(1);
         var editable = (await persistence.GetTimeJobByIdAsync(editableId, ct))!;
         editable.Description = "edited";
-        editable.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        editable.ExecutionTime = nextHour;
         var running = (await persistence.GetTimeJobByIdAsync(runningId, ct))!;
         running.Description = "edited";
-        running.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        running.ExecutionTime = nextHour;
 
         (await manager.UpdateBatchAsync([editable, running], ct)).IsSucceeded.Should().BeFalse();
 
@@ -189,12 +167,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_inserts_a_new_child_attached_to_an_idle_root()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
         var root = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
@@ -223,67 +198,52 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_of_a_preclaimed_chain_root_releases_its_carried_descendants()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await Fixture.StartHostAsync("node-a", ct);
+        var owner = host.OwnerTag;
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
+        var child = new TimeJobEntity
         {
-            var owner = host.Services.GetRequiredService<INodeMembership>().GetOwnerTag()!;
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var child = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "child",
-                RunCondition = RunCondition.OnSuccess,
-            };
-            var root = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "root",
-                // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
-                ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
-                Children = [child],
-            };
-            await persistence.AddTimeJobsAsync([root], ct);
-            var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
-            (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
-            (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
-
-            var copy = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
-            copy.ExecutionTime = DateTime.UtcNow.AddHours(1);
-            copy.Children.Single().Description = "edited child";
-
-            _ShouldSucceed(await manager.UpdateAsync(copy, ct));
-
-            foreach (var id in new[] { root.Id, child.Id })
-            {
-                var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(id, ct);
-                status.Should().Be((int)JobStatus.Idle);
-                lease.State.Should().NotBe(RowLeaseState.Active);
-            }
-
-            (await persistence.GetTimeJobByIdAsync(child.Id, ct))!.Description.Should().Be("edited child");
-        }
-        finally
+            Id = Guid.NewGuid(),
+            Function = "child",
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var root = new TimeJobEntity
         {
-            await host.StopAsync(ct);
+            Id = Guid.NewGuid(),
+            Function = "root",
+            // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
+            ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
+            Children = [child],
+        };
+        await persistence.AddTimeJobsAsync([root], ct);
+        var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
+        (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
+
+        var copy = (await persistence.GetTimeJobByIdAsync(root.Id, ct))!;
+        copy.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        copy.Children.Single().Description = "edited child";
+
+        _ShouldSucceed(await manager.UpdateAsync(copy, ct));
+
+        foreach (var id in new[] { root.Id, child.Id })
+        {
+            var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(id, ct);
+            status.Should().Be((int)JobStatus.Idle);
+            lease.State.Should().NotBe(RowLeaseState.Active);
         }
+
+        (await persistence.GetTimeJobByIdAsync(child.Id, ct))!.Description.Should().Be("edited child");
     }
 
     [Fact]
     public virtual async Task update_is_refused_when_a_carried_descendant_belongs_to_another_owner()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
         var child = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
@@ -321,35 +281,27 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task update_stamps_the_store_clock_and_a_claim_after_it_succeeds()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
+        await using var host = await Fixture.StartHostAsync(
+            "node-skew",
+            timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(-1)),
+            cancellationToken: ct
+        );
+        var manager = host.TimeJobs;
+        var persistence = host.Persistence;
+        var id = Guid.NewGuid();
+        await Fixture.SeedTimeJobAsync(id, "Guarded", (int)JobStatus.Idle, ownerId: null, ct);
 
-        using var host = Fixture.BuildHost("node-skew", timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(-1)));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
+        copy.Description = "edited";
+        // Due now, so the claim below can take it once the edit is in.
+        copy.ExecutionTime = DateTime.UtcNow;
+        _ShouldSucceed(await manager.UpdateAsync(copy, ct));
 
-        try
-        {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var id = Guid.NewGuid();
-            await Fixture.SeedTimeJobAsync(id, "Guarded", (int)JobStatus.Idle, ownerId: null, ct);
+        var (_, updatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
+        updatedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
 
-            var copy = (await persistence.GetTimeJobByIdAsync(id, ct))!;
-            copy.Description = "edited";
-            // Due now, so the claim below can take it once the edit is in.
-            copy.ExecutionTime = DateTime.UtcNow;
-            _ShouldSucceed(await manager.UpdateAsync(copy, ct));
-
-            var (_, updatedAt) = await Fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
-            updatedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
-
-            var reread = (await persistence.GetTimeJobByIdAsync(id, ct))!;
-            (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct)).Should().ContainSingle();
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        var reread = (await persistence.GetTimeJobByIdAsync(id, ct))!;
+        (await persistence.QueueTimeJobsAsync([reread], ct).ToListAsync(ct)).Should().ContainSingle();
     }
 
     private static void _ShouldSucceed<T>(JobResult<T> result)
@@ -360,18 +312,17 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
     private async Task _StampTimeJobAsync(Guid id, JobStatus status, string ownerId, CancellationToken ct)
     {
-        await using (var connection = Fixture.CreateConnection())
-        {
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = Fixture.Sql(
-                $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"Status\" = @status WHERE \"Id\" = @id;"
-            );
-            // Status persists as its enum name.
-            JobsCoordinationFixtureExtensions.AddParameter(command, "@status", status.ToString());
-            JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
-            (await command.ExecuteNonQueryAsync(ct)).Should().Be(1);
-        }
+        // Status persists as its enum name.
+        (
+            await Fixture.ExecuteSqlAsync(
+                $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"Status\" = @status WHERE \"Id\" = @id;",
+                ct,
+                ("@status", status.ToString()),
+                ("@id", id)
+            )
+        )
+            .Should()
+            .Be(1);
 
         // A live lease, so the row reads as held by that owner.
         await Fixture.OverwriteLeaseAsync(

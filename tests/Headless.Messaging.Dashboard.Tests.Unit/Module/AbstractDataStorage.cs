@@ -145,6 +145,35 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    );
+
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    );
+
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> ChangeReceiveRetryStatesAsync(
+        IReadOnlyList<ReceiveRetryStateChange> changes,
+        DbTransaction? transaction,
+        CancellationToken cancellationToken
+    );
+
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> DeferReceivedDispatchesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan delay,
+        CancellationToken cancellationToken
+    );
+
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> ReleaseReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    );
+
     public abstract ValueTask<MediumMessage> StoreMessageAsync(
         string name,
         MediumMessage message,

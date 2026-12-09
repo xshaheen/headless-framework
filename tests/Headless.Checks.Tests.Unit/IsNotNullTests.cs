@@ -7,71 +7,36 @@ namespace Tests;
 public sealed class IsNotNullTests
 {
     [Fact]
-    public void is_not_null_collection_with_items_does_not_null()
+    public void is_not_null_returns_same_instance_when_not_null()
     {
-        // given
         var collection = new List<int> { 1, 2, 3 };
+        var obj = new object();
 
-        // when & then
         Argument.IsNotNull(collection).Should().NotBeNull();
+        Argument.IsNotNull("test").Should().Be("test");
+        Argument.IsNotNull(obj).Should().BeSameAs(obj);
     }
 
     [Fact]
-    public void is_not_null_collection_throws_argument_exception()
+    public void is_not_null_throws_when_argument_is_null()
     {
-        // given
         List<int>? collection = null;
         const string customMessage = $"Error {nameof(collection)} is null";
 
-        // when
-        Action action = () => Argument.IsNotNull(collection);
-        Action actionWithCustomMessage = () => Argument.IsNotNull(collection, customMessage);
-
-        // then
-        action
+        ((Action)(() => Argument.IsNotNull(collection)))
             .Should()
             .ThrowExactly<ArgumentNullException>()
             .WithMessage($"Required argument \"{nameof(collection)}\" was null. (Parameter '{nameof(collection)}')");
 
-        actionWithCustomMessage
+        ((Action)(() => Argument.IsNotNull(collection, customMessage)))
             .Should()
             .ThrowExactly<ArgumentNullException>()
             .WithMessage($"{customMessage} (Parameter '{nameof(collection)}')");
-    }
 
-    [Fact]
-    public void is_not_null_string_with_value_does_not_throw()
-    {
-        // given
-        const string str = "test";
-
-        // when & then
-        Argument.IsNotNull(str).Should().NotBeNull(str);
-    }
-
-    [Fact]
-    public void should_return_same_instance_when_not_null()
-    {
-        // given
-        var obj = new object();
-
-        // when
-        var result = Argument.IsNotNull(obj);
-
-        // then
-        result.Should().BeSameAs(obj);
-    }
-
-    [Fact]
-    public void should_include_param_name_in_exception()
-    {
-        // given
         object? myParameter = null;
-
-        // when
-        var action = () => Argument.IsNotNull(myParameter);
-
-        // then
-        action.Should().ThrowExactly<ArgumentNullException>().WithParameterName("myParameter");
+        ((Action)(() => Argument.IsNotNull(myParameter)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("myParameter");
     }
 }

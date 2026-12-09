@@ -142,6 +142,9 @@ public static class SetupCoordinationCore
             );
 
             services.TryAddSingleton(TimeProvider.System);
+            // The fence and beat pacing race the store's own dead deadline, so they keep real time even under a
+            // registered fake app clock.
+            services.TryAddKeyedSingleton(CoordinationRealTimeClock.ServiceKey, TimeProvider.System);
             services.AddHeadlessGuidGenerator();
             services.AddHeadlessHostIdentity();
             services.TryAddSingleton<INodeIdProvider, DefaultNodeIdProvider>();
@@ -157,6 +160,7 @@ public static class SetupCoordinationCore
                 sp.GetRequiredService<CoordinationOptions>(),
                 sp.GetRequiredService<MembershipEventSource>(),
                 sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredKeyedService<TimeProvider>(CoordinationRealTimeClock.ServiceKey),
                 sp.GetService<IHostApplicationLifetime>(),
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipService>>()
             ));
@@ -172,16 +176,13 @@ public static class SetupCoordinationCore
 
         private IServiceCollection _AddMembershipHeartbeat()
         {
-            // The registration back-off and the bounded leave on stop ride out a store failure, so they wait real
-            // time: a test host that registers a FakeTimeProvider and never advances it must still register and stop.
-            // Beat cadence and the self-fence (owned by MembershipService) stay on the registered clock, which tests
-            // advance to drive liveness.
+            // Every wait here runs on the same real-time clock as the self-fence, so beats keep pace with the deadline
+            // they renew, and a test host that freezes its app clock still beats, registers, and stops.
             services.TryAddSingleton(static sp => new MembershipHeartbeatBackgroundService(
                 sp.GetRequiredService<MembershipService>(),
                 sp.GetRequiredService<MembershipEventSource>(),
                 sp.GetRequiredService<CoordinationOptions>(),
-                sp.GetRequiredService<TimeProvider>(),
-                TimeProvider.System,
+                sp.GetRequiredKeyedService<TimeProvider>(CoordinationRealTimeClock.ServiceKey),
                 [.. sp.GetServices<INodeDrainParticipant>()],
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipHeartbeatBackgroundService>>()
             ));

@@ -2,6 +2,7 @@
 
 using Headless.Fencing;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Processor;
@@ -17,7 +18,9 @@ namespace Headless.Messaging.Processor;
 /// one whole grace, and again every second pass, so its pickup always stays at least half a grace away. A row is
 /// held, and taken for dispatch, under one gate, so its lease identity never changes while its dispatch reads it.
 /// The cadence runs on the app clock; the bound on each call runs on the back-off clock; the due time and the
-/// lease are stamped by the store's clock.
+/// lease are stamped by the store's clock. Given a bulk deferral, a pass puts off every unleased row it holds in one
+/// store call, so a full batch buffer costs one statement per pass instead of one per row. Given a bulk renewal too,
+/// it renews the claims of the waiting retries the same way.
 /// </remarks>
 #pragma warning disable CA1001 // Disposing would make the code worse: a runner may take a message after the stop and would meet a disposed gate, and neither field holds a handle unless its wait handle is read.
 internal sealed class WaitingRows
@@ -28,6 +31,21 @@ internal sealed class WaitingRows
     private readonly HashSet<WaitingRow> _waiting = new(ReferenceEqualityComparer.Instance);
     private readonly Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> _defer;
     private readonly Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> _renew;
+
+    private readonly Func<
+        IReadOnlyList<MediumMessage>,
+        TimeSpan,
+        CancellationToken,
+        ValueTask<IReadOnlyList<ReceivedRowResult>>
+    >? _deferMany;
+
+    private readonly Func<
+        IReadOnlyList<MediumMessage>,
+        TimeSpan,
+        CancellationToken,
+        ValueTask<IReadOnlyList<ReceivedRowResult>>
+    >? _renewMany;
+
     private readonly TimeSpan _grace;
     private readonly TimeSpan _leaseDuration;
     private readonly TimeSpan _tick;
@@ -49,11 +67,25 @@ internal sealed class WaitingRows
         RetryPolicyOptions policy,
         TimeProvider clock,
         TimeProvider backoffClock,
-        ILogger logger
+        ILogger logger,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? deferMany = null,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? renewMany = null
     )
     {
         _defer = defer;
         _renew = renew;
+        _deferMany = deferMany;
+        _renewMany = renewMany;
         _grace = policy.InitialDispatchGrace;
         _leaseDuration = policy.DispatchTimeout;
         var renewalInterval = policy.ResolveLeaseRenewalInterval();
@@ -85,6 +117,18 @@ internal sealed class WaitingRows
     }
 
     /// <summary>
+    /// Stops watching <paramref name="work"/> without waiting for a store call in flight, for a row that will not be
+    /// dispatched: a write still landing for it is refused or harmless.
+    /// </summary>
+    public void Forget(WaitingRow work)
+    {
+        lock (_sync)
+        {
+            _waiting.Remove(work);
+        }
+    }
+
+    /// <summary>
     /// Stops watching <paramref name="work"/> before its dispatch, waiting out a store call in flight for it.
     /// </summary>
     public async ValueTask TakeAsync(WaitingRow work)
@@ -95,6 +139,30 @@ internal sealed class WaitingRows
             {
                 return;
             }
+        }
+
+        await _gate.WaitAsync().ConfigureAwait(false);
+        _gate.Release();
+    }
+
+    /// <summary>
+    /// Stops watching every row of <paramref name="works"/> before they go to dispatch together, waiting out a store
+    /// call in flight for any of them.
+    /// </summary>
+    public async ValueTask TakeAsync(IReadOnlyList<WaitingRow> works)
+    {
+        var removed = false;
+        lock (_sync)
+        {
+            foreach (var work in works)
+            {
+                removed |= _waiting.Remove(work);
+            }
+        }
+
+        if (!removed)
+        {
+            return;
         }
 
         await _gate.WaitAsync().ConfigureAwait(false);
@@ -152,6 +220,29 @@ internal sealed class WaitingRows
                 snapshot = [.. _waiting];
             }
 
+            if (_deferMany is not null)
+            {
+                try
+                {
+                    await _gate.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                try
+                {
+                    await _HoldPassAsync(snapshot, _deferMany).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+
+                continue;
+            }
+
             foreach (var work in snapshot)
             {
                 try
@@ -177,31 +268,167 @@ internal sealed class WaitingRows
         }
     }
 
-    /// <summary>Puts off the pickup of one waiting first dispatch, or renews the claim of one waiting retry.</summary>
-    private async ValueTask _HoldAsync(WaitingRow work)
+    /// <summary>
+    /// One pass with a bulk deferral: puts off every due first dispatch in one call, and renews the waiting retries'
+    /// claims in one call too when the store renews in bulk, else each on its own.
+    /// </summary>
+    private async ValueTask _HoldPassAsync(
+        WaitingRow[] snapshot,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        > deferMany
+    )
+    {
+        List<WaitingRow>? due = null;
+        List<WaitingRow>? claims = null;
+        foreach (var work in snapshot)
+        {
+            if (work.Message.Lease.State is not RowLeaseState.Active)
+            {
+                if (_IsDue(work, claimed: false))
+                {
+                    (due ??= []).Add(work);
+                }
+            }
+            else if (_renewMany is null)
+            {
+                // A call is not cancelled by the stop, for the reason the per-row pass gives; each call is bounded.
+                await _HoldAsync(work).ConfigureAwait(false);
+            }
+            else if (_IsDue(work, claimed: true))
+            {
+                (claims ??= []).Add(work);
+            }
+        }
+
+        if (due is not null)
+        {
+            await _HoldManyAsync(due, deferMany, _grace, claimed: false).ConfigureAwait(false);
+        }
+
+        if (claims is not null)
+        {
+            await _HoldManyAsync(claims, _renewMany!, _leaseDuration, claimed: true).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Puts off many due first dispatches, or renews many due claims, in calls of at most one batch each.</summary>
+    private async ValueTask _HoldManyAsync(
+        List<WaitingRow> due,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        > holdMany,
+        TimeSpan duration,
+        bool claimed
+    )
+    {
+        // The store refuses a call that names a row twice, which would fail the whole slice on every pass; a stale
+        // copy's own dispatch is refused its reservation anyway, so it stops being held.
+        var superseded = new List<WaitingRow>();
+        var rows = ReceivedRowBatches.NewestCopies(due, static work => work.Message, superseded);
+        if (superseded.Count > 0)
+        {
+            lock (_sync)
+            {
+                foreach (var stale in superseded)
+                {
+                    _waiting.Remove(stale);
+                }
+            }
+        }
+
+        // A host buffers up to the batch size times the concurrency, which can pass the largest batch; one call per
+        // batch-sized slice keeps every call the size a single bulk statement was built for.
+        foreach (var slice in rows.Chunk(ConsumerTuningBuilder.MaxBatchSize))
+        {
+            IReadOnlyList<ReceivedRowResult> results;
+            try
+            {
+                // Not cancelled by the stop: a renewal that committed but was cancelled before it returned would leave
+                // the messages holding the old lease identity. Each call is bounded.
+                using var timeout = new CancellationTokenSource(_tick, _backoffClock);
+                results = await holdMany([.. slice.Select(static work => work.Message)], duration, timeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
+            {
+                // The store cannot hold such rows; they are left to the retry pickup.
+                if (claimed)
+                {
+                    _cannotRenew = true;
+                }
+                else
+                {
+                    _cannotDefer = true;
+                }
+
+                return;
+            }
+#pragma warning disable CA1031 // Says nothing about the rows: the next pass tries again while their grace or claim may still hold.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                _logger.WaitingRowsHoldFailed(exception, slice.Length);
+                continue;
+            }
+
+            for (var i = 0; i < slice.Length; i++)
+            {
+                if (results[i].IsApplied)
+                {
+                    slice[i].PassesUntilHold = claimed ? _passesPerRenewal : _PassesPerDeferral;
+                    continue;
+                }
+
+                // The row is terminal, gone, or held by another attempt; its dispatch finds that out and writes nothing.
+                lock (_sync)
+                {
+                    _waiting.Remove(slice[i]);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether this pass holds <paramref name="work"/>: a row is first held on the second pass that finds it waiting,
+    /// then once every few passes.
+    /// </summary>
+    private bool _IsDue(WaitingRow work, bool claimed)
     {
         lock (_sync)
         {
             if (!_waiting.Contains(work))
             {
-                return;
+                return false;
             }
         }
 
-        var message = work.Message;
-        var claimed = message.Lease.State is RowLeaseState.Active;
         if (claimed ? _cannotRenew : _cannotDefer)
         {
-            return;
+            return false;
         }
 
         if (!claimed && !work.SeenWaiting)
         {
             work.SeenWaiting = true;
-            return;
+            return false;
         }
 
-        if (--work.PassesUntilHold > 0)
+        return --work.PassesUntilHold <= 0;
+    }
+
+    /// <summary>Puts off the pickup of one waiting first dispatch, or renews the claim of one waiting retry.</summary>
+    private async ValueTask _HoldAsync(WaitingRow work)
+    {
+        var message = work.Message;
+        var claimed = message.Lease.State is RowLeaseState.Active;
+        if (!_IsDue(work, claimed))
         {
             return;
         }

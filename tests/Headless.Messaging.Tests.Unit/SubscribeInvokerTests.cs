@@ -2,7 +2,6 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Reflection;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -13,30 +12,16 @@ namespace Tests;
 
 public sealed class SubscribeInvokerTests : TestBase
 {
+    private const string _MessageName = "test.messageName";
+    private static readonly DateTimeOffset _FixedAdded = new(2026, 3, 24, 10, 0, 0, TimeSpan.Zero);
+
     [Fact]
     public async Task should_invoke_consumer_with_compiled_dispatcher()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("test-123");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        var message = new InvokerTestMessage("test-123");
-        var mediumMessage = _CreateMediumMessage(message, "test.messageName");
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.Should().NotBeNull();
         result.MessageId.Should().Be(mediumMessage.Origin.Id);
     }
@@ -44,27 +29,10 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_deserialize_json_message()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("test-456");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        var message = new InvokerTestMessage("test-456");
-        var mediumMessage = _CreateMediumMessage(message, "test.messageName");
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.Should().NotBeNull();
         InvokerTestConsumer.LastConsumed.Should().NotBeNull();
         InvokerTestConsumer.LastConsumed.Message.Id.Should().Be("test-456");
@@ -73,37 +41,19 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_build_consume_context_with_correct_metadata()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var message = new InvokerTestMessage("test-789");
         var messageId = Guid.NewGuid().ToString();
         var correlationId = Guid.NewGuid();
         var mediumMessage = _CreateMediumMessage(
-            message,
-            "test.messageName",
-            messageId,
-            correlationId,
+            "test-789",
+            messageId: messageId,
+            correlationId: correlationId,
             causationId: "parent-message",
             contractVersion: "2",
             transportAddress: "headless.bus.test.messageName"
         );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
 
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        // then
         var consumed = InvokerTestConsumer.LastConsumed;
         consumed.Should().NotBeNull();
         consumed.MessageId.Should().Be(messageId);
@@ -111,7 +61,7 @@ public sealed class SubscribeInvokerTests : TestBase
         consumed.CausationId.Should().Be("parent-message");
         consumed.ContractVersion.Should().Be("2");
         consumed.TransportAddress.Should().Be("headless.bus.test.messageName");
-        consumed.MessageName.Should().Be("test.messageName");
+        consumed.MessageName.Should().Be(_MessageName);
         consumed.Headers.Should().NotBeNull();
         InvokerTestConsumer
             .LastCausalScope.Should()
@@ -123,203 +73,52 @@ public sealed class SubscribeInvokerTests : TestBase
     public async Task should_deserialize_string_payload_with_configured_json_options()
     {
         // given - a host that speaks camelCase on the wire, and a stored payload in that dialect
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-            setup.Options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString(),
-                    [Headers.MessageName] = "test.messageName",
-                },
-                """{"id":"camel-case-payload"}"""
-            ),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-        };
-
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
+        var mediumMessage = _CreateRawMediumMessage("""{"id":"camel-case-payload"}""");
 
         // when
-        await invoker.InvokeAsync(context, AbortToken);
+        await _InvokeAsync<InvokerTestConsumer>(
+            mediumMessage,
+            setup => setup.Options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        );
 
         // then
         InvokerTestConsumer.LastConsumed.Should().NotBeNull();
         InvokerTestConsumer.LastConsumed!.Message.Id.Should().Be("camel-case-payload");
     }
 
-    [Fact]
-    public async Task should_throw_when_message_cannot_be_deserialized()
+    [Theory]
+    [InlineData(null, "*Failed to deserialize message*")]
+    [InlineData(12345, "*Unsupported message value type*")]
+    [InlineData("{ invalid-json-not-parseable }", "*Failed to deserialize message*")]
+    public async Task should_throw_message_deserialization_exception_for_invalid_payloads(
+        object? payload,
+        string expectedMessage
+    )
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
+        var mediumMessage = _CreateRawMediumMessage(payload);
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        Func<Task> act = async () => _ = await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        var mediumMessage = new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString(),
-                    [Headers.MessageName] = "test.messageName",
-                },
-                null
-            ), // null value
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-        };
-
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var act = async () => await invoker.InvokeAsync(context);
-
-        // then
-        await act.Should().ThrowAsync<MessageDeserializationException>().WithMessage("*Failed to deserialize message*");
-    }
-
-    [Fact]
-    public async Task should_throw_message_deserialization_exception_when_unsupported_value_type()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString(),
-                    [Headers.MessageName] = "test.messageName",
-                },
-                12345
-            ),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-        };
-
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var act = async () => await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        await act.Should()
-            .ThrowAsync<MessageDeserializationException>()
-            .WithMessage("*Unsupported message value type*");
-    }
-
-    [Fact]
-    public async Task should_throw_message_deserialization_exception_when_json_string_deserialization_fails()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString(),
-                    [Headers.MessageName] = "test.messageName",
-                },
-                "{ invalid-json-not-parseable }"
-            ),
-            Content = string.Empty,
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-        };
-
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var act = async () => await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<MessageDeserializationException>().WithMessage("*Failed to deserialize message*");
+        await act.Should().ThrowAsync<MessageDeserializationException>().WithMessage(expectedMessage);
     }
 
     [Fact]
     public async Task should_throw_when_the_descriptor_declares_no_message_type()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var message = new InvokerTestMessage("test");
-        var mediumMessage = _CreateMediumMessage(message, "test.messageName");
+        var mediumMessage = _CreateMediumMessage("test");
 
         // A descriptor without a message type cannot be deserialized into.
         var badDescriptor = new ConsumerExecutorDescriptor
         {
             Lane = MessageLane.Bus,
             ConsumerType = typeof(InvokerTestConsumer),
-            MessageName = "test.messageName",
+            MessageName = _MessageName,
             SubscriptionName = "test",
         };
 
-        var context = new ConsumerContext(badDescriptor, mediumMessage);
+        Func<Task> act = async () =>
+            _ = await _InvokeAsync<InvokerTestConsumer>(mediumMessage, descriptor: badDescriptor);
 
-        // when
-        var act = async () => await invoker.InvokeAsync(context);
-
-        // then
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*InvokerTestConsumer*declares no message type*");
@@ -328,30 +127,13 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_handle_cancellation_token()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<CancellableConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var message = new InvokerTestMessage("test");
-        var mediumMessage = _CreateMediumMessage(message, "test.messageName");
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
+        var mediumMessage = _CreateMediumMessage("test");
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        // when
-        var act = async () => await invoker.InvokeAsync(context, cts.Token);
+        Func<Task> act = async () =>
+            _ = await _InvokeAsync<CancellableConsumer>(mediumMessage, cancellationToken: cts.Token);
 
-        // then
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
@@ -359,29 +141,13 @@ public sealed class SubscribeInvokerTests : TestBase
     public async Task should_use_the_message_as_the_cause_when_the_delivery_stores_no_received_row()
     {
         // given an every-instance delivery, which carries no storage id
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
         var messageId = Guid.NewGuid().ToString();
         var correlationId = Guid.NewGuid();
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("broadcast"),
-            "test.messageName",
-            messageId,
-            correlationId
-        );
+        var mediumMessage = _CreateMediumMessage("broadcast", messageId: messageId, correlationId: correlationId);
         mediumMessage.StorageId = Guid.Empty;
-        var context = new ConsumerContext(_SelectDescriptor(provider), mediumMessage);
 
         // when
-        await invoker.InvokeAsync(context, AbortToken);
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
         // then
         InvokerTestConsumer.LastCausalScope.Should().Be(new CausalContext(correlationId.ToString(), messageId));
@@ -390,27 +156,10 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_handle_nullable_correlation_id()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("test", correlationId: null);
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        var message = new InvokerTestMessage("test");
-        var mediumMessage = _CreateMediumMessage(message, "test.messageName", correlationId: null);
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         var consumed = InvokerTestConsumer.LastConsumed;
         consumed.Should().NotBeNull();
         consumed.CorrelationId.Should().BeNull();
@@ -418,62 +167,31 @@ public sealed class SubscribeInvokerTests : TestBase
     }
 
     [Fact]
-    public async Task should_propagate_response_headers_added_by_consumer_to_callback_result()
+    public async Task should_propagate_response_headers_and_leave_result_empty_when_consumer_sets_only_headers()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseHeaderConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: "callbacks.messageName");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<ResponseHeaderConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.CallbackName.Should().Be("callbacks.messageName");
         result.CallbackHeader.Should().NotBeNull();
         result.CallbackHeader!["response-key"].Should().Be("response-value");
+        result.Result.Should().BeNull();
+        result.ResultType.Should().BeNull();
     }
 
     [Fact]
     public async Task should_not_carry_a_failed_attempt_response_headers_into_the_next_attempt()
     {
         // given — a consumer that sets a response header and then fails on its first attempt
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<FailFirstAttemptHeaderConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildProvider<FailFirstAttemptHeaderConsumer>();
         var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage(Guid.NewGuid().ToString()),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
         var descriptor = _SelectDescriptor(provider);
+        var mediumMessage = _CreateMediumMessage(Guid.NewGuid().ToString(), callbackName: "callbacks.messageName");
 
         // when — two attempts at the same stored message, each with its own consumer context, as the executor runs them
-        var firstAttempt = async () =>
-            await invoker.InvokeAsync(new ConsumerContext(descriptor, mediumMessage), AbortToken);
+        Func<Task> firstAttempt = async () =>
+            _ = await invoker.InvokeAsync(new ConsumerContext(descriptor, mediumMessage), AbortToken);
         await firstAttempt.Should().ThrowAsync<Exception>();
         var result = await invoker.InvokeAsync(new ConsumerContext(descriptor, mediumMessage), AbortToken);
 
@@ -482,125 +200,28 @@ public sealed class SubscribeInvokerTests : TestBase
         result.CallbackHeader!.Keys.Should().Equal("x-attempt-2");
     }
 
-    [Fact]
-    public async Task should_capture_response_value_and_type_set_by_consumer()
+    [Theory]
+    [InlineData("callbacks.messageName")]
+    [InlineData(null)]
+    public async Task should_capture_response_value_and_type_set_by_consumer(string? callbackName)
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseBodyConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: callbackName);
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<ResponseBodyConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        result.CallbackName.Should().Be("callbacks.messageName");
+        result.CallbackName.Should().Be(callbackName);
         result.Result.Should().Be(new InvokerResponse("accepted"));
         result.ResultType.Should().Be<InvokerResponse>();
-    }
-
-    [Fact]
-    public async Task should_leave_callback_result_empty_when_consumer_does_not_set_response()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseHeaderConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        result.CallbackName.Should().Be("callbacks.messageName");
-        result.Result.Should().BeNull();
-        result.ResultType.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_capture_response_even_without_callback_name()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseBodyConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = _CreateMediumMessage(new InvokerTestMessage("callback"), "test.messageName");
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        result.CallbackName.Should().BeNull();
-        result.Result.Should().Be(new InvokerResponse("accepted"));
-        result.ResultType.Should().Be<InvokerResponse>();
+        result.ResponseCallbackName.Should().BeNull();
     }
 
     [Fact]
     public async Task should_capture_response_value_with_response_headers()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseBodyAndHeaderConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: "callbacks.messageName");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<ResponseBodyAndHeaderConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.Result.Should().Be(new InvokerResponse("accepted"));
         result.ResultType.Should().Be<InvokerResponse>();
         result.CallbackHeader.Should().NotBeNull();
@@ -610,30 +231,10 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_rewrite_callback_name_from_consumer_headers()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<RewriteCallbackConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: "callbacks.original");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<RewriteCallbackConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.original"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.CallbackName.Should().Be("callbacks.rewritten");
         result.Result.Should().Be(new InvokerResponse("accepted"));
     }
@@ -641,30 +242,10 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_remove_callback_name_from_consumer_headers()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<RemoveCallbackConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: "callbacks.original");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<RemoveCallbackConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.original"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.CallbackName.Should().BeNull();
         result.Result.Should().Be(new InvokerResponse("accepted"));
     }
@@ -672,193 +253,101 @@ public sealed class SubscribeInvokerTests : TestBase
     [Fact]
     public async Task should_capture_next_callback_name_set_by_consumer()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<NextCallbackConsumer>();
-        });
+        var mediumMessage = _CreateMediumMessage("callback", callbackName: "callbacks.messageName");
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var result = await _InvokeAsync<NextCallbackConsumer>(mediumMessage);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         result.ResponseCallbackName.Should().Be("chain-final");
-    }
-
-    [Fact]
-    public async Task should_leave_next_callback_name_empty_when_consumer_does_not_set_it()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<ResponseBodyConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("callback"),
-            "test.messageName",
-            callbackName: "callbacks.messageName"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        var result = await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        result.ResponseCallbackName.Should().BeNull();
     }
 
     [Fact]
     public async Task should_use_sent_time_header_for_consume_context_timestamp()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
         var sentTime = new DateTimeOffset(2026, 3, 24, 10, 11, 12, TimeSpan.Zero);
+        var mediumMessage = _CreateMediumMessage("timestamp", sentTime: sentTime);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("timestamp"),
-            "test.messageName",
-            sentTime: sentTime
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         InvokerTestConsumer.LastConsumed.Should().NotBeNull();
         InvokerTestConsumer.LastConsumed!.Timestamp.Should().Be(sentTime);
     }
 
-    [Fact]
-    public async Task should_populate_tenant_id_from_inbound_header()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
+    public static TheoryData<string, string, string?> TenantIdCases =>
+        new()
         {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
+            { "tenant-happy", "tenant-123", "tenant-123" },
+            {
+                "tenant-boundary",
+                new string('x', MessageOptions.TenantIdMaxLength),
+                new string('x', MessageOptions.TenantIdMaxLength)
+            },
+            { "tenant-oversized", new string('x', MessageOptions.TenantIdMaxLength + 1), null },
+        };
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+    [Theory]
+    [MemberData(nameof(TenantIdCases))]
+    public async Task should_resolve_tenant_id_from_inbound_header(
+        string messageId,
+        string inboundTenantId,
+        string? expectedTenantId
+    )
+    {
+        var mediumMessage = _CreateMediumMessage(messageId, tenantId: inboundTenantId);
 
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("tenant-happy"),
-            "test.messageName",
-            tenantId: "tenant-123"
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
 
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
-
-        // then
         InvokerTestConsumer.LastConsumed.Should().NotBeNull();
-        InvokerTestConsumer.LastConsumed!.TenantId.Should().Be("tenant-123");
+        InvokerTestConsumer.LastConsumed!.TenantId.Should().Be(expectedTenantId);
     }
 
-    [Fact]
-    public async Task should_handle_max_length_tenant_id_on_consume()
+    private async Task<ConsumerExecutedResult> _InvokeAsync<TConsumer>(
+        MediumMessage mediumMessage,
+        Action<MessagingSetupBuilder>? configure = null,
+        ConsumerExecutorDescriptor? descriptor = null,
+        CancellationToken? cancellationToken = null
+    )
+        where TConsumer : class, IConsume<InvokerTestMessage>
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<InvokerTestConsumer>();
-        });
-
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildProvider<TConsumer>(configure);
         var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var maxLengthTenantId = new string('x', MessageOptions.TenantIdMaxLength);
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("tenant-boundary"),
-            "test.messageName",
-            tenantId: maxLengthTenantId
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        InvokerTestConsumer.LastConsumed.Should().NotBeNull();
-        InvokerTestConsumer.LastConsumed!.TenantId.Should().Be(maxLengthTenantId);
+        var selected = descriptor ?? _SelectDescriptor(provider);
+        return await invoker.InvokeAsync(new ConsumerContext(selected, mediumMessage), cancellationToken ?? AbortToken);
     }
 
-    [Fact]
-    public async Task should_handle_oversized_tenant_id_leniently_on_consume()
+    private static ServiceProvider _BuildProvider<TConsumer>(Action<MessagingSetupBuilder>? configure = null)
+        where TConsumer : class, IConsume<InvokerTestMessage>
     {
-        // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>(_MessageName));
         services.AddHeadlessMessaging(setup =>
         {
-            setup.AddConsumer<InvokerTestConsumer>();
+            setup.AddConsumer<TConsumer>();
+            configure?.Invoke(setup);
         });
 
-        await using var provider = services.BuildServiceProvider();
-        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
-
-        var oversizedTenantId = new string('x', MessageOptions.TenantIdMaxLength + 1);
-        var mediumMessage = _CreateMediumMessage(
-            new InvokerTestMessage("tenant-oversized"),
-            "test.messageName",
-            tenantId: oversizedTenantId
-        );
-        var descriptor = _SelectDescriptor(provider);
-        var context = new ConsumerContext(descriptor, mediumMessage);
-
-        // when
-        await invoker.InvokeAsync(context, AbortToken);
-
-        // then
-        InvokerTestConsumer.LastConsumed.Should().NotBeNull();
-        InvokerTestConsumer.LastConsumed!.TenantId.Should().BeNull();
+        return services.BuildServiceProvider();
     }
 
-    private static MediumMessage _CreateMediumMessage<T>(
-        T message,
-        string messageName,
+    private static MediumMessage _CreateRawMediumMessage(object? value) =>
+        new()
+        {
+            StorageId = Guid.NewGuid(),
+            Origin = new Message(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = Guid.NewGuid().ToString(),
+                    [Headers.MessageName] = _MessageName,
+                },
+                value
+            ),
+            Content = string.Empty,
+            Lane = MessageLane.Bus,
+            Added = _FixedAdded,
+        };
+
+    private static MediumMessage _CreateMediumMessage(
+        string payloadId,
         string? messageId = null,
         Guid? correlationId = null,
         string? callbackName = null,
@@ -872,45 +361,26 @@ public sealed class SubscribeInvokerTests : TestBase
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             [Headers.MessageId] = messageId ?? Guid.NewGuid().ToString(),
-            [Headers.MessageName] = messageName,
+            [Headers.MessageName] = _MessageName,
         };
 
-        if (correlationId.HasValue)
+        void Set(string key, string? value)
         {
-            headers[Headers.CorrelationId] = correlationId.Value.ToString();
+            if (value is not null)
+            {
+                headers[key] = value;
+            }
         }
 
-        if (causationId is not null)
-        {
-            headers[Headers.CausationId] = causationId;
-        }
+        Set(Headers.CorrelationId, correlationId?.ToString());
+        Set(Headers.CausationId, causationId);
+        Set(Headers.ContractVersion, contractVersion);
+        Set(Headers.TransportAddress, transportAddress);
+        Set(Headers.CallbackName, string.IsNullOrWhiteSpace(callbackName) ? null : callbackName);
+        Set(Headers.SentTime, sentTime?.UtcDateTime.ToString(CultureInfo.InvariantCulture));
+        Set(Headers.TenantId, tenantId);
 
-        if (contractVersion is not null)
-        {
-            headers[Headers.ContractVersion] = contractVersion;
-        }
-
-        if (transportAddress is not null)
-        {
-            headers[Headers.TransportAddress] = transportAddress;
-        }
-
-        if (!string.IsNullOrWhiteSpace(callbackName))
-        {
-            headers[Headers.CallbackName] = callbackName;
-        }
-
-        if (sentTime.HasValue)
-        {
-            headers[Headers.SentTime] = sentTime.Value.UtcDateTime.ToString(CultureInfo.InvariantCulture);
-        }
-
-        if (tenantId is not null)
-        {
-            headers[Headers.TenantId] = tenantId;
-        }
-
-        var json = JsonSerializer.Serialize(message);
+        var json = JsonSerializer.Serialize(new InvokerTestMessage(payloadId));
 
         return new MediumMessage
         {
@@ -918,7 +388,7 @@ public sealed class SubscribeInvokerTests : TestBase
             Origin = new Message(headers, json),
             Content = json,
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = _FixedAdded,
         };
     }
 

@@ -1,44 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using FluentValidation.TestHelper;
 
 namespace Tests;
 
 public sealed class EgyptianNationalIdValidatorsTests
 {
-    private readonly TestModelValidator _sut = new();
-
-    private sealed record TestModel(string? NationalId);
-
-    private sealed class TestModelValidator : AbstractValidator<TestModel>
-    {
-        public TestModelValidator() => RuleFor(x => x.NationalId).EgyptianNationalId();
-    }
-
-    [Fact]
-    public void should_not_have_error_when_national_id_is_null()
-    {
-        var model = new TestModel(NationalId: null);
-        var result = _sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.NationalId);
-    }
+    private static readonly InlineValidator<Box<string?>> _Validator = ValidatorAssert.Rule<string?>(r =>
+        r.EgyptianNationalId()
+    );
 
     [Theory]
-    [InlineData("1234567890")]
-    public void should_have_error_when_national_id_is_invalid(string nationalId)
+    [InlineData(null, true)]
+    [InlineData("29809291702345", true)]
+    [InlineData("1234567890", false)]
+    public void should_validate_egyptian_national_id(string? nationalId, bool isValid)
     {
-        var model = new TestModel(nationalId);
-        var result = _sut.TestValidate(model);
-        result.ShouldHaveValidationErrorFor(x => x.NationalId);
-    }
-
-    [Theory]
-    [InlineData("29809291702345")]
-    public void should_not_have_error_when_national_id_is_valid(string nationalId)
-    {
-        var model = new TestModel(nationalId);
-        var result = _sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.NationalId);
+        _Validator.AssertValid(nationalId, isValid);
     }
 }

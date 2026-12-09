@@ -13,13 +13,21 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using NSubstitute.ExceptionExtensions;
 using SqsMessage = Amazon.SQS.Model.Message;
 
 namespace Tests;
 
 public sealed class AmazonSqsConsumerClientTests : TestBase
 {
+    private readonly IAmazonSQS _sqs = Substitute.For<IAmazonSQS>();
+    private readonly RecordingLoggerProvider _logs = new();
+
+    protected override ValueTask DisposeAsyncCore()
+    {
+        _logs.Dispose();
+        return base.DisposeAsyncCore();
+    }
+
     private static IOptions<AmazonSqsMessagingOptions> _CreateOptions()
     {
         return Options.Create(
@@ -30,6 +38,48 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
                 SnsServiceUrl = "http://localhost:4566",
             }
         );
+    }
+
+    private AmazonSqsConsumerClient _CreateClientWithSqs(
+        string subscriptionName = "test-group",
+        byte concurrency = 1,
+        MessageLane lane = MessageLane.Bus,
+        string queueUrl = "http://test",
+        TimeProvider? timeProvider = null,
+        bool provisionsTopology = false,
+        Action<LogLevel, EventId>? onLog = null,
+        IAmazonSimpleNotificationService? snsClient = null,
+        bool attachSqs = true
+    )
+    {
+        ILogger<AmazonSqsConsumerClient> logger = _logs.CreateLogger<AmazonSqsConsumerClient>();
+        if (onLog is not null)
+        {
+            logger = new SignalingLogger<AmazonSqsConsumerClient>(logger, onLog);
+        }
+
+        var client = new AmazonSqsConsumerClient(
+            subscriptionName,
+            concurrency,
+            _CreateOptions(),
+            logger,
+            lane,
+            timeProvider,
+            provisionsTopology: provisionsTopology
+        );
+
+        if (attachSqs)
+        {
+            _SetField(client, "_sqsClient", _sqs);
+            _SetField(client, "_queueUrl", queueUrl);
+        }
+
+        if (snsClient is not null)
+        {
+            _SetField(client, "_snsClient", snsClient);
+        }
+
+        return client;
     }
 
     // The envelope both lanes receive: the body as published, and the headers in one bag attribute (raw delivery on
@@ -50,28 +100,124 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
         };
     }
 
-    private static void _SetPrivateFields(AmazonSqsConsumerClient client, IAmazonSQS sqsClient, string queueUrl)
+    private static SqsMessage _ValidMessage(
+        string receiptHandle = "test-receipt-handle",
+        string body = "test",
+        string messageId = "msg-1",
+        params (string Name, string? Value)[] extraHeaders
+    )
     {
-        var sqsClientField = typeof(AmazonSqsConsumerClient).GetField(
-            "_sqsClient",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        );
-        sqsClientField!.SetValue(client, sqsClient);
-
-        var queueUrlField = typeof(AmazonSqsConsumerClient).GetField(
-            "_queueUrl",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        );
-        queueUrlField!.SetValue(client, queueUrl);
+        return new SqsMessage
+        {
+            Body = body,
+            MessageAttributes = _HeaderBag([
+                ("headless-msg-id", messageId),
+                ("headless-msg-name", "TestEvent"),
+                .. extraHeaders,
+            ]),
+            ReceiptHandle = receiptHandle,
+        };
     }
 
-    private static void _SetSnsClient(AmazonSqsConsumerClient client, IAmazonSimpleNotificationService snsClient)
+    private Task _StubSingleBatch(params SqsMessage[] messages)
     {
-        var field = typeof(AmazonSqsConsumerClient).GetField(
-            "_snsClient",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiveCount = 0;
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                if (Interlocked.Increment(ref receiveCount) == 1)
+                {
+                    return Task.FromResult(new ReceiveMessageResponse { Messages = [.. messages] });
+                }
+
+                secondPoll.TrySetResult();
+                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
+            });
+
+        return secondPoll.Task;
+    }
+
+    private async Task _RunListeningUntilAsync(
+        AmazonSqsConsumerClient client,
+        Func<Task> waitUntil,
+        TimeSpan? pollingDelay = null,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        var ct = cancellationToken ?? AbortToken;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var listening = client.ListeningAsync(pollingDelay ?? TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+
+        try
+        {
+            await waitUntil();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+
+            try
+            {
+                await listening;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when stopping the listening loop.
+            }
+        }
+    }
+
+    private static (Task Logged, Action<LogLevel, EventId> OnLog) _SignalOnLog(LogLevel level, int eventId)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (
+            tcs.Task,
+            (loggedLevel, loggedId) =>
+            {
+                if (loggedLevel == level && loggedId.Id == eventId)
+                {
+                    tcs.TrySetResult();
+                }
+            }
         );
-        field!.SetValue(client, snsClient);
+    }
+
+    private Task _RunListeningUntilAsync(
+        AmazonSqsConsumerClient client,
+        Task signal,
+        int drainPermits = 0,
+        TimeSpan? pollingDelay = null,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        var ct = cancellationToken ?? AbortToken;
+        return _RunListeningUntilAsync(
+            client,
+            async () =>
+            {
+                await signal.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                if (drainPermits > 0)
+                {
+                    var semaphore = _GetSemaphore(client);
+                    for (var i = 0; i < drainPermits; i++)
+                    {
+                        await semaphore.WaitAsync(ct).Bounded();
+                    }
+
+                    semaphore.Release(drainPermits);
+                }
+            },
+            pollingDelay,
+            ct
+        );
+    }
+
+    private static void _SetField(AmazonSqsConsumerClient client, string name, object value)
+    {
+        typeof(AmazonSqsConsumerClient)
+            .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
+            .SetValue(client, value);
     }
 
     private static SemaphoreSlim _GetSemaphore(AmazonSqsConsumerClient client)
@@ -83,57 +229,27 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
         return (SemaphoreSlim)semaphoreField!.GetValue(client)!;
     }
 
-    private static void _AssertLoggedEvent(
-        ILogger<AmazonSqsConsumerClient> logger,
+    private void _AssertLoggedEvent(
         LogLevel level,
         int eventId,
         Exception? exception = null,
         string? messageContains = null
     )
     {
-        var matchingCalls = logger
-            .ReceivedCalls()
-            .Where(call =>
-            {
-                if (!string.Equals(call.GetMethodInfo().Name, nameof(ILogger.Log), StringComparison.Ordinal))
-                {
-                    return false;
-                }
-
-                var arguments = call.GetArguments();
-                return arguments.Length >= 4
-                    && arguments[0] is LogLevel loggedLevel
-                    && loggedLevel == level
-                    && arguments[1] is EventId loggedEventId
-                    && loggedEventId.Id == eventId
-                    && (exception is null || Equals(arguments[3], exception))
-                    && (
-                        messageContains is null
-                        || arguments[2]?.ToString()?.Contains(messageContains, StringComparison.Ordinal) == true
-                    );
-            })
-            .ToList();
-
-        matchingCalls.Should().ContainSingle();
+        _logs
+            .Entries.Where(e =>
+                e.Level == level
+                && e.EventId.Id == eventId
+                && (exception is null || Equals(e.Exception, exception))
+                && (messageContains is null || e.Message.Contains(messageContains, StringComparison.Ordinal))
+            )
+            .Should()
+            .ContainSingle();
     }
 
-    private static void _AssertNoErrorLogs(ILogger<AmazonSqsConsumerClient> logger)
+    private void _AssertNoErrorLogs()
     {
-        var errorLogs = logger
-            .ReceivedCalls()
-            .Where(call =>
-            {
-                if (!string.Equals(call.GetMethodInfo().Name, nameof(ILogger.Log), StringComparison.Ordinal))
-                {
-                    return false;
-                }
-
-                var arguments = call.GetArguments();
-                return arguments.Length >= 1 && arguments[0] is LogLevel level && level == LogLevel.Error;
-            })
-            .ToList();
-
-        errorLogs.Should().BeEmpty();
+        _logs.Entries.Should().NotContain(e => e.Level == LogLevel.Error);
     }
 
     [Theory]
@@ -154,63 +270,41 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_not_create_group_queue_when_queue_intent_subscribe()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient(
-            "test-group",
-            1,
-            _CreateOptions(),
-            logger,
-            MessageLane.Queue
-        );
-
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        _SetPrivateFields(client, sqsClient, string.Empty);
+        await using var client = _CreateClientWithSqs(lane: MessageLane.Queue, queueUrl: string.Empty);
 
         // when
         await client.SubscribeAsync(["https://sqs.local/orders"], AbortToken);
 
         // then
-        await sqsClient.DidNotReceive().CreateQueueAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await sqsClient.DidNotReceive().CreateQueueAsync(Arg.Any<CreateQueueRequest>(), Arg.Any<CancellationToken>());
+        await _sqs.DidNotReceiveWithAnyArgs().CreateQueueAsync(default(string)!, AbortToken);
+        await _sqs.DidNotReceiveWithAnyArgs().CreateQueueAsync(default(CreateQueueRequest)!, AbortToken);
     }
 
     [Fact]
     public async Task should_propagate_exact_token_when_queue_intent_fetch()
     {
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient(
-            "test-group",
-            1,
-            _CreateOptions(),
-            logger,
-            MessageLane.Queue
-        );
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .GetQueueUrlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(new GetQueueUrlResponse { QueueUrl = "https://sqs.local/orders" });
-        _SetPrivateFields(client, sqsClient, string.Empty);
+        await using var client = _CreateClientWithSqs(lane: MessageLane.Queue, queueUrl: string.Empty);
+        _sqs.GetQueueUrlAsync(default(string)!, AbortToken)
+            .ReturnsForAnyArgs(new GetQueueUrlResponse { QueueUrl = "https://sqs.local/orders" });
         using var cts = new CancellationTokenSource();
 
         await client.FetchMessageNamesAsync(["orders"], cts.Token);
 
-        await sqsClient.Received(1).GetQueueUrlAsync(Arg.Any<string>(), cts.Token);
+        await _sqs.Received(1).GetQueueUrlAsync(Arg.Any<string>(), cts.Token);
     }
 
     [Fact]
     public async Task should_report_an_actionable_queue_lookup_denial()
     {
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("billing", 1, _CreateOptions(), logger, MessageLane.Queue);
-        var sqsClient = Substitute.For<IAmazonSQS>();
+        await using var client = _CreateClientWithSqs("billing", lane: MessageLane.Queue, queueUrl: string.Empty);
         var denied = new AmazonSQSException("denied https://user:secret@sqs.example/queue?token=leaked")
         {
             ErrorCode = "AccessDenied",
         };
-        sqsClient.GetQueueUrlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(denied);
-        _SetPrivateFields(client, sqsClient, string.Empty);
+        _sqs.GetQueueUrlAsync(default(string)!, AbortToken)
+            .ReturnsForAnyArgs(_ => Task.FromException<GetQueueUrlResponse>(denied));
 
-        var act = async () => await client.FetchMessageNamesAsync(["orders"], AbortToken);
+        var act = async () => _ = await client.FetchMessageNamesAsync(["orders"], AbortToken);
 
         var exception = await act.Should()
             .ThrowAsync<InvalidOperationException>()
@@ -224,17 +318,6 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     [Fact]
     public async Task should_report_actionable_bus_provisioning_denial()
     {
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        // A runtime subscription: the only Bus client that creates topology.
-        await using var client = new AmazonSqsConsumerClient(
-            "billing",
-            1,
-            _CreateOptions(),
-            logger,
-            MessageLane.Bus,
-            provisionsTopology: true
-        );
-        var sqsClient = Substitute.For<IAmazonSQS>();
         var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
         var denied = new AmazonSimpleNotificationServiceException(
             "denied https://user:secret@sns.example/topic?token=leaked"
@@ -242,11 +325,19 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
         {
             ErrorCode = "AccessDenied",
         };
-        snsClient.CreateTopicAsync(Arg.Any<CreateTopicRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(denied);
-        _SetPrivateFields(client, sqsClient, string.Empty);
-        _SetSnsClient(client, snsClient);
+        snsClient
+            .CreateTopicAsync(default(CreateTopicRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ => Task.FromException<CreateTopicResponse>(denied));
+        // A runtime subscription: the only Bus client that creates topology.
+        await using var client = _CreateClientWithSqs(
+            "billing",
+            lane: MessageLane.Bus,
+            queueUrl: string.Empty,
+            provisionsTopology: true,
+            snsClient: snsClient
+        );
 
-        var act = async () => await client.FetchMessageNamesAsync(["orders"], AbortToken);
+        var act = async () => _ = await client.FetchMessageNamesAsync(["orders"], AbortToken);
 
         var exception = await act.Should()
             .ThrowAsync<InvalidOperationException>()
@@ -258,187 +349,39 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     [Fact]
     public async Task should_log_error_when_consume_async_throws_in_concurrent_mode()
     {
-        // given
-        var options = _CreateOptions();
-
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        logger.IsEnabled(LogLevel.Error).Returns(true);
-        var errorLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        logger
-            .When(l =>
-                l.Log(
-                    LogLevel.Error,
-                    Arg.Is<EventId>(id => id.Id == 4203),
-                    Arg.Any<Arg.AnyType>(),
-                    Arg.Any<Exception?>(),
-                    Arg.Any<Func<Arg.AnyType, Exception?, string>>()
-                )
-            )
-            .Do(_ => errorLogged.TrySetResult());
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, options, logger);
-
+        var (errorLogged, onLog) = _SignalOnLog(LogLevel.Error, 4203);
+        await using var client = _CreateClientWithSqs(onLog: onLog);
         var exceptionThrown = new InvalidOperationException("Test exception");
-
-        // Configure callback to throw
         client.OnMessageCallback = (_, _) => throw exceptionThrown;
-
-        // Create mock SQS client
-        var sqsClient = Substitute.For<IAmazonSQS>();
-
-        // Return message only once, then empty
-        var receiveCallCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCallCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test message",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-1"),
-                                        ("headless-msg-name", "TestEvent"),
-                                        ("test-key", "test-value")
-                                    ),
-                                    ReceiptHandle = "test-receipt-handle",
-                                },
-                            ],
-                        }
-                    );
-                }
-
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when - Start listening in background and wait for message processing
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        _ = _StubSingleBatch(_ValidMessage(body: "test message", extraHeaders: [("test-key", "test-value")]));
 
         // The failure is logged from a continuation that runs after the handler releases its permit.
-        await errorLogged.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
+        await _RunListeningUntilAsync(client, errorLogged);
 
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then - Verify error was logged
-        _AssertLoggedEvent(logger, LogLevel.Error, 4203, exceptionThrown);
+        _AssertLoggedEvent(LogLevel.Error, 4203, exceptionThrown);
     }
 
     [Fact]
     public async Task should_not_attempt_transport_reject_when_consume_callback_fails()
     {
-        // given
-        var options = _CreateOptions();
-
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        logger.IsEnabled(LogLevel.Error).Returns(true);
-        var errorLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        logger
-            .When(l =>
-                l.Log(
-                    LogLevel.Error,
-                    Arg.Is<EventId>(id => id.Id == 4203),
-                    Arg.Any<Arg.AnyType>(),
-                    Arg.Any<Exception?>(),
-                    Arg.Any<Func<Arg.AnyType, Exception?, string>>()
-                )
-            )
-            .Do(_ => errorLogged.TrySetResult());
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, options, logger);
-
+        var (errorLogged, onLog) = _SignalOnLog(LogLevel.Error, 4203);
+        await using var client = _CreateClientWithSqs(onLog: onLog);
         var consumeException = new InvalidOperationException("Consume failed");
-
         client.OnMessageCallback = (_, _) => throw consumeException;
-
-        var sqsClient = Substitute.For<IAmazonSQS>();
-
-        var receiveCallCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCallCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test message",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-1"),
-                                        ("headless-msg-name", "TestEvent"),
-                                        ("test-key", "test-value")
-                                    ),
-                                    ReceiptHandle = "test-receipt-handle",
-                                },
-                            ],
-                        }
-                    );
-                }
-
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        _ = _StubSingleBatch(_ValidMessage(body: "test message", extraHeaders: [("test-key", "test-value")]));
 
         // The failure is logged from a continuation that runs after the handler releases its permit.
-        await errorLogged.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
+        await _RunListeningUntilAsync(client, errorLogged);
 
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then - Verify only the callback failure was logged. Reject is owned by the framework callback wrapper.
-        _AssertLoggedEvent(logger, LogLevel.Error, 4203, consumeException);
-
-        await sqsClient
-            .DidNotReceive()
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        // Only the callback failure was logged; reject is owned by the framework callback wrapper.
+        _AssertLoggedEvent(LogLevel.Error, 4203, consumeException);
+        await _sqs.DidNotReceiveWithAnyArgs().ChangeMessageVisibilityAsync(default!, default!, default, AbortToken);
     }
 
     [Fact]
     public async Task should_delete_invalid_message_structure_without_redelivery()
     {
-        // given
-        var options = _CreateOptions();
-
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        logger.IsEnabled(LogLevel.Error).Returns(true);
-        await using var client = new AmazonSqsConsumerClient("test-group", 0, options, logger);
-
+        await using var client = _CreateClientWithSqs(concurrency: 0);
         var messageReceived = false;
         client.OnMessageCallback = (_, _) =>
         {
@@ -446,275 +389,89 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
             return Task.CompletedTask;
         };
 
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-
-        // Return a message without the header bag once, then empty
-        var receiveCallCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCallCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages = [new SqsMessage { Body = "{}", ReceiptHandle = "test-receipt" }],
-                        }
-                    );
-                }
-
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        // Return a message without the header bag once, then empty.
+        var secondPoll = _StubSingleBatch(new SqsMessage { Body = "{}", ReceiptHandle = "test-receipt" });
 
         // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
+        await _RunListeningUntilAsync(client, secondPoll);
 
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then
         messageReceived.Should().BeFalse("invalid messages should not be processed");
-
-        // Verify error was logged
-        _AssertLoggedEvent(logger, LogLevel.Error, 4200, messageContains: "terminally deleted");
-
-        await sqsClient.Received(1).DeleteMessageAsync(Arg.Any<string>(), "test-receipt", Arg.Any<CancellationToken>());
-        await sqsClient
-            .DidNotReceive()
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                "test-receipt",
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        _AssertLoggedEvent(LogLevel.Error, 4200, messageContains: "terminally deleted");
+        await _sqs.Received(1).DeleteMessageAsync(Arg.Any<string>(), "test-receipt", Arg.Any<CancellationToken>());
+        await _sqs.DidNotReceiveWithAnyArgs().ChangeMessageVisibilityAsync(default!, default!, default, AbortToken);
     }
 
     [Fact]
     public async Task should_not_wrap_task_in_non_concurrent_mode()
     {
-        // given
-        var options = _CreateOptions();
-
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 0, options, logger); // groupConcurrent = 0
-
+        await using var client = _CreateClientWithSqs(concurrency: 0); // groupConcurrent = 0
         var callbackExecuted = false;
         client.OnMessageCallback = (_, _) =>
         {
             callbackExecuted = true;
             return Task.CompletedTask;
         };
-
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-
-        // Return message only once, then empty
-        var receiveCallCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCallCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-1"),
-                                        ("headless-msg-name", "TestEvent"),
-                                        ("key", "value")
-                                    ),
-                                    ReceiptHandle = "receipt",
-                                },
-                            ],
-                        }
-                    );
-                }
-
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        var secondPoll = _StubSingleBatch(_ValidMessage("receipt", extraHeaders: [("key", "value")]));
 
         // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
+        await _RunListeningUntilAsync(client, secondPoll);
 
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then
         callbackExecuted.Should().BeTrue("callback should execute in non-concurrent mode");
-
-        // No error logs should be present (callback succeeded synchronously)
-        _AssertNoErrorLogs(logger);
+        _AssertNoErrorLogs();
     }
 
     [Fact]
     public async Task should_not_double_release_semaphore_on_exception()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
         const int concurrencyLimit = 3;
-        await using var client = new AmazonSqsConsumerClient("test-group", concurrencyLimit, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs(concurrency: concurrencyLimit);
         var semaphore = _GetSemaphore(client);
         var initialCount = semaphore.CurrentCount;
+        client.OnMessageCallback = (_, _) => throw new InvalidOperationException("Test exception");
+        var secondPoll = _StubSingleBatch(_ValidMessage("receipt-1", extraHeaders: [("key", "value")]));
 
-        var exceptionThrown = new InvalidOperationException("Test exception");
-        client.OnMessageCallback = (_, _) => throw exceptionThrown;
+        // Acquiring every permit after the second poll waits for the fire-and-forget handler to release its own.
+        await _RunListeningUntilAsync(client, secondPoll, drainPermits: concurrencyLimit);
 
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        var receiveCallCount = 0;
-        var receiveResponse = new ReceiveMessageResponse
-        {
-            Messages =
-            [
-                new SqsMessage
-                {
-                    Body = "test",
-                    MessageAttributes = _HeaderBag(
-                        ("headless-msg-id", "msg-1"),
-                        ("headless-msg-name", "TestEvent"),
-                        ("key", "value")
-                    ),
-                    ReceiptHandle = "receipt-1",
-                },
-            ],
-        };
-
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCallCount) <= 1)
-                {
-                    return Task.FromResult(receiveResponse);
-                }
-
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-
-        // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-
-        // Acquiring every permit waits for the fire-and-forget handler to release its own.
-        for (var i = 0; i < concurrencyLimit; i++)
-        {
-            await semaphore.WaitAsync(AbortToken).Bounded();
-        }
-
-        semaphore.Release(concurrencyLimit);
-        await cts.CancelAsync();
-
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then - semaphore count should return to initial value
-        var finalCount = semaphore.CurrentCount;
-        finalCount.Should().Be(initialCount, "semaphore should be released exactly once, not twice");
+        semaphore.CurrentCount.Should().Be(initialCount, "semaphore should be released exactly once, not twice");
     }
 
     [Fact]
     public async Task should_delete_message_on_commit()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
+        await using var client = _CreateClientWithSqs(queueUrl: "http://test-queue");
+        _sqs.DeleteMessageAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(new DeleteMessageResponse()));
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .DeleteMessageAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new DeleteMessageResponse()));
+        await client.CommitAsync("test-receipt-handle-123", AbortToken);
 
-        _SetPrivateFields(client, sqsClient, "http://test-queue");
-
-        const string receiptHandle = "test-receipt-handle-123";
-
-        // when
-        await client.CommitAsync(receiptHandle, AbortToken);
-
-        // then
-        await sqsClient
-            .Received(1)
-            .DeleteMessageAsync("http://test-queue", receiptHandle, Arg.Any<CancellationToken>());
+        await _sqs.Received(1)
+            .DeleteMessageAsync("http://test-queue", "test-receipt-handle-123", Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task should_change_visibility_on_reject()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
+        await using var client = _CreateClientWithSqs(queueUrl: "http://test-queue");
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        _SetPrivateFields(client, sqsClient, "http://test-queue");
+        await client.RejectAsync("test-receipt-handle-456", AbortToken);
 
-        const string receiptHandle = "test-receipt-handle-456";
-
-        // when
-        await client.RejectAsync(receiptHandle, AbortToken);
-
-        // then - verify visibility timeout is changed to 3 seconds for retry
-        await sqsClient
-            .Received(1)
-            .ChangeMessageVisibilityAsync("http://test-queue", receiptHandle, 3, Arg.Any<CancellationToken>());
+        // Visibility timeout is changed to 3 seconds for retry.
+        await _sqs.Received(1)
+            .ChangeMessageVisibilityAsync(
+                "http://test-queue",
+                "test-receipt-handle-456",
+                3,
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
     public async Task should_respect_semaphore_concurrency()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
         const int concurrencyLimit = 2;
-        await using var client = new AmazonSqsConsumerClient("test-group", concurrencyLimit, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs(concurrency: concurrencyLimit);
         var semaphore = _GetSemaphore(client);
         var activeTasks = 0;
         var maxConcurrent = 0;
@@ -754,14 +511,12 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
                 }
             }
 
-            await client.CommitAsync(sender);
+            await client.CommitAsync(sender, AbortToken);
         };
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
         var receiveCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 var count = Interlocked.Increment(ref receiveCount);
                 if (count == 3)
@@ -770,71 +525,42 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
                     thirdRequested.TrySetResult();
                 }
 
-                if (count <= 4)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-1"),
-                                        ("headless-msg-name", "TestEvent"),
-                                        ("key", "value")
-                                    ),
-                                    ReceiptHandle = $"receipt-{count}",
-                                },
-                            ],
-                        }
-                    );
-                }
-
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
+                return Task.FromResult(
+                    new ReceiveMessageResponse
+                    {
+                        Messages =
+                            count <= 4 ? [_ValidMessage($"receipt-{count}", extraHeaders: [("key", "value")])] : [],
+                    }
+                );
             });
 
-        _SetPrivateFields(client, sqsClient, "http://test");
-
         // when
-        using var cts = new CancellationTokenSource();
-        var listeningTask = Task.Run(
+        await _RunListeningUntilAsync(
+            client,
             async () =>
             {
                 try
                 {
-                    await client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token);
+                    // The limit is reached and the loop has moved on to a third message: with every slot taken it must
+                    // be waiting for one, so the semaphore is empty.
+                    await limitReached.Task.Bounded();
+                    await thirdRequested.Task.Bounded();
+                    semaphore.CurrentCount.Should().Be(0, "every slot is held by a running handler");
+
+                    // Wait for every message; a cap check over no handled messages proves nothing.
+                    release.TrySetResult();
+                    await tcs.Task.Bounded();
                 }
-                catch (OperationCanceledException)
+                finally
                 {
-                    // Expected
+                    // A failed check must not leave the handlers or the loop pending.
+                    release.TrySetResult();
                 }
             },
-            AbortToken
+            pollingDelay: TimeSpan.FromMilliseconds(50)
         );
 
-        try
-        {
-            // The limit is reached and the loop has moved on to a third message: with every slot taken it must be
-            // waiting for one, so the semaphore is empty.
-            await limitReached.Task.Bounded();
-            await thirdRequested.Task.Bounded();
-            semaphore.CurrentCount.Should().Be(0, "every slot is held by a running handler");
-
-            // Wait for every message; a cap check over no handled messages proves nothing.
-            release.TrySetResult();
-            await tcs.Task.Bounded();
-        }
-        finally
-        {
-            // A failed check must not leave the handlers or the loop pending.
-            release.TrySetResult();
-            await cts.CancelAsync();
-            await listeningTask;
-        }
-
-        // then - max concurrent reached the limit and did not exceed it
+        // then — max concurrent reached the limit and did not exceed it
         maxConcurrent.Should().Be(concurrencyLimit);
     }
 
@@ -842,9 +568,7 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_handle_empty_response_gracefully()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs();
         var callbackInvoked = false;
         client.OnMessageCallback = (_, _) =>
         {
@@ -853,39 +577,22 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
         };
 
         var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 firstPoll.TrySetResult();
                 return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
             });
 
-        _SetPrivateFields(client, sqsClient, "http://test");
-
         // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-        await firstPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
-
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
+        await _RunListeningUntilAsync(client, firstPoll.Task);
 
         // then
         callbackInvoked.Should().BeFalse("callback should not be invoked when no messages");
-        _AssertNoErrorLogs(logger);
+        _AssertNoErrorLogs();
 
         // The request asks for a full batch and long-polls.
-        await sqsClient
-            .Received()
+        await _sqs.Received()
             .ReceiveMessageAsync(
                 Arg.Is<ReceiveMessageRequest>(r => r.MaxNumberOfMessages == 10 && r.WaitTimeSeconds == 5),
                 Arg.Any<CancellationToken>()
@@ -896,22 +603,15 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_stop_on_cancellation()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs();
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(callInfo =>
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(callInfo =>
             {
                 polled.TrySetResult();
-                var ct = callInfo.ArgAt<CancellationToken>(1);
-                ct.ThrowIfCancellationRequested();
+                callInfo.ArgAt<CancellationToken>(1).ThrowIfCancellationRequested();
                 return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
             });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
 
         // when
         using var cts = new CancellationTokenSource();
@@ -932,29 +632,20 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_handle_receipt_handle_invalid_exception_on_commit()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        var logCallbackInvoked = false;
+        await using var client = _CreateClientWithSqs(queueUrl: "http://test-queue");
         LogMessageEventArgs? capturedLogArgs = null;
-        client.OnLogCallback = args =>
-        {
-            logCallbackInvoked = true;
-            capturedLogArgs = args;
-        };
+        client.OnLogCallback = args => capturedLogArgs = args;
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .DeleteMessageAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new ReceiptHandleIsInvalidException("Invalid receipt handle"));
-
-        _SetPrivateFields(client, sqsClient, "http://test-queue");
+        _sqs.DeleteMessageAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Task.FromException<DeleteMessageResponse>(new ReceiptHandleIsInvalidException("Invalid receipt handle"))
+            );
 
         // when
         await client.CommitAsync("invalid-receipt", AbortToken);
 
         // then
-        logCallbackInvoked.Should().BeTrue();
+        capturedLogArgs.Should().NotBeNull();
         capturedLogArgs!.LogType.Should().Be(MqLogType.InvalidIdFormat);
     }
 
@@ -962,34 +653,22 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_handle_message_not_inflight_exception_on_reject()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        var logCallbackInvoked = false;
+        await using var client = _CreateClientWithSqs(queueUrl: "http://test-queue");
         LogMessageEventArgs? capturedLogArgs = null;
-        client.OnLogCallback = args =>
-        {
-            logCallbackInvoked = true;
-            capturedLogArgs = args;
-        };
+        client.OnLogCallback = args => capturedLogArgs = args;
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .ThrowsAsync(new MessageNotInflightException("Message not inflight"));
-
-        _SetPrivateFields(client, sqsClient, "http://test-queue");
+        _sqs.ChangeMessageVisibilityAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Task.FromException<ChangeMessageVisibilityResponse>(
+                    new MessageNotInflightException("Message not inflight")
+                )
+            );
 
         // when
         await client.RejectAsync("expired-receipt", AbortToken);
 
         // then
-        logCallbackInvoked.Should().BeTrue();
+        capturedLogArgs.Should().NotBeNull();
         capturedLogArgs!.LogType.Should().Be(MqLogType.MessageNotInflight);
     }
 
@@ -997,11 +676,9 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_return_correct_broker_address()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        _SetPrivateFields(client, sqsClient, "http://sqs.us-east-1.amazonaws.com/123456789/my-queue");
+        await using var client = _CreateClientWithSqs(
+            queueUrl: "http://sqs.us-east-1.amazonaws.com/123456789/my-queue"
+        );
 
         // when
         var brokerAddress = client.BrokerAddress;
@@ -1014,78 +691,25 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     [Fact]
     public async Task should_delete_json_deserialization_error_without_redelivery()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        logger.IsEnabled(LogLevel.Error).Returns(true);
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs();
         var callbackInvoked = false;
         client.OnMessageCallback = (_, _) =>
         {
             callbackInvoked = true;
             return Task.CompletedTask;
         };
+        var secondPoll = _StubSingleBatch(
+            new SqsMessage { Body = "not valid json {{{", ReceiptHandle = "receipt-json-error" }
+        );
 
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        var receiveCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage { Body = "not valid json {{{", ReceiptHandle = "receipt-json-error" },
-                            ],
-                        }
-                    );
-                }
+        // Second poll proves dispatch finished; acquiring the permit waits for the fire-and-forget handler.
+        await _RunListeningUntilAsync(client, secondPoll, drainPermits: 1);
 
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-
-        // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        // The fire-and-forget handler holds the only permit until it has finished, so acquiring it waits for the handler.
-        await _GetSemaphore(client).WaitAsync(AbortToken).Bounded();
-        await cts.CancelAsync();
-
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
-
-        // then
         callbackInvoked.Should().BeFalse("invalid JSON should not be processed");
-        _AssertLoggedEvent(logger, LogLevel.Error, 4200, messageContains: "terminally deleted");
-
-        await sqsClient
-            .Received(1)
+        _AssertLoggedEvent(LogLevel.Error, 4200, messageContains: "terminally deleted");
+        await _sqs.Received(1)
             .DeleteMessageAsync(Arg.Any<string>(), "receipt-json-error", Arg.Any<CancellationToken>());
-        await sqsClient
-            .DidNotReceive()
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                "receipt-json-error",
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _sqs.DidNotReceiveWithAnyArgs().ChangeMessageVisibilityAsync(default!, default!, default, AbortToken);
     }
 
     [Theory]
@@ -1107,10 +731,12 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_decode_or_terminally_settle_queue_header_bags(string encoding, bool valid)
     {
         const string sourceQueue = "http://test/actual-source.fifo";
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var consumer = new AmazonSqsConsumerClient("group", 0, _CreateOptions(), logger, MessageLane.Queue);
-        var sqs = Substitute.For<IAmazonSQS>();
-        _SetPrivateFields(consumer, sqs, "http://test/unrelated-default");
+        await using var consumer = _CreateClientWithSqs(
+            "group",
+            concurrency: 0,
+            lane: MessageLane.Queue,
+            queueUrl: "http://test/unrelated-default"
+        );
         await consumer.SubscribeAsync([sourceQueue], AbortToken);
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -1183,52 +809,25 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
             attributes[Headers.MessageId] = new() { DataType = "String", StringValue = "other" };
         }
 
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(5));
         TransportMessage? observed = null;
         consumer.OnMessageCallback = async (message, settlement) =>
         {
             observed = message;
             await consumer.CommitAsync(settlement, AbortToken);
         };
-        sqs.DeleteMessageAsync(sourceQueue, "receipt-bag", Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        var secondPoll = _StubSingleBatch(
+            new SqsMessage
             {
-                stop.Cancel();
-                return new DeleteMessageResponse();
-            });
-        sqs.ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.ArgAt<CancellationToken>(1).ThrowIfCancellationRequested();
-                return new ReceiveMessageResponse
-                {
-                    Messages =
-                    [
-                        new SqsMessage
-                        {
-                            Body = "payload",
-                            ReceiptHandle = "receipt-bag",
-                            MessageAttributes = attributes,
-                        },
-                    ],
-                };
-            });
+                Body = "payload",
+                ReceiptHandle = "receipt-bag",
+                MessageAttributes = attributes,
+            }
+        );
 
-        try
-        {
-            await consumer.ListeningAsync(TimeSpan.FromMilliseconds(10), stop.Token);
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        await _RunListeningUntilAsync(consumer, secondPoll);
 
-        await sqs.Received(1).DeleteMessageAsync(sourceQueue, "receipt-bag", Arg.Any<CancellationToken>());
-        await sqs.DidNotReceive()
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _sqs.Received(1).DeleteMessageAsync(sourceQueue, "receipt-bag", Arg.Any<CancellationToken>());
+        await _sqs.DidNotReceiveWithAnyArgs().ChangeMessageVisibilityAsync(default!, default!, default, AbortToken);
         if (valid)
         {
             observed.Should().NotBeNull();
@@ -1252,74 +851,29 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     [Fact]
     public async Task should_delete_missing_required_headers_without_redelivery()
     {
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        logger.IsEnabled(LogLevel.Error).Returns(true);
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
+        await using var client = _CreateClientWithSqs();
         var callbackInvoked = false;
         client.OnMessageCallback = (_, _) =>
         {
             callbackInvoked = true;
             return Task.CompletedTask;
         };
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        var receiveCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        var secondPoll = _StubSingleBatch(
+            new SqsMessage
             {
-                if (Interlocked.Increment(ref receiveCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "valid body",
-                                    MessageAttributes = _HeaderBag(("headless-msg-name", "TestEvent")),
-                                    ReceiptHandle = "receipt-missing-header",
-                                },
-                            ],
-                        }
-                    );
-                }
+                Body = "valid body",
+                MessageAttributes = _HeaderBag(("headless-msg-name", "TestEvent")),
+                ReceiptHandle = "receipt-missing-header",
+            }
+        );
 
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-
-        // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        // The fire-and-forget handler holds the only permit until it has finished, so acquiring it waits for the handler.
-        await _GetSemaphore(client).WaitAsync(AbortToken).Bounded();
-        await cts.CancelAsync();
-
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
+        // Second poll proves dispatch finished; acquiring the permit waits for the fire-and-forget handler.
+        await _RunListeningUntilAsync(client, secondPoll, drainPermits: 1);
 
         callbackInvoked.Should().BeFalse();
-        _AssertLoggedEvent(logger, LogLevel.Error, 4202, messageContains: "terminally deleted");
-        await sqsClient.Received(1).DeleteMessageAsync("http://test", "receipt-missing-header", CancellationToken.None);
-        await sqsClient
-            .DidNotReceive()
-            .ChangeMessageVisibilityAsync(
-                Arg.Any<string>(),
-                "receipt-missing-header",
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        _AssertLoggedEvent(LogLevel.Error, 4202, messageContains: "terminally deleted");
+        await _sqs.Received(1).DeleteMessageAsync("http://test", "receipt-missing-header", CancellationToken.None);
+        await _sqs.DidNotReceiveWithAnyArgs().ChangeMessageVisibilityAsync(default!, default!, default, AbortToken);
     }
 
     // -------------------------------------------------------------------------
@@ -1329,92 +883,56 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     [Fact]
     public async Task pause_async_is_idempotent_when_called_twice()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        // when
+        await using var client = _CreateClientWithSqs(attachSqs: false);
         await client.PauseAsync(AbortToken);
         await client.PauseAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
     public async Task resume_async_is_noop_when_not_paused()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        // when
+        await using var client = _CreateClientWithSqs(attachSqs: false);
         await client.ResumeAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
     public async Task pause_async_then_resume_async_completes_full_cycle()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        // when
+        await using var client = _CreateClientWithSqs(attachSqs: false);
         await client.PauseAsync(AbortToken);
         await client.ResumeAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
     public async Task pause_async_blocks_listening_loop()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        var sqsClient = Substitute.For<IAmazonSQS>();
+        await using var client = _CreateClientWithSqs();
         var receiveCount = 0;
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 Interlocked.Increment(ref receiveCount);
                 polled.TrySetResult();
                 return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
             });
 
-        _SetPrivateFields(client, sqsClient, "http://test");
-
         // when — pause, then start listening
         await client.PauseAsync(AbortToken);
-
-        using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
+        await _RunListeningUntilAsync(
+            client,
             async () =>
             {
-                try
-                {
-                    await client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token);
-                }
-                catch (OperationCanceledException) { }
+                await Task.Delay(100, AbortToken);
+                // then — no messages polled while paused
+                Volatile.Read(ref receiveCount).Should().Be(0);
+
+                await client.ResumeAsync(AbortToken);
+                await polled.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
             },
-            AbortToken
+            pollingDelay: TimeSpan.FromMilliseconds(50)
         );
-
-        await Task.Delay(100, AbortToken);
-        var countWhilePaused = receiveCount;
-
-        // then — no messages polled while paused
-        countWhilePaused.Should().Be(0);
-
-        // cleanup
-        await client.ResumeAsync(AbortToken);
-        await polled.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
-        await listenTask;
 
         // after resume, polling should have started
         receiveCount.Should().BePositive();
@@ -1424,9 +942,7 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_invoke_callback_with_correct_message_headers()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("my-consumer-group", 0, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs("my-consumer-group", concurrency: 0);
         TransportMessage? capturedMessage = null;
         object? capturedSender = null;
         client.OnMessageCallback = (msg, sender) =>
@@ -1436,56 +952,12 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
             return Task.CompletedTask;
         };
 
-        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        var receiveCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test body content",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-123"),
-                                        ("headless-msg-name", "TestEvent")
-                                    ),
-                                    ReceiptHandle = "receipt-header-test",
-                                },
-                            ],
-                        }
-                    );
-                }
+        var secondPoll = _StubSingleBatch(
+            _ValidMessage("receipt-header-test", "test body content", messageId: "msg-123")
+        );
 
-                secondPoll.TrySetResult();
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test");
-
-        // when
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-
-        // A second poll proves the loop finished dispatching the first batch.
-        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await cts.CancelAsync();
-
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
+        // when — a second poll proves the loop finished dispatching the first batch.
+        await _RunListeningUntilAsync(client, secondPoll);
 
         // then
         capturedMessage.Should().NotBeNull();
@@ -1505,9 +977,11 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_stamp_queue_url_as_transport_address_when_wire_attribute_spoofs_it()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        await using var client = new AmazonSqsConsumerClient("my-consumer-group", 0, _CreateOptions(), logger);
-
+        await using var client = _CreateClientWithSqs(
+            "my-consumer-group",
+            concurrency: 0,
+            queueUrl: "http://test/queue-url"
+        );
         TransportMessage? capturedMessage = null;
         client.OnMessageCallback = (msg, _) =>
         {
@@ -1515,49 +989,17 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
             return Task.CompletedTask;
         };
 
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        var receiveCount = 0;
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref receiveCount) == 1)
-                {
-                    return Task.FromResult(
-                        new ReceiveMessageResponse
-                        {
-                            Messages =
-                            [
-                                new SqsMessage
-                                {
-                                    Body = "test body content",
-                                    MessageAttributes = _HeaderBag(
-                                        ("headless-msg-id", "msg-123"),
-                                        ("headless-msg-name", "TestEvent"),
-                                        ("headless-transport-address", "wire-spoofed")
-                                    ),
-                                    ReceiptHandle = "receipt-address-test",
-                                },
-                            ],
-                        }
-                    );
-                }
-
-                return Task.FromResult(new ReceiveMessageResponse { Messages = [] });
-            });
-
-        _SetPrivateFields(client, sqsClient, "http://test/queue-url");
+        var secondPoll = _StubSingleBatch(
+            _ValidMessage(
+                "receipt-address-test",
+                "test body content",
+                messageId: "msg-123",
+                extraHeaders: [("headless-transport-address", "wire-spoofed")]
+            )
+        );
 
         // when
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        try
-        {
-            await client.ListeningAsync(TimeSpan.FromMilliseconds(100), cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected
-        }
+        await _RunListeningUntilAsync(client, secondPoll);
 
         // then
         capturedMessage.Should().NotBeNull();
@@ -1568,62 +1010,60 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     public async Task should_dispose_resources_correctly()
     {
         // given
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
-        var client = new AmazonSqsConsumerClient("test-group", 1, _CreateOptions(), logger);
-
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        _SetPrivateFields(client, sqsClient, "http://test");
+        var client = _CreateClientWithSqs();
 
         // when
         await client.DisposeAsync();
 
-        // then - should not throw
-        sqsClient.Received(1).Dispose();
+        // then — should not throw
+        _sqs.Received(1).Dispose();
     }
 
     [Fact]
     public async Task should_report_each_failed_receive_as_broker_unreachable_and_the_next_successful_receive_as_reachable()
     {
         // given a queue whose first two receives cannot reach the broker
-        var logger = Substitute.For<ILogger<AmazonSqsConsumerClient>>();
         var time = new TimerSignalingFakeTimeProvider();
-        await using var client = new AmazonSqsConsumerClient(
-            "test-group",
-            1,
-            _CreateOptions(),
-            logger,
-            MessageLane.Bus,
-            time
-        );
+        await using var client = _CreateClientWithSqs(timeProvider: time);
         var reports = new ConcurrentQueue<MqLogType>();
         client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Enqueue(log.LogType));
 
         var receives = 0;
-        var sqsClient = Substitute.For<IAmazonSQS>();
-        sqsClient
-            .ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
                 Interlocked.Increment(ref receives) <= 2
                     ? Task.FromException<ReceiveMessageResponse>(new HttpRequestException("Connection refused"))
                     : Task.FromResult(new ReceiveMessageResponse { Messages = [] })
             );
-        _SetPrivateFields(client, sqsClient, "http://test");
 
         // when the loop retries through the outage and then polls an empty queue twice more
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
-        await time.AdvanceUntilAsync(() => Volatile.Read(ref receives) >= 5, TimeSpan.FromMinutes(1), AbortToken);
-        await cts.CancelAsync();
-        try
-        {
-            await listening;
-        }
-        catch (OperationCanceledException)
-        {
-            // The caller canceled listening.
-        }
+        await _RunListeningUntilAsync(
+            client,
+            () => time.AdvanceUntilAsync(() => Volatile.Read(ref receives) >= 5, TimeSpan.FromMinutes(1), AbortToken),
+            pollingDelay: TimeSpan.FromSeconds(1)
+        );
 
         // then only the recovery itself is reported, not every later empty poll
         reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
+    }
+}
+
+file sealed class SignalingLogger<T>(ILogger<T> inner, Action<LogLevel, EventId> onLog) : ILogger<T>
+{
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => inner.BeginScope(state);
+
+    public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter
+    )
+    {
+        inner.Log(logLevel, eventId, state, exception, formatter);
+        onLog(logLevel, eventId);
     }
 }

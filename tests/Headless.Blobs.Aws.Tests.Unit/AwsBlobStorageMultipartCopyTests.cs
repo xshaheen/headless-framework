@@ -65,12 +65,28 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
             .Returns(head);
     }
 
+    private static AmazonS3Exception _NotFound(string message = "not found") =>
+        new(message) { StatusCode = HttpStatusCode.NotFound };
+
+    private void _ArrangeMultipartSource(long size = 12 * _MiB, string? versionId = null)
+    {
+        _ArrangeSource(size, versionId);
+        _ArrangeMultipart();
+    }
+
+    private void _ArrangeTargetMissing()
+    {
+        _s3.GetObjectMetadataAsync("bucket", "big/target.bin", Arg.Any<CancellationToken>()).ThrowsAsync(_NotFound());
+    }
+
     private void _ArrangeMultipart()
     {
-        _s3.InitiateMultipartUploadAsync(Arg.Any<InitiateMultipartUploadRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new InitiateMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK, UploadId = "upload-1" });
-        _s3.CopyPartAsync(Arg.Any<CopyPartRequest>(), Arg.Any<CancellationToken>())
-            .Returns(ci =>
+        _s3.InitiateMultipartUploadAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                new InitiateMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK, UploadId = "upload-1" }
+            );
+        _s3.CopyPartAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ci =>
                 Task.FromResult(
                     new CopyPartResponse
                     {
@@ -79,10 +95,10 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
                     }
                 )
             );
-        _s3.CompleteMultipartUploadAsync(Arg.Any<CompleteMultipartUploadRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new CompleteMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK });
-        _s3.AbortMultipartUploadAsync(Arg.Any<AbortMultipartUploadRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new AbortMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.CompleteMultipartUploadAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new CompleteMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.AbortMultipartUploadAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new AbortMultipartUploadResponse { HttpStatusCode = HttpStatusCode.OK });
     }
 
     private List<CopyPartRequest> _CopiedParts()
@@ -101,8 +117,7 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task copy_above_the_threshold_keeps_metadata_content_type_and_system_headers()
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
+        _ArrangeMultipartSource();
         var sut = _CreateSut();
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
@@ -130,60 +145,44 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
             .Equal((0L, (5 * _MiB) - 1), (5 * _MiB, (10 * _MiB) - 1), (10 * _MiB, (12 * _MiB) - 1));
     }
 
-    [Fact]
-    public async Task copy_pins_every_part_to_the_source_etag_when_the_source_is_unversioned()
+    [Theory]
+    [InlineData(null, true, _SourceETag, null)]
+    [InlineData("v-1", true, null, "v-1")]
+    [InlineData(null, false, null, null)]
+    public async Task copy_applies_the_expected_part_precondition(
+        string? versionId,
+        bool supportsPreconditions,
+        string? expectedETag,
+        string? expectedVersionId
+    )
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        var sut = _CreateSut();
-
-        await sut.CopyAsync(_Source, _Destination, AbortToken);
-
-        _CopiedParts()
-            .Should()
-            .AllSatisfy(part =>
-            {
-                part.ETagToMatch.Should().Equal(_SourceETag);
-                part.SourceVersionId.Should().BeNull();
-            });
-    }
-
-    [Fact]
-    public async Task copy_pins_every_part_to_the_source_version_when_the_source_is_versioned()
-    {
-        _ArrangeSource(12 * _MiB, versionId: "v-1");
-        _ArrangeMultipart();
-        var sut = _CreateSut();
-
-        await sut.CopyAsync(_Source, _Destination, AbortToken);
-
-        _CopiedParts()
-            .Should()
-            .AllSatisfy(part =>
-            {
-                part.SourceVersionId.Should().Be("v-1");
-                part.ETagToMatch.Should().BeNullOrEmpty();
-            });
-    }
-
-    [Fact]
-    public async Task copy_sends_no_part_precondition_when_the_endpoint_does_not_support_one()
-    {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        var sut = _CreateSut(supportsSourcePreconditions: false);
+        _ArrangeMultipartSource(versionId: versionId);
+        var sut = _CreateSut(supportsSourcePreconditions: supportsPreconditions);
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
 
         copied.Should().BeTrue();
-        _CopiedParts().Should().AllSatisfy(part => part.ETagToMatch.Should().BeNullOrEmpty());
+        _CopiedParts()
+            .Should()
+            .AllSatisfy(part =>
+            {
+                if (expectedETag is not null)
+                {
+                    part.ETagToMatch.Should().Equal(expectedETag);
+                }
+                else
+                {
+                    part.ETagToMatch.Should().BeNullOrEmpty();
+                }
+
+                part.SourceVersionId.Should().Be(expectedVersionId);
+            });
     }
 
     [Fact]
     public async Task copy_aborts_the_upload_and_throws_when_the_source_changes_mid_copy()
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
+        _ArrangeMultipartSource();
         _s3.CopyPartAsync(Arg.Is<CopyPartRequest>(request => request.PartNumber == 2), Arg.Any<CancellationToken>())
             .ThrowsAsync(
                 new AmazonS3Exception("At least one of the pre-conditions you specified did not hold")
@@ -193,7 +192,7 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
             );
         var sut = _CreateSut();
 
-        var act = async () => await sut.CopyAsync(_Source, _Destination, AbortToken);
+        var act = () => sut.CopyAsync(_Source, _Destination, AbortToken).AsTask();
 
         (await act.Should().ThrowAsync<AmazonS3Exception>())
             .Which.StatusCode.Should()
@@ -211,10 +210,8 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task copy_aborts_the_upload_and_returns_false_when_the_source_is_deleted_mid_copy()
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        _s3.CopyPartAsync(Arg.Any<CopyPartRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("NoSuchKey") { StatusCode = HttpStatusCode.NotFound });
+        _ArrangeMultipartSource();
+        _s3.CopyPartAsync(Arg.Any<CopyPartRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(_NotFound("NoSuchKey"));
         var sut = _CreateSut();
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
@@ -227,10 +224,9 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task copy_returns_false_when_the_destination_bucket_is_missing()
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
+        _ArrangeMultipartSource();
         _s3.InitiateMultipartUploadAsync(Arg.Any<InitiateMultipartUploadRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("NoSuchBucket") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound("NoSuchBucket"));
         var sut = _CreateSut();
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
@@ -243,19 +239,15 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task move_keeps_the_destination_when_the_conditional_source_delete_finds_the_source_gone()
     {
-        // given: the source was deleted after the copy, so the If-Match delete reports 404.
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        _s3.GetObjectMetadataAsync("bucket", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound });
+        // The source was deleted after the copy, so the If-Match delete reports 404; keep the sole surviving copy.
+        _ArrangeMultipartSource();
+        _s3.GetObjectMetadataAsync("bucket", Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(_NotFound());
         _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("NoSuchKey") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound("NoSuchKey"));
         var sut = _CreateSut();
 
-        // when
         var moved = await sut.MoveAsync(_Source, _Destination, AbortToken);
 
-        // then: the copy is the only surviving version, so it is kept.
         moved.Should().BeTrue();
         await _s3.DidNotReceive()
             .DeleteObjectAsync(
@@ -267,13 +259,12 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task copy_aborts_the_upload_when_completing_it_fails()
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
+        _ArrangeMultipartSource();
         _s3.CompleteMultipartUploadAsync(Arg.Any<CompleteMultipartUploadRequest>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new AmazonS3Exception("complete failed") { StatusCode = HttpStatusCode.InternalServerError });
         var sut = _CreateSut();
 
-        var act = async () => await sut.CopyAsync(_Source, _Destination, AbortToken);
+        var act = () => sut.CopyAsync(_Source, _Destination, AbortToken).AsTask();
 
         await act.Should().ThrowAsync<AmazonS3Exception>().WithMessage("complete failed");
         await _s3.Received(1).AbortMultipartUploadAsync(Arg.Any<AbortMultipartUploadRequest>(), CancellationToken.None);
@@ -283,8 +274,8 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     public async Task copy_at_or_below_the_threshold_sends_one_copy_object()
     {
         _ArrangeSource(1 * _MiB);
-        _s3.CopyObjectAsync(Arg.Any<CopyObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new CopyObjectResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.CopyObjectAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new CopyObjectResponse { HttpStatusCode = HttpStatusCode.OK });
         var sut = _CreateSut();
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
@@ -306,7 +297,7 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     public async Task copy_returns_false_without_copying_when_the_source_is_missing()
     {
         _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound());
         var sut = _CreateSut();
 
         var copied = await sut.CopyAsync(_Source, _Destination, AbortToken);
@@ -316,26 +307,28 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
         await _s3.DidNotReceiveWithAnyArgs().InitiateMultipartUploadAsync(default!, AbortToken);
     }
 
-    [Fact]
-    public async Task move_above_the_threshold_copies_then_deletes_only_the_copied_source_version()
+    [Theory]
+    [InlineData(true, _SourceETag)]
+    [InlineData(false, null)]
+    public async Task move_above_the_threshold_deletes_source_with_expected_precondition(
+        bool supportsPreconditions,
+        string? expectedIfMatch
+    )
     {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        _s3.GetObjectMetadataAsync("bucket", "big/target.bin", Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound });
-        _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.NoContent });
-        var sut = _CreateSut();
+        _ArrangeMultipartSource();
+        _ArrangeTargetMissing();
+        _s3.DeleteObjectAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.NoContent });
+        var sut = _CreateSut(supportsSourcePreconditions: supportsPreconditions);
 
         var moved = await sut.MoveAsync(_Source, _Destination, AbortToken);
 
         moved.Should().BeTrue();
-        await _s3.Received(1)
-            .CompleteMultipartUploadAsync(Arg.Any<CompleteMultipartUploadRequest>(), Arg.Any<CancellationToken>());
+        await _s3.ReceivedWithAnyArgs(1).CompleteMultipartUploadAsync(default!, AbortToken);
         await _s3.Received(1)
             .DeleteObjectAsync(
                 Arg.Is<DeleteObjectRequest>(request =>
-                    request.Key == "big/source.bin" && request.IfMatch == _SourceETag
+                    request.Key == "big/source.bin" && request.IfMatch == expectedIfMatch
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -349,11 +342,9 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
     [Fact]
     public async Task move_keeps_an_overwritten_source_and_rolls_the_copy_back()
     {
-        // given: the source changed after the copy read it, so the conditional delete fails with 412.
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        _s3.GetObjectMetadataAsync("bucket", "big/target.bin", Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound });
+        // The source changed after the copy read it, so the conditional delete fails with 412; roll back the copy.
+        _ArrangeMultipartSource();
+        _ArrangeTargetMissing();
         _s3.GetObjectMetadataAsync("bucket", "big/source.bin", Arg.Any<CancellationToken>())
             .Returns(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
         _s3.DeleteObjectAsync(
@@ -370,10 +361,8 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
             .Returns(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.NoContent });
         var sut = _CreateSut();
 
-        // when
-        var act = async () => await sut.MoveAsync(_Source, _Destination, AbortToken);
+        var act = () => sut.MoveAsync(_Source, _Destination, AbortToken).AsTask();
 
-        // then: the newer source stays, and the copy of the older version is removed.
         (await act.Should().ThrowAsync<AmazonS3Exception>())
             .Which.StatusCode.Should()
             .Be(HttpStatusCode.PreconditionFailed);
@@ -381,27 +370,6 @@ public sealed class AwsBlobStorageMultipartCopyTests : TestBase
             .DeleteObjectAsync(
                 Arg.Is<DeleteObjectRequest>(request => request.Key == "big/target.bin"),
                 CancellationToken.None
-            );
-    }
-
-    [Fact]
-    public async Task move_deletes_the_source_unconditionally_when_the_endpoint_does_not_support_preconditions()
-    {
-        _ArrangeSource(12 * _MiB);
-        _ArrangeMultipart();
-        _s3.GetObjectMetadataAsync("bucket", "big/target.bin", Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound });
-        _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.NoContent });
-        var sut = _CreateSut(supportsSourcePreconditions: false);
-
-        var moved = await sut.MoveAsync(_Source, _Destination, AbortToken);
-
-        moved.Should().BeTrue();
-        await _s3.Received(1)
-            .DeleteObjectAsync(
-                Arg.Is<DeleteObjectRequest>(request => request.Key == "big/source.bin" && request.IfMatch == null),
-                Arg.Any<CancellationToken>()
             );
     }
 

@@ -14,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using NATS.Client.Core;
 using NATS.Client.JetStream;
+using NATS.Client.JetStream.Models;
 using INatsConnectionPool = Headless.Messaging.Nats.INatsConnectionPool;
 using MsOptions = Microsoft.Extensions.Options;
 
@@ -30,7 +31,7 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_have_correct_broker_address()
     {
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
         client.BrokerAddress.Name.Should().Be("nats");
         client.BrokerAddress.Endpoint.Should().Be("nats://localhost:4222");
     }
@@ -38,30 +39,24 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_keep_listening_until_canceled_when_no_durable_is_subscribed()
     {
-        // given: a client subscribed to no message, so it has no durable to pull from
-        await using var client = _CreateClient("test-group");
-        client.OnMessageCallback = (_, _) => Task.CompletedTask;
-        client.OnLogCallback = _ => { };
-        await client.SubscribeAsync([], AbortToken);
+        // A client subscribed to no message, so it has no durable to pull from.
+        await using var client = _CreateClient(onMessage: (_, _) => Task.CompletedTask, onLog: _ => { });
 
-        // when
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+        await using var listening = await _StartListeningAsync(client, []);
         await client.WaitUntilReadyAsync(AbortToken);
 
-        // then: the loop lives until its token is canceled, then ends cleanly
-        listeningTask.IsCompleted.Should().BeFalse("a listener returns only when its token is canceled");
-        await cts.CancelAsync();
-        await listeningTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        // The loop lives until its token is canceled, then ends cleanly.
+        listening.Task.IsCompleted.Should().BeFalse("a listener returns only when its token is canceled");
+        await listening.CancelAsync();
+        await listening.Task.Bounded(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
     public async Task should_redact_credentials_from_broker_address()
     {
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions { Servers = "nats://user:password@localhost:4222" }
+        await using var client = _CreateClient(
+            options: _Options(o => o.Servers = "nats://user:password@localhost:4222")
         );
-        await using var client = new NatsConsumerClient("test-group", 1, options, _serviceProvider);
 
         client.BrokerAddress.Endpoint.Should().Be("nats://localhost:4222");
     }
@@ -69,21 +64,19 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_open_its_own_connection_from_the_supplied_connection_options_when_use_connection()
     {
-        // given - the app supplied its connection; the consumer must copy its servers onto a socket of its own
+        // The app supplied its connection; the consumer must copy its servers onto a socket of its own.
         var appConnection = Substitute.For<INatsConnection>();
         var pool = Substitute.For<INatsConnectionPool>();
         pool.ConnectionOpts.Returns(NatsOpts.Default with { Url = "nats://app-host:4222" });
         pool.ServersAddress.Returns("nats://app-host:4222");
         pool.GetConnection().Returns(appConnection);
-        var serviceProvider = new ServiceCollection().AddSingleton(pool).BuildServiceProvider();
+        await using var serviceProvider = new ServiceCollection().AddSingleton(pool).BuildServiceProvider();
         var options = MsOptions.Options.Create(new NatsMessagingOptions().UseConnection(_ => appConnection));
         NatsOpts? connectedOpts = null;
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            options,
-            serviceProvider,
+        await using var client = _CreateClient(
+            options: options,
+            serviceProvider: serviceProvider,
             connect: connection =>
             {
                 connectedOpts = connection.Opts;
@@ -91,10 +84,8 @@ public sealed class NatsConsumerClientTests : TestBase
             }
         );
 
-        // when
         await client.ConnectAsync(AbortToken);
 
-        // then
         connectedOpts.Should().NotBeNull();
         connectedOpts!.Url.Should().Be("nats://app-host:4222");
         connectedOpts.MaxReconnectRetry.Should().Be(0);
@@ -107,14 +98,14 @@ public sealed class NatsConsumerClientTests : TestBase
         var nullOptions = Substitute.For<MsOptions.IOptions<NatsMessagingOptions>>();
         nullOptions.Value.Returns((NatsMessagingOptions)null!);
 
-        var act = () => new NatsConsumerClient("test-group", 1, nullOptions, _serviceProvider);
+        var act = () => _CreateClient(options: nullOptions);
         act.Should().Throw<ArgumentNullException>();
     }
 
     [Fact]
     public async Task should_accept_callback_assignment()
     {
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
 
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
         client.OnLogCallback = _ => { };
@@ -126,17 +117,16 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_throw_when_subscribing_with_null_topics()
     {
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
 
-        var act = async () => await client.SubscribeAsync(null!);
+        var act = async () => await client.SubscribeAsync(null!, AbortToken);
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
     [Fact]
     public async Task should_return_topics_as_collection_from_fetch()
     {
-        var options = MsOptions.Options.Create(new NatsMessagingOptions { Servers = "nats://localhost:4222" });
-        await using var client = new NatsConsumerClient("test-group", 1, options, _serviceProvider);
+        await using var client = _CreateClient();
         var messageNames = new[] { "topic1", "topic2", "topic3" };
 
         var result = await client.FetchMessageNamesAsync(messageNames, AbortToken);
@@ -179,7 +169,7 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public void should_drop_every_instance_subjects_a_sharded_wildcard_already_covers()
     {
-        // given - a sharded "orders" subscribes "orders.>", which also matches every "orders.created" publish
+        // A sharded "orders" subscribes "orders.>", which also matches every "orders.created" publish.
         NatsEveryInstanceListener
             .BuildEveryInstanceSubjects(["orders", "orders.created"], names => names.ToHashSet(StringComparer.Ordinal))
             .Should()
@@ -264,14 +254,12 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_bind_one_bus_durable_per_stream_that_filters_on_every_subject_of_the_identity()
     {
-        // given - orders.* share the derived "orders" stream, payments.settled has its own
-        await using var client = new NatsConsumerClient("billing.projection", 1, _options, _serviceProvider);
+        // orders.* share the derived "orders" stream, payments.settled has its own.
+        await using var client = _CreateClient("billing.projection");
 
-        // when
         var orders = client.ConsumerBindings(["orders.created", "orders.updated"]);
         var payments = client.ConsumerBindings(["payments.settled"]);
 
-        // then
         var binding = orders.Should().ContainSingle().Subject;
         binding.Durable.Should().Be(NatsPhysicalAddress.BusDurable("", "billing.projection"));
         binding.Filters.Should().Equal("headless.bus.orders.created", "headless.bus.orders.updated");
@@ -287,19 +275,10 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_keep_one_durable_per_subject_on_the_queue_lane()
     {
-        // given
-        await using var client = new NatsConsumerClient(
-            "billing.projection",
-            1,
-            _options,
-            _serviceProvider,
-            lane: MessageLane.Queue
-        );
+        await using var client = _CreateClient("billing.projection", lane: MessageLane.Queue);
 
-        // when
         var bindings = client.ConsumerBindings(["orders.created", "orders.updated"]);
 
-        // then
         bindings
             .Should()
             .BeEquivalentTo([
@@ -407,7 +386,7 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_dispose_without_connection()
     {
-        var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
 
         var act = async () => await client.DisposeAsync();
         await act.Should().NotThrowAsync();
@@ -416,14 +395,10 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_defer_connection_disposal_until_canceled_connect_attempt_settles()
     {
-        var connectStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connectCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connectionDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
+        var connectStarted = _Tcs();
+        var connectCompletion = _Tcs();
+        var connectionDisposed = _Tcs();
+        await using var client = _CreateClient(
             connect: _ =>
             {
                 connectStarted.SetResult();
@@ -452,57 +427,29 @@ public sealed class NatsConsumerClientTests : TestBase
 
     // Pause/Resume tests
 
-    [Fact]
-    public async Task pause_async_is_idempotent_when_called_twice()
+    [Theory]
+    [InlineData("pause,pause")]
+    [InlineData("resume")]
+    [InlineData("pause,resume")]
+    [InlineData("pause,resume,resume")]
+    [InlineData("dispose,pause")]
+    [InlineData("dispose,resume")]
+    public async Task pause_and_resume_sequences_are_safe_noops(string sequence)
     {
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
 
-        await client.PauseAsync(AbortToken);
-        await client.PauseAsync(AbortToken);
-    }
-
-    [Fact]
-    public async Task resume_async_is_noop_when_not_paused()
-    {
-        await using var client = _CreateClient("test-group");
-        await client.ResumeAsync(AbortToken);
-    }
-
-    [Fact]
-    public async Task pause_async_then_resume_async_completes_full_cycle()
-    {
-        await using var client = _CreateClient("test-group");
-
-        await client.PauseAsync(AbortToken);
-        await client.ResumeAsync(AbortToken);
-    }
-
-    [Fact]
-    public async Task resume_async_is_idempotent_after_resume()
-    {
-        await using var client = _CreateClient("test-group");
-
-        await client.PauseAsync(AbortToken);
-        await client.ResumeAsync(AbortToken);
-        await client.ResumeAsync(AbortToken);
-    }
-
-    [Fact]
-    public async Task pause_async_is_noop_after_disposal()
-    {
-        var client = _CreateClient("test-group");
-        await client.DisposeAsync();
-
-        await client.PauseAsync(AbortToken);
-    }
-
-    [Fact]
-    public async Task resume_async_is_noop_after_disposal()
-    {
-        var client = _CreateClient("test-group");
-        await client.DisposeAsync();
-
-        await client.ResumeAsync(AbortToken);
+        foreach (var step in sequence.Split(','))
+        {
+            await (
+                step switch
+                {
+                    "pause" => client.PauseAsync(AbortToken),
+                    "resume" => client.ResumeAsync(AbortToken),
+                    "dispose" => client.DisposeAsync(),
+                    _ => throw new ArgumentOutOfRangeException(nameof(sequence), step, null),
+                }
+            );
+        }
     }
 
     // CommitAsync / RejectAsync tests
@@ -510,8 +457,8 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_ack_valid_nats_message_when_commit_async()
     {
-        await using var client = _CreateClient("test-group");
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        await using var client = _CreateClient();
+        var msg = _Message();
 
         await client.CommitAsync(msg, AbortToken);
 
@@ -525,14 +472,13 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_terminate_without_a_reason_when_the_server_version_is_unknown()
     {
-        // given — no connection yet, so the server cannot be shown to parse "+TERM reason"
-        await using var client = _CreateClient("test-group");
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        // No connection yet, so the server cannot be shown to parse "+TERM reason".
+        await using var client = _CreateClient();
+        var msg = _Message();
 
-        // when
         await client.DeadLetterAsync(msg, "SubscriberNotFound", "no consumer", AbortToken);
 
-        // then — a terminate, so JetStream stops redelivering and publishes a MSG_TERMINATED advisory
+        // A terminate, so JetStream stops redelivering and publishes a MSG_TERMINATED advisory.
         await msg.Received(1)
             .AckTerminateAsync(
                 Arg.Is<AckOpts?>(options =>
@@ -540,24 +486,21 @@ public sealed class NatsConsumerClientTests : TestBase
                 ),
                 Arg.Any<CancellationToken>()
             );
-        await msg.DidNotReceive().AckAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
+        await msg.DidNotReceiveWithAnyArgs().AckAsync(default, AbortToken);
     }
 
     [Fact]
     public async Task should_log_and_not_throw_when_dead_letter_terminate_fails()
     {
-        // given
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
         var logs = new List<LogMessageEventArgs>();
         client.AttachCallbacks(null, logs.Add);
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.AckTerminateAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromException(new NatsException("terminate failed")));
+        var msg = _Message();
+        msg.AckTerminateAsync(default, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromException(new NatsException("terminate failed")));
 
-        // when
         var act = async () => await client.DeadLetterAsync(msg, "ReceiveFailed", null, AbortToken);
 
-        // then
         await act.Should().NotThrowAsync();
         logs.Should().ContainSingle(log => log.Reason!.Contains("terminate failed", StringComparison.Ordinal));
     }
@@ -565,8 +508,8 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_nak_with_a_redelivery_delay_when_reject_async()
     {
-        await using var client = _CreateClient("test-group");
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        await using var client = _CreateClient();
+        var msg = _Message();
 
         await client.RejectAsync(msg, AbortToken);
 
@@ -581,8 +524,8 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_nak_with_the_core_delay_when_it_is_longer_than_the_delivery_count_delay()
     {
-        await using var client = _CreateClient("test-group");
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        await using var client = _CreateClient();
+        var msg = _Message();
 
         // JetStream holds the message back itself, so the delivery is released at once with the longer delay.
         await client.RejectAsync(msg, TimeSpan.FromSeconds(20), AbortToken);
@@ -618,53 +561,30 @@ public sealed class NatsConsumerClientTests : TestBase
         delays.Distinct().Should().HaveCountGreaterThan(1);
     }
 
-    [Fact]
-    public async Task should_not_throw_for_null_sender_when_commit_async()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, "not a nats message")]
+    [InlineData(false, "not a nats message")]
+    public async Task should_not_throw_for_invalid_sender_when_settling(bool commit, object? sender)
     {
-        await using var client = _CreateClient("test-group");
+        await using var client = _CreateClient();
 
-        var act = async () => await client.CommitAsync(null);
-        await act.Should().NotThrowAsync();
-    }
+        var act = async () =>
+            await (commit ? client.CommitAsync(sender, AbortToken) : client.RejectAsync(sender, AbortToken));
 
-    [Fact]
-    public async Task should_not_throw_for_null_sender_when_reject_async()
-    {
-        await using var client = _CreateClient("test-group");
-
-        var act = async () => await client.RejectAsync(null);
-        await act.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public async Task should_not_throw_for_non_nats_sender_when_commit_async()
-    {
-        await using var client = _CreateClient("test-group");
-
-        var act = async () => await client.CommitAsync("not a nats message");
-        await act.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public async Task should_not_throw_for_non_nats_sender_when_reject_async()
-    {
-        await using var client = _CreateClient("test-group");
-
-        var act = async () => await client.RejectAsync("not a nats message");
         await act.Should().NotThrowAsync();
     }
 
     [Fact]
     public async Task should_log_on_ack_failure_when_commit_async()
     {
-        await using var client = _CreateClient("test-group");
         LogMessageEventArgs? loggedArgs = null;
-        client.OnLogCallback = args => loggedArgs = args;
+        await using var client = _CreateClient(onLog: args => loggedArgs = args);
         using var failures = new SettlementFailureRecorder();
 
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.AckAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(x => throw new InvalidOperationException("ack failed"));
+        var msg = _Message();
+        msg.AckAsync(default, AbortToken).ReturnsForAnyArgs(_ => throw new InvalidOperationException("ack failed"));
 
         var act = async () => await client.CommitAsync(msg, AbortToken);
 
@@ -690,13 +610,11 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_log_on_nak_failure_when_reject_async()
     {
-        await using var client = _CreateClient("test-group");
         LogMessageEventArgs? loggedArgs = null;
-        client.OnLogCallback = args => loggedArgs = args;
+        await using var client = _CreateClient(onLog: args => loggedArgs = args);
 
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.NakAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(x => throw new InvalidOperationException("nak failed"));
+        var msg = _Message();
+        msg.NakAsync(default, AbortToken).ReturnsForAnyArgs(_ => throw new InvalidOperationException("nak failed"));
 
         await client.RejectAsync(msg, AbortToken);
 
@@ -708,205 +626,119 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_nak_without_ack_when_custom_headers_builder_throws()
     {
-        // given
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions
-            {
-                Servers = "nats://localhost:4222",
-                CustomHeadersBuilder = (_, _, _) => throw new InvalidOperationException("bad header builder"),
-            }
+        var options = _Options(o =>
+            o.CustomHeadersBuilder = (_, _, _) => throw new InvalidOperationException("bad header builder")
+        );
+        var msg = _Message();
+        var nakCalled = _SignalOnNak(msg);
+
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            options: options,
+            consumer: _Consumer(msg),
+            onMessage: (_, _) => Task.CompletedTask,
+            onLog: _ => { }
         );
 
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.Data.Returns(new ReadOnlyMemory<byte>("test"u8.ToArray()));
-        msg.Headers.Returns(_CreateHeaders());
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await nakCalled.Bounded(TimeSpan.FromSeconds(5));
 
-        var nakCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        msg.NakAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                nakCalled.TrySetResult();
-                return ValueTask.CompletedTask;
-            });
-
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
-
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            0,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        );
-        client.OnMessageCallback = (_, _) => Task.CompletedTask;
-        client.OnLogCallback = _ => { };
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            // when
-            await nakCalled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then
-            await msg.Received(1)
-                .NakAsync(
-                    Arg.Is<AckOpts?>(options => options.HasValue && options.Value.NakDelay > TimeSpan.Zero),
-                    Arg.Any<CancellationToken>()
-                );
-            await msg.DidNotReceive().AckAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        await msg.Received(1)
+            .NakAsync(
+                Arg.Is<AckOpts?>(o => o.HasValue && o.Value.NakDelay > TimeSpan.Zero),
+                Arg.Any<CancellationToken>()
+            );
+        await msg.DidNotReceiveWithAnyArgs().AckAsync(default, AbortToken);
     }
 
     [Fact]
     public async Task should_stamp_the_arrival_subject_as_transport_address_over_a_wire_value()
     {
-        // given - a producer that tries to plant its own address
-        var options = MsOptions.Options.Create(new NatsMessagingOptions { Servers = "nats://localhost:4222" });
-
+        // A producer that tries to plant its own address.
         var headers = _CreateHeaders();
         headers[Headers.TransportAddress] = "forged.subject";
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.Subject.Returns("headless.bus.orders.created.tenant-a");
-        msg.Data.Returns(new ReadOnlyMemory<byte>("test"u8.ToArray()));
-        msg.Headers.Returns(headers);
+        var msg = _Message(headers, "headless.bus.orders.created.tenant-a");
+        var received = _Tcs<TransportMessage>();
 
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
-
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            0,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            consumer: _Consumer(msg),
+            onMessage: (message, _) =>
+            {
+                received.TrySetResult(message);
+                return Task.CompletedTask;
+            },
+            onLog: _ => { }
         );
-        var received = new TaskCompletionSource<TransportMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.OnMessageCallback = (message, _) =>
-        {
-            received.TrySetResult(message);
-            return Task.CompletedTask;
-        };
-        client.OnLogCallback = _ => { };
-        await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            // when
-            var message = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        var message = await received.Task.Bounded(TimeSpan.FromSeconds(5));
 
-            // then
-            message.Headers[Headers.TransportAddress].Should().Be("headless.bus.orders.created.tenant-a");
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        message.Headers[Headers.TransportAddress].Should().Be("headless.bus.orders.created.tenant-a");
     }
 
     [Fact]
     public async Task should_terminate_without_ack_when_required_header_is_missing()
     {
-        // given
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions
-            {
-                Servers = "nats://localhost:4222",
-                CustomHeadersBuilder = (_, _, _) => [new KeyValuePair<string, string>(Headers.MessageId, string.Empty)],
-            }
+        var options = _Options(o =>
+            o.CustomHeadersBuilder = (_, _, _) => [new KeyValuePair<string, string>(Headers.MessageId, string.Empty)]
         );
-
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.Data.Returns(new ReadOnlyMemory<byte>("test"u8.ToArray()));
-        msg.Headers.Returns(_CreateHeaders());
-
+        var msg = _Message();
         var callbackInvoked = false;
-        var ackCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
-
-        msg.AckTerminateAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        var ackCalled = _Tcs();
+        msg.AckTerminateAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 ackCalled.TrySetResult();
                 return ValueTask.CompletedTask;
             });
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            0,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        );
-        client.OnMessageCallback = (_, _) =>
-        {
-            callbackInvoked = true;
-            return Task.CompletedTask;
-        };
-
         LogMessageEventArgs? loggedArgs = null;
-        client.OnLogCallback = args =>
-        {
-            if (args.LogType == MqLogType.ConsumeError)
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            options: options,
+            consumer: _Consumer(msg),
+            onMessage: (_, _) =>
             {
-                loggedArgs = args;
+                callbackInvoked = true;
+                return Task.CompletedTask;
+            },
+            onLog: args =>
+            {
+                if (args.LogType == MqLogType.ConsumeError)
+                {
+                    loggedArgs = args;
+                }
             }
-        };
+        );
 
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await ackCalled.Task.Bounded(TimeSpan.FromSeconds(5));
 
-        using var cts = new CancellationTokenSource();
-
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await ackCalled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then — malformed input is terminated, so consumer stats and advisories show it, and never reaches user code
-            callbackInvoked.Should().BeFalse();
-            await msg.Received(1)
-                .AckTerminateAsync(
-                    Arg.Is<AckOpts?>(options => options.HasValue && options.Value.DoubleAck == true),
-                    CancellationToken.None
-                );
-            await msg.DidNotReceive().AckAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
-            loggedArgs.Should().NotBeNull();
-            loggedArgs!.Reason.Should().Contain("terminally acknowledged").And.NotContain("Messaging header");
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // Malformed input is terminated, so consumer stats and advisories show it, and never reaches user code.
+        callbackInvoked.Should().BeFalse();
+        await msg.Received(1)
+            .AckTerminateAsync(Arg.Is<AckOpts?>(o => o.HasValue && o.Value.DoubleAck == true), CancellationToken.None);
+        await msg.DidNotReceiveWithAnyArgs().AckAsync(default, AbortToken);
+        loggedArgs.Should().NotBeNull();
+        loggedArgs!.Reason.Should().Contain("terminally acknowledged").And.NotContain("Messaging header");
     }
 
     [Fact]
     public async Task should_not_fetch_messages_until_resumed_when_listening_async()
     {
-        // given
         var nextCallCount = 0;
-        var fetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource();
-        var consumer = Substitute.For<INatsJSConsumer>();
+        var fetched = _Tcs();
+        ListeningScope? listening = null;
 
         // The consume idles until the listener stops, not until the pull's own token ends: a loop that ignored the pause
         // would otherwise find that token already cancelled and pull again in a tight loop on the thread that bound it.
-        _OnConsume(
-            consumer,
+        var consumer = _Consumer(
             (_, _) =>
             {
                 Interlocked.Increment(ref nextCallCount);
                 fetched.TrySetResult();
-                return _Deliver(cts.Token);
+                return _Deliver(listening!.Token);
             }
         );
 
@@ -915,14 +747,10 @@ public sealed class NatsConsumerClientTests : TestBase
         // TaskCompletionSource runs its continuations inline for exactly that reason.
         var bound = new TaskCompletionSource<INatsJSConsumer>();
         var bindsStarted = 0;
-        var bindStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bindStarted = _Tcs();
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) =>
+        await using var client = _CreateClient(
+            consumerFactory: (_, _, _) =>
             {
                 Interlocked.Increment(ref bindsStarted);
                 bindStarted.TrySetResult();
@@ -932,171 +760,105 @@ public sealed class NatsConsumerClientTests : TestBase
         await client.SubscribeAsync(["orders.created", "orders.updated"], AbortToken);
         await client.PauseAsync(AbortToken);
 
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await bindStarted.Task.Bounded();
-            bound.SetResult(consumer);
+        await using var scope = await _StartListeningAsync(client);
+        listening = scope;
+        await bindStarted.Task.Bounded();
+        bound.SetResult(consumer);
 
-            // then: both names share the one consume loop that was parked, so none is left to fetch
-            Volatile.Read(ref bindsStarted).Should().Be(1);
-            nextCallCount.Should().Be(0);
+        // Both names share the one consume loop that was parked, so none is left to fetch.
+        Volatile.Read(ref bindsStarted).Should().Be(1);
+        nextCallCount.Should().Be(0);
 
-            await client.ResumeAsync(AbortToken);
-            await fetched.Task.Bounded();
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        await client.ResumeAsync(AbortToken);
+        await fetched.Task.Bounded();
     }
 
     [Fact]
     public async Task should_stop_the_consume_when_pause_async()
     {
-        // given
-        var nextStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fetchCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, idled: nextStarted, drained: fetchCanceled));
+        var nextStarted = _Tcs();
+        var fetchCanceled = _Tcs();
+        var consumer = _Consumer((_, token) => _Deliver(token, idled: nextStarted, drained: fetchCanceled));
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await using var client = _CreateClient(consumer: consumer);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await nextStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+        await client.PauseAsync(AbortToken);
 
-        using var cts = new CancellationTokenSource();
-
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await nextStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await client.PauseAsync(AbortToken);
-
-            // then
-            await fetchCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        await fetchCanceled.Task.Bounded(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
     public async Task should_count_a_paused_pull_as_open_until_its_drain_ends()
     {
-        // given — a consume whose drain, after the pause cancels it, lasts until the test releases it
-        var idled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var draining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var drainEnds = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(
-            consumer,
+        // A consume whose drain, after the pause cancels it, lasts until the test releases it.
+        var idled = _Tcs();
+        var draining = _Tcs();
+        var drainEnds = _Tcs();
+        var resumed = _Tcs();
+        var consumer = _Consumer(
             (call, token) =>
                 call == 0 ? _DrainUntil(drainEnds.Task, idled, draining, token) : _Deliver(token, idled: resumed)
         );
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await using var client = _CreateClient(consumer: consumer);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"], releaseOnDispose: drainEnds);
+        await idled.Task.Bounded(TimeSpan.FromSeconds(5));
+        client.OpenPullCount.Should().Be(1);
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await idled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            client.OpenPullCount.Should().Be(1);
+        await client.PauseAsync(AbortToken);
+        await draining.Task.Bounded(TimeSpan.FromSeconds(5));
 
-            // when
-            await client.PauseAsync(AbortToken);
-            await draining.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        // Cancelled but still draining, so the server may still deliver to it.
+        client.OpenPullCount.Should().Be(1);
 
-            // then — cancelled but still draining, so the server may still deliver to it
-            client.OpenPullCount.Should().Be(1);
-
-            // The pull is not counted twice once the loop pulls again: the new pull exists only after the drained one
-            // ended and left the count.
-            drainEnds.TrySetResult();
-            await client.ResumeAsync(AbortToken);
-            await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            client.OpenPullCount.Should().Be(1);
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // The pull is not counted twice once the loop pulls again: the new pull exists only after the drained one
+        // ended and left the count.
+        drainEnds.TrySetResult();
+        await client.ResumeAsync(AbortToken);
+        await resumed.Task.Bounded(TimeSpan.FromSeconds(5));
+        client.OpenPullCount.Should().Be(1);
     }
 
     [Fact]
     public async Task should_exit_and_report_connect_error_when_listening_async_receive_connection_fails()
     {
-        // given
         var connectionFailure = new NatsConnectionFailedException("connection failed after startup");
-        var failedConsumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(failedConsumer, (_, _) => _Fail(connectionFailure));
-        var siblingCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var siblingConsumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(siblingConsumer, (_, token) => _Deliver(token, drained: siblingCanceled));
+        var failedConsumer = _Consumer((_, _) => _Fail(connectionFailure));
+        var siblingCanceled = _Tcs();
+        var siblingConsumer = _Consumer((_, token) => _Deliver(token, drained: siblingCanceled));
+        var connectError = _Tcs<LogMessageEventArgs>();
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, config, _) =>
+        await using var client = _CreateClient(
+            consumerFactory: (_, config, _) =>
                 Task.FromResult(
                     string.Equals(config.FilterSubject, "headless.bus.orders.created", StringComparison.Ordinal)
                         ? failedConsumer
                         : siblingConsumer
-                )
+                ),
+            onLog: args =>
+            {
+                if (args.LogType == MqLogType.ConnectError)
+                {
+                    connectError.TrySetResult(args);
+                }
+            }
         );
 
         // Two streams, so two durables and two loops.
         await client.SubscribeAsync(["orders.created", "payments.settled"], AbortToken);
 
-        var connectError = new TaskCompletionSource<LogMessageEventArgs>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        client.OnLogCallback = args =>
-        {
-            if (args.LogType == MqLogType.ConnectError)
-            {
-                connectError.TrySetResult(args);
-            }
-        };
-
-        // when
         var act = async () =>
-            await client
-                .ListeningAsync(TimeSpan.FromMilliseconds(50), AbortToken)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            await client.ListeningAsync(TimeSpan.FromMilliseconds(50), AbortToken).Bounded(TimeSpan.FromSeconds(5));
 
-        // then
         await act.Should().ThrowAsync<NatsConnectionFailedException>();
-        var logged = await connectError.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        var logged = await connectError.Task.Bounded(TimeSpan.FromSeconds(5));
         logged.Reason.Should().Contain("orders");
         logged.Reason.Should().Contain("connection failed after startup");
-        await siblingCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await siblingCanceled.Task.Bounded(TimeSpan.FromSeconds(5));
         failedConsumer
-            .Received(1)
-            .ConsumeAsync(
-                Arg.Any<INatsDeserialize<ReadOnlyMemory<byte>>>(),
-                Arg.Any<NatsJSConsumeOpts?>(),
-                Arg.Any<CancellationToken>()
-            );
+            .ReceivedWithAnyArgs(1)
+            .ConsumeAsync(NatsRawSerializer<ReadOnlyMemory<byte>>.Default, default, AbortToken);
     }
 
     [Fact]
@@ -1104,70 +866,39 @@ public sealed class NatsConsumerClientTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var protocolFailure = new NatsJSProtocolException(408, NatsHeaders.Messages.RequestTimeout, "Request Timeout");
-        var transientLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(
-            consumer,
+        var transientLogged = _Tcs();
+        var secondAttempt = _Tcs();
+        var consumer = _Consumer(
             (index, token) => index == 0 ? _Fail(protocolFailure) : _Deliver(token, idled: secondAttempt)
         );
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
-            timeProvider: timeProvider
-        )
-        {
-            OnLogCallback = args =>
+        await using var client = _CreateClient(
+            consumer: consumer,
+            timeProvider: timeProvider,
+            onLog: args =>
             {
-                if (
-                    args.LogType == MqLogType.ExceptionReceived
-                    && args.Reason?.Contains("Request Timeout", StringComparison.Ordinal) == true
-                )
+                if (_MatchesLog(args, MqLogType.ExceptionReceived, "Request Timeout"))
                 {
                     transientLogged.TrySetResult();
                 }
-            },
-        };
-        await client.SubscribeAsync(["orders"], AbortToken);
-        using var cts = new CancellationTokenSource();
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+            }
+        );
 
-        try
-        {
-            var firstOutcome = await Task.WhenAny(transientLogged.Task, listening).WaitAsync(AbortToken).Bounded();
-            firstOutcome.Should().Be(transientLogged.Task, "protocol timeouts retry within the subject loop");
+        await using var listening = await _StartListeningAsync(client, ["orders"]);
+        var firstOutcome = await Task.WhenAny(transientLogged.Task, listening.Task).WaitAsync(AbortToken).Bounded();
+        firstOutcome.Should().Be(transientLogged.Task, "protocol timeouts retry within the subject loop");
 
-            timeProvider.Advance(TimeSpan.FromSeconds(2));
-            await secondAttempt.Task.Bounded();
-            listening.IsCompleted.Should().BeFalse();
-        }
-        finally
-        {
-            await _StopListeningAsync(listening, cts);
-        }
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        await secondAttempt.Task.Bounded();
+        listening.Task.IsCompleted.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_restart_the_consume_with_a_fresh_receive_token_when_pause_async_and_resume_async()
     {
-        // given
-        var startedSignals = new[]
-        {
-            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        var canceledSignals = new[]
-        {
-            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
+        var startedSignals = new[] { _Tcs(), _Tcs() };
+        var canceledSignals = new[] { _Tcs(), _Tcs() };
         var seenTokens = new List<CancellationToken>();
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(
-            consumer,
+        var consumer = _Consumer(
             (callIndex, token) =>
             {
                 lock (seenTokens)
@@ -1181,44 +912,25 @@ public sealed class NatsConsumerClientTests : TestBase
             }
         );
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await using var client = _CreateClient(consumer: consumer);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await startedSignals[0].Task.Bounded(TimeSpan.FromSeconds(5));
+        await client.PauseAsync(AbortToken);
+        await canceledSignals[0].Task.Bounded(TimeSpan.FromSeconds(5));
 
-        using var cts = new CancellationTokenSource();
+        await client.ResumeAsync(AbortToken);
+        await startedSignals[1].Task.Bounded(TimeSpan.FromSeconds(5));
+        await client.PauseAsync(AbortToken);
+        await canceledSignals[1].Task.Bounded(TimeSpan.FromSeconds(5));
 
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await startedSignals[0].Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await client.PauseAsync(AbortToken);
-            await canceledSignals[0].Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            await client.ResumeAsync(AbortToken);
-            await startedSignals[1].Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await client.PauseAsync(AbortToken);
-            await canceledSignals[1].Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then
-            seenTokens.Should().HaveCountGreaterThanOrEqualTo(2);
-            seenTokens[0].Should().NotBe(seenTokens[1]);
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        seenTokens.Should().HaveCountGreaterThanOrEqualTo(2);
+        seenTokens[0].Should().NotBe(seenTokens[1]);
     }
 
     [Fact]
     public async Task should_filter_on_the_shard_wildcard_when_the_host_contract_shards_the_subject()
     {
-        // given: the host's own contract shards orders.created, and the consumer declares nothing about shards
+        // The host's own contract shards orders.created, and the consumer declares nothing about shards.
         var contract = new MessageContractBuilder<ShardedOrder>("orders.created", "v1");
         contract.OnBus(bus => bus.UseNats(nats => nats.SubjectShard(static order => order.TenantId)));
         var metadata = Substitute.For<IMessageMetadataRegistry>();
@@ -1235,309 +947,165 @@ public sealed class NatsConsumerClientTests : TestBase
             ]);
         await using var services = new ServiceCollection().AddSingleton(metadata).BuildServiceProvider();
 
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token));
-        var bound = new TaskCompletionSource<NATS.Client.JetStream.Models.ConsumerConfig>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var config = await _CaptureBoundConfigAsync(services, ["orders.created", "orders.updated"]);
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            services,
-            (_, config, _) =>
-            {
-                bound.TrySetResult(config);
-                return Task.FromResult(consumer);
-            }
-        );
-        await client.SubscribeAsync(["orders.created", "orders.updated"], AbortToken);
-
-        using var cts = new CancellationTokenSource();
-
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            var config = await bound.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then: one durable filters on the sharded message's exact subject, every shard beneath it, and the other message
-            config.FilterSubject.Should().BeNull();
-            config
-                .FilterSubjects.Should()
-                .Equal("headless.bus.orders.created", "headless.bus.orders.created.>", "headless.bus.orders.updated");
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // One durable filters on the sharded message's exact subject, every shard beneath it, and the other message.
+        config.FilterSubject.Should().BeNull();
+        config
+            .FilterSubjects.Should()
+            .Equal("headless.bus.orders.created", "headless.bus.orders.created.>", "headless.bus.orders.updated");
     }
 
     [Fact]
     public async Task dispose_async_drains_in_flight_concurrent_handler_before_completing()
     {
-        // given — one message delivered, then the consume idles until cancellation
-        var msg = _Message();
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
-
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Concurrent path (groupConcurrent > 0) -> handler runs via Task.Run.
+        var (onMessage, handlerStarted, releaseHandler) = _BlockingHandler();
         var time = new TimerSignalingFakeTimeProvider();
 
-        var client = new NatsConsumerClient(
-            "test-group",
-            1, // concurrent path (groupConcurrent > 0) -> handler runs via Task.Run
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
-            timeProvider: time
-        )
-        {
-            OnMessageCallback = async (_, _) =>
-            {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            },
-        };
+        await using var client = _CreateClient(
+            consumer: _Consumer(_Message()),
+            timeProvider: time,
+            onMessage: onMessage
+        );
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            ignoreOutcome: true,
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
 
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        // The drain arms its 30 s timer only while a handler is still running, proving disposal waits on the handler.
+        var drainArmed = time.WatchForTimer(TimeSpan.FromSeconds(30));
+        var disposeTask = client.DisposeAsync().AsTask();
+        var first = await Task.WhenAny(disposeTask, drainArmed).Bounded();
+        first.Should().NotBe(disposeTask, "DisposeAsync must not complete while a handler is in flight");
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-
-        try
-        {
-            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // when — dispose must drain the still-running handler before completing
-            // The drain arms its 30 s timer only while a handler is still running, so that timer is the proof that
-            // disposal is waiting on the handler.
-            var drainArmed = time.WatchForTimer(TimeSpan.FromSeconds(30));
-            var disposeTask = client.DisposeAsync().AsTask();
-            var first = await Task.WhenAny(disposeTask, drainArmed).Bounded();
-            first.Should().NotBe(disposeTask, "DisposeAsync must not complete while a handler is in flight");
-
-            // then — releasing the handler lets dispose complete
-            releaseHandler.TrySetResult();
-            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        }
-        finally
-        {
-            releaseHandler.TrySetResult();
-            await cts.CancelAsync();
-            try
-            {
-                await listeningTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-        }
+        releaseHandler.TrySetResult();
+        await disposeTask.Bounded(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
     public async Task should_drain_the_inline_handler_before_completing_when_shutdown_async()
     {
-        // given — a sequential client (no concurrency) runs its handler inline in the consume loop
-        var msg = _Message();
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
-
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A sequential client (no concurrency) runs its handler inline in the consume loop.
+        var (onMessage, handlerStarted, releaseHandler) = _BlockingHandler();
         var time = new TimerSignalingFakeTimeProvider();
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            0,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
-            timeProvider: time
-        )
-        {
-            OnMessageCallback = async (_, _) =>
-            {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            },
-            OnLogCallback = _ => { },
-        };
-
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            consumer: _Consumer(_Message()),
+            timeProvider: time,
+            onMessage: onMessage,
+            onLog: _ => { }
+        );
 
         // The core cancels the listener and shuts the client down without awaiting the listening task.
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            ignoreOutcome: true,
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
 
-        try
-        {
-            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await listening.CancelAsync();
+        // The drain arms its 30 s timer only while a handler is still running, proving shutdown waits on the handler.
+        var drainArmed = time.WatchForTimer(TimeSpan.FromSeconds(30));
+        var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+        var first = await Task.WhenAny(shutdownTask, drainArmed).Bounded();
 
-            // when
-            await cts.CancelAsync();
-            // The drain arms its 30 s timer only while a handler is still running, so that timer is the proof that
-            // shutdown is waiting on the handler.
-            var drainArmed = time.WatchForTimer(TimeSpan.FromSeconds(30));
-            var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
-            var first = await Task.WhenAny(shutdownTask, drainArmed).Bounded();
+        // Shutdown waits for the inline handler instead of disposing the connection under it.
+        first.Should().NotBe(shutdownTask, "ShutdownAsync must not complete while the inline handler runs");
 
-            // then — shutdown waits for the inline handler instead of disposing the connection under it
-            first.Should().NotBe(shutdownTask, "ShutdownAsync must not complete while the inline handler runs");
-
-            releaseHandler.TrySetResult();
-            await shutdownTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        }
-        finally
-        {
-            releaseHandler.TrySetResult();
-            await _StopListeningIgnoringOutcomeAsync(listeningTask, cts);
-        }
+        releaseHandler.TrySetResult();
+        await shutdownTask.Bounded(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
     public async Task should_hand_back_a_delivery_waiting_for_a_handler_slot_when_shutdown_async()
     {
-        // given — one handler holds the only slot while the loop has already read a second message
+        // One handler holds the only slot while the loop has already read a second message.
         var running = _Message();
         var waiting = _Message();
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: [running, waiting]));
-
-        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        waiting
-            .NakAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                released.TrySetResult();
-                return ValueTask.CompletedTask;
-            });
-
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = _SignalOnNak(waiting);
+        var (blockHandler, handlerStarted, releaseHandler) = _BlockingHandler();
         var dispatched = 0;
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        )
-        {
-            OnMessageCallback = async (_, _) =>
+        await using var client = _CreateClient(
+            consumer: _Consumer(running, waiting),
+            onMessage: (message, sender) =>
             {
                 Interlocked.Increment(ref dispatched);
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
+                return blockHandler(message, sender);
             },
-            OnLogCallback = _ => { },
-        };
-
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+            onLog: _ => { }
+        );
 
         // The listener token stays live: the core cancels it, but a slot wait must not depend on that.
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            ignoreOutcome: true,
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
 
-        try
-        {
-            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+        await released.Bounded(TimeSpan.FromSeconds(5));
+        releaseHandler.TrySetResult();
+        await shutdownTask.Bounded(TimeSpan.FromSeconds(5));
 
-            // when
-            var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
-            await released.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            releaseHandler.TrySetResult();
-            await shutdownTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then — the waiting delivery went back to the stream and never reached a handler
-            Volatile.Read(ref dispatched).Should().Be(1);
-            await waiting.Received(1).NakAsync(null, CancellationToken.None);
-        }
-        finally
-        {
-            releaseHandler.TrySetResult();
-            await _StopListeningIgnoringOutcomeAsync(listeningTask, cts);
-        }
+        // The waiting delivery went back to the stream and never reached a handler.
+        Volatile.Read(ref dispatched).Should().Be(1);
+        await waiting.Received(1).NakAsync(null, CancellationToken.None);
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public async Task should_hand_back_a_delivery_without_starting_a_handler_when_dispatched_after_shutdown(
-        byte groupConcurrent
-    )
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task should_not_start_a_handler_when_dispatched_after_shutdown(byte groupConcurrent, bool jetStream)
     {
-        // given — a delivery the loop read just before shutdown, dispatched once the drain has started
-        var msg = _Message();
+        // A delivery read just before shutdown must not invoke a handler once the drain has started.
+        var msg = jetStream ? _Message() : null;
         var dispatched = false;
-        await using var client = new NatsConsumerClient("test-group", groupConcurrent, _options, _serviceProvider)
-        {
-            OnMessageCallback = (_, _) =>
+        await using var client = _CreateClient(
+            groupConcurrent: groupConcurrent,
+            onMessage: (_, _) =>
             {
                 dispatched = true;
                 return Task.CompletedTask;
             },
-            OnLogCallback = _ => { },
-        };
+            onLog: _ => { }
+        );
         await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // when
         await client.DispatchEnvelopeAsync(
             "orders.created",
-            msg.Headers,
-            msg.Data,
-            msg,
-            msg,
+            msg?.Headers ?? _CreateHeaders(),
+            msg?.Data ?? new ReadOnlyMemory<byte>("test"u8.ToArray()),
+            jsMsg: msg,
+            settlement: (object?)msg ?? new object(),
             AbortToken,
             TimeSpan.FromSeconds(30)
         );
 
-        // then — no handler ran, and the message went straight back to the stream
         dispatched.Should().BeFalse();
-        await msg.Received(1).NakAsync(null, CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task should_drop_a_core_delivery_without_starting_a_handler_when_dispatched_after_shutdown()
-    {
-        var dispatched = false;
-        await using var client = new NatsConsumerClient("test-group", 0, _options, _serviceProvider)
+        if (msg is not null)
         {
-            OnMessageCallback = (_, _) =>
-            {
-                dispatched = true;
-                return Task.CompletedTask;
-            },
-            OnLogCallback = _ => { },
-        };
-        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-        await client.DispatchEnvelopeAsync(
-            "orders.created",
-            _CreateHeaders(),
-            new ReadOnlyMemory<byte>("test"u8.ToArray()),
-            jsMsg: null,
-            settlement: new object(),
-            AbortToken
-        );
-
-        dispatched.Should().BeFalse();
+            // JetStream delivery goes straight back to the stream.
+            await msg.Received(1).NakAsync(null, CancellationToken.None);
+        }
     }
 
     [Fact]
     public async Task should_cap_in_flight_drain_to_remaining_shared_budget_when_shutdown_async()
     {
         var timeProvider = new FakeTimeProvider();
-        var stuckHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            timeProvider: timeProvider
-        );
+        var stuckHandler = _Tcs();
+        await using var client = _CreateClient(timeProvider: timeProvider);
         var inFlightHandlers = (InFlightHandlerTracker)
             typeof(NatsConsumerClient)
                 .GetField(
@@ -1551,96 +1119,70 @@ public sealed class NatsConsumerClientTests : TestBase
         shutdown.IsCompleted.Should().BeFalse();
 
         timeProvider.Advance(TimeSpan.FromSeconds(2));
-        await shutdown.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await shutdown.Bounded(TimeSpan.FromSeconds(5));
 
         stuckHandler.TrySetResult();
     }
 
-    [Fact]
-    public async Task should_terminate_after_max_consecutive_consume_failures_when_listening_async()
+    [Theory]
+    [InlineData(false, "boom", 5)]
+    [InlineData(true, "bind failed", 2)]
+    public async Task should_terminate_after_max_consecutive_failures_when_listening_async(
+        bool failOnBind,
+        string errorMessage,
+        int backoffAdvanceSeconds
+    )
     {
-        // given — every consume throws an unclassified (non-connection) error, and every rebind of the durable succeeds,
-        // so only the consecutive-failure cap can stop the loop spinning in place on a non-reconnecting connection.
+        // Unclassified consume or bind errors must escalate to a supervised restart after the consecutive-failure cap.
         var timeProvider = new FakeTimeProvider();
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions { Servers = "nats://localhost:4222", MaxConsecutiveConsumeFailures = 2 }
-        );
+        var options = _Options(o => o.MaxConsecutiveConsumeFailures = 2);
+        var firstFailureLogged = _Tcs();
+        var terminationLogged = _Tcs();
+        var failure = new InvalidOperationException(errorMessage);
 
-        var firstFailureLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var terminationLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, _) => _Fail(new InvalidOperationException("boom")));
-
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
-            timeProvider: timeProvider
-        )
-        {
-            OnLogCallback = args =>
+        await using var client = _CreateClient(
+            options: options,
+            consumer: failOnBind ? null : _Consumer((_, _) => _Fail(failure)),
+            consumerFactory: failOnBind ? (_, _, _) => Task.FromException<INatsJSConsumer>(failure) : null,
+            timeProvider: timeProvider,
+            onLog: args =>
             {
-                if (
-                    args.LogType == MqLogType.ExceptionReceived
-                    && args.Reason?.Contains("boom", StringComparison.Ordinal) == true
-                )
+                if (_MatchesLog(args, MqLogType.ExceptionReceived, errorMessage))
                 {
                     firstFailureLogged.TrySetResult();
                 }
 
-                if (
-                    args.LogType == MqLogType.ConnectError
-                    && args.Reason?.Contains("consecutively", StringComparison.Ordinal) == true
-                )
+                if (_MatchesLog(args, MqLogType.ConnectError, "consecutively"))
                 {
                     terminationLogged.TrySetResult();
                 }
-            },
-        };
-        await client.SubscribeAsync(["orders"], AbortToken);
-        using var cts = new CancellationTokenSource();
+            }
+        );
 
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            // when
-            await firstFailureLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            timeProvider.Advance(TimeSpan.FromSeconds(5)); // release the backoff so the second consume runs
-            await terminationLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await using var listening = await _StartListeningAsync(client, ["orders"], ignoreOutcome: true);
+        await firstFailureLogged.Task.Bounded(TimeSpan.FromSeconds(5));
+        timeProvider.Advance(TimeSpan.FromSeconds(backoffAdvanceSeconds));
+        await terminationLogged.Task.Bounded(TimeSpan.FromSeconds(5));
 
-            // then — the second consecutive failure escalates to a supervised-restart termination
-            var act = async () => await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await act.Should()
-                .ThrowAsync<BrokerConnectionException>()
-                .WithInnerException<BrokerConnectionException, InvalidOperationException>();
-        }
-        finally
-        {
-            await _StopListeningIgnoringOutcomeAsync(listening, cts);
-        }
+        var act = async () => await listening.Task.Bounded(TimeSpan.FromSeconds(5));
+        await act.Should()
+            .ThrowAsync<BrokerConnectionException>()
+            .WithInnerException<BrokerConnectionException, InvalidOperationException>();
+        listening.Task.IsCompleted.Should().BeTrue();
     }
 
     [Fact]
     public async Task should_reset_failure_count_and_backoff_after_a_delivered_message_when_listening_async()
     {
-        // given — fail, deliver a message then fail: with a reset on the delivered message the streak never reaches
+        // Fail, deliver a message then fail: with a reset on the delivered message the streak never reaches
         // the cap of 2, so the listener must keep running instead of terminating.
         var timeProvider = new FakeTimeProvider();
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions { Servers = "nats://localhost:4222", MaxConsecutiveConsumeFailures = 2 }
-        );
-
-        var firstFailureLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondFailureLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var idled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var prematureTermination = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(
-            consumer,
+        var options = _Options(o => o.MaxConsecutiveConsumeFailures = 2);
+        var firstFailureLogged = _Tcs();
+        var secondFailureLogged = _Tcs();
+        var idled = _Tcs();
+        var prematureTermination = _Tcs();
+        var consumer = _Consumer(
             (index, token) =>
                 index switch
                 {
@@ -1650,138 +1192,53 @@ public sealed class NatsConsumerClientTests : TestBase
                 }
         );
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
-            timeProvider: timeProvider
-        )
-        {
-            OnMessageCallback = (_, _) => Task.CompletedTask,
-            OnLogCallback = args =>
+        await using var client = _CreateClient(
+            options: options,
+            consumer: consumer,
+            timeProvider: timeProvider,
+            onMessage: (_, _) => Task.CompletedTask,
+            onLog: args =>
             {
-                if (args.LogType == MqLogType.ExceptionReceived)
-                {
-                    if (args.Reason?.Contains("boom-1", StringComparison.Ordinal) == true)
-                    {
-                        firstFailureLogged.TrySetResult();
-                    }
-                    else if (args.Reason?.Contains("boom-2", StringComparison.Ordinal) == true)
-                    {
-                        secondFailureLogged.TrySetResult();
-                    }
-                }
-
-                if (
-                    args.LogType == MqLogType.ConnectError
-                    && args.Reason?.Contains("consecutively", StringComparison.Ordinal) == true
-                )
-                {
-                    prematureTermination.TrySetResult();
-                }
-            },
-        };
-        await client.SubscribeAsync(["orders"], AbortToken);
-        using var cts = new CancellationTokenSource();
-
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            // when — first failure, then release its backoff so the delivered message and second failure run
-            await firstFailureLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            timeProvider.Advance(TimeSpan.FromSeconds(5));
-            await secondFailureLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            timeProvider.Advance(TimeSpan.FromSeconds(2));
-
-            // then — the loop reached the idle third consume after only the initial backoff, proving both the
-            // failure streak and the retry delay reset on the delivered message
-            await idled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            prematureTermination.Task.IsCompleted.Should().BeFalse("the streak reset on the delivered message");
-            listening.IsCompleted.Should().BeFalse();
-        }
-        finally
-        {
-            await _StopListeningAsync(listening, cts);
-        }
-    }
-
-    [Fact]
-    public async Task should_terminate_after_max_consecutive_consumer_bind_failures_when_listening_async()
-    {
-        var timeProvider = new FakeTimeProvider();
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions { Servers = "nats://localhost:4222", MaxConsecutiveConsumeFailures = 2 }
-        );
-        var firstFailureLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var terminationLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var bindFailure = new InvalidOperationException("bind failed");
-
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromException<INatsJSConsumer>(bindFailure),
-            timeProvider: timeProvider
-        )
-        {
-            OnLogCallback = args =>
-            {
-                if (
-                    args.LogType == MqLogType.ExceptionReceived
-                    && args.Reason?.Contains("bind failed", StringComparison.Ordinal) == true
-                )
+                if (_MatchesLog(args, MqLogType.ExceptionReceived, "boom-1"))
                 {
                     firstFailureLogged.TrySetResult();
                 }
-
-                if (
-                    args.LogType == MqLogType.ConnectError
-                    && args.Reason?.Contains("consecutively", StringComparison.Ordinal) == true
-                )
+                else if (_MatchesLog(args, MqLogType.ExceptionReceived, "boom-2"))
                 {
-                    terminationLogged.TrySetResult();
+                    secondFailureLogged.TrySetResult();
                 }
-            },
-        };
-        await client.SubscribeAsync(["orders"], AbortToken);
-        using var cts = new CancellationTokenSource();
 
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await firstFailureLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            timeProvider.Advance(TimeSpan.FromSeconds(2));
-            await terminationLogged.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+                if (_MatchesLog(args, MqLogType.ConnectError, "consecutively"))
+                {
+                    prematureTermination.TrySetResult();
+                }
+            }
+        );
 
-            var act = async () => await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await act.Should()
-                .ThrowAsync<BrokerConnectionException>()
-                .WithInnerException<BrokerConnectionException, InvalidOperationException>();
-            listening.IsCompleted.Should().BeTrue("the startup failure must fault the listener");
-        }
-        finally
-        {
-            await _StopListeningIgnoringOutcomeAsync(listening, cts);
-        }
+        await using var listening = await _StartListeningAsync(client, ["orders"]);
+        // First failure, then release its backoff so the delivered message and second failure run.
+        await firstFailureLogged.Task.Bounded(TimeSpan.FromSeconds(5));
+        timeProvider.Advance(TimeSpan.FromSeconds(5));
+        await secondFailureLogged.Task.Bounded(TimeSpan.FromSeconds(5));
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+
+        // The loop reached the idle third consume after only the initial backoff, proving both the
+        // failure streak and the retry delay reset on the delivered message.
+        await idled.Task.Bounded(TimeSpan.FromSeconds(5));
+        prematureTermination.Task.IsCompleted.Should().BeFalse("the streak reset on the delivered message");
+        listening.Task.IsCompleted.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_apply_tuned_consumer_limits_over_consumer_options_and_keep_the_provider_identity()
     {
-        // given — a host-wide ConsumerOptions callback and a consumer tuned with its own limits
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions
+        // A host-wide ConsumerOptions callback and a consumer tuned with its own limits.
+        var options = _Options(o =>
+            o.ConsumerOptions = config =>
             {
-                Servers = "nats://localhost:4222",
-                ConsumerOptions = config =>
-                {
-                    config.AckWait = TimeSpan.FromSeconds(10);
-                    config.MaxAckPending = 10;
-                    config.NumReplicas = 3;
-                },
+                config.AckWait = TimeSpan.FromSeconds(10);
+                config.MaxAckPending = 10;
+                config.NumReplicas = 3;
             }
         );
         var registry = Substitute.For<IConsumerRegistry>();
@@ -1811,46 +1268,16 @@ public sealed class NatsConsumerClientTests : TestBase
             ]);
         await using var services = new ServiceCollection().AddSingleton(registry).BuildServiceProvider();
 
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token));
-        var bound = new TaskCompletionSource<NATS.Client.JetStream.Models.ConsumerConfig>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var config = await _CaptureBoundConfigAsync(services, ["orders.created"], "orders-projection", options);
 
-        await using var client = new NatsConsumerClient(
-            "orders-projection",
-            1,
-            options,
-            services,
-            (_, config, _) =>
-            {
-                bound.TrySetResult(config);
-                return Task.FromResult(consumer);
-            }
-        );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-
-        using var cts = new CancellationTokenSource();
-
-        // when
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            var config = await bound.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-            // then — the consumer's own limits win, the callback fills the rest, and the identity stays the provider's
-            config.AckWait.Should().Be(TimeSpan.FromMinutes(2));
-            config.MaxDeliver.Should().Be(5);
-            config.InactiveThreshold.Should().Be(TimeSpan.FromDays(1));
-            config.MaxAckPending.Should().Be(10);
-            config.NumReplicas.Should().Be(3);
-            config.FilterSubject.Should().Be("headless.bus.orders.created");
-            config.DeliverPolicy.Should().Be(NATS.Client.JetStream.Models.ConsumerConfigDeliverPolicy.New);
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // The consumer's own limits win, the callback fills the rest, and the identity stays the provider's.
+        config.AckWait.Should().Be(TimeSpan.FromMinutes(2));
+        config.MaxDeliver.Should().Be(5);
+        config.InactiveThreshold.Should().Be(TimeSpan.FromDays(1));
+        config.MaxAckPending.Should().Be(10);
+        config.NumReplicas.Should().Be(3);
+        config.FilterSubject.Should().Be("headless.bus.orders.created");
+        config.DeliverPolicy.Should().Be(ConsumerConfigDeliverPolicy.New);
     }
 
     [Theory]
@@ -1875,176 +1302,112 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_terminate_for_a_rebuild_when_pulls_keep_missing_their_heartbeats()
     {
-        // given — NATS.Net reports missed heartbeats and keeps re-pulling, so the consume itself never fails
-        var options = MsOptions.Options.Create(
-            new NatsMessagingOptions { Servers = "nats://localhost:4222", MaxConsecutiveConsumeFailures = 2 }
-        );
+        // NATS.Net reports missed heartbeats and keeps re-pulling, so the consume itself never fails.
+        var options = _Options(o => o.MaxConsecutiveConsumeFailures = 2);
         var consumer = Substitute.For<INatsJSConsumer>();
         consumer
-            .ConsumeAsync(
-                Arg.Any<INatsDeserialize<ReadOnlyMemory<byte>>>(),
-                Arg.Any<NatsJSConsumeOpts?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call => _MissHeartbeats(call.Arg<NatsJSConsumeOpts?>()!, call.Arg<CancellationToken>()));
+            .ConsumeAsync(NatsRawSerializer<ReadOnlyMemory<byte>>.Default, default, AbortToken)
+            .ReturnsForAnyArgs(call => _MissHeartbeats(call.Arg<NatsJSConsumeOpts?>()!, call.Arg<CancellationToken>()));
 
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        )
-        {
-            OnLogCallback = _ => { },
-        };
-        await client.SubscribeAsync(["orders"], AbortToken);
-        using var cts = new CancellationTokenSource();
+        await using var client = _CreateClient(options: options, consumer: consumer, onLog: _ => { });
+        await using var listening = await _StartListeningAsync(client, ["orders"], ignoreOutcome: true);
 
-        // when
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            // then — the second missed heartbeat trips the cap, as a consume failure would
-            var act = async () => await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            await act.Should()
-                .ThrowAsync<BrokerConnectionException>()
-                .WithInnerException<BrokerConnectionException, TimeoutException>();
-        }
-        finally
-        {
-            await _StopListeningIgnoringOutcomeAsync(listening, cts);
-        }
+        // The second missed heartbeat trips the cap, as a consume failure would.
+        var act = async () => await listening.Task.Bounded(TimeSpan.FromSeconds(5));
+        await act.Should()
+            .ThrowAsync<BrokerConnectionException>()
+            .WithInnerException<BrokerConnectionException, TimeoutException>();
     }
 
     [Fact]
     public async Task should_hand_back_a_message_drained_after_pause_without_dispatching_it()
     {
-        // given — a message NATS.Net had buffered arrives after the pause cancelled the consume
+        // A message NATS.Net had buffered arrives after the pause cancelled the consume.
         var msg = _Message();
-        var consumeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        msg.NakAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                released.TrySetResult();
-                return ValueTask.CompletedTask;
-            });
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(
-            consumer,
+        var consumeStarted = _Tcs();
+        var released = _SignalOnNak(msg);
+        var consumer = _Consumer(
             (index, token) => index == 0 ? _DeliverAfterCancel(msg, consumeStarted, token) : _Deliver(token)
         );
 
         var dispatched = false;
-        await using var client = new NatsConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer)
-        )
-        {
-            OnMessageCallback = (_, _) =>
+        await using var client = _CreateClient(
+            consumer: consumer,
+            onMessage: (_, _) =>
             {
                 dispatched = true;
                 return Task.CompletedTask;
             },
-            OnLogCallback = _ => { },
-        };
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+            onLog: _ => { }
+        );
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await consumeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await consumeStarted.Task.Bounded(TimeSpan.FromSeconds(5));
 
-            // when
-            await client.PauseAsync(AbortToken);
-            await released.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await client.PauseAsync(AbortToken);
+        await released.Bounded(TimeSpan.FromSeconds(5));
 
-            // then — released at once with a plain NAK, so it redelivers now rather than after AckWait
-            await msg.Received(1).NakAsync(null, CancellationToken.None);
-            dispatched.Should().BeFalse();
-        }
-        finally
-        {
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // Released at once with a plain NAK, so it redelivers now rather than after AckWait.
+        await msg.Received(1).NakAsync(null, CancellationToken.None);
+        dispatched.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_report_a_running_delivery_in_progress_until_it_settles()
     {
-        // given — a handler that outlasts half the default 30 s AckWait
+        // A handler that outlasts half the default 30 s AckWait.
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var msg = _Message();
         var progressCount = 0;
-        msg.AckProgressAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        msg.AckProgressAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 Interlocked.Increment(ref progressCount);
                 return ValueTask.CompletedTask;
             });
-        var consumer = Substitute.For<INatsJSConsumer>();
-        _OnConsume(consumer, (_, token) => _Deliver(token, messages: msg));
 
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        NatsConsumerClient? client = null;
-        await using var owned = new NatsConsumerClient(
-            "test-group",
-            0,
-            _options,
-            _serviceProvider,
-            (_, _, _) => Task.FromResult(consumer),
+        var (blockHandler, handlerStarted, releaseHandler) = _BlockingHandler();
+        var settled = _Tcs();
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            consumer: _Consumer(msg),
             timeProvider: timeProvider
-        )
-        {
-            OnMessageCallback = async (_, sender) =>
+        );
+        client.AttachCallbacks(
+            async (message, sender) =>
             {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-                await client!.CommitAsync(sender, CancellationToken.None);
+                await blockHandler(message, sender);
+                await client.CommitAsync(sender, CancellationToken.None);
                 settled.TrySetResult();
             },
-            OnLogCallback = _ => { },
-        };
-        client = owned;
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+            _ => { }
+        );
 
-        using var cts = new CancellationTokenSource();
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
-        try
-        {
-            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
 
-            // when — the clock passes half the AckWait while the handler runs
-            await timeProvider.AdvanceUntilAsync(
-                () => Volatile.Read(ref progressCount) > 0,
-                TimeSpan.FromSeconds(30),
-                AbortToken
-            );
+        // The clock passes half the AckWait while the handler runs.
+        await timeProvider.AdvanceUntilAsync(
+            () => Volatile.Read(ref progressCount) > 0,
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
 
-            releaseHandler.TrySetResult();
-            await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-            var progressAtSettlement = Volatile.Read(ref progressCount);
+        releaseHandler.TrySetResult();
+        await settled.Task.Bounded(TimeSpan.FromSeconds(5));
+        var progressAtSettlement = Volatile.Read(ref progressCount);
 
-            // A progress loop that outlived the acknowledgement reports on this advance: the fake clock fires its due
-            // timer inline, and the loop reaches the delivery without yielding.
-            timeProvider.Advance(TimeSpan.FromMinutes(2));
+        // A progress loop that outlived the acknowledgement reports on this advance: the fake clock fires its due
+        // timer inline, and the loop reaches the delivery without yielding.
+        timeProvider.Advance(TimeSpan.FromMinutes(2));
 
-            // then — progress stopped with the acknowledgement, which reached the delivery behind the token
-            Volatile.Read(ref progressCount).Should().Be(progressAtSettlement);
-            await msg.Received(1).AckAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
-        }
-        finally
-        {
-            releaseHandler.TrySetResult();
-            await _StopListeningAsync(listeningTask, cts);
-        }
+        // Progress stopped with the acknowledgement, which reached the delivery behind the token.
+        Volatile.Read(ref progressCount).Should().Be(progressAtSettlement);
+        await msg.ReceivedWithAnyArgs(1).AckAsync(default, AbortToken);
     }
 
     [Theory]
@@ -2056,19 +1419,37 @@ public sealed class NatsConsumerClientTests : TestBase
     [InlineData("not-a-version", false)]
     public void should_send_a_terminate_reason_only_to_a_server_that_parses_it(string? serverVersion, bool sent)
     {
-        var reason = NatsConsumerClient.TerminateReason(
-            serverVersion,
-            "malformed headless envelope: InvalidDataException"
-        );
+        const string expected = "malformed headless envelope: InvalidDataException";
+        NatsConsumerClient.TerminateReason(serverVersion, expected).Should().Be(sent ? expected : null);
+    }
 
-        if (sent)
-        {
-            reason.Should().Be("malformed headless envelope: InvalidDataException");
-        }
-        else
-        {
-            reason.Should().BeNull();
-        }
+    [Fact]
+    public async Task should_cancel_each_receive_lease_with_its_own_token_when_leases_overlap()
+    {
+        // Two listeners hold leases at once, each linked to its own stopping token.
+        await using var client = _CreateClient();
+        using var firstStop = new CancellationTokenSource();
+        using var secondStop = new CancellationTokenSource();
+        using var first = client.AcquireReceiveLease(firstStop.Token);
+        using var second = client.AcquireReceiveLease(secondStop.Token);
+
+        await firstStop.CancelAsync();
+
+        // The earlier lease still cancels, though a later one linked another token.
+        first.Token.IsCancellationRequested.Should().BeTrue();
+        second.Token.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_every_held_receive_lease_when_pause_async()
+    {
+        await using var client = _CreateClient();
+        using var stop = new CancellationTokenSource();
+        using var lease = client.AcquireReceiveLease(stop.Token);
+
+        await client.PauseAsync(AbortToken);
+
+        lease.Token.IsCancellationRequested.Should().BeTrue();
     }
 
     // Reports a missed heartbeat on every pull, as NATS.Net does when the server goes silent, and ends with whatever the
@@ -2095,64 +1476,25 @@ public sealed class NatsConsumerClientTests : TestBase
     )
     {
         started.TrySetResult();
-
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            // Draining: the buffered message still comes through.
-        }
-
+        await _WaitUntilCanceledAsync(cancellationToken);
         yield return buffered;
     }
 
-    [Fact]
-    public async Task should_cancel_each_receive_lease_with_its_own_token_when_leases_overlap()
-    {
-        // given — two listeners hold leases at once, each linked to its own stopping token
-        await using var client = _CreateClient("test-group");
-        using var firstStop = new CancellationTokenSource();
-        using var secondStop = new CancellationTokenSource();
-        using var first = client.AcquireReceiveLease(firstStop.Token);
-        using var second = client.AcquireReceiveLease(secondStop.Token);
-
-        // when
-        await firstStop.CancelAsync();
-
-        // then — the earlier lease still cancels, though a later one linked another token
-        first.Token.IsCancellationRequested.Should().BeTrue();
-        second.Token.IsCancellationRequested.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_cancel_every_held_receive_lease_when_pause_async()
-    {
-        await using var client = _CreateClient("test-group");
-        using var stop = new CancellationTokenSource();
-        using var lease = client.AcquireReceiveLease(stop.Token);
-
-        await client.PauseAsync(AbortToken);
-
-        lease.Token.IsCancellationRequested.Should().BeTrue();
-    }
-
     // Stands in for INatsJSConsumer.ConsumeAsync: each call is one consume, given its zero-based index and its token.
-    private static void _OnConsume(
-        INatsJSConsumer consumer,
+    private static INatsJSConsumer _Consumer(
         Func<int, CancellationToken, IAsyncEnumerable<INatsJSMsg<ReadOnlyMemory<byte>>>> consume
     )
     {
+        var consumer = Substitute.For<INatsJSConsumer>();
         var calls = 0;
         consumer
-            .ConsumeAsync(
-                Arg.Any<INatsDeserialize<ReadOnlyMemory<byte>>>(),
-                Arg.Any<NatsJSConsumeOpts?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call => consume(Interlocked.Increment(ref calls) - 1, call.Arg<CancellationToken>()));
+            .ConsumeAsync(NatsRawSerializer<ReadOnlyMemory<byte>>.Default, default, AbortToken)
+            .ReturnsForAnyArgs(call => consume(Interlocked.Increment(ref calls) - 1, call.Arg<CancellationToken>()));
+        return consumer;
     }
+
+    private static INatsJSConsumer _Consumer(params INatsJSMsg<ReadOnlyMemory<byte>>[] messages) =>
+        _Consumer((_, token) => _Deliver(token, messages: messages));
 
     // Yields the messages, then idles like an empty pull until the token cancels, and ends quietly as a consume with
     // DrainOnCancel does.
@@ -2169,15 +1511,7 @@ public sealed class NatsConsumerClientTests : TestBase
         }
 
         idled?.TrySetResult();
-
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            drained?.TrySetResult();
-        }
+        await _WaitUntilCanceledAsync(cancellationToken, drained);
     }
 
     // Idles like an empty pull until the token cancels, then holds the drain open until the given task completes.
@@ -2189,19 +1523,24 @@ public sealed class NatsConsumerClientTests : TestBase
     )
     {
         idled.TrySetResult();
+        await _WaitUntilCanceledAsync(cancellationToken, draining);
+        await drainEnds.WaitAsync(AbortToken).Bounded();
+        yield break;
+    }
 
+    private static async Task _WaitUntilCanceledAsync(
+        CancellationToken cancellationToken,
+        TaskCompletionSource? onCancel = null
+    )
+    {
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
         catch (OperationCanceledException)
         {
-            draining.TrySetResult();
+            onCancel?.TrySetResult();
         }
-
-        await drainEnds.WaitAsync(AbortToken).Bounded();
-
-        yield break;
     }
 
     // Yields the messages, then fails the consume.
@@ -2218,57 +1557,192 @@ public sealed class NatsConsumerClientTests : TestBase
         await Task.FromException(failure);
     }
 
-    private static INatsJSMsg<ReadOnlyMemory<byte>> _Message(NatsHeaders? headers = null)
+    private static INatsJSMsg<ReadOnlyMemory<byte>> _Message(NatsHeaders? headers = null, string? subject = null)
     {
         var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
         msg.Data.Returns(new ReadOnlyMemory<byte>("test"u8.ToArray()));
         msg.Headers.Returns(headers ?? _CreateHeaders());
+        if (subject is not null)
+        {
+            msg.Subject.Returns(subject);
+        }
+
         return msg;
     }
 
-    private static NatsHeaders _CreateHeaders()
+    private static NatsHeaders _CreateHeaders() =>
+        new() { { Headers.MessageId, "msg-1" }, { Headers.MessageName, "TestEvent" } };
+
+    private static MsOptions.IOptions<NatsMessagingOptions> _Options(Action<NatsMessagingOptions> configure)
     {
-        return new NatsHeaders { { Headers.MessageId, "msg-1" }, { Headers.MessageName, "TestEvent" } };
+        var options = new NatsMessagingOptions { Servers = "nats://localhost:4222" };
+        configure(options);
+        return MsOptions.Options.Create(options);
     }
 
-    private NatsConsumerClient _CreateClient(string groupName, byte groupConcurrent = 1)
+    private static bool _MatchesLog(LogMessageEventArgs args, MqLogType logType, string text) =>
+        args.LogType == logType && args.Reason?.Contains(text, StringComparison.Ordinal) == true;
+
+    private static TaskCompletionSource _Tcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static TaskCompletionSource<T> _Tcs<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static Task _SignalOnNak(INatsJSMsg<ReadOnlyMemory<byte>> msg)
     {
-        return new NatsConsumerClient(groupName, groupConcurrent, _options, _serviceProvider);
+        var tcs = _Tcs();
+        msg.NakAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                tcs.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+        return tcs.Task;
     }
 
-    private async Task _StopListeningAsync(Task listeningTask, CancellationTokenSource cts)
+    private static (
+        Func<TransportMessage, object?, Task> Handler,
+        TaskCompletionSource Started,
+        TaskCompletionSource Release
+    ) _BlockingHandler()
     {
-        await cts.CancelAsync();
-
-        try
-        {
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            // Normal shutdown.
-        }
-    }
-
-    // Awaits the listening task within the using scope (so the resource-lifetime analyzer is satisfied) but
-    // observes any fault instead of re-throwing — used when the test has already asserted the terminal fault.
-    private static async Task _StopListeningIgnoringOutcomeAsync(Task listeningTask, CancellationTokenSource cts)
-    {
-        await cts.CancelAsync();
-        await listeningTask.ContinueWith(
-            static _ => { },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
+        var started = _Tcs();
+        var release = _Tcs();
+        return (
+            async (_, _) =>
+            {
+                started.TrySetResult();
+                await release.Task.Bounded();
+            },
+            started,
+            release
         );
+    }
+
+    private async Task<ConsumerConfig> _CaptureBoundConfigAsync(
+        IServiceProvider services,
+        IEnumerable<string> topics,
+        string groupName = "test-group",
+        MsOptions.IOptions<NatsMessagingOptions>? options = null
+    )
+    {
+        var consumer = _Consumer();
+        var bound = _Tcs<ConsumerConfig>();
+        await using var client = _CreateClient(
+            groupName,
+            options: options,
+            serviceProvider: services,
+            consumerFactory: (_, config, _) =>
+            {
+                bound.TrySetResult(config);
+                return Task.FromResult(consumer);
+            }
+        );
+        await using var listening = await _StartListeningAsync(client, topics);
+        return await bound.Task.Bounded(TimeSpan.FromSeconds(5));
+    }
+
+    private NatsConsumerClient _CreateClient(
+        string groupName = "test-group",
+        byte groupConcurrent = 1,
+        MsOptions.IOptions<NatsMessagingOptions>? options = null,
+        IServiceProvider? serviceProvider = null,
+        INatsJSConsumer? consumer = null,
+        Func<string, ConsumerConfig, CancellationToken, Task<INatsJSConsumer>>? consumerFactory = null,
+        MessageLane lane = MessageLane.Bus,
+        TimeProvider? timeProvider = null,
+        Func<NatsConnection, Task>? connect = null,
+        Func<NatsConnection, ValueTask>? disposeConnection = null,
+        Func<TransportMessage, object?, Task>? onMessage = null,
+        Action<LogMessageEventArgs>? onLog = null
+    )
+    {
+        var client = new NatsConsumerClient(
+            groupName,
+            groupConcurrent,
+            options ?? _options,
+            serviceProvider ?? _serviceProvider,
+            consumerFactory ?? (consumer is null ? null : (_, _, _) => Task.FromResult(consumer)),
+            lane,
+            timeProvider,
+            connect,
+            disposeConnection
+        );
+        if (onMessage is not null || onLog is not null)
+        {
+            client.AttachCallbacks(onMessage, onLog);
+        }
+
+        return client;
+    }
+
+    private static async Task<ListeningScope> _StartListeningAsync(
+        NatsConsumerClient client,
+        IEnumerable<string>? topics = null,
+        bool ignoreOutcome = false,
+        TaskCompletionSource? releaseOnDispose = null,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        if (topics is not null)
+        {
+            await client.SubscribeAsync(topics, cancellationToken ?? AbortToken);
+        }
+
+        return new ListeningScope(client, ignoreOutcome, releaseOnDispose);
+    }
+
+    private sealed class ListeningScope : IAsyncDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private readonly bool _ignoreOutcome;
+        private readonly TaskCompletionSource? _releaseOnDispose;
+
+        public ListeningScope(NatsConsumerClient client, bool ignoreOutcome, TaskCompletionSource? releaseOnDispose)
+        {
+            _ignoreOutcome = ignoreOutcome;
+            _releaseOnDispose = releaseOnDispose;
+            Task = client.ListeningAsync(TimeSpan.FromMilliseconds(50), _cts.Token).AsTask();
+        }
+
+        public Task Task { get; }
+
+        public CancellationToken Token => _cts.Token;
+
+        public Task CancelAsync() => _cts.CancelAsync();
+
+        public async ValueTask DisposeAsync()
+        {
+            _releaseOnDispose?.TrySetResult();
+            await _cts.CancelAsync();
+
+            if (_ignoreOutcome)
+            {
+                await Task.ContinueWith(
+                    static _ => { },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
+            else
+            {
+                try
+                {
+                    await Task.Bounded(TimeSpan.FromSeconds(5));
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    // Normal shutdown.
+                }
+            }
+
+            _cts.Dispose();
+        }
     }
 
     private sealed record ShardedOrder(string TenantId);
 
-    /// <summary>
-    /// Captures settlement-failure measurements recorded on the creating test's async flow only, so failures that
-    /// tests running in parallel record on the shared meter do not leak into the assertion.
-    /// </summary>
+    // Captures settlement-failure measurements on the creating test's async flow only, avoiding parallel test bleed.
     private sealed class SettlementFailureRecorder : IDisposable
     {
         private static readonly AsyncLocal<SettlementFailureRecorder?> _Current = new();
@@ -2300,12 +1774,7 @@ public sealed class NatsConsumerClientTests : TestBase
                         return;
                     }
 
-                    var tagMap = new Dictionary<string, object?>(StringComparer.Ordinal);
-                    foreach (var tag in tags)
-                    {
-                        tagMap[tag.Key] = tag.Value;
-                    }
-
+                    var tagMap = tags.ToArray().ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
                     for (var i = 0; i < value; i++)
                     {
                         _measurements.Enqueue(tagMap);

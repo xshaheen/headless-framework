@@ -48,10 +48,31 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     [Fact]
     public async Task should_detach_future_deliveries_but_allow_inflight_runtime_handler_to_finish()
     {
-        await using var provider = await _CreateStartedProviderAsync();
+        var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var provider = await _CreateStartedProviderAsync(timeProvider, useAsBackoffClock: true);
         var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
         var publisher = provider.GetRequiredService<IBus>();
         var probe = provider.GetRequiredService<BlockingRuntimeProbe>();
+
+        var secondObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var observerHandle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (context, _, _) =>
+            {
+                if (string.Equals(context.Message.Id, "second", StringComparison.Ordinal))
+                {
+                    secondObserved.TrySetResult();
+                }
+
+                return ValueTask.CompletedTask;
+            },
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.blocking",
+                Identity = "runtime.blocking.observer",
+                HandlerId = "runtime.blocking.observer",
+            },
+            AbortToken
+        );
 
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             probe.HandleAsync,
@@ -66,17 +87,21 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         );
 
         await probe.WaitUntilStartedAsync(AbortToken);
-        await handle.DisposeAsync();
+        while (timeProvider.TryTakeTimer(out _)) { }
+
+        var disposeTask = handle.DisposeAsync().AsTask();
+        await _AdvanceUntilCompletedAsync(disposeTask, timeProvider);
 
         await publisher.PublishAsync(
             new RuntimeMessage("second"),
             new PublishOptions { MessageName = "runtime.blocking", DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
+        // The sibling observer on the same Bus topic proves "second" cleared the outbox and broker fan-out.
+        await secondObserved.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         probe.Release();
         await probe.WaitUntilCompletedAsync(AbortToken);
-        await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
 
         probe.ProcessedMessageIds.Should().ContainSingle().Which.Should().Be("first");
     }
@@ -224,18 +249,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // The restart reads its remaining budget and then arms a timer for it, so one advance can land between the two
         // and leave the timer due past the advanced clock. Advance each time a timer is armed, well short of the
         // 30-second health check, until the restart observes its deadline.
-        for (var advanced = 0; advanced < 10 && !restartTask.IsCompleted; advanced++)
-        {
-            _ = await Task.WhenAny(restartTask, timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken));
-            if (restartTask.IsCompleted)
-            {
-                break;
-            }
-
-            timeProvider.Advance(TimeSpan.FromSeconds(2));
-        }
-
-        await restartTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await _AdvanceUntilCompletedAsync(restartTask, timeProvider);
 
         factory.ListenerCreateCount.Should().Be(1, "a timed-out old generation must fence replacement startup");
         factory.MaximumConcurrentListenerCount.Should().Be(1);
@@ -276,18 +290,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         await factory.WaitUntilInitialListenerShutdownAsync(AbortToken);
 
         // As above: advance each time a timer is armed until the restart observes its deadline.
-        for (var advanced = 0; advanced < 10 && !restartTask.IsCompleted; advanced++)
-        {
-            _ = await Task.WhenAny(restartTask, timeProvider.WaitForTimerAsync(TestContext.Current.CancellationToken));
-            if (restartTask.IsCompleted)
-            {
-                break;
-            }
-
-            timeProvider.Advance(TimeSpan.FromSeconds(2));
-        }
-
-        await restartTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await _AdvanceUntilCompletedAsync(restartTask, timeProvider);
 
         factory.ListenerCreateCount.Should().Be(1, "a timed-out old generation must fence replacement startup");
         factory.MaximumConcurrentListenerCount.Should().Be(1);
@@ -296,9 +299,28 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         factory.ReleaseInitialListenerShutdown();
     }
 
-    private async Task<ServiceProvider> _CreateStartedProviderAsync()
+    private static async Task _AdvanceUntilCompletedAsync(Task task, TimerSignalingFakeTimeProvider timeProvider)
     {
-        var provider = _CreateProvider();
+        for (var advanced = 0; advanced < 10 && !task.IsCompleted; advanced++)
+        {
+            _ = await Task.WhenAny(task, timeProvider.WaitForTimerAsync(AbortToken));
+            if (task.IsCompleted)
+            {
+                break;
+            }
+
+            timeProvider.Advance(TimeSpan.FromSeconds(2));
+        }
+
+        await task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+    }
+
+    private async Task<ServiceProvider> _CreateStartedProviderAsync(
+        TimeProvider? timeProvider = null,
+        bool useAsBackoffClock = false
+    )
+    {
+        var provider = _CreateProvider(timeProvider: timeProvider, useAsBackoffClock: useAsBackoffClock);
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         return provider;
     }
@@ -306,7 +328,8 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     private ServiceProvider _CreateProvider(
         IProcessingServer? additionalProcessor = null,
         IConsumerClientFactory? consumerClientFactory = null,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        bool useAsBackoffClock = false
     )
     {
         var services = new ServiceCollection();
@@ -342,6 +365,10 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         if (timeProvider is not null)
         {
             services.AddSingleton(timeProvider);
+            if (useAsBackoffClock)
+            {
+                services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, timeProvider);
+            }
         }
 
         return services.BuildServiceProvider();

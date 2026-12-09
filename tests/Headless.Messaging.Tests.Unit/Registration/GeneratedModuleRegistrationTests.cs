@@ -27,7 +27,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         var consumers = _Consumers(provider);
 
         // then
-        consumers.Should().HaveCount(4);
+        consumers.Should().HaveCount(5);
         var projection = consumers.Single(x => x.ConsumerType == typeof(Fixture.InvoiceProjection));
         projection.MessageType.Should().Be<Fixture.InvoiceIssued>();
         projection.Lane.Should().Be(MessageLane.Bus);
@@ -49,6 +49,14 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
                 (typeof(Fixture.LedgerEntryPosted), Fixture.LedgerProjection.Identity),
                 (typeof(Fixture.LedgerEntryReversed), Fixture.LedgerProjection.Identity),
             ]);
+
+        var orders = consumers.Single(x => x.ConsumerType == typeof(Fixture.OrderProjection));
+        orders.MessageType.Should().Be<Fixture.OrderPlaced>();
+        orders.Lane.Should().Be(MessageLane.Queue);
+        orders.ConsumerIdentity.Should().Be(Fixture.OrderProjection.Identity);
+        orders.IsBatch.Should().BeTrue();
+        orders.Dispatch.Should().BeNull();
+        consumers.Where(x => x.ConsumerType != typeof(Fixture.OrderProjection)).Should().OnlyContain(x => !x.IsBatch);
     }
 
     [Fact]
@@ -75,7 +83,8 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
                 Fixture.InvoiceProjection.Identity,
                 Fixture.IssueInvoice.Identity,
                 Fixture.LedgerProjection.Identity,
-                Fixture.LedgerProjection.Identity
+                Fixture.LedgerProjection.Identity,
+                Fixture.OrderProjection.Identity
             );
     }
 
@@ -155,6 +164,42 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
             .Calls.Should()
             .Equal("issue starting", "issued ORD-3 on Queue", "issue stopping");
     }
+
+    [Fact]
+    public async Task should_run_lifecycle_hooks_once_around_a_batch_handed_to_the_generated_batch_consumer()
+    {
+        // given
+        await using var provider = _BuildProvider(services =>
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+        );
+        var descriptor = _Descriptor(provider, Fixture.OrderProjection.Identity);
+        var batch = new ConsumeBatchContext<Fixture.OrderPlaced>
+        {
+            Messages = [_Member(new Fixture.OrderPlaced("ORD-1")), _Member(new Fixture.OrderPlaced("ORD-2"))],
+        };
+
+        // when
+        descriptor.Dispatch.Should().BeNull();
+        await descriptor.BatchDispatch!(provider, batch, AbortToken);
+
+        // then
+        provider
+            .GetRequiredService<Fixture.FixtureProbe>()
+            .Calls.Should()
+            .Equal("order batch starting", "projected batch ORD-1,ORD-2", "order batch stopping");
+    }
+
+    private static ConsumeContext<Fixture.OrderPlaced> _Member(Fixture.OrderPlaced message) =>
+        new()
+        {
+            Lane = MessageLane.Queue,
+            Message = message,
+            MessageId = message.OrderId,
+            CorrelationId = null,
+            Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            MessageName = "fixture.order-placed",
+        };
 
     private static ServiceProvider _BuildProvider(Action<IServiceCollection> configure)
     {

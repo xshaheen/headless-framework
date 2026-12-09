@@ -39,7 +39,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         // then
         await host.Consumer.WaitForCountAsync(2, _Wait, AbortToken);
         await _WaitForQueueDepthAsync(host.QueueName, 0);
-        var received = host.Consumer.Received.ToArray();
+        RawRunReceipt[] received = [.. host.Consumer.Received];
         received.Select(r => r.MessageId).Should().BeEquivalentTo([duplicateId, nextId]);
         received.Select(r => r.Value).Should().BeEquivalentTo(["first", "second"]);
 
@@ -50,36 +50,30 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         first.Timestamp.Should().Be(producedAt);
     }
 
-    [Fact]
-    public async Task should_terminally_reject_a_raw_delivery_without_a_message_id_and_never_run_the_handler()
+    [Theory]
+    [InlineData("""{"value":"anonymous"}""", false)]
+    [InlineData("{not json", true)]
+    public async Task should_terminally_reject_invalid_raw_delivery_without_running_handler(
+        string payload,
+        bool withMessageId
+    )
     {
         // given
         await using var host = await _StartHostAsync();
+        var messageId = withMessageId ? $"producer-{Guid.NewGuid():N}" : null;
 
         // when
-        await _PublishNativeAsync(host, """{"value":"anonymous"}""", messageId: null, producedAt: null);
+        await _PublishNativeAsync(host, payload, messageId);
 
         // then
         await _WaitForQueueDepthAsync("headless_dlq." + host.QueueName, 1);
         await _WaitForQueueDepthAsync(host.QueueName, 0);
-        host.Consumer.Received.Should().BeEmpty();
-    }
+        if (messageId is not null)
+        {
+            var poisoned = await _WaitForReceivedRowAsync(host, messageId);
+            poisoned.StatusName.Should().Be(StatusName.Failed);
+        }
 
-    [Fact]
-    public async Task should_poison_a_raw_delivery_with_a_malformed_body_without_redelivering_it()
-    {
-        // given
-        await using var host = await _StartHostAsync();
-        var messageId = $"producer-{Guid.NewGuid():N}";
-
-        // when
-        await _PublishNativeAsync(host, "{not json", messageId, producedAt: null);
-
-        // then
-        await _WaitForQueueDepthAsync("headless_dlq." + host.QueueName, 1);
-        await _WaitForQueueDepthAsync(host.QueueName, 0);
-        var poisoned = await _WaitForReceivedRowAsync(host, messageId);
-        poisoned.StatusName.Should().Be(StatusName.Failed);
         host.Consumer.Received.Should().BeEmpty();
     }
 
@@ -118,6 +112,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
             await provider.SetupResourcesAndBootstrapAsync(AbortToken);
             var host = new RawHost(
                 provider,
+                provider.GetRequiredService<RawRunConsumer>(),
                 name,
                 RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Queue),
                 RabbitMqPhysicalAddress.RoutingKey(MessageLane.Queue, name),
@@ -133,7 +128,12 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         }
     }
 
-    private async Task _PublishNativeAsync(RawHost host, string json, string? messageId, DateTimeOffset? producedAt)
+    private async Task _PublishNativeAsync(
+        RawHost host,
+        string json,
+        string? messageId = null,
+        DateTimeOffset? producedAt = null
+    )
     {
         var connection = await fixture.GetConnectionAsync();
         await using var channel = await connection.CreateChannelAsync(cancellationToken: AbortToken);
@@ -159,9 +159,8 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         );
     }
 
-    private async Task _WaitForConsumerAsync(string queueName)
-    {
-        await _WaitUntilAsync(
+    private Task _WaitForConsumerAsync(string queueName) =>
+        _WaitUntilAsync(
             async () =>
             {
                 if (!await fixture.QueueExistsAsync(queueName, AbortToken))
@@ -171,17 +170,14 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
 
                 var connection = await fixture.GetConnectionAsync();
                 await using var channel = await connection.CreateChannelAsync(cancellationToken: AbortToken);
-                var declared = await channel.QueueDeclarePassiveAsync(queueName, AbortToken);
-                return declared.ConsumerCount > 0;
+                return (await channel.QueueDeclarePassiveAsync(queueName, AbortToken)).ConsumerCount > 0;
             },
             $"queue '{queueName}' has a consumer"
         );
-    }
 
     // Counts ready and unacknowledged messages, so a delivery still being handled keeps the queue from reading empty.
-    private Task _WaitForQueueDepthAsync(string queueName, int expected)
-    {
-        return _WaitUntilAsync(
+    private Task _WaitForQueueDepthAsync(string queueName, int expected) =>
+        _WaitUntilAsync(
             async () =>
             {
                 var result = await fixture.Container.ExecAsync(
@@ -209,9 +205,8 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
             },
             $"queue '{queueName}' holds {expected} message(s)"
         );
-    }
 
-    private async Task<MessageView> _WaitForReceivedRowAsync(RawHost host, string messageId)
+    private static async Task<MessageView> _WaitForReceivedRowAsync(RawHost host, string messageId)
     {
         var monitoring = host.Services.GetRequiredService<IDataStorage>().GetMonitoringApi();
         MessageView? row = null;
@@ -246,30 +241,20 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
             _ => condition(),
             _Wait,
             TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken,
             conditionExpression: description
         );
 
-    private sealed class RawHost(
-        ServiceProvider services,
-        string messageName,
-        string exchange,
-        string routingKey,
-        string queueName
+    private sealed record RawHost(
+        ServiceProvider Services,
+        RawRunConsumer Consumer,
+        string MessageName,
+        string Exchange,
+        string RoutingKey,
+        string QueueName
     ) : IAsyncDisposable
     {
-        public IServiceProvider Services => services;
-
-        public RawRunConsumer Consumer { get; } = services.GetRequiredService<RawRunConsumer>();
-
-        public string MessageName => messageName;
-
-        public string Exchange => exchange;
-
-        public string RoutingKey => routingKey;
-
-        public string QueueName => queueName;
-
-        public ValueTask DisposeAsync() => services.DisposeAsync();
+        public ValueTask DisposeAsync() => Services.DisposeAsync();
     }
 
     public sealed record RawRun([property: JsonPropertyName("value")] string Value);
@@ -317,7 +302,6 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         public async Task WaitForCountAsync(int count, TimeSpan timeout, CancellationToken cancellationToken)
         {
             var reached = await _arrived.WaitUntilAsync(() => Received.Count >= count, timeout, cancellationToken);
-
             reached.Should().BeTrue("{0} message(s) should have been consumed within {1}", count, timeout);
         }
     }

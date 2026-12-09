@@ -2,17 +2,12 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
-using Headless.Context;
-using Headless.Coordination;
 using Headless.Fencing;
-using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Tests;
@@ -34,195 +29,121 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     protected abstract bool IsInjectedFailure(Exception exception);
 
     [Fact]
-    public virtual async Task transient_fault_before_commit_is_retried_and_commits_correct_durable_state()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        var fault = new ClaimFaultInterceptor(ClaimFaultPoint.Begin, failuresToInject: 1, CreateTransientClaimFailure);
-        using var logs = new RecordingLoggerProvider();
-        using var host = _BuildNativeClaimHost("deadlock-retry-a", fault, logs);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var job = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "deadlock-retry",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
-            };
-            await persistence.AddTimeJobsAsync([job], ct);
-            // The claim yields nothing, and never opens the transaction the fault fails, until the node holds a
-            // stamp owner, which the host does not guarantee by the time StartAsync returns.
-            await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(host, ct);
-            fault.Arm();
-
-            var claimed = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-
-            // The retry path really ran: the first scope failed, the second committed.
-            fault.InjectedFailureCount.Should().Be(1);
-            fault.AttemptCount.Should().Be(2);
-            _CountClaimRetries(logs).Should().Be(1);
-            claimed.Should().ContainSingle().Which.Id.Should().Be(job.Id);
-            claimed[0].Lease.Holder.Should().NotBeNullOrWhiteSpace();
-            var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
-            status.Should().Be((int)JobStatus.Queued);
-            JobsCoordinationFixtureExtensions.ActiveHolder(lease).Should().Be(claimed[0].Lease.Holder);
-            lease.ExpiresAt.Should().NotBeNull();
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    [Fact]
-    public virtual async Task transient_retries_are_bounded_and_the_driver_exception_propagates()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        var fault = new ClaimFaultInterceptor(
+    public virtual Task transient_fault_before_commit_is_retried_and_commits_correct_durable_state() =>
+        _WithArmedRetryScenarioAsync(
+            "deadlock-retry-a",
+            "deadlock-retry",
             ClaimFaultPoint.Begin,
-            failuresToInject: int.MaxValue,
-            CreateTransientClaimFailure
-        );
-        using var logs = new RecordingLoggerProvider();
-        using var host = _BuildNativeClaimHost("deadlock-retry-b", fault, logs);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var job = new TimeJobEntity
+            failuresToInject: 1,
+            async (persistence, jobId, fault, logs, ct) =>
             {
-                Id = Guid.NewGuid(),
-                Function = "deadlock-exhausted",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
-            };
-            await persistence.AddTimeJobsAsync([job], ct);
-            // The claim yields nothing, and never opens the transaction the fault fails, until the node holds a
-            // stamp owner, which the host does not guarantee by the time StartAsync returns.
-            await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(host, ct);
-            fault.Arm();
+                var claimed = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
 
-            var claim = async () => await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-
-            IsInjectedFailure((await claim.Should().ThrowAsync<Exception>()).Which).Should().BeTrue();
-            // One initial attempt plus the strategy's two retries — the budget is bounded, not infinite.
-            fault.InjectedFailureCount.Should().Be(3);
-            _CountClaimRetries(logs).Should().Be(2);
-            // The claim rolled back, so the row was never leased.
-            var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
-            status.Should().Be((int)JobStatus.Idle);
-            lease.Should().Be(default(RowLeaseSnapshot));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
+                // The retry path really ran: the first scope failed, the second committed.
+                fault.InjectedFailureCount.Should().Be(1);
+                fault.AttemptCount.Should().Be(2);
+                _CountClaimRetries(logs).Should().Be(1);
+                claimed.Should().ContainSingle().Which.Id.Should().Be(jobId);
+                claimed[0].Lease.Holder.Should().NotBeNullOrWhiteSpace();
+                var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(jobId, ct);
+                status.Should().Be((int)JobStatus.Queued);
+                JobsCoordinationFixtureExtensions.ActiveHolder(lease).Should().Be(claimed[0].Lease.Holder);
+                lease.ExpiresAt.Should().NotBeNull();
+            },
+            AbortToken
+        );
 
     [Fact]
-    public virtual async Task transient_fault_from_the_commit_is_not_retried_and_the_driver_exception_propagates()
-    {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        var fault = new ClaimFaultInterceptor(
-            ClaimFaultPoint.Commit,
-            failuresToInject: int.MaxValue,
-            CreateTransientClaimFailure
+    public virtual Task transient_retries_are_bounded_and_the_driver_exception_propagates() =>
+        // One initial attempt plus the strategy's two retries — the budget is bounded, not infinite.
+        _AssertFailedClaimRolledBackAsync(
+            "deadlock-retry-b",
+            "deadlock-exhausted",
+            ClaimFaultPoint.Begin,
+            expectedFailures: 3,
+            expectedRetries: 2,
+            AbortToken
         );
-        using var logs = new RecordingLoggerProvider();
-        using var host = _BuildNativeClaimHost("commit-fault", fault, logs);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var job = new TimeJobEntity
+    [Fact]
+    public virtual Task transient_fault_from_the_commit_is_not_retried_and_the_driver_exception_propagates() =>
+        // A commit fault may come from a claim the database already made durable, so it is never retried, even
+        // when the driver calls it transient.
+        _AssertFailedClaimRolledBackAsync(
+            "commit-fault",
+            "commit-fault",
+            ClaimFaultPoint.Commit,
+            expectedFailures: 1,
+            expectedRetries: 0,
+            AbortToken
+        );
+
+    private Task _AssertFailedClaimRolledBackAsync(
+        string nodeId,
+        string function,
+        ClaimFaultPoint point,
+        int expectedFailures,
+        int expectedRetries,
+        CancellationToken ct
+    ) =>
+        _WithArmedRetryScenarioAsync(
+            nodeId,
+            function,
+            point,
+            failuresToInject: int.MaxValue,
+            async (persistence, jobId, fault, logs, innerCt) =>
             {
-                Id = Guid.NewGuid(),
-                Function = "commit-fault",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
-            };
-            await persistence.AddTimeJobsAsync([job], ct);
-            // The claim yields nothing, and never opens the transaction the fault fails, until the node holds a
-            // stamp owner, which the host does not guarantee by the time StartAsync returns.
-            await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(host, ct);
-            fault.Arm();
+                var claim = async () => await persistence.QueueTimedOutTimeJobsAsync(innerCt).ToArrayAsync(innerCt);
 
-            var claim = async () => await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+                IsInjectedFailure((await claim.Should().ThrowAsync<Exception>()).Which).Should().BeTrue();
+                fault.InjectedFailureCount.Should().Be(expectedFailures);
+                _CountClaimRetries(logs).Should().Be(expectedRetries);
+                // The claim rolled back, so the row was never leased.
+                var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(jobId, innerCt);
+                status.Should().Be((int)JobStatus.Idle);
+                lease.Should().Be(default(RowLeaseSnapshot));
+            },
+            ct
+        );
 
-            // A commit fault may come from a claim the database already made durable, so it is never retried, even
-            // when the driver calls it transient.
-            IsInjectedFailure((await claim.Should().ThrowAsync<Exception>()).Which).Should().BeTrue();
-            fault.InjectedFailureCount.Should().Be(1);
-            _CountClaimRetries(logs).Should().Be(0);
-            // The injected fault fires before the real commit, so the claim rolled back.
-            // The claim rolled back, so the row was never leased.
-            var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(job.Id, ct);
-            status.Should().Be((int)JobStatus.Idle);
-            lease.Should().Be(default(RowLeaseSnapshot));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    /// <summary>
-    /// Mirrors the harness host wiring but keeps native SQL Server claiming ON while attaching an interceptor and a
-    /// log sink. <see cref="JobsCoordinationFixtureExtensions.BuildInterceptedHost" /> cannot be reused here: it
-    /// deliberately turns native claiming off, and the native claim scope is exactly what is under test.
-    /// </summary>
-    private IHost _BuildNativeClaimHost(string nodeId, IInterceptor interceptor, ILoggerProvider logs)
+    private async Task _WithArmedRetryScenarioAsync(
+        string nodeId,
+        string function,
+        ClaimFaultPoint point,
+        int failuresToInject,
+        Func<
+            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
+            Guid,
+            ClaimFaultInterceptor,
+            RecordingLoggerProvider,
+            CancellationToken,
+            Task
+        > verify,
+        CancellationToken ct
+    )
     {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Logging.AddProvider(logs);
-
-        builder.Services.AddHeadlessHostIdentity(options => options.HostName = nodeId);
-        builder.Services.AddHeadlessCoordination(setup =>
+        var fault = new ClaimFaultInterceptor(point, failuresToInject, CreateTransientClaimFailure);
+        using var logs = new RecordingLoggerProvider();
+        // The claim yields nothing, and never opens the transaction the fault fails, until the node holds a
+        // stamp owner, which waitForStampOwner guarantees before Arm().
+        await using var host = await fixture.StartHostAsync(
+            nodeId,
+            waitForStampOwner: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            configureServices: services => services.AddLogging(logging => logging.AddProvider(logs)),
+            cancellationToken: ct
+        );
+        var job = new TimeJobEntity
         {
-            fixture.ConfigureCoordination(setup);
-            setup.Configure(options =>
-            {
-                // No scenario here waits for a node to die, so these hosts run the steady profile: on the
-                // second-scale one, a heartbeat a loaded database stalls past 1.2 s drops the node's membership, and
-                // the claim under test then yields nothing without opening the transaction the fault fails.
-                options.ClusterName = JobsCoordinationFixtureExtensions.ClusterName;
-                options.HeartbeatInterval = JobsCoordinationFixtureExtensions.SteadyMembershipTimings.Heartbeat;
-                options.SuspicionThreshold = JobsCoordinationFixtureExtensions.SteadyMembershipTimings.Suspicion;
-                options.DeadThreshold = JobsCoordinationFixtureExtensions.SteadyMembershipTimings.Dead;
-                options.DeadRetentionWindow = JobsCoordinationFixtureExtensions.SteadyMembershipTimings.DeadRetention;
-                // Fence at DeadThreshold, where these hosts fenced before the margin existed: these hosts exercise
-                // claims and stamping, not the margin.
-                options.SelfFenceMargin = TimeSpan.Zero;
-                options.MembershipLostBehavior = MembershipLostBehavior.StopMembershipOnly;
-            });
-        });
+            Id = Guid.NewGuid(),
+            Function = function,
+            ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+        };
+        await host.Persistence.AddTimeJobsAsync([job], ct);
+        fault.Arm();
 
-        builder.Services.AddHeadlessJobs(options =>
-        {
-            options.DisableBackgroundServices();
-            options.AddModule<CoordinatedJobsModule>();
-            options.UseEntityFramework(ef =>
-            {
-                ef.UseJobsDbContext<JobsDbContext>(db =>
-                {
-                    fixture.ConfigureStore(db);
-                    db.AddInterceptors(interceptor);
-                });
-                fixture.ConfigureClaims(ef);
-            });
-        });
-
-        builder.Services.AddDeployStepsOnStartup();
-        return builder.Build();
+        await verify(host.Persistence, job.Id, fault, logs, ct);
     }
 
     private static int _CountClaimRetries(RecordingLoggerProvider logs) =>

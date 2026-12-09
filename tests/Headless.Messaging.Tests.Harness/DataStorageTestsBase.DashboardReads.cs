@@ -17,14 +17,14 @@ public abstract partial class DataStorageTestsBase
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
         var name = $"keyset-list-{Guid.NewGuid():N}";
-        var stored = new List<MediumMessage>();
+        List<MediumMessage> stored = [];
         for (var i = 0; i < 250; i++)
         {
             stored.Add(await storage.StoreMessageAsync(name, CreateMessage(), cancellationToken: AbortToken));
         }
 
         var query = new MessageListQuery { MessageType = MessageType.Publish, Name = name };
-        var seen = new List<Guid>();
+        List<Guid> seen = [];
         MessageListPosition? after = null;
         var pages = 0;
 
@@ -36,8 +36,7 @@ public abstract partial class DataStorageTestsBase
             after = page.Next;
             pages++;
 
-            var unread = stored.Where(message => !seen.Contains(message.StorageId)).Take(5).ToList();
-            foreach (var message in unread)
+            foreach (var message in stored.Where(message => !seen.Contains(message.StorageId)).Take(5).ToList())
             {
                 (
                     await storage.ChangePublishStateAsync(
@@ -104,6 +103,7 @@ public abstract partial class DataStorageTestsBase
         // given: two same-cause failures of one consumer, one of a second consumer, and one of a consumer whose
         // identity differs from the first only by a trailing space
         var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
         var fingerprint = $"v1:{Guid.NewGuid():N}";
         var consumer = $"groups-consumer-{Guid.NewGuid():N}";
         var other = consumer + "-other";
@@ -114,12 +114,10 @@ public abstract partial class DataStorageTestsBase
         await _FailReceivedAsync(storage, padded, fingerprint);
 
         // when
-        var groups = (await storage.GetMonitoringApi().GetFailureGroupsAsync(MessageType.Subscribe, null, AbortToken))
+        var groups = (await monitoring.GetFailureGroupsAsync(MessageType.Subscribe, null, AbortToken))
             .Where(group => string.Equals(group.FailureFingerprint, fingerprint, StringComparison.Ordinal))
             .ToList();
-        var oneConsumer = await storage
-            .GetMonitoringApi()
-            .GetFailureGroupsAsync(MessageType.Subscribe, consumer, AbortToken);
+        var oneConsumer = await monitoring.GetFailureGroupsAsync(MessageType.Subscribe, consumer, AbortToken);
 
         // then
         groups.Should().HaveCount(3);
@@ -137,6 +135,7 @@ public abstract partial class DataStorageTestsBase
     {
         // given: two published failures with one cause and one still waiting for a retry
         var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
         var fingerprint = $"v1:{Guid.NewGuid():N}";
         var name = $"groups-published-{Guid.NewGuid():N}";
         var ids = new Guid[3];
@@ -159,7 +158,7 @@ public abstract partial class DataStorageTestsBase
         }
 
         // when
-        var groups = (await storage.GetMonitoringApi().GetFailureGroupsAsync(MessageType.Publish, null, AbortToken))
+        var groups = (await monitoring.GetFailureGroupsAsync(MessageType.Publish, null, AbortToken))
             .Where(group => string.Equals(group.FailureFingerprint, fingerprint, StringComparison.Ordinal))
             .ToList();
 
@@ -169,14 +168,14 @@ public abstract partial class DataStorageTestsBase
         groups[0].ConsumerIdentity.Should().BeNull();
         groups[0].MessageType.Should().Be(MessageType.Publish);
 
-        if (storage.GetMonitoringApi() is IStorageIdMonitoringApi exact)
+        if (monitoring is IStorageIdMonitoringApi exact)
         {
             var views = await exact.GetMessageViewsAsync(
                 MessageType.Publish,
                 [ids[0], ids[2], Guid.NewGuid()],
                 AbortToken
             );
-            views.Select(static row => row.View.StorageId).Should().BeEquivalentTo(new[] { ids[0], ids[2] });
+            views.Select(static row => row.View.StorageId).Should().BeEquivalentTo([ids[0], ids[2]]);
             views
                 .Should()
                 .OnlyContain(row =>
@@ -199,17 +198,12 @@ public abstract partial class DataStorageTestsBase
         var second = await _AdmitTerminalInboxAsync(storage, consumer);
         var mark = await _SeedMarkerBeforeNowAsync(published: false, first.StorageId, second.StorageId);
         var late = await _AdmitTerminalInboxAsync(storage, consumer);
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.ReExecute,
-            Query = new MessageListQuery { MessageType = MessageType.Subscribe, ConsumerIdentity = consumer },
-            HighWaterMark = mark,
-        };
+        var scope = _InboxScope(MessageOperationKind.ReExecute, consumer, mark);
 
         // when: the Operation runs in chunks of one
         var count = await operations.CountOperationScopeAsync(scope, cancellationToken: AbortToken);
         var targets = await _ReadWholeScopeAsync(operations, scope, chunkSize: 1);
-        var applied = new List<InboxOperationResult>();
+        List<InboxOperationResult> applied = [];
         foreach (var target in targets)
         {
             applied.Add(await operations.ForceReprocessAsync(_OperatorRequest(target, "operator-a"), AbortToken));
@@ -255,12 +249,11 @@ public abstract partial class DataStorageTestsBase
         var operations = storage.GetInboxOperationsApi();
         var consumer = $"scope-race-{Guid.NewGuid():N}";
         await _AdmitTerminalInboxAsync(storage, consumer);
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.ReExecute,
-            Query = new MessageListQuery { MessageType = MessageType.Subscribe, ConsumerIdentity = consumer },
-            HighWaterMark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value,
-        };
+        var scope = _InboxScope(
+            MessageOperationKind.ReExecute,
+            consumer,
+            (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value
+        );
         var chunk = await operations.ReadOperationScopeAsync(scope, afterId: null, chunkSize: 10, AbortToken);
         var target = chunk.Targets.Should().ContainSingle().Which;
 
@@ -284,23 +277,14 @@ public abstract partial class DataStorageTestsBase
         var consumer = $"scope-delete-{Guid.NewGuid():N}";
         var kept = await _AdmitTerminalInboxAsync(storage, consumer);
         var deletable = await _AdmitTerminalInboxAsync(storage, consumer);
-        var hold = await operations.HoldAsync(
-            new InboxOperationRequest(
-                Guid.NewGuid(),
-                kept.InboxGeneration!.IncarnationId,
-                StatusName.Failed,
-                "keep for audit",
-                _Operator("operator-hold")
-            ),
-            AbortToken
+        (await operations.HoldAsync(_InboxOpRequest(kept, "operator-hold", "keep for audit"), AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.Applied);
+        var scope = _InboxScope(
+            MessageOperationKind.Delete,
+            consumer,
+            (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value
         );
-        hold.Outcome.Should().Be(InboxOperationOutcome.Applied);
-        var scope = new MessageOperationScope
-        {
-            Kind = MessageOperationKind.Delete,
-            Query = new MessageListQuery { MessageType = MessageType.Subscribe, ConsumerIdentity = consumer },
-            HighWaterMark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value,
-        };
 
         // when
         var targets = await _ReadWholeScopeAsync(operations, scope, chunkSize: 10);
@@ -318,24 +302,10 @@ public abstract partial class DataStorageTestsBase
         var actor = $"ledger-{Guid.NewGuid():N}";
         var generation = await _AdmitTerminalInboxAsync(storage, $"ledger-consumer-{Guid.NewGuid():N}");
         var other = await _AdmitTerminalInboxAsync(storage, $"ledger-consumer-{Guid.NewGuid():N}");
-        var request = new InboxOperationRequest(
-            Guid.NewGuid(),
-            generation.InboxGeneration!.IncarnationId,
-            StatusName.Failed,
-            "hold for review",
-            _Operator(actor)
-        );
+        var request = _InboxOpRequest(generation, actor, "hold for review");
         var applied = await operations.HoldAsync(request, AbortToken);
         var refused = await operations.HoldAsync(request with { OperationId = Guid.NewGuid() }, AbortToken);
-        await operations.HoldAsync(
-            request with
-            {
-                OperationId = Guid.NewGuid(),
-                ExpectedIncarnationId = other.InboxGeneration!.IncarnationId,
-                Authorization = _Operator(actor + "-other"),
-            },
-            AbortToken
-        );
+        await operations.HoldAsync(_InboxOpRequest(other, actor + "-other", "hold for review"), AbortToken);
         var viewer = _Viewer();
 
         // when
@@ -388,7 +358,7 @@ public abstract partial class DataStorageTestsBase
             .ContainSingle(receipt => receipt.OperationId == applied.OperationId)
             .Which;
         appliedReceipt.Outcome.Should().Be(InboxOperationOutcome.Applied);
-        appliedReceipt.IncarnationId.Should().Be(generation.InboxGeneration.IncarnationId);
+        appliedReceipt.IncarnationId.Should().Be(generation.InboxGeneration!.IncarnationId);
         appliedReceipt.Reason.Should().Be("hold for review");
         ledger.Items.Should().OnlyContain(receipt => receipt.Actor == actor);
         ledger.Items.Should().OnlyContain(static receipt => receipt.OperationType == MessagingOperationType.Hold);
@@ -412,13 +382,7 @@ public abstract partial class DataStorageTestsBase
         var operations = storage.GetInboxOperationsApi();
         var actor = $"no-reason-{Guid.NewGuid():N}";
         var generation = await _AdmitTerminalInboxAsync(storage, $"no-reason-consumer-{Guid.NewGuid():N}");
-        var request = new InboxOperationRequest(
-            Guid.NewGuid(),
-            generation.InboxGeneration!.IncarnationId,
-            StatusName.Failed,
-            "   ",
-            _Operator(actor)
-        );
+        var request = _InboxOpRequest(generation, actor, "   ");
 
         // when
         var result = await operations.HoldAsync(request, AbortToken);
@@ -430,7 +394,7 @@ public abstract partial class DataStorageTestsBase
         replay.IsReplay.Should().BeTrue();
         replay.Outcome.Should().Be(InboxOperationOutcome.Applied);
         var view = await operations.QueryAsync(
-            new InboxGenerationQuery { IncarnationId = generation.InboxGeneration.IncarnationId },
+            new InboxGenerationQuery { IncarnationId = generation.InboxGeneration!.IncarnationId },
             _Viewer(),
             AbortToken
         );
@@ -462,13 +426,7 @@ public abstract partial class DataStorageTestsBase
         var original = await _AdmitTerminalInboxAsync(storage, consumer);
         await _AdmitTerminalInboxAsync(storage, consumer);
         var replay = await operations.ForceReprocessAsync(
-            new InboxOperationRequest(
-                Guid.NewGuid(),
-                original.InboxGeneration!.IncarnationId,
-                StatusName.Failed,
-                Reason: null,
-                _Operator("generations-operator")
-            ),
+            _InboxOpRequest(original, "generations-operator", reason: null),
             AbortToken
         );
         replay.Outcome.Should().Be(InboxOperationOutcome.Applied);
@@ -491,7 +449,7 @@ public abstract partial class DataStorageTestsBase
         generations.Items.Should().HaveCount(2);
         generations.Items.Should().OnlyContain(item => item.MessageId == messageId);
         var first = generations.Items.Should().ContainSingle(item => item.ReplayParentIncarnationId == null).Which;
-        first.IncarnationId.Should().Be(original.InboxGeneration.IncarnationId);
+        first.IncarnationId.Should().Be(original.InboxGeneration!.IncarnationId);
         first.IsCurrentGeneration.Should().BeFalse();
         var second = generations.Items.Should().ContainSingle(item => item.ReplayParentIncarnationId != null).Which;
         second.IncarnationId.Should().Be(replay.ChildIncarnationId!.Value);
@@ -510,21 +468,11 @@ public abstract partial class DataStorageTestsBase
         var consumer = $"viewer-consumer-{Guid.NewGuid():N}";
         var held = await _AdmitTerminalInboxAsync(storage, consumer);
         var free = await _AdmitTerminalInboxAsync(storage, consumer);
-        (
-            await operations.HoldAsync(
-                new InboxOperationRequest(
-                    Guid.NewGuid(),
-                    held.InboxGeneration!.IncarnationId,
-                    StatusName.Failed,
-                    Reason: null,
-                    _Operator("viewer-test-operator")
-                ),
-                AbortToken
-            )
-        )
+        (await operations.HoldAsync(_InboxOpRequest(held, "viewer-test-operator", reason: null), AbortToken))
             .Outcome.Should()
             .Be(InboxOperationOutcome.Applied);
         var viewer = _Viewer();
+        var scheduledApi = storage.GetScheduledDeliveryOperationsApi();
 
         // when
         var heldCount = await operations.CountAsync(
@@ -543,12 +491,16 @@ public abstract partial class DataStorageTestsBase
                 },
                 cancellationToken: AbortToken
             );
-        var scheduled = await storage
-            .GetScheduledDeliveryOperationsApi()
-            .QueryAsync(new ScheduledDeliveryQuery { MessageName = consumer }, viewer, AbortToken);
-        var scheduledCount = await storage
-            .GetScheduledDeliveryOperationsApi()
-            .CountAsync(new ScheduledDeliveryQuery { MessageName = consumer }, viewer, cancellationToken: AbortToken);
+        var scheduled = await scheduledApi.QueryAsync(
+            new ScheduledDeliveryQuery { MessageName = consumer },
+            viewer,
+            AbortToken
+        );
+        var scheduledCount = await scheduledApi.CountAsync(
+            new ScheduledDeliveryQuery { MessageName = consumer },
+            viewer,
+            cancellationToken: AbortToken
+        );
         var write = async () =>
             await operations.HoldAsync(
                 new InboxOperationRequest(
@@ -568,6 +520,21 @@ public abstract partial class DataStorageTestsBase
         scheduledCount.Should().Be(new MessageCount(0, Capped: false));
         await write.Should().ThrowAsync<UnauthorizedAccessException>();
     }
+
+    private static MessageOperationScope _InboxScope(
+        MessageOperationKind kind,
+        string consumer,
+        DateTimeOffset highWaterMark
+    ) =>
+        new()
+        {
+            Kind = kind,
+            Query = new MessageListQuery { MessageType = MessageType.Subscribe, ConsumerIdentity = consumer },
+            HighWaterMark = highWaterMark,
+        };
+
+    private static InboxOperationRequest _InboxOpRequest(MediumMessage generation, string actor, string? reason) =>
+        new(Guid.NewGuid(), generation.InboxGeneration!.IncarnationId, StatusName.Failed, reason, _Operator(actor));
 
     private static async Task _FailReceivedAsync(IDataStorage storage, string consumer, string fingerprint)
     {
@@ -622,17 +589,21 @@ public abstract partial class DataStorageTestsBase
         await _CompleteInboxForReplayAsync(storage, child);
     }
 
-    private static async Task<List<MessageOperationTarget>> _ReadWholeScopeAsync(
+    private static Task<List<MessageOperationTarget>> _ReadWholeScopeAsync(
         IInboxOperationsApi operations,
         MessageOperationScope scope,
         int chunkSize
+    ) => _ReadWholeChunksAsync(after => operations.ReadOperationScopeAsync(scope, after, chunkSize, AbortToken));
+
+    private static async Task<List<MessageOperationTarget>> _ReadWholeChunksAsync(
+        Func<Guid?, ValueTask<MessageOperationChunk>> readChunkAsync
     )
     {
-        var targets = new List<MessageOperationTarget>();
+        List<MessageOperationTarget> targets = [];
         Guid? after = null;
         for (var chunks = 0; chunks < 50; chunks++)
         {
-            var chunk = await operations.ReadOperationScopeAsync(scope, after, chunkSize, AbortToken);
+            var chunk = await readChunkAsync(after);
             targets.AddRange(chunk.Targets);
             if (chunk.Next is not { } next)
             {

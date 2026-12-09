@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Runtime.ExceptionServices;
+using Headless.Fencing;
 using Headless.Messaging.Persistence;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
@@ -27,14 +29,156 @@ internal abstract class InboxTransactionRunner(
     {
         EnsureNoAmbientTransaction();
 
-        ExceptionDispatchInfo? attemptError;
+        var attemptError = await _ExecuteMarkingPreEntryFaultsAsync(
+                message.StorageId,
+                ct =>
+                    _RunAttemptAsync(
+                        message.StorageId,
+                        handler,
+                        async transaction =>
+                        {
+                            var completed = await storage
+                                .CompleteReceivedInboxAsync(message, transaction, CancellationToken.None)
+                                .ConfigureAwait(false);
+                            if (!completed)
+                            {
+                                throw new StaleInboxAttemptException(message.StorageId);
+                            }
+
+                            return () => storage.ProbeReceivedInboxCommitAsync(message, CancellationToken.None);
+                        },
+                        ct
+                    ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        attemptError?.Throw();
+    }
+
+    public async Task ExecuteBatchAsync(
+        IReadOnlyList<MediumMessage> messages,
+        Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureNoAmbientTransaction();
+
+        var storageId = messages[0].StorageId;
+        InboxBatchSettlement? settlement = null;
+        RowSnapshot[]? written = null;
+        var attemptError = await _ExecuteMarkingPreEntryFaultsAsync(
+                storageId,
+                ct =>
+                    _RunAttemptAsync(
+                        storageId,
+                        async (unitOfWork, token) =>
+                            settlement = await handler(unitOfWork, token).ConfigureAwait(false),
+                        transaction => _SettleBatchAsync(settlement!, transaction, snapshot => written = snapshot),
+                        ct
+                    ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (attemptError is not null)
+        {
+            // The writes rolled back, or may have: each row's message goes back to the lease and inbox attempt it held
+            // before them, so a release of the surviving rows is fenced on what the store still holds.
+            if (written is not null)
+            {
+                foreach (var row in written)
+                {
+                    row.Message.Lease = row.Lease;
+                    row.Message.InboxAttemptFence = row.Fence;
+                }
+            }
+
+            attemptError.Throw();
+        }
+    }
+
+    /// <summary>
+    /// Writes every row of a batch inside the attempt's transaction, completed rows first, and returns the probe that
+    /// tells a lost commit reply from a rollback.
+    /// </summary>
+    private async Task<Func<ValueTask<InboxCommitProbe>>> _SettleBatchAsync(
+        InboxBatchSettlement settlement,
+        DbTransaction transaction,
+        Action<RowSnapshot[]> recordWritten
+    )
+    {
+        recordWritten([
+            .. settlement.Completed.Select(static message => new RowSnapshot(
+                message,
+                message.Lease,
+                message.InboxAttemptFence
+            )),
+            .. settlement.Failed.Select(static change => new RowSnapshot(
+                change.Message,
+                change.Message.Lease,
+                change.Message.InboxAttemptFence
+            )),
+        ]);
+
+        if (settlement.Completed.Count > 0)
+        {
+            var completed = await storage
+                .CompleteReceivedInboxesAsync(settlement.Completed, transaction, CancellationToken.None)
+                .ConfigureAwait(false);
+            _ThrowIfAnyRefused(completed);
+        }
+
+        // With no completed row, nothing else the commit writes is visible outside it: a failure that keeps the lease
+        // for an immediate retry leaves the counters and status as the reservation set them. Each failed row then
+        // records a witness of its own, which the probe reads.
+        var witnessed = settlement.Completed.Count == 0;
+        IReadOnlyList<ReceiveRetryStateChange> failed = witnessed
+            ? [.. settlement.Failed.Select(static change => change with { SettleWitness = Guid.NewGuid() })]
+            : settlement.Failed;
+        if (failed.Count > 0)
+        {
+            var results = await storage
+                .ChangeReceiveRetryStatesAsync(failed, transaction, CancellationToken.None)
+                .ConfigureAwait(false);
+            _ThrowIfAnyRefused(results);
+        }
+
+        var probe = new ReceivedInboxBatchProbe
+        {
+            Completed =
+            [
+                .. settlement.Completed.Select(static message => message.InboxAttemptFence).OfType<InboxAttemptFence>(),
+            ],
+            Witnessed = witnessed
+                ? [.. failed.Select(static change => change.Message.InboxAttemptFence).OfType<InboxAttemptFence>()]
+                : [],
+        };
+
+        return () => storage.ProbeReceivedInboxBatchCommitAsync(probe, CancellationToken.None);
+    }
+
+    // A refused row may run again on another host, so the handler's writes must not commit beside the other rows.
+    private static void _ThrowIfAnyRefused(IReadOnlyList<ReceivedRowResult> results)
+    {
+        foreach (var result in results)
+        {
+            if (!result.IsApplied)
+            {
+                throw new StaleInboxAttemptException(result.StorageId);
+            }
+        }
+    }
+
+    private async Task<ExceptionDispatchInfo?> _ExecuteMarkingPreEntryFaultsAsync(
+        Guid storageId,
+        Func<CancellationToken, Task<ExceptionDispatchInfo?>> attempt,
+        CancellationToken cancellationToken
+    )
+    {
         try
         {
-            attemptError = await ExecuteWithPreEntryRetryAsync(
-                    ct => _RunAttemptAsync(message, handler, ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            return await ExecuteWithPreEntryRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
             when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -43,10 +187,8 @@ internal abstract class InboxTransactionRunner(
             // never ran. Marked here, outside the provider's retry wrapper, so an execution strategy still sees the
             // raw fault and can classify it as transient. A cancelled attempt stays a cancellation: the executor
             // writes nothing for a stopping dispatch.
-            throw new InboxAttemptNotStartedException(message.StorageId, exception);
+            throw new InboxAttemptNotStartedException(storageId, exception);
         }
-
-        attemptError?.Throw();
     }
 
     /// <summary>Begins the attempt's transaction and enlists an observed-mode unit of work over it.</summary>
@@ -68,9 +210,14 @@ internal abstract class InboxTransactionRunner(
         return attempt(cancellationToken);
     }
 
+    /// <summary>
+    /// One attempt: begin, enlist, run the handler, write the rows inside the transaction, commit, and settle an
+    /// ambiguous commit with the probe the row writes return.
+    /// </summary>
     private async Task<ExceptionDispatchInfo?> _RunAttemptAsync(
-        MediumMessage message,
+        Guid storageId,
         Func<IUnitOfWork, CancellationToken, Task> handler,
+        Func<DbTransaction, Task<Func<ValueTask<InboxCommitProbe>>>> settle,
         CancellationToken cancellationToken
     )
     {
@@ -95,13 +242,7 @@ internal abstract class InboxTransactionRunner(
             // completion stays fenced on the attempt's lease, so a lost lease still refuses it, and the
             // non-transactional tier's success write is uncancellable for the same reason.
             await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-            var completed = await storage
-                .CompleteReceivedInboxAsync(message, attempt.Transaction, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (!completed)
-            {
-                throw new StaleInboxAttemptException(message.StorageId);
-            }
+            var probe = await settle(attempt.Transaction).ConfigureAwait(false);
 
             try
             {
@@ -109,12 +250,9 @@ internal abstract class InboxTransactionRunner(
             }
             catch (Exception commitException)
             {
-                if (
-                    await storage.ProbeReceivedInboxCommitAsync(message, CancellationToken.None).ConfigureAwait(false)
-                    is InboxCommitProbe.Committed
-                )
+                if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
                 {
-                    await _CompleteAfterDurableCommitAsync(unitOfWork, message).ConfigureAwait(false);
+                    await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
                     return null;
                 }
 
@@ -125,29 +263,23 @@ internal abstract class InboxTransactionRunner(
                 }
                 catch (Exception rollbackException)
                 {
-                    if (
-                        await storage
-                            .ProbeReceivedInboxCommitAsync(message, CancellationToken.None)
-                            .ConfigureAwait(false) is InboxCommitProbe.Committed
-                    )
+                    if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
                     {
-                        await _CompleteAfterDurableCommitAsync(unitOfWork, message).ConfigureAwait(false);
+                        await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
                         return null;
                     }
 
                     return ExceptionDispatchInfo.Capture(
-                        new IndeterminateInboxCommitException(message.StorageId, commitException, rollbackException)
+                        new IndeterminateInboxCommitException(storageId, commitException, rollbackException)
                     );
                 }
 
-                return ExceptionDispatchInfo.Capture(
-                    new UncommittedInboxCommitException(message.StorageId, commitException)
-                );
+                return ExceptionDispatchInfo.Capture(new UncommittedInboxCommitException(storageId, commitException));
             }
 
             // Outside the commit's catch: a drain fault here is not a commit fault and must not be probed and
             // "completed" a second time.
-            await _CompleteAfterDurableCommitAsync(unitOfWork, message).ConfigureAwait(false);
+            await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
             return null;
         }
         catch (Exception exception) when (handlerEntered)
@@ -162,7 +294,7 @@ internal abstract class InboxTransactionRunner(
     // the enlisted callbacks. A drain fault must not turn a committed attempt into a retry that re-invokes the
     // consumer, so it is logged and the attempt reports success — the same policy as the unit-of-work runners; the
     // relay recovers any enlisted rows.
-    private async Task _CompleteAfterDurableCommitAsync(IUnitOfWork unitOfWork, MediumMessage message)
+    private async Task _CompleteAfterDurableCommitAsync(IUnitOfWork unitOfWork, Guid storageId)
     {
         try
         {
@@ -170,7 +302,10 @@ internal abstract class InboxTransactionRunner(
         }
         catch (Exception ex) when (unitOfWork.State == UnitOfWorkState.Completed)
         {
-            logger.InboxPostCommitDrainFaulted(ex, message.StorageId);
+            logger.InboxPostCommitDrainFaulted(ex, storageId);
         }
     }
+
+    /// <summary>A row's lease and inbox attempt as they were before the attempt's in-transaction write.</summary>
+    private sealed record RowSnapshot(MediumMessage Message, RowLeaseSnapshot Lease, InboxAttemptFence? Fence);
 }

@@ -219,11 +219,10 @@ internal sealed class HeadlessEntityModelConvention(ILogger logger)
             parameter,
             Expression.Constant(nameof(IDeleteAudit.IsDeleted))
         );
+        var filter = Expression.Lambda(Expression.Not(isDeleted), parameter);
 
-        type.Builder.HasQueryFilter(
-            HeadlessQueryFilters.NotDeletedFilter,
-            Expression.Lambda(Expression.Not(isDeleted), parameter)
-        );
+        HeadlessQueryFilterGuard.ThrowIfAppDeclared(type, HeadlessQueryFilters.NotDeletedFilter, filter, "soft-delete");
+        type.Builder.HasQueryFilter(HeadlessQueryFilters.NotDeletedFilter, filter);
     }
 
     // Declared properties only: a DateTime declared on a TPH-derived type is not among the root's properties, and

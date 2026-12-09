@@ -10,117 +10,144 @@ namespace Tests;
 /// <summary>Builder/DI behavior for reCAPTCHA: default resolution and the IConfiguration overload binding.</summary>
 public sealed class ReCaptchaSetupTests
 {
-    [Fact]
-    public void v3_default_resolves_unkeyed_and_as_v3_verifier()
+    [Theory]
+    [InlineData("action")]
+    [InlineData("config")]
+    [InlineData("factory")]
+    public void v3_default_overloads_configure_options_and_resolve(string mode)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV3(_ => { }));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaVerifier>().Should().BeAssignableTo<IReCaptchaV3Verifier>();
-        serviceProvider.GetRequiredService<IReCaptchaV3Verifier>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v3_action_overload_configures_options()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.UseReCaptchaV3(options =>
+        using var sp = _BuildProvider(builder =>
+        {
+            _ = mode switch
             {
-                options.SiteKey = "act-key";
-                options.SiteSecret = "act-secret";
-            })
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var options = serviceProvider
-            .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-            .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        options.SiteKey.Should().Be("act-key");
-        options.SiteSecret.Should().Be("act-secret");
-    }
-
-    [Fact]
-    public void v3_configuration_overload_binds_the_section()
-    {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
+                "action" => builder.UseReCaptchaV3(o =>
                 {
-                    ["Headless:Captcha:ReCaptchaV3:SiteKey"] = "cfg-key",
-                    ["Headless:Captcha:ReCaptchaV3:SiteSecret"] = "cfg-secret",
-                    ["Headless:Captcha:ReCaptchaV3:VerifyBaseUrl"] = "https://example.test/",
-                }
-            )
-            .Build();
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                }),
+                "config" => builder.UseReCaptchaV3(_Section("ReCaptchaV3", "k", "s", "https://example.test/")),
+                "factory" => builder.UseReCaptchaV3(
+                    (o, _) =>
+                    {
+                        o.SiteKey = "k";
+                        o.SiteSecret = "s";
+                    }
+                ),
+                _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+            };
+        });
 
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.UseReCaptchaV3(configuration.GetSection("Headless:Captcha:ReCaptchaV3"))
-        );
+        sp.GetRequiredService<ICaptchaVerifier>().Should().BeAssignableTo<IReCaptchaV3Verifier>();
+        sp.GetRequiredService<IReCaptchaV3Verifier>().Should().NotBeNull();
 
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var options = serviceProvider
-            .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-            .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        options.SiteKey.Should().Be("cfg-key");
-        options.SiteSecret.Should().Be("cfg-secret");
-        options.VerifyBaseUrl.Should().Be("https://example.test/");
-    }
-
-    [Fact]
-    public void missing_site_key_fails_options_validation()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV3(_Section("ReCaptchaV3", key: "", secret: "s")));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var act = () =>
-            serviceProvider
-                .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-                .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        act.Should().Throw<OptionsValidationException>();
-    }
-
-    [Fact]
-    public void missing_site_secret_fails_options_validation()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV3(_Section("ReCaptchaV3", key: "k", secret: "")));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var act = () =>
-            serviceProvider
-                .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-                .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        act.Should().Throw<OptionsValidationException>();
-    }
-
-    [Fact]
-    public void minimum_score_defaults_to_zero()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV3(_Section("ReCaptchaV3", key: "k", secret: "s")));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var options = serviceProvider
-            .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-            .Get(CaptchaConstants.ReCaptchaV3Provider);
-
+        var options = _Options(sp, CaptchaConstants.ReCaptchaV3Provider);
+        options.SiteKey.Should().Be("k");
+        options.SiteSecret.Should().Be("s");
         options.MinimumScore.Should().Be(0f);
         options.ExpectedAction.Should().BeNull();
         options.ExpectedHostName.Should().BeNull();
+
+        if (string.Equals(mode, "config", StringComparison.Ordinal))
+        {
+            options.VerifyBaseUrl.Should().Be("https://example.test/");
+        }
+    }
+
+    [Theory]
+    [InlineData("action")]
+    [InlineData("config")]
+    [InlineData("factory")]
+    public void v2_default_overloads_configure_options_and_resolve(string mode)
+    {
+        using var sp = _BuildProvider(builder =>
+        {
+            _ = mode switch
+            {
+                "action" => builder.UseReCaptchaV2(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                }),
+                "config" => builder.UseReCaptchaV2(_Section("ReCaptchaV2", "k", "s")),
+                "factory" => builder.UseReCaptchaV2(
+                    (o, _) =>
+                    {
+                        o.SiteKey = "k";
+                        o.SiteSecret = "s";
+                    }
+                ),
+                _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+            };
+        });
+
+        sp.GetRequiredService<ICaptchaVerifier>().Should().NotBeNull();
+        sp.GetService<IReCaptchaV3Verifier>().Should().BeNull();
+
+        var options = _Options(sp, CaptchaConstants.ReCaptchaV2Provider);
+        options.SiteKey.Should().Be("k");
+        options.SiteSecret.Should().Be("s");
+    }
+
+    [Theory]
+    [InlineData(true, "action")]
+    [InlineData(true, "config")]
+    [InlineData(true, "factory")]
+    [InlineData(false, "action")]
+    [InlineData(false, "config")]
+    [InlineData(false, "factory")]
+    public void named_overloads_resolve_by_name(bool isV3, string mode)
+    {
+        using var sp = _BuildProvider(builder =>
+            builder.AddNamed(
+                "named",
+                instance =>
+                {
+                    _ = (isV3, mode) switch
+                    {
+                        (true, "action") => instance.UseReCaptchaV3(static _ => { }),
+                        (true, "config") => instance.UseReCaptchaV3(_Section("ReCaptchaV3", "ck", "cs")),
+                        (true, "factory") => instance.UseReCaptchaV3(static (_, _) => { }),
+                        (false, "action") => instance.UseReCaptchaV2(static _ => { }),
+                        (false, "config") => instance.UseReCaptchaV2(_Section("ReCaptchaV2", "ck", "cs")),
+                        (false, "factory") => instance.UseReCaptchaV2(static (_, _) => { }),
+                        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+                    };
+                }
+            )
+        );
+
+        var verifier = sp.GetRequiredService<ICaptchaProvider>().GetVerifier("named");
+        if (isV3)
+        {
+            verifier.Should().BeAssignableTo<IReCaptchaV3Verifier>();
+        }
+        else
+        {
+            verifier.Should().NotBeNull();
+            verifier.Should().NotBeAssignableTo<IReCaptchaV3Verifier>();
+        }
+    }
+
+    [Theory]
+    [InlineData("", "s", null)]
+    [InlineData("k", "", null)]
+    [InlineData("k", "s", "not-a-url")]
+    [InlineData("k", "s", "http://captcha.example.com/")]
+    [InlineData("k", "s", "http://10.0.0.10/")]
+    [InlineData("k", "s", "https://user:password@captcha.example.com/")]
+    public void invalid_credentials_or_base_url_fail_options_validation(
+        string key,
+        string secret,
+        string? verifyBaseUrl
+    )
+    {
+        using var sp = _BuildProvider(builder =>
+            builder.UseReCaptchaV3(_Section("ReCaptchaV3", key, secret, verifyBaseUrl))
+        );
+
+        var act = () => _Options(sp, CaptchaConstants.ReCaptchaV3Provider);
+
+        act.Should().Throw<OptionsValidationException>();
     }
 
     [Theory]
@@ -134,8 +161,7 @@ public sealed class ReCaptchaSetupTests
         string? expectedHostName
     )
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
+        using var sp = _BuildProvider(builder =>
             builder.UseReCaptchaV3(options =>
             {
                 options.SiteKey = "k";
@@ -146,34 +172,7 @@ public sealed class ReCaptchaSetupTests
             })
         );
 
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var act = () =>
-            serviceProvider
-                .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-                .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        act.Should().Throw<OptionsValidationException>();
-    }
-
-    [Theory]
-    [InlineData("not-a-url")]
-    [InlineData("http://captcha.example.com/")]
-    [InlineData("http://10.0.0.10/")]
-    [InlineData("https://user:password@captcha.example.com/")]
-    public void unsafe_verify_base_url_fails_options_validation(string verifyBaseUrl)
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.UseReCaptchaV3(_Section("ReCaptchaV3", "k", "s", verifyBaseUrl))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var act = () =>
-            serviceProvider
-                .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-                .Get(CaptchaConstants.ReCaptchaV3Provider);
+        var act = () => _Options(sp, CaptchaConstants.ReCaptchaV3Provider);
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -184,144 +183,24 @@ public sealed class ReCaptchaSetupTests
     [InlineData("http://[::1]:5000/")]
     public void loopback_http_verify_base_url_passes_options_validation(string verifyBaseUrl)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
+        using var sp = _BuildProvider(builder =>
             builder.UseReCaptchaV3(_Section("ReCaptchaV3", "k", "s", verifyBaseUrl))
         );
 
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var options = serviceProvider
-            .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-            .Get(CaptchaConstants.ReCaptchaV3Provider);
-
-        options.VerifyBaseUrl.Should().Be(verifyBaseUrl);
+        _Options(sp, CaptchaConstants.ReCaptchaV3Provider).VerifyBaseUrl.Should().Be(verifyBaseUrl);
     }
 
-    [Fact]
-    public void v2_default_resolves_as_plain_captcha_verifier()
+    private static ServiceProvider _BuildProvider(Action<HeadlessCaptchaSetupBuilder> configure)
     {
         var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV2(_ => { }));
+        services.AddHeadlessCaptcha(configure);
 
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaVerifier>().Should().NotBeNull();
-        serviceProvider.GetService<IReCaptchaV3Verifier>().Should().BeNull();
+        return services.BuildServiceProvider();
     }
 
-    [Fact]
-    public void v3_service_provider_overload_resolves_verifier()
+    private static ReCaptchaOptions _Options(ServiceProvider sp, string provider)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV3((_, _) => { }));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<IReCaptchaV3Verifier>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v3_named_configuration_overload_resolves_by_name()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.AddNamed("v3-named", instance => instance.UseReCaptchaV3(_Section("ReCaptchaV3", "ck", "cs")))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider
-            .GetRequiredService<ICaptchaProvider>()
-            .GetVerifier("v3-named")
-            .Should()
-            .BeAssignableTo<IReCaptchaV3Verifier>();
-    }
-
-    [Fact]
-    public void v3_named_service_provider_overload_resolves_by_name()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.AddNamed("v3-sp", instance => instance.UseReCaptchaV3((_, _) => { }))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider
-            .GetRequiredService<ICaptchaProvider>()
-            .GetVerifier("v3-sp")
-            .Should()
-            .BeAssignableTo<IReCaptchaV3Verifier>();
-    }
-
-    [Fact]
-    public void v2_configuration_overload_binds_the_section()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.UseReCaptchaV2(_Section("ReCaptchaV2", "cfg-key", "cfg-secret"))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        var options = serviceProvider
-            .GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>()
-            .Get(CaptchaConstants.ReCaptchaV2Provider);
-
-        options.SiteKey.Should().Be("cfg-key");
-        options.SiteSecret.Should().Be("cfg-secret");
-        serviceProvider.GetRequiredService<ICaptchaVerifier>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v2_service_provider_overload_resolves_verifier()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder => builder.UseReCaptchaV2((_, _) => { }));
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaVerifier>().Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v2_named_action_overload_resolves_by_name()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.AddNamed("v2-named", instance => instance.UseReCaptchaV2(_ => { }))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaProvider>().GetVerifier("v2-named").Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v2_named_service_provider_overload_resolves_by_name()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.AddNamed("v2-sp", instance => instance.UseReCaptchaV2((_, _) => { }))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaProvider>().GetVerifier("v2-sp").Should().NotBeNull();
-    }
-
-    [Fact]
-    public void v2_named_configuration_overload_resolves_by_name()
-    {
-        var services = new ServiceCollection();
-        services.AddHeadlessCaptcha(builder =>
-            builder.AddNamed("v2-cfg", instance => instance.UseReCaptchaV2(_Section("ReCaptchaV2", "ck", "cs")))
-        );
-
-        using var serviceProvider = services.BuildServiceProvider();
-
-        serviceProvider.GetRequiredService<ICaptchaProvider>().GetVerifier("v2-cfg").Should().NotBeNull();
+        return sp.GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>().Get(provider);
     }
 
     private static IConfigurationSection _Section(

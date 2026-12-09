@@ -39,34 +39,25 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
         client.ArrivalName(RedisPhysicalAddress.BusStream("", "runs.other")).Should().BeNull();
     }
 
-    [Fact]
-    public void should_identify_an_entry_by_its_stream_and_id_with_no_producer_id()
+    [Theory]
+    [InlineData(_EntryId, true)]
+    [InlineData("18446744073709551615-0", false)]
+    public void should_derive_native_facts_from_stream_entry(string entryId, bool hasStoredAt)
     {
         // when
-        var facts = RedisConsumerClient.NativeFacts(_RawStream, _EntryId);
+        var facts = RedisConsumerClient.NativeFacts(_RawStream, entryId);
 
         // then
         facts.ProducerMessageId.Should().BeNull();
-        facts.PositionId.Should().Be($"redis:{_RawStream}:{_EntryId}");
-        facts.StoredAt.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(_StoredAtMs));
-    }
-
-    [Fact]
-    public void should_give_no_stored_time_when_the_entry_id_milliseconds_are_out_of_range()
-    {
-        // when
-        var facts = RedisConsumerClient.NativeFacts(_RawStream, "18446744073709551615-0");
-
-        // then
-        facts.PositionId.Should().Be($"redis:{_RawStream}:18446744073709551615-0");
-        facts.StoredAt.Should().BeNull();
+        facts.PositionId.Should().Be($"redis:{_RawStream}:{entryId}");
+        facts.StoredAt.Should().Be(hasStoredAt ? DateTimeOffset.FromUnixTimeMilliseconds(_StoredAtMs) : null);
     }
 
     [Fact]
     public async Task should_complete_a_raw_entry_that_has_only_a_body()
     {
         // given
-        var entry = new StreamEntry(_EntryId, [new NameValueEntry("body", """{"ok":true}"""u8.ToArray())]);
+        var entry = _Entry(body: """{"ok":true}"""u8.ToArray());
 
         // when
         var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
@@ -75,100 +66,100 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
         error.Should().BeNull();
         message.Should().NotBeNull();
         var expectedId = $"redis:{_RawStream}:{_EntryId}";
-        message!.Value.Headers[MessagingHeaders.MessageId].Should().Be(expectedId);
-        message!.Value.Headers[MessagingHeaders.MessageName].Should().Be(_RawName);
-        message!.Value.Headers[MessagingHeaders.ContractVersion].Should().Be("2");
-        message!.Value.Headers[MessagingHeaders.CorrelationId].Should().Be(expectedId);
-        message!.Value.Headers[MessagingHeaders.TransportAddress].Should().Be(_RawStream);
+        var delivered = message!.Value;
+        delivered.Headers[MessagingHeaders.MessageId].Should().Be(expectedId);
+        delivered.Headers[MessagingHeaders.MessageName].Should().Be(_RawName);
+        delivered.Headers[MessagingHeaders.ContractVersion].Should().Be("2");
+        delivered.Headers[MessagingHeaders.CorrelationId].Should().Be(expectedId);
+        delivered.Headers[MessagingHeaders.TransportAddress].Should().Be(_RawStream);
         DateTimeOffset
-            .Parse(message!.Value.Headers[MessagingHeaders.SentTime]!, CultureInfo.InvariantCulture)
+            .Parse(delivered.Headers[MessagingHeaders.SentTime]!, CultureInfo.InvariantCulture)
             .Should()
             .Be(DateTimeOffset.FromUnixTimeMilliseconds(_StoredAtMs));
-        message!.Value.Body.ToArray().Should().Equal("""{"ok":true}"""u8.ToArray());
+        delivered.Body.ToArray().Should().Equal("""{"ok":true}"""u8.ToArray());
     }
 
     [Fact]
     public async Task should_keep_the_headers_a_raw_entry_carries()
     {
         // given
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageId}}":"producer-1"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
+        var entry = _Entry(_HeadersJson(MessagingHeaders.MessageId, "producer-1"));
 
         // when
         var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
 
         // then
         error.Should().BeNull();
-        message!.Value.Headers[MessagingHeaders.MessageId].Should().Be("producer-1");
-        message!.Value.Headers[MessagingHeaders.MessageName].Should().Be(_RawName);
+        var delivered = message!.Value;
+        delivered.Headers[MessagingHeaders.MessageId].Should().Be("producer-1");
+        delivered.Headers[MessagingHeaders.MessageName].Should().Be(_RawName);
     }
 
-    [Fact]
-    public async Task should_reject_a_headerless_entry_when_its_route_is_not_raw()
+    [Theory]
+    [InlineData(false, null, true, typeof(RedisConsumeMissingHeadersException), null, null, true)]
+    [InlineData(
+        true,
+        $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}""",
+        true,
+        typeof(RedisConsumeInvalidHeadersException),
+        typeof(InvalidDataException),
+        $"The Redis delivery names message '{_StrictName}' but arrived on the address of '{_RawName}'.",
+        true
+    )]
+    [InlineData(
+        false,
+        $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}""",
+        true,
+        typeof(RedisConsumeInvalidHeadersException),
+        null,
+        "The Redis transport envelope is missing a required Messaging header.",
+        false
+    )]
+    [InlineData(
+        true,
+        "[1,2]",
+        true,
+        typeof(RedisConsumeInvalidHeadersException),
+        typeof(InvalidDataException),
+        "The Redis message headers could not be parsed.",
+        false
+    )]
+    [InlineData(true, null, false, typeof(RedisConsumeMissingBodyException), null, null, false)]
+    public async Task should_reject_invalid_stream_entry(
+        bool isRaw,
+        string? headersJson,
+        bool hasBody,
+        Type expectedExceptionType,
+        Type? expectedInnerType,
+        string? expectedInnerMessage,
+        bool assertAcked
+    )
     {
         // given
-        var entry = new StreamEntry(_EntryId, [new NameValueEntry("body", "{}"u8.ToArray())]);
+        var stream = isRaw ? _RawStream : _StrictStream;
+        var name = isRaw ? _RawName : _StrictName;
+        var entry = hasBody ? _Entry(headersJson) : new StreamEntry(_EntryId, [new NameValueEntry("payload", "{}")]);
 
         // when
-        var (message, error) = await _ConsumeAsync(_StrictStream, _StrictName, entry);
+        var (message, error) = await _ConsumeAsync(stream, name, entry);
 
         // then
         message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeMissingHeadersException>();
-        await _streams.Received(1).Ack(_StrictStream, "group", _EntryId, CancellationToken.None);
-    }
+        error!.Exception.Should().BeOfType(expectedExceptionType);
+        if (expectedInnerType is not null)
+        {
+            error.Exception.InnerException.Should().BeOfType(expectedInnerType);
+        }
 
-    [Fact]
-    public async Task should_reject_a_raw_entry_whose_header_names_another_contract()
-    {
-        // given
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
+        if (expectedInnerMessage is not null)
+        {
+            error.Exception.InnerException!.Message.Should().Be(expectedInnerMessage);
+        }
 
-        // when
-        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
-
-        // then
-        message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeInvalidHeadersException>();
-        error.Exception.InnerException.Should().BeOfType<InvalidDataException>();
-        error
-            .Exception.InnerException!.Message.Should()
-            .Be($"The Redis delivery names message '{_StrictName}' but arrived on the address of '{_RawName}'.");
-        await _streams.Received(1).Ack(_RawStream, "group", _EntryId, CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task should_report_the_missing_header_reason_when_a_strict_entry_has_no_message_id()
-    {
-        // given
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
-
-        // when
-        var (message, error) = await _ConsumeAsync(_StrictStream, _StrictName, entry);
-
-        // then
-        message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeInvalidHeadersException>();
-        error
-            .Exception.InnerException!.Message.Should()
-            .Be("The Redis transport envelope is missing a required Messaging header.");
+        if (assertAcked)
+        {
+            await _streams.Received(1).Ack(stream, "group", _EntryId, CancellationToken.None);
+        }
     }
 
     [Fact]
@@ -176,13 +167,7 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
     {
         // given
         var longId = new string('a', MessageOptions.MessageIdMaxLength + 1);
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageId}}":"{{longId}}"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
+        var entry = _Entry(_HeadersJson(MessagingHeaders.MessageId, longId));
 
         // when
         var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
@@ -198,16 +183,9 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
     [Fact]
     public async Task should_report_a_sanitized_and_bounded_reason_when_the_header_name_carries_control_characters()
     {
-        // given
-        // A JSON escape, so the parsed name carries a real line feed.
+        // given: a JSON escape so the parsed name carries a real line feed
         var hostileName = "evil\\u000Aforged-log-line" + new string('x', 2_000);
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageName}}":"{{hostileName}}"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
+        var entry = _Entry(_HeadersJson(MessagingHeaders.MessageName, hostileName));
 
         // when
         var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
@@ -221,49 +199,10 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_a_raw_entry_whose_headers_field_is_not_a_json_object()
-    {
-        // given
-        var entry = new StreamEntry(
-            _EntryId,
-            [new NameValueEntry("headers", "[1,2]"), new NameValueEntry("body", "{}"u8.ToArray())]
-        );
-
-        // when
-        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
-
-        // then
-        message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeInvalidHeadersException>();
-        error.Exception.InnerException.Should().BeOfType<InvalidDataException>();
-        error.Exception.InnerException!.Message.Should().Be("The Redis message headers could not be parsed.");
-    }
-
-    [Fact]
-    public async Task should_reject_a_raw_entry_without_a_body_field()
-    {
-        // given
-        var entry = new StreamEntry(_EntryId, [new NameValueEntry("payload", "{}")]);
-
-        // when
-        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry);
-
-        // then
-        message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeMissingBodyException>();
-    }
-
-    [Fact]
     public async Task should_let_the_custom_headers_builder_overwrite_wire_headers_but_not_the_address()
     {
         // given
-        var entry = new StreamEntry(
-            _EntryId,
-            [
-                new NameValueEntry("headers", $$"""{"{{MessagingHeaders.MessageId}}":"wire-id"}"""),
-                new NameValueEntry("body", "{}"u8.ToArray()),
-            ]
-        );
+        var entry = _Entry(_HeadersJson(MessagingHeaders.MessageId, "wire-id"));
         var options = new RedisMessagingOptions
         {
             CustomHeadersBuilder = (streamEntry, _) =>
@@ -278,32 +217,40 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
 
         // then
         error.Should().BeNull();
-        message!.Value.Headers[MessagingHeaders.MessageId].Should().Be($"built-{_EntryId}");
-        message!.Value.Headers[MessagingHeaders.TransportAddress].Should().Be(_RawStream);
+        var delivered = message!.Value;
+        delivered.Headers[MessagingHeaders.MessageId].Should().Be($"built-{_EntryId}");
+        delivered.Headers[MessagingHeaders.TransportAddress].Should().Be(_RawStream);
     }
 
     [Fact]
     public async Task should_leave_the_entry_pending_when_the_custom_headers_builder_throws()
     {
         // given: a builder whose lookup is briefly down must not cost the entry
-        var entry = new StreamEntry(_EntryId, [new NameValueEntry("body", "{}"u8.ToArray())]);
         var options = new RedisMessagingOptions
         {
             CustomHeadersBuilder = (_, _) => throw new TimeoutException("lookup of secret-header timed out"),
         };
 
         // when
-        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, entry, options);
+        var (message, error) = await _ConsumeAsync(_RawStream, _RawName, _Entry(), options);
 
         // then: the claim pass hands the unacknowledged entry out again
         message.Should().BeNull();
         error!.Exception.Message.Should().Contain(_EntryId).And.Contain(nameof(TimeoutException));
         error.Exception.Message.Should().NotContain("secret-header");
         error.Exception.InnerException.Should().BeNull();
-        await _streams
-            .DidNotReceive()
-            .Ack(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _streams.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
     }
+
+    private static StreamEntry _Entry(string? headersJson = null, byte[]? body = null)
+    {
+        var bodyEntry = new NameValueEntry("body", body ?? "{}"u8.ToArray());
+        return headersJson is not null
+            ? new(_EntryId, [new NameValueEntry("headers", headersJson), bodyEntry])
+            : new(_EntryId, [bodyEntry]);
+    }
+
+    private static string _HeadersJson(string name, string value) => $$"""{"{{name}}":"{{value}}"}""";
 
     private RedisConsumerClient _CreateClient(RedisMessagingOptions options, MessageLane lane = MessageLane.Queue)
     {
@@ -364,36 +311,14 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
     private void _SetupGroupReads(RedisStreamMessages pending)
     {
         _streams
-            .PollStreamsPendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages(pending));
+            .PollStreamsPendingMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(_Messages(pending));
         _streams
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
+            .PollStreamsStalePendingMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
+            .ReturnsForAnyArgs(_Messages());
         _streams
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
+            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(_Messages());
     }
 
     private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _Messages(

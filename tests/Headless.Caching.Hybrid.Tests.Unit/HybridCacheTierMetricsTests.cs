@@ -3,33 +3,32 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Headless.Caching;
-using Headless.Testing.Tests;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
-public sealed class HybridCacheTierMetricsTests : TestBase
+public sealed class HybridCacheTierMetricsTests : HybridCacheTestBase
 {
-    private readonly FakeTimeProvider _timeProvider = new();
-    private readonly List<object> _disposables = [];
-
-    protected override async ValueTask DisposeAsyncCore()
+    private (
+        HybridCache Cache,
+        InMemoryRemoteCacheAdapter L2,
+        IHybridCacheBackplane Backplane,
+        string CacheName
+    ) _CreateNamedCache(string prefix = "test", IInMemoryCache? l1 = null, CacheEventsConfig? eventsConfig = null)
     {
-        foreach (var disposable in _disposables)
+        // A unique cache name isolates this test's measurements from other parallel tests sharing the meter.
+        var cacheName = $"{prefix}-{Guid.NewGuid():N}";
+        var options = new HybridCacheOptions { CacheName = cacheName };
+
+        if (l1 is null)
         {
-            switch (disposable)
-            {
-                case IAsyncDisposable asyncDisposable:
-                    await asyncDisposable.DisposeAsync();
-                    break;
-                case IDisposable syncDisposable:
-                    syncDisposable.Dispose();
-                    break;
-            }
+            var (cache, _, l2, publisher) = CreateCache(options, eventsConfig: eventsConfig);
+            return (cache, l2, publisher, cacheName);
         }
 
-        _disposables.Clear();
-        await base.DisposeAsyncCore();
+        var customL2 = CreateRemoteAdapter();
+        var backplane = CreateNoopBackplane();
+        var customCache = CreateHybridCache(l1, customL2, options, backplane, eventsConfig: eventsConfig);
+        return (customCache, customL2, backplane, cacheName);
     }
 
     // A two-tier hybrid cache with a key present only in L2. GetOrAddAsync records requests with
@@ -38,26 +37,11 @@ public sealed class HybridCacheTierMetricsTests : TestBase
     public async Task should_attribute_l1_miss_and_l2_hit_per_tier_when_key_is_only_in_l2()
     {
         // given — a hybrid with an empty L1 and a value seeded only into the L2 backing store
-        var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2Backing = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2 = new InMemoryRemoteCacheAdapter(l2Backing);
-        var publisher = Substitute.For<IHybridCacheBackplane>();
-        publisher
-            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.CompletedTask);
-
-        // A unique cache name isolates this test's measurements from other parallel tests sharing the meter.
-        var cacheName = "test-" + Guid.NewGuid().ToString("N");
-        var hybridOptions = new HybridCacheOptions { CacheName = cacheName };
-        var cache = new HybridCache(l1, l2, publisher, hybridOptions, timeProvider: _timeProvider);
-        _disposables.Add(cache);
-        _disposables.Add(l1);
-        _disposables.Add(l2Backing);
-
+        var (cache, l2, _, cacheName) = _CreateNamedCache();
         var key = Faker.Random.AlphaNumeric(10);
         var value = Faker.Random.AlphaNumeric(6);
         var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) };
-        await l2Backing.UpsertEntryAsync(key, value, options, AbortToken);
+        await l2.UpsertEntryAsync(key, value, options, AbortToken);
 
         using var metrics = new MetricCollector();
         var factoryRan = false;
@@ -105,26 +89,7 @@ public sealed class HybridCacheTierMetricsTests : TestBase
     public async Task should_record_one_miss_per_tier_when_cold_get_or_add_runs_the_factory()
     {
         // given
-        var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2Backing = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2 = new InMemoryRemoteCacheAdapter(l2Backing);
-        var publisher = Substitute.For<IHybridCacheBackplane>();
-        publisher
-            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.CompletedTask);
-
-        var cacheName = "test-" + Guid.NewGuid().ToString("N");
-        var cache = new HybridCache(
-            l1,
-            l2,
-            publisher,
-            new HybridCacheOptions { CacheName = cacheName },
-            timeProvider: _timeProvider
-        );
-        _disposables.Add(cache);
-        _disposables.Add(l1);
-        _disposables.Add(l2Backing);
-
+        var (cache, _, _, cacheName) = _CreateNamedCache();
         var key = Faker.Random.AlphaNumeric(10);
         using var metrics = new MetricCollector();
 
@@ -138,8 +103,9 @@ public sealed class HybridCacheTierMetricsTests : TestBase
 
         // then
         result.Value.Should().Be("factory");
+        string[] tiers = ["l1", "l2"];
 
-        foreach (var tier in new[] { "l1", "l2" })
+        foreach (var tier in tiers)
         {
             metrics
                 .Count(
@@ -157,21 +123,7 @@ public sealed class HybridCacheTierMetricsTests : TestBase
     public async Task should_record_no_tier_metric_when_read_is_a_recheck()
     {
         // given
-        var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2Backing = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2 = new InMemoryRemoteCacheAdapter(l2Backing);
-        var cacheName = "test-" + Guid.NewGuid().ToString("N");
-        var cache = new HybridCache(
-            l1,
-            l2,
-            Substitute.For<IHybridCacheBackplane>(),
-            new HybridCacheOptions { CacheName = cacheName },
-            timeProvider: _timeProvider
-        );
-        _disposables.Add(cache);
-        _disposables.Add(l1);
-        _disposables.Add(l2Backing);
-
+        var (cache, _, _, cacheName) = _CreateNamedCache();
         using var metrics = new MetricCollector();
 
         // when
@@ -198,19 +150,7 @@ public sealed class HybridCacheTierMetricsTests : TestBase
         var l1 = Substitute.For<IInMemoryCache>();
         l1.GetAsync<string>(key, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<CacheValue<string>>(new CacheValue<string>("local", hasValue: true)));
-        var l2Backing = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2 = new InMemoryRemoteCacheAdapter(l2Backing);
-        var cacheName = "test-" + Guid.NewGuid().ToString("N");
-        var cache = new HybridCache(
-            l1,
-            l2,
-            Substitute.For<IHybridCacheBackplane>(),
-            new HybridCacheOptions { CacheName = cacheName },
-            timeProvider: _timeProvider,
-            eventsConfig: new CacheEventsConfig()
-        );
-        _disposables.Add(cache);
-        _disposables.Add(l2Backing);
+        var (cache, _, _, cacheName) = _CreateNamedCache(l1: l1, eventsConfig: new CacheEventsConfig());
 
         var memoryHits = 0;
         using var subscription = cache.Events.Memory!.Hit.AddHandler(_ => Interlocked.Increment(ref memoryHits));
@@ -248,28 +188,13 @@ public sealed class HybridCacheTierMetricsTests : TestBase
     public async Task should_publish_null_routing_name_and_report_user_cache_name_in_telemetry_when_default_hybrid()
     {
         // given — a default (unkeyed) hybrid where the user sets the public CacheName for telemetry purposes only
-        var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2Backing = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        var l2 = new InMemoryRemoteCacheAdapter(l2Backing);
-        var publisher = Substitute.For<IHybridCacheBackplane>();
-        publisher
-            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.CompletedTask);
-
-        var cacheName = "orders-" + Guid.NewGuid().ToString("N");
-        var hybridOptions = new HybridCacheOptions { CacheName = cacheName };
-        var cache = new HybridCache(l1, l2, publisher, hybridOptions, timeProvider: _timeProvider);
-        _disposables.Add(cache);
-        _disposables.Add(l1);
-        _disposables.Add(l2Backing);
-
+        var (cache, _, publisher, cacheName) = _CreateNamedCache(prefix: "orders");
         using var metrics = new MetricCollector();
 
         // when
         await cache.ClearAsync(AbortToken);
 
-        // then — the wire message carries the framework-owned routing identity (null for the default instance),
-        // never the user-set public CacheName
+        // then — wire message carries null routing identity, while telemetry reports the user-set CacheName
         await publisher
             .Received(1)
             .PublishAsync(
@@ -277,7 +202,6 @@ public sealed class HybridCacheTierMetricsTests : TestBase
                 Arg.Any<CancellationToken>()
             );
 
-        // and — the telemetry dimension still reports the user-set public CacheName
         metrics
             .Count(
                 "headless.cache.invalidations",
@@ -317,9 +241,8 @@ public sealed class HybridCacheTierMetricsTests : TestBase
             _listener.Start();
         }
 
-        public long Count(string instrumentName, params (string Key, string Value)[] requiredTags)
-        {
-            return _measurements
+        public long Count(string instrumentName, params (string Key, string Value)[] requiredTags) =>
+            _measurements
                 .Where(m =>
                     string.Equals(m.Name, instrumentName, StringComparison.Ordinal)
                     && requiredTags.All(rt =>
@@ -330,11 +253,7 @@ public sealed class HybridCacheTierMetricsTests : TestBase
                     )
                 )
                 .Sum(m => m.Value);
-        }
 
-        public void Dispose()
-        {
-            _listener.Dispose();
-        }
+        public void Dispose() => _listener.Dispose();
     }
 }

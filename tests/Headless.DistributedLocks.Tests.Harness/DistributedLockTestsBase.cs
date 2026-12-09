@@ -30,31 +30,21 @@ public abstract class DistributedLockTestsBase : TestBase
         );
     }
 
-    [Fact]
-    public virtual async Task should_lock_with_try_acquire()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_acquire_lock(bool useTryAcquire)
     {
         var lockProvider = GetLockProvider();
         var resource = Faker.Random.String2(3, 20);
-        await using var handle = await lockProvider.TryAcquireAsync(resource);
+        await using var handle = useTryAcquire
+            ? await lockProvider.TryAcquireAsync(resource, cancellationToken: AbortToken)
+            : await lockProvider.AcquireAsync(resource, cancellationToken: AbortToken);
 
         handle.Should().NotBeNull();
         handle.Resource.Should().Be(resource);
         handle.LeaseId.Should().NotBeNullOrEmpty();
-        handle.AcquiredAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(10));
-        handle.RenewalCount.Should().Be(0);
-        handle.TimeWaitedForLock.Should().BePositive();
-    }
-
-    [Fact]
-    public virtual async Task should_lock_with_acquire()
-    {
-        var lockProvider = GetLockProvider();
-        var resource = Faker.Random.String2(3, 20);
-        await using var handle = await lockProvider.AcquireAsync(resource);
-
-        handle.Resource.Should().Be(resource);
-        handle.LeaseId.Should().NotBeNullOrEmpty();
-        handle.AcquiredAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(10));
+        handle.AcquiredAt.Should().BeCloseTo(TimeProvider.GetUtcNow(), TimeSpan.FromSeconds(10));
         handle.RenewalCount.Should().Be(0);
         handle.TimeWaitedForLock.Should().BePositive();
     }
@@ -64,27 +54,35 @@ public abstract class DistributedLockTestsBase : TestBase
     {
         var lockProvider = GetLockProvider();
         var resource = Faker.Random.String2(3, 20);
-        var acquireTimeout = TimeSpan.FromSeconds(1);
-        var options = new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout };
+        var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(100) };
 
-        await using (var handle = await lockProvider.TryAcquireAsync(resource, options))
+        await using (var handle = await lockProvider.TryAcquireAsync(resource, options, AbortToken))
         {
             handle.Should().NotBeNull();
+            (await lockProvider.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
 
-            await Task.Run(async () =>
-            {
-                await using var handle2 = await lockProvider.TryAcquireAsync(resource, options);
+            await Task.Run(
+                async () =>
+                {
+                    await using var handle2 = await lockProvider.TryAcquireAsync(resource, options, AbortToken);
 
-                handle2.Should().BeNull();
-            });
+                    handle2.Should().BeNull();
+                },
+                AbortToken
+            );
         }
 
-        await Task.Run(async () =>
-        {
-            await using var handle = await lockProvider.TryAcquireAsync(resource, options);
+        (await lockProvider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
 
-            handle.Should().NotBeNull();
-        });
+        await Task.Run(
+            async () =>
+            {
+                await using var handle = await lockProvider.TryAcquireAsync(resource, options, AbortToken);
+
+                handle.Should().NotBeNull();
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -95,13 +93,15 @@ public abstract class DistributedLockTestsBase : TestBase
 
         await using var handle = await lockProvider.AcquireAsync(
             resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(1) }
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(1) },
+            AbortToken
         );
 
         var act = async () =>
             await lockProvider.AcquireAsync(
                 resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero }
+                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+                AbortToken
             );
 
         var assertion = await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
@@ -115,16 +115,19 @@ public abstract class DistributedLockTestsBase : TestBase
         var resource1 = Faker.Random.String2(3, 20);
         var resource2 = Faker.Random.String2(3, 20);
 
-        await using var handle = await lockProvider.TryAcquireAsync(resource1);
+        await using var handle = await lockProvider.TryAcquireAsync(resource1, cancellationToken: AbortToken);
 
         handle.Should().NotBeNull();
 
-        await Task.Run(async () =>
-        {
-            await using var handle2 = await lockProvider.TryAcquireAsync(resource2);
+        await Task.Run(
+            async () =>
+            {
+                await using var handle2 = await lockProvider.TryAcquireAsync(resource2, cancellationToken: AbortToken);
 
-            handle2.Should().NotBeNull();
-        });
+                handle2.Should().NotBeNull();
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -132,17 +135,14 @@ public abstract class DistributedLockTestsBase : TestBase
     {
         var lockProvider = GetLockProvider();
         var (first, second) = CompositeTestResources.CreatePair();
-        var handle = await lockProvider.AcquireAllAsync([second, first, second], cancellationToken: AbortToken);
 
-        try
+        await using (
+            var handle = await lockProvider.AcquireAllAsync([second, first, second], cancellationToken: AbortToken)
+        )
         {
             handle.Resource.Should().Be($"{first}+{second}");
             (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeTrue();
             (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeTrue();
-        }
-        finally
-        {
-            await handle.DisposeAsync();
         }
 
         (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
@@ -195,50 +195,49 @@ public abstract class DistributedLockTestsBase : TestBase
         (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeTrue();
     }
 
-    [Fact]
-    public virtual async Task should_renew_and_release_composite_lease()
-    {
-        var lockProvider = GetLockProvider();
-        var (first, second) = CompositeTestResources.CreatePair();
-        var handle = await lockProvider.AcquireAllAsync([first, second], cancellationToken: AbortToken);
-
-        try
-        {
-            (await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
-            await handle.ReleaseAsync();
-
-            (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
-            (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
-        }
-        finally
-        {
-            await handle.ReleaseAsync();
-            await handle.DisposeAsync();
-        }
-    }
-
-    [Fact]
-    public virtual async Task should_dispatch_composite_renew_and_release_through_provider()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_renew_and_release_composite_lease(bool viaProvider)
     {
         var lockProvider = GetLockProvider();
         var (first, second) = CompositeTestResources.CreatePair();
         var handle = await lockProvider.AcquireAllAsync(
             [first, second],
-            new DistributedLockAcquireOptions { ReleaseOnDispose = false },
+            new DistributedLockAcquireOptions { ReleaseOnDispose = !viaProvider },
             AbortToken
         );
 
         try
         {
-            (await lockProvider.RenewAsync(handle, TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
-            await lockProvider.ReleaseAsync(handle, AbortToken);
+            var renewed = viaProvider
+                ? await lockProvider.RenewAsync(handle, TimeSpan.FromSeconds(30), AbortToken)
+                : await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken);
+            renewed.Should().BeTrue();
+
+            if (viaProvider)
+            {
+                await lockProvider.ReleaseAsync(handle, AbortToken);
+            }
+            else
+            {
+                await handle.ReleaseAsync();
+            }
 
             (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
             (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
         }
         finally
         {
-            await lockProvider.ReleaseAsync(handle, AbortToken);
+            if (viaProvider)
+            {
+                await lockProvider.ReleaseAsync(handle, AbortToken);
+            }
+            else
+            {
+                await handle.ReleaseAsync();
+            }
+
             await handle.DisposeAsync();
         }
     }
@@ -307,50 +306,37 @@ public abstract class DistributedLockTestsBase : TestBase
         (await locker.IsLockedAsync(resource)).Should().BeFalse();
     }
 
-    [Fact]
-    public virtual async Task should_keep_lock_when_disposed_with_release_on_dispose_false()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_respect_release_on_dispose_false(bool releaseBeforeDispose)
     {
         var locker = GetLockProvider();
         var resource = Faker.Random.String2(3, 10);
-
-        var handle = await locker.TryAcquireAsync(
+        var handle = await locker.AcquireAsync(
             resource,
             new DistributedLockAcquireOptions
             {
                 TimeUntilExpires = TimeSpan.FromSeconds(30),
                 AcquireTimeout = TimeSpan.FromMilliseconds(100),
                 ReleaseOnDispose = false,
-            }
+            },
+            AbortToken
         );
 
-        handle.Should().NotBeNull();
+        if (releaseBeforeDispose)
+        {
+            await handle.ReleaseAsync();
+            await handle.DisposeAsync();
+            (await locker.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+            return;
+        }
 
         await handle.DisposeAsync();
 
-        (await locker.IsLockedAsync(resource)).Should().BeTrue();
-        await locker.ReleaseAsync(resource, handle.LeaseId);
-    }
-
-    [Fact]
-    public virtual async Task should_release_explicitly_when_release_on_dispose_false()
-    {
-        var locker = GetLockProvider();
-        var resource = Faker.Random.String2(3, 10);
-
-        await using var handle = await locker.AcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = TimeSpan.FromSeconds(30),
-                AcquireTimeout = TimeSpan.FromMilliseconds(100),
-                ReleaseOnDispose = false,
-            }
-        );
-
-        await handle.ReleaseAsync();
-        await handle.DisposeAsync();
-
-        (await locker.IsLockedAsync(resource)).Should().BeFalse();
+        (await locker.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
+        await locker.ReleaseAsync(resource, handle.LeaseId, AbortToken);
+        (await locker.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
     }
 
     /// <summary>
@@ -450,57 +436,16 @@ public abstract class DistributedLockTestsBase : TestBase
     }
 
     [Fact]
-    public virtual async Task should_acquire_and_release_locks_async()
-    {
-        var locker = GetLockProvider();
-        var resource = Guid.NewGuid().ToString("N")[..5];
-
-        // Try to acquire a lock
-        var lock1 = await locker.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = TimeSpan.FromSeconds(1),
-                AcquireTimeout = TimeSpan.FromMilliseconds(200),
-            }
-        );
-
-        try
-        {
-            // then is locked
-            lock1.Should().NotBeNull();
-            (await locker.IsLockedAsync(resource)).Should().BeTrue();
-
-            // Cannot acquire a lock on the same resource
-            var lock2Task = locker.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(250) }
-            );
-            (await lock2Task).Should().BeNull();
-        }
-        finally
-        {
-            if (lock1 is not null)
-            {
-                await lock1.ReleaseAsync();
-            }
-        }
-
-        (await locker.IsLockedAsync(resource)).Should().BeFalse();
-    }
-
-    [Fact]
     public virtual async Task should_acquire_one_at_a_time_parallel()
     {
         var locker = GetLockProvider();
         var resource = Guid.NewGuid().ToString("N")[..5];
         const int count = 500;
-
         var counter = 0;
 
-        // Acquire 25 locks in parallel, but it should be one at a time
         await Parallel.ForEachAsync(
             Enumerable.Range(1, count),
+            AbortToken,
             async (_, ct) =>
             {
                 var success = await locker.TryUsingAsync(
@@ -518,49 +463,10 @@ public abstract class DistributedLockTestsBase : TestBase
     }
 
     [Fact]
-    public virtual async Task should_acquire_locks_in_sync()
-    {
-        var locker = GetLockProvider();
-
-        const int count = 100;
-        var current = 1;
-        var used = new List<int>();
-        var concurrency = 0;
-
-        for (var i = 0; i < count; i++)
-        {
-            await using var myLock = await locker.TryAcquireAsync(
-                resource: "test",
-                new DistributedLockAcquireOptions
-                {
-                    TimeUntilExpires = TimeSpan.FromMinutes(2),
-                    AcquireTimeout = TimeSpan.FromMinutes(2),
-                }
-            );
-
-            myLock.Should().NotBeNull();
-
-            ++concurrency;
-            concurrency.Should().Be(1);
-
-            var item = current;
-            await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.NextInt64(5, 25)), TimeProvider);
-            used.Add(item);
-            current++;
-
-            --concurrency;
-        }
-
-        var duplicates = used.GroupBy(x => x).Where(g => g.Skip(1).Any());
-        duplicates.Should().BeEmpty();
-        used.Should().HaveCount(count);
-    }
-
-    [Fact]
     public virtual async Task should_acquire_locks_in_parallel()
     {
         var locker = GetLockProvider();
-
+        var resource = Faker.Random.String2(3, 10);
         const int count = 150;
         var current = 1;
         var used = new List<int>();
@@ -568,10 +474,11 @@ public abstract class DistributedLockTestsBase : TestBase
 
         await Parallel.ForEachAsync(
             Enumerable.Range(1, count),
+            AbortToken,
             async (_, ct) =>
             {
                 await using var myLock = await locker.TryAcquireAsync(
-                    resource: "test",
+                    resource,
                     new DistributedLockAcquireOptions
                     {
                         TimeUntilExpires = TimeSpan.FromMinutes(2),
@@ -597,8 +504,7 @@ public abstract class DistributedLockTestsBase : TestBase
             }
         );
 
-        var duplicates = used.GroupBy(x => x).Where(g => g.Skip(1).Any());
-        duplicates.Should().BeEmpty();
+        used.Should().OnlyHaveUniqueItems();
         used.Should().HaveCount(count);
     }
 
@@ -695,25 +601,15 @@ public abstract class DistributedLockTestsBase : TestBase
 
         await using var handle = await locker.TryAcquireAsync(
             resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = ttl }
+            new DistributedLockAcquireOptions { TimeUntilExpires = ttl },
+            AbortToken
         );
         handle.Should().NotBeNull();
 
-        var expiration = await locker.GetExpirationAsync(resource);
+        var expiration = await locker.GetExpirationAsync(resource, AbortToken);
 
         expiration.Should().NotBeNull();
         expiration!.Value.Should().BeCloseTo(ttl, TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public virtual async Task should_return_null_expiration_when_not_locked()
-    {
-        var locker = GetLockProvider();
-        var resource = Faker.Random.String2(3, 10);
-
-        var expiration = await locker.GetExpirationAsync(resource);
-
-        expiration.Should().BeNull();
     }
 
     public virtual async Task should_get_lock_info_for_locked_resource()
@@ -724,11 +620,12 @@ public abstract class DistributedLockTestsBase : TestBase
 
         await using var handle = await locker.TryAcquireAsync(
             resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = ttl }
+            new DistributedLockAcquireOptions { TimeUntilExpires = ttl },
+            AbortToken
         );
         handle.Should().NotBeNull();
 
-        var info = await locker.GetLockInfoAsync(resource);
+        var info = await locker.GetLockInfoAsync(resource, AbortToken);
 
         info.Should().NotBeNull();
         info.Resource.Should().Be(resource);
@@ -738,14 +635,13 @@ public abstract class DistributedLockTestsBase : TestBase
     }
 
     [Fact]
-    public virtual async Task should_return_null_lock_info_when_not_locked()
+    public virtual async Task should_return_null_observability_when_not_locked()
     {
         var locker = GetLockProvider();
         var resource = Faker.Random.String2(3, 10);
 
-        var info = await locker.GetLockInfoAsync(resource);
-
-        info.Should().BeNull();
+        (await locker.GetExpirationAsync(resource, AbortToken)).Should().BeNull();
+        (await locker.GetLockInfoAsync(resource, AbortToken)).Should().BeNull();
     }
 
     [Fact]

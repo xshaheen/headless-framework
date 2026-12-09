@@ -1,14 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Jobs;
-using Headless.Messaging;
-using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -52,12 +50,16 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         var observer = new SavePipelineObserver();
 
         await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildCoordinatedEnqueueHost<ObservableJobsDbContext>(
-            "node-a",
-            options => options.AddInterceptors(new SavePipelineInterceptor(observer))
+        await using var host = new StartedJobsHost(
+            fixture.BuildCoordinatedEnqueueHost<ObservableJobsDbContext>(
+                "node-a",
+                options => options.AddInterceptors(new SavePipelineInterceptor(observer))
+            ),
+            started: false
         );
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<ObservableJobsDbContext>(host, ct);
-        await host.StartAsync(ct);
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<ObservableJobsDbContext>(host.Host, ct);
+        await host.Host.StartAsync(ct);
+        host.MarkStarted();
         ObservableJobsDbContext.Observer = observer;
 
         try
@@ -91,28 +93,13 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             invocations.Should().HaveCount(4);
             invocations.Select(x => x.ContextId).Distinct().Should().HaveCount(2);
 
-            var expectedMarkers = new[]
-            {
-                new SavePipelineMarker(SaveHookKind.Override, SaveContextRole.Caller, nameof(SaveHookProbe), probe.Id),
-                new SavePipelineMarker(
-                    SaveHookKind.Interceptor,
-                    SaveContextRole.Caller,
-                    nameof(SaveHookProbe),
-                    probe.Id
-                ),
-                new SavePipelineMarker(
-                    SaveHookKind.Override,
-                    SaveContextRole.Coordinated,
-                    nameof(TimeJobEntity),
-                    job.Id
-                ),
-                new SavePipelineMarker(
-                    SaveHookKind.Interceptor,
-                    SaveContextRole.Coordinated,
-                    nameof(TimeJobEntity),
-                    job.Id
-                ),
-            };
+            SavePipelineMarker[] expectedMarkers =
+            [
+                new(SaveHookKind.Override, SaveContextRole.Caller, nameof(SaveHookProbe), probe.Id),
+                new(SaveHookKind.Interceptor, SaveContextRole.Caller, nameof(SaveHookProbe), probe.Id),
+                new(SaveHookKind.Override, SaveContextRole.Coordinated, nameof(TimeJobEntity), job.Id),
+                new(SaveHookKind.Interceptor, SaveContextRole.Coordinated, nameof(TimeJobEntity), job.Id),
+            ];
 
             var markers = invocations
                 .SelectMany(invocation =>
@@ -140,78 +127,41 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         finally
         {
             ObservableJobsDbContext.Observer = null;
-            await host.StopAsync(ct);
         }
     }
 
-    [Fact]
-    public virtual async Task domain_message_and_job_commit_atomically()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task domain_message_and_job_commit_or_roll_back_atomically(bool commit)
     {
         var ct = AbortToken;
-        using var host = await _StartHostAsync(ct, includeMessaging: true);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: true,
+            includeMessaging: true,
+            cancellationToken: ct
+        );
+        var job = _TimeJob();
 
-        try
-        {
-            var job = _TimeJob();
+        await _RunOrRollbackAsync(
+            host.Services,
+            commit,
+            async (_, unitOfWork, connection, transaction, innerCt) =>
+            {
+                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                // The enlisted surface: an IBus publish would write a standalone row that survives the
+                // rollback this test forces, which is exactly the non-atomic outcome it guards against.
+                await unitOfWork.Outbox.PublishAsync(new CapstoneMessage(job.Id), innerCt);
+                await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
+            },
+            ct
+        );
 
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, connection, transaction, innerCt) =>
-                {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    await unitOfWork.Outbox.PublishAsync(new CapstoneMessage(job.Id), innerCt);
-                    await manager.AddAsync(job, innerCt);
-                },
-                ct
-            );
-
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            (await fixture.CountPublishedMessagesAsync(host.Services, ct)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    [Fact]
-    public virtual async Task rollback_discards_domain_message_and_job()
-    {
-        var ct = AbortToken;
-        using var host = await _StartHostAsync(ct, includeMessaging: true);
-
-        try
-        {
-            var job = _TimeJob();
-            var sentinel = new InvalidOperationException("force rollback");
-
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, connection, transaction, innerCt) =>
-                    {
-                        var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                        // The enlisted surface: an IBus publish would write a standalone row that survives the
-                        // rollback this test forces, which is exactly the non-atomic outcome it guards against.
-                        await unitOfWork.Outbox.PublishAsync(new CapstoneMessage(job.Id), innerCt);
-                        await manager.AddAsync(job, innerCt);
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
-            (await fixture.CountPublishedMessagesAsync(host.Services, ct)).Should().Be(0);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        var expected = commit ? 1 : 0;
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(expected);
+        (await fixture.CountPublishedMessagesAsync(host.Services, ct)).Should().Be(expected);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(expected);
     }
 
     [Fact]
@@ -219,65 +169,58 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
         var sideEffectsProbe = new JobsSideEffectsProbe();
-        using var host = await _StartHostAsync(ct, sideEffectsProbe: sideEffectsProbe);
-
-        try
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: true,
+            sideEffectsProbe: sideEffectsProbe,
+            cancellationToken: ct
+        );
+        var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "facade commit");
+        var options = new Headless.Jobs.JobOptions
         {
-            var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "facade commit");
-            var options = new Headless.Jobs.JobOptions
+            Description = "facade coordinated enqueue",
+            Retries = 3,
+            RetryIntervals = [2, 5, 8],
+            OnNodeDeath = NodeDeathPolicy.MarkFailed,
+        };
+        var scheduledId = Guid.Empty;
+
+        await fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, connection, transaction, innerCt) =>
             {
-                Description = "facade coordinated enqueue",
-                Retries = 3,
-                RetryIntervals = [2, 5, 8],
-                OnNodeDeath = NodeDeathPolicy.MarkFailed,
-            };
-            var scheduledId = Guid.Empty;
+                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                (await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
+                scheduledId = await unitOfWork.Jobs.EnqueueAsync(request, options, innerCt);
 
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, connection, transaction, innerCt) =>
-                {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                    var scheduler = unitOfWork.Jobs;
-                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
-                    scheduledId = await scheduler.EnqueueAsync(request, options, innerCt);
+                scheduledId.Should().NotBeEmpty();
+                sideEffectsProbe.RestartCount.Should().Be(0, "scheduler wake-up must wait for commit");
+                sideEffectsProbe.NotificationIds.Should().BeEmpty("notifications must wait for commit");
+            },
+            ct
+        );
 
-                    scheduledId.Should().NotBeEmpty();
-                    sideEffectsProbe.RestartCount.Should().Be(0, "scheduler wake-up must wait for commit");
-                    sideEffectsProbe.NotificationIds.Should().BeEmpty("notifications must wait for commit");
-                },
-                ct
-            );
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
+        await sideEffectsProbe.WaitForPostCommitSignalsAsync(restarts: 2, notifications: 2, ct);
+        sideEffectsProbe.RestartCount.Should().Be(2);
+        sideEffectsProbe.NotificationIds.Should().HaveCount(2).And.Contain(scheduledId);
 
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            await sideEffectsProbe.WaitForPostCommitSignalsAsync(restarts: 2, notifications: 2, ct);
-            sideEffectsProbe.RestartCount.Should().Be(2);
-            sideEffectsProbe.NotificationIds.Should().HaveCount(2).And.Contain(scheduledId);
-
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var persisted = await persistence.GetTimeJobByIdAsync(scheduledId, ct);
-
-            persisted.Should().NotBeNull();
-            persisted!.Function.Should().Be(JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName);
-            persisted.Request.Should().NotBeNull();
-            JobsHelper
-                .ReadJobRequest<CoordinatedFacadeRequest>(
-                    persisted.Request!,
-                    host.Services.GetRequiredService<JobsRequestSerializationOptions>()
-                )
-                .Should()
-                .Be(request);
-            persisted.Description.Should().Be(options.Description);
-            persisted.Retries.Should().Be(options.Retries);
-            persisted.RetryIntervals.Should().Equal(options.RetryIntervals!);
-            persisted.OnNodeDeath.Should().Be(options.OnNodeDeath);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        var persisted = await host.Persistence.GetTimeJobByIdAsync(scheduledId, ct);
+        persisted.Should().NotBeNull();
+        persisted!.Function.Should().Be(JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName);
+        persisted.Request.Should().NotBeNull();
+        JobsHelper
+            .ReadJobRequest<CoordinatedFacadeRequest>(
+                persisted.Request!,
+                host.Services.GetRequiredService<JobsRequestSerializationOptions>()
+            )
+            .Should()
+            .Be(request);
+        persisted.Description.Should().Be(options.Description);
+        persisted.Retries.Should().Be(options.Retries);
+        persisted.RetryIntervals.Should().Equal(options.RetryIntervals!);
+        persisted.OnNodeDeath.Should().Be(options.OnNodeDeath);
     }
 
     [Fact]
@@ -285,53 +228,42 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
         var sideEffectsProbe = new JobsSideEffectsProbe();
-        using var host = await _StartHostAsync(ct, sideEffectsProbe: sideEffectsProbe);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: true,
+            sideEffectsProbe: sideEffectsProbe,
+            cancellationToken: ct
+        );
 
-        try
-        {
-            var sentinel = new InvalidOperationException("force rollback");
+        await _RunOrRollbackAsync(
+            host.Services,
+            commit: false,
+            async (_, unitOfWork, connection, transaction, innerCt) =>
+            {
+                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(_TimeJob(), innerCt);
+                (
+                    await unitOfWork.Jobs.EnqueueAsync(
+                        new CoordinatedFacadeRequest(Guid.NewGuid(), "facade rollback"),
+                        cancellationToken: innerCt
+                    )
+                )
+                    .Should()
+                    .NotBeEmpty();
+                sideEffectsProbe.RestartCount.Should().Be(0, "scheduler wake-up must wait for commit");
+                sideEffectsProbe.NotificationIds.Should().BeEmpty("notifications must wait for commit");
+            },
+            ct
+        );
 
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, connection, transaction, innerCt) =>
-                    {
-                        var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                        var scheduler = unitOfWork.Jobs;
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                        await manager.AddAsync(_TimeJob(), innerCt);
-                        (
-                            await scheduler.EnqueueAsync(
-                                new CoordinatedFacadeRequest(Guid.NewGuid(), "facade rollback"),
-                                cancellationToken: innerCt
-                            )
-                        )
-                            .Should()
-                            .NotBeEmpty();
-                        sideEffectsProbe.RestartCount.Should().Be(0, "scheduler wake-up must wait for commit");
-                        sideEffectsProbe.NotificationIds.Should().BeEmpty("notifications must wait for commit");
-
-                        // Abandon the scope after the writes are buffered: the transaction never commits.
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-
-            // The regression net: a stranded AsyncLocal capture would have direct-inserted (own connection, committed)
-            // and left the row behind. Both writes must be gone.
-            (await fixture.CountTimeJobsAsync(ct))
-                .Should()
-                .Be(0);
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
-            sideEffectsProbe.RestartCount.Should().Be(0);
-            sideEffectsProbe.NotificationIds.Should().BeEmpty();
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        // The regression net: a stranded AsyncLocal capture would have direct-inserted (own connection, committed)
+        // and left the row behind. Both writes must be gone.
+        (await fixture.CountTimeJobsAsync(ct))
+            .Should()
+            .Be(0);
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
+        sideEffectsProbe.RestartCount.Should().Be(0);
+        sideEffectsProbe.NotificationIds.Should().BeEmpty();
     }
 
     // Two independent AddAsync calls co-commit atomically (count == 2). Cross-call ordering is caller-determined, not
@@ -340,225 +272,118 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     public virtual async Task two_enqueues_in_one_scope_both_commit()
     {
         var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
 
-        try
-        {
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, _, _, innerCt) =>
-                {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                    (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
-                    (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
-                },
-                ct
-            );
+        await fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, _, _, innerCt) =>
+            {
+                var manager = unitOfWork.TimeJobs<TimeJobEntity>();
+                (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
+                (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
+            },
+            ct
+        );
 
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
     }
 
-    // A batched AddBatchAsync writes every row inside the caller's transaction and commits with it.
-    [Fact]
-    public virtual async Task batch_enqueue_commits_atomically()
+    // A batched AddBatchAsync writes every row inside the caller's transaction and commits or rolls back as one unit.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task batch_enqueue_commits_or_rolls_back_atomically(bool commit)
     {
         var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
 
-        try
-        {
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, _, _, innerCt) =>
-                {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                    var jobs = new List<TimeJobEntity> { _TimeJob(), _TimeJob() };
-                    (await manager.AddBatchAsync(jobs, innerCt)).Should().HaveCount(2);
-                },
-                ct
-            );
+        await _RunOrRollbackAsync(
+            host.Services,
+            commit,
+            async (_, unitOfWork, _, _, innerCt) =>
+                (await unitOfWork.TimeJobs<TimeJobEntity>().AddBatchAsync([_TimeJob(), _TimeJob()], innerCt))
+                    .Should()
+                    .HaveCount(2),
+            ct
+        );
 
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    // Rollback: the whole batch discards with the caller's transaction — no partial commit, no stranded rows.
-    [Fact]
-    public virtual async Task batch_enqueue_rolls_back()
-    {
-        var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
-
-        try
-        {
-            var sentinel = new InvalidOperationException("force rollback");
-
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, _, _, innerCt) =>
-                    {
-                        var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                        var jobs = new List<TimeJobEntity> { _TimeJob(), _TimeJob() };
-                        await manager.AddBatchAsync(jobs, innerCt);
-
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(commit ? 2 : 0);
     }
 
     [Fact]
     public virtual async Task enqueue_without_coordinator_inserts_directly()
     {
         var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
 
-        try
-        {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-
-            // No ambient coordinated scope: AddAsync takes the direct path and the row is immediately visible.
-            var result = await manager.AddAsync(_TimeJob(), ct);
-
-            result.Should().NotBeNull();
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        // No ambient coordinated scope: AddAsync takes the direct path and the row is immediately visible.
+        (await host.TimeJobs.AddAsync(_TimeJob(), ct))
+            .Should()
+            .NotBeNull();
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
     }
 
-    [Fact]
-    public virtual async Task cron_enqueue_commits_atomically()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public virtual async Task cron_enqueue_commits_or_rolls_back_atomically(bool batch, bool commit)
     {
         var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
+        var before = await fixture.CountCronJobsAsync(ct);
 
-        try
-        {
-            var before = await fixture.CountCronJobsAsync(ct);
+        await _RunOrRollbackAsync(
+            host.Services,
+            commit,
+            async (_, unitOfWork, _, _, innerCt) =>
+            {
+                var manager = unitOfWork.CronJobs<CronJobEntity>();
+                if (batch)
+                {
+                    await manager.AddBatchAsync([_CronJob(), _CronJob()], innerCt);
+                }
+                else
+                {
+                    (await manager.AddAsync(_CronJob(), innerCt)).Should().NotBeNull();
+                }
+            },
+            ct
+        );
 
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, _, _, innerCt) =>
-                    (await unitOfWork.CronJobs<CronJobEntity>().AddAsync(_CronJob(), innerCt)).Should().NotBeNull(),
-                ct
-            );
-
-            (await fixture.CountCronJobsAsync(ct)).Should().Be(before + 1);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await fixture.CountCronJobsAsync(ct)).Should().Be(commit ? before + 1 : before);
     }
 
-    [Fact]
-    public virtual async Task cron_enqueue_rolls_back()
-    {
-        var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
-
-        try
-        {
-            var before = await fixture.CountCronJobsAsync(ct);
-            var sentinel = new InvalidOperationException("force rollback");
-
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, _, _, innerCt) =>
-                    {
-                        var manager = unitOfWork.CronJobs<CronJobEntity>();
-                        await manager.AddAsync(_CronJob(), innerCt);
-
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            (await fixture.CountCronJobsAsync(ct)).Should().Be(before);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    // Batch rollback: the whole cron batch discards with the caller's transaction — no partial commit, no stranded rows.
-    [Fact]
-    public virtual async Task cron_batch_enqueue_rolls_back()
-    {
-        var ct = AbortToken;
-        using var host = await _StartHostAsync(ct);
-
-        try
-        {
-            var before = await fixture.CountCronJobsAsync(ct);
-            var sentinel = new InvalidOperationException("force rollback");
-
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, _, _, innerCt) =>
-                    {
-                        var manager = unitOfWork.CronJobs<CronJobEntity>();
-                        var crons = new List<CronJobEntity> { _CronJob(), _CronJob() };
-                        await manager.AddBatchAsync(crons, innerCt);
-
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            (await fixture.CountCronJobsAsync(ct)).Should().Be(before);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    private async Task<IHost> _StartHostAsync(
-        CancellationToken cancellationToken,
-        bool includeMessaging = false,
-        JobsSideEffectsProbe? sideEffectsProbe = null
+    private async Task _RunOrRollbackAsync(
+        IServiceProvider services,
+        bool commit,
+        Func<IServiceProvider, IUnitOfWork, DbConnection, DbTransaction, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
     )
     {
-        await fixture.ResetDatabaseAsync(cancellationToken);
-        var host = fixture.BuildCoordinatedEnqueueHost("node-a", includeMessaging, sideEffectsProbe);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, cancellationToken);
-        await fixture.CreateProbeTableAsync(cancellationToken);
+        if (commit)
+        {
+            await fixture.RunCoordinatedTransactionAsync(services, operation, cancellationToken);
+            return;
+        }
 
-        await host.StartAsync(cancellationToken);
+        var sentinel = new InvalidOperationException("force rollback");
+        var act = () =>
+            fixture.RunCoordinatedTransactionAsync(
+                services,
+                async (sp, uow, conn, tx, innerCt) =>
+                {
+                    await operation(sp, uow, conn, tx, innerCt);
+                    throw sentinel;
+                },
+                cancellationToken
+            );
 
-        return host;
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
     }
 
-    private static TimeJobEntity _TimeJob()
-    {
-        return new()
+    private static TimeJobEntity _TimeJob() =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
@@ -567,11 +392,9 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row presence.
             ExecutionTime = DateTime.UtcNow.AddHours(1),
         };
-    }
 
-    private static CronJobEntity _CronJob()
-    {
-        return new()
+    private static CronJobEntity _CronJob() =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
@@ -580,7 +403,6 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             Expression = "0 0 0 * * *",
             Request = [],
         };
-    }
 
     private static void _AssertInvocation(
         IReadOnlyCollection<SavePipelineInvocation> invocations,
@@ -680,13 +502,15 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             }
 
             var contextId = context.ContextId.InstanceId;
-            var entries = context
-                .ChangeTracker.Entries()
-                .Where(x => x.State is EntityState.Added or EntityState.Modified)
-                .Select(x => new TrackedEntry(x.Metadata.ClrType.Name, (Guid)x.Property("Id").CurrentValue!))
-                .OrderBy(x => x.EntityType, StringComparer.Ordinal)
-                .ThenBy(x => x.EntityId)
-                .ToArray();
+            TrackedEntry[] entries =
+            [
+                .. context
+                    .ChangeTracker.Entries()
+                    .Where(x => x.State is EntityState.Added or EntityState.Modified)
+                    .Select(x => new TrackedEntry(x.Metadata.ClrType.Name, (Guid)x.Property("Id").CurrentValue!))
+                    .OrderBy(x => x.EntityType, StringComparer.Ordinal)
+                    .ThenBy(x => x.EntityId),
+            ];
 
             lock (_lock)
             {

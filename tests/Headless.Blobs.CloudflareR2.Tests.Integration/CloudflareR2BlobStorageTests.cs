@@ -237,32 +237,6 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
 
     #endregion
 
-    #region Token paging
-
-    [Fact]
-    public override Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
-    {
-        return base.token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted();
-    }
-
-    #endregion
-
-    #region Bulk operations
-
-    [Fact]
-    public override Task bulk_delete_reports_per_entry_results()
-    {
-        return base.bulk_delete_reports_per_entry_results();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_each_blob_by_identity()
-    {
-        return base.bulk_delete_reports_each_blob_by_identity();
-    }
-
-    #endregion
-
     #region Helpers
 
     private static (string accountId, string accessKey, string secretKey) _RequireR2Credentials()

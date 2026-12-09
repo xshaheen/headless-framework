@@ -16,33 +16,13 @@ namespace Tests;
 public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixture fixture) : TestBase
 {
     [Fact]
-    public async Task should_acquire_release_and_issue_monotonic_fencing_tokens()
-    {
-        await using var provider = _CreateProvider();
-
-        // What host startup runs: the schema runner creates this key prefix's fence sequence before the first acquire.
-        await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
-        var locks = provider.GetRequiredService<IDistributedLock>();
-        var resource = Faker.Random.AlphaNumeric(12);
-
-        await using var first = await locks.AcquireAsync(resource, cancellationToken: AbortToken);
-        var firstToken = first.FencingToken;
-        await first.ReleaseAsync();
-
-        await using var second = await locks.AcquireAsync(resource, cancellationToken: AbortToken);
-
-        firstToken.Should().NotBeNull();
-        second.FencingToken!.Value.Should().BeGreaterThan(firstToken!.Value);
-    }
-
-    [Fact]
     public async Task should_issue_a_higher_token_to_the_next_holder_when_the_first_holders_session_is_killed()
     {
         // given
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
+        var keyPrefix = _NewKeyPrefix();
         var resource = Faker.Random.AlphaNumeric(12);
-        await using var firstProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
-        await using var secondProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
+        await using var firstProvider = _CreateProvider(keyPrefix);
+        await using var secondProvider = _CreateProvider(keyPrefix);
         await firstProvider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
         var first = await firstProvider
             .GetRequiredService<IDistributedLock>()
@@ -66,13 +46,13 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     public async Task should_refuse_a_contended_fenced_acquire_without_consuming_a_token()
     {
         // given (the fenced grant batch takes its not-granted branch when another session holds the lock)
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
+        var keyPrefix = _NewKeyPrefix();
         var resource = Faker.Random.AlphaNumeric(12);
-        await using var firstProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
-        await using var secondProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
+        await using var firstProvider = _CreateProvider(keyPrefix);
+        await using var secondProvider = _CreateProvider(keyPrefix);
         await firstProvider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
         var secondLocks = secondProvider.GetRequiredService<IDistributedLock>();
-        var first = await firstProvider
+        await using var first = await firstProvider
             .GetRequiredService<IDistributedLock>()
             .AcquireAsync(resource, cancellationToken: AbortToken);
         var firstToken = first.FencingToken!.Value.Value;
@@ -95,7 +75,7 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     public async Task should_issue_no_token_when_fencing_is_disabled()
     {
         // given (no schema runner: with fencing off the acquire must not touch a fence sequence at all)
-        await using var provider = _CreateProvider(options => options.EnableFencing = false);
+        await using var provider = _CreateProvider(enableFencing: false);
         var locks = provider.GetRequiredService<IDistributedLock>();
 
         // when
@@ -105,104 +85,109 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         handle.FencingToken.Should().BeNull();
     }
 
-    [Fact]
-    public async Task should_enforce_shared_and_exclusive_reader_writer_modes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_acquire_contend_and_release_transaction_lock_on_commit(bool synchronous)
     {
-        await using var provider = _CreateProvider(options => options.EnableFencing = false);
-        var locks = provider.GetRequiredService<IDistributedReadWriteLock>();
-        var resource = Faker.Random.AlphaNumeric(12);
-
-        await using (var firstReader = await locks.AcquireReadLockAsync(resource, cancellationToken: AbortToken))
-        await using (var secondReader = await locks.AcquireReadLockAsync(resource, cancellationToken: AbortToken))
-        {
-            (await locks.GetReaderCountAsync(resource, AbortToken)).Should().Be(2);
-
-            var writer = await locks.TryAcquireWriteLockAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-                AbortToken
-            );
-
-            writer.Should().BeNull();
-        }
-
-        await using var acquiredWriter = await locks.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
-        acquiredWriter.Should().NotBeNull();
-    }
-
-    [Fact]
-    public async Task should_acquire_and_release_synchronously_through_db_transaction()
-    {
-        // The synchronous DbTransaction overload is the shape an EF Core SavingChanges interceptor holds.
+        // Synchronous DbTransaction overloads serve EF Core SavingChanges interceptors; async overloads take SqlTransaction.
         var resource = Faker.Random.AlphaNumeric(12);
 
         await using var holderConnection = await _OpenAsync();
         await using var holderTransaction = await holderConnection.BeginTransactionAsync(AbortToken);
-        SqlServerDistributedLock.AcquireWithTransaction(resource, holderTransaction);
-
         await using var contenderConnection = await _OpenAsync();
         await using var contenderTransaction = await contenderConnection.BeginTransactionAsync(AbortToken);
-        SqlServerDistributedLock
-            .TryAcquireWithTransaction(resource, contenderTransaction, TimeSpan.Zero)
-            .Should()
-            .BeFalse();
+
+        if (synchronous)
+        {
+            SqlServerDistributedLock.AcquireWithTransaction(resource, holderTransaction);
+            SqlServerDistributedLock
+                .TryAcquireWithTransaction(resource, contenderTransaction, TimeSpan.Zero)
+                .Should()
+                .BeFalse();
+        }
+        else
+        {
+            await SqlServerDistributedLock.AcquireWithTransactionAsync(
+                resource,
+                (SqlTransaction)holderTransaction,
+                cancellationToken: AbortToken
+            );
+            (
+                await SqlServerDistributedLock.TryAcquireWithTransactionAsync(
+                    resource,
+                    (SqlTransaction)contenderTransaction,
+                    TimeSpan.Zero,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeFalse();
+        }
 
         await holderTransaction.CommitAsync(AbortToken);
 
-        SqlServerDistributedLock
-            .TryAcquireWithTransaction(resource, contenderTransaction, TimeSpan.Zero)
-            .Should()
-            .BeTrue();
+        if (synchronous)
+        {
+            SqlServerDistributedLock
+                .TryAcquireWithTransaction(resource, contenderTransaction, TimeSpan.Zero)
+                .Should()
+                .BeTrue();
+        }
+        else
+        {
+            (await _CanTakeTransactionLockAsync(resource)).Should().BeTrue();
+        }
     }
 
-    [Fact]
-    public async Task should_succeed_synchronously_when_the_transaction_already_holds_the_lock()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_succeed_when_the_transaction_already_holds_the_lock(bool synchronous)
     {
-        // given — a SavingChanges interceptor runs once per save, so one transaction can ask for its lock twice
+        // given — the transaction is the owner, so acquiring again is granted on every wait shape
         var resource = Faker.Random.AlphaNumeric(12);
 
         await using var connection = await _OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
-        SqlServerDistributedLock.AcquireWithTransaction(resource, transaction);
 
-        // when
-        var act = () => SqlServerDistributedLock.AcquireWithTransaction(resource, transaction, TimeSpan.FromSeconds(1));
+        if (synchronous)
+        {
+            SqlServerDistributedLock.AcquireWithTransaction(resource, transaction);
 
-        // then
-        act.Should().NotThrow();
-        SqlServerDistributedLock.TryAcquireWithTransaction(resource, transaction, TimeSpan.Zero).Should().BeTrue();
-    }
+            var act = () =>
+                SqlServerDistributedLock.AcquireWithTransaction(resource, transaction, TimeSpan.FromSeconds(1));
 
-    [Fact]
-    public async Task should_succeed_when_the_transaction_already_holds_the_lock()
-    {
-        // given
-        var resource = Faker.Random.AlphaNumeric(12);
-
-        await using var connection = await _OpenAsync();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(AbortToken);
-        await SqlServerDistributedLock.AcquireWithTransactionAsync(
-            resource,
-            transaction,
-            cancellationToken: AbortToken
-        );
-
-        // when — the transaction is the owner, so a second acquire is granted on every wait shape
-        await SqlServerDistributedLock.AcquireWithTransactionAsync(
-            resource,
-            transaction,
-            Timeout.InfiniteTimeSpan,
-            cancellationToken: AbortToken
-        );
-        var acquiredAgain = await SqlServerDistributedLock.TryAcquireWithTransactionAsync(
-            resource,
-            transaction,
-            TimeSpan.Zero,
-            cancellationToken: AbortToken
-        );
+            act.Should().NotThrow();
+            SqlServerDistributedLock.TryAcquireWithTransaction(resource, transaction, TimeSpan.Zero).Should().BeTrue();
+        }
+        else
+        {
+            var sqlTransaction = (SqlTransaction)transaction;
+            await SqlServerDistributedLock.AcquireWithTransactionAsync(
+                resource,
+                sqlTransaction,
+                cancellationToken: AbortToken
+            );
+            await SqlServerDistributedLock.AcquireWithTransactionAsync(
+                resource,
+                sqlTransaction,
+                Timeout.InfiniteTimeSpan,
+                cancellationToken: AbortToken
+            );
+            (
+                await SqlServerDistributedLock.TryAcquireWithTransactionAsync(
+                    resource,
+                    sqlTransaction,
+                    TimeSpan.Zero,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+        }
 
         // then — and one commit releases it
-        acquiredAgain.Should().BeTrue();
         await transaction.CommitAsync(AbortToken);
         (await _CanTakeTransactionLockAsync(resource)).Should().BeTrue();
     }
@@ -236,14 +221,27 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         await transaction.CommitAsync(AbortToken);
     }
 
-    [Fact]
-    public async Task should_surface_a_cancellation_requested_before_the_session_acquire_starts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_surface_a_cancelled_session_acquire_as_cancellation_and_hold_nothing(
+        bool cancelBeforeStart
+    )
     {
         // given
         var resource = Faker.Random.AlphaNumeric(12);
+        await using var holderConnection = cancelBeforeStart ? null : await _HoldSessionLockAsync(resource);
         await using var connection = await _OpenAsync();
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        if (cancelBeforeStart)
+        {
+            await cancellation.CancelAsync();
+        }
+        else
+        {
+            cancellation.CancelAfter(TimeSpan.FromMilliseconds(300));
+        }
 
         // when
         var act = async () =>
@@ -251,7 +249,7 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
                 connection,
                 _Encode(resource),
                 isShared: false,
-                TimeSpan.Zero,
+                cancelBeforeStart ? TimeSpan.Zero : TimeSpan.FromSeconds(30),
                 TimeSpan.FromSeconds(30),
                 fenceSequence: null,
                 cancellation.Token
@@ -293,82 +291,9 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     }
 
     [Fact]
-    public async Task should_surface_a_cancelled_session_acquire_as_cancellation_and_hold_nothing()
-    {
-        // given
-        var resource = Faker.Random.AlphaNumeric(12);
-        await using var holderConnection = await _HoldSessionLockAsync(resource);
-
-        await using var connection = await _OpenAsync();
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        cancellation.CancelAfter(TimeSpan.FromMilliseconds(300));
-
-        // when
-        var act = async () =>
-            await SqlServerApplicationLock.TryAcquireSessionAsync(
-                connection,
-                _Encode(resource),
-                isShared: false,
-                TimeSpan.FromSeconds(30),
-                TimeSpan.FromSeconds(30),
-                fenceSequence: null,
-                cancellation.Token
-            );
-
-        // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        (await _LockModeAsync(connection, transaction: null, resource, "Session")).Should().Be("NoLock");
-    }
-
-    [Fact]
-    public async Task should_release_transaction_lock_on_commit()
-    {
-        var resource = Faker.Random.AlphaNumeric(12);
-
-        await using var holderConnection = await _OpenAsync();
-        await using var holderTransaction = (SqlTransaction)await holderConnection.BeginTransactionAsync(AbortToken);
-        await SqlServerDistributedLock.AcquireWithTransactionAsync(
-            resource,
-            holderTransaction,
-            cancellationToken: AbortToken
-        );
-
-        await using var contenderConnection = await _OpenAsync();
-        await using var contenderTransaction = (SqlTransaction)
-            await contenderConnection.BeginTransactionAsync(AbortToken);
-
-        (
-            await SqlServerDistributedLock.TryAcquireWithTransactionAsync(
-                resource,
-                contenderTransaction,
-                TimeSpan.Zero,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
-
-        await holderTransaction.CommitAsync(AbortToken);
-
-        await using var nextConnection = await _OpenAsync();
-        await using var nextTransaction = (SqlTransaction)await nextConnection.BeginTransactionAsync(AbortToken);
-
-        (
-            await SqlServerDistributedLock.TryAcquireWithTransactionAsync(
-                resource,
-                nextTransaction,
-                TimeSpan.Zero,
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-    }
-
-    [Fact]
     public async Task should_hash_long_resource_names_and_acquire_successfully()
     {
-        await using var provider = _CreateProvider(options => options.EnableFencing = false);
+        await using var provider = _CreateProvider(enableFencing: false);
         var locks = provider.GetRequiredService<IDistributedLock>();
         var resource = new string('x', SqlServerDistributedLockFieldLimits.MaxResourceNameLength + 100);
 
@@ -378,70 +303,49 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         (await locks.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
-    [Fact]
-    public async Task should_report_database_lock_held_by_separate_provider()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_report_database_lock_held_by_separate_provider(bool readLock)
     {
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
-        await using var firstProvider = _CreateProvider(options =>
-        {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
-        await using var secondProvider = _CreateProvider(options =>
-        {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
-        var firstLocks = firstProvider.GetRequiredService<IDistributedLock>();
-        var secondLocks = secondProvider.GetRequiredService<IDistributedLock>();
-        var secondReaderWriterLocks = secondProvider.GetRequiredService<IDistributedReadWriteLock>();
+        var keyPrefix = _NewKeyPrefix();
+        await using var firstProvider = _CreateProvider(keyPrefix, enableFencing: false);
+        await using var secondProvider = _CreateProvider(keyPrefix, enableFencing: false);
         var resource = Faker.Random.AlphaNumeric(12);
 
-        await using var handle = await firstLocks.AcquireAsync(resource, cancellationToken: AbortToken);
-
-        (await secondLocks.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
-        (await secondReaderWriterLocks.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_report_database_read_lock_held_by_separate_provider()
-    {
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
-        await using var firstProvider = _CreateProvider(options =>
+        if (readLock)
         {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
-        await using var secondProvider = _CreateProvider(options =>
-        {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
-        var firstLocks = firstProvider.GetRequiredService<IDistributedReadWriteLock>();
-        var secondLocks = secondProvider.GetRequiredService<IDistributedReadWriteLock>();
-        var resource = Faker.Random.AlphaNumeric(12);
+            var firstLocks = firstProvider.GetRequiredService<IDistributedReadWriteLock>();
+            var secondLocks = secondProvider.GetRequiredService<IDistributedReadWriteLock>();
+            await using var handle = await firstLocks.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
 
-        await using var handle = await firstLocks.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
+            (await secondLocks.IsReadLockedAsync(resource, AbortToken)).Should().BeTrue();
 
-        (await secondLocks.IsReadLockedAsync(resource, AbortToken)).Should().BeTrue();
+            // Cross-process reader counts are presence-only on SQL Server: APPLOCK_TEST reports the lock mode but not a
+            // holder count, so a remotely-held read lock reads as 1 regardless of how many remote readers hold it.
+            (await secondLocks.GetReaderCountAsync(resource, AbortToken))
+                .Should()
+                .Be(1);
+            return;
+        }
 
-        // Cross-process reader counts are presence-only on SQL Server: APPLOCK_TEST reports the lock mode but not a
-        // holder count, so a remotely-held read lock reads as 1 regardless of how many remote readers hold it. This
-        // asserts presence (held by another process), not an exact remote count.
-        (await secondLocks.GetReaderCountAsync(resource, AbortToken))
+        await using var exclusive = await firstProvider
+            .GetRequiredService<IDistributedLock>()
+            .AcquireAsync(resource, cancellationToken: AbortToken);
+
+        (await secondProvider.GetRequiredService<IDistributedLock>().IsLockedAsync(resource, AbortToken))
             .Should()
-            .Be(1);
+            .BeTrue();
+        (await secondProvider.GetRequiredService<IDistributedReadWriteLock>().IsWriteLockedAsync(resource, AbortToken))
+            .Should()
+            .BeTrue();
     }
 
     [Fact]
     public async Task should_mutually_exclude_provider_and_transaction_apis_on_same_resource()
     {
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
-        await using var provider = _CreateProvider(options =>
-        {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
+        var keyPrefix = _NewKeyPrefix();
+        await using var provider = _CreateProvider(keyPrefix, enableFencing: false);
         var locks = provider.GetRequiredService<IDistributedLock>();
         var resource = Faker.Random.AlphaNumeric(12);
 
@@ -467,12 +371,8 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     [Fact]
     public async Task should_report_transaction_owned_lock_as_locked_from_separate_connection()
     {
-        var keyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
-        await using var provider = _CreateProvider(options =>
-        {
-            options.EnableFencing = false;
-            options.KeyPrefix = keyPrefix;
-        });
+        var keyPrefix = _NewKeyPrefix();
+        await using var provider = _CreateProvider(keyPrefix, enableFencing: false);
         var locks = provider.GetRequiredService<IDistributedLock>();
         var resource = Faker.Random.AlphaNumeric(12);
 
@@ -492,76 +392,24 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
             .BeTrue();
     }
 
-    [Fact]
-    public async Task should_release_cleanly_when_a_liveness_probe_owns_the_connection_gate()
-    {
-        var timeProvider = new FakeTimeProvider();
-        var probeOwnsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resumeProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var storage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = fixture.ConnectionString,
-                    KeyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:",
-                    // No schema runner here, so no fence sequence: this test is about the probe gate, not tokens.
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            timeProvider
-        )
-        {
-            ProbeGateAcquiredAsync = async () =>
-            {
-                probeOwnsGate.TrySetResult();
-                await resumeProbe.Task.Bounded();
-            },
-        };
-        var resource = Faker.Random.AlphaNumeric(12);
-        var leaseId = Guid.NewGuid().ToString("N");
-        var handle = await storage.TryAcquireAsync(resource, leaseId, isShared: false, observeLoss: true, AbortToken);
-        handle.Should().NotBeNull();
-
-        timeProvider.Advance(TimeSpan.FromSeconds(30));
-        await probeOwnsGate.Task.Bounded();
-
-        var release = handle!.ReleaseAsync(AbortToken).AsTask();
-        var releaseWaitedForProbe = !release.IsCompleted;
-
-        resumeProbe.TrySetResult();
-        await release.WaitAsync(AbortToken).Bounded();
-
-        releaseWaitedForProbe.Should().BeTrue();
-        handle.ConnectionLostToken.IsCancellationRequested.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_wait_for_a_running_liveness_probe_before_tearing_its_connection_down()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_wait_for_a_running_liveness_probe_before_finishing_gate_operation(bool teardownStorage)
     {
         // given (a probe owns the connection gate, so its command is in flight on the held connection)
         var timeProvider = new FakeTimeProvider();
         var probeOwnsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resumeProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var storage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = fixture.ConnectionString,
-                    KeyPrefix = DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            timeProvider
-        )
-        {
-            ProbeGateAcquiredAsync = async () =>
+        await using var storage = _CreateStorage(
+            timeProvider,
+            keyPrefix: teardownStorage ? DistributedLockOptions.DefaultKeyPrefix : _NewKeyPrefix(),
+            probeGateAcquiredAsync: async () =>
             {
                 probeOwnsGate.TrySetResult();
                 await resumeProbe.Task.Bounded();
-            },
-        };
+            }
+        );
         var resource = Faker.Random.AlphaNumeric(12);
         var handle = await storage.TryAcquireAsync(
             resource,
@@ -575,16 +423,16 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         timeProvider.Advance(TimeSpan.FromSeconds(30));
         await probeOwnsGate.Task.Bounded();
 
-        // when (the provider is torn down while the probe still runs)
-        var teardown = storage.DisposeAsync().AsTask();
-        var teardownWaitedForProbe = !teardown.IsCompleted;
+        // when (either a clean release or storage teardown starts while the probe still runs)
+        var operation = teardownStorage ? storage.DisposeAsync().AsTask() : handle!.ReleaseAsync(AbortToken).AsTask();
+        var waitedForProbe = !operation.IsCompleted;
 
         resumeProbe.TrySetResult();
-        await teardown.WaitAsync(AbortToken).Bounded();
+        await operation.WaitAsync(AbortToken).Bounded();
 
-        // then (the gate, token source, and connection outlived the probe, and the lock still reported as lost)
-        teardownWaitedForProbe.Should().BeTrue();
-        handle!.ConnectionLostToken.IsCancellationRequested.Should().BeTrue();
+        // then
+        waitedForProbe.Should().BeTrue();
+        handle!.ConnectionLostToken.IsCancellationRequested.Should().Be(teardownStorage);
     }
 
     [Fact]
@@ -592,21 +440,10 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     {
         // given (a failed probe reports the lock lost but leaves its connection open, still holding the application lock)
         var timeProvider = new FakeTimeProvider();
-        var storage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = fixture.ConnectionString,
-                    KeyPrefix = DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            timeProvider
-        )
-        {
-            ProbeGateAcquiredAsync = () => throw new TimeoutException("Simulated probe failure."),
-        };
+        await using var storage = _CreateStorage(
+            timeProvider,
+            probeGateAcquiredAsync: () => throw new TimeoutException("Simulated probe failure.")
+        );
         var resource = Faker.Random.AlphaNumeric(12);
         var handle = await storage.TryAcquireAsync(
             resource,
@@ -627,21 +464,7 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         await storage.DisposeAsync();
 
         // then (the session was ended rather than pooled, so a second holder takes the lock on its first attempt)
-        await using var secondStorage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = new SqlConnectionStringBuilder(fixture.ConnectionString)
-                    {
-                        Pooling = false,
-                    }.ConnectionString,
-                    KeyPrefix = DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            TimeProvider.System
-        );
+        await using var secondStorage = _CreateStorage(pooling: false);
         var second = await secondStorage.TryAcquireAsync(
             resource,
             Guid.NewGuid().ToString("N"),
@@ -657,21 +480,9 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     public async Task should_free_the_application_lock_when_its_release_throws()
     {
         // given (a release that fails before it reaches the server leaves the lock held on its session)
-        await using var storage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = fixture.ConnectionString,
-                    KeyPrefix = DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            TimeProvider.System
-        )
-        {
-            BeforeReleaseAsync = () => throw new InvalidOperationException("Simulated release failure."),
-        };
+        await using var storage = _CreateStorage(beforeReleaseAsync: () =>
+            throw new InvalidOperationException("Simulated release failure.")
+        );
         var resource = Faker.Random.AlphaNumeric(12);
         var handle = await storage.TryAcquireAsync(
             resource,
@@ -694,28 +505,15 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     public async Task should_free_the_application_lock_when_acquire_cleanup_fails()
     {
         // given (the server granted the lock, then the acquire failed and so did its cleanup release)
-        await using var storage = new SqlServerConnectionScopedLockStorage(
-            Options.Create(
-                new SqlServerDistributedLockOptions
-                {
-                    ConnectionString = fixture.ConnectionString,
-                    KeyPrefix = DistributedLockOptions.DefaultKeyPrefix,
-                    EnableFencing = false,
-                }
-            ),
-            Options.Create(new DistributedLocksStorageOptions()),
-            TimeProvider.System
-        )
-        {
-            AfterAcquireSessionAsync = () =>
-                throw new LockCleanupFailedException(
-                    [
-                        new TimeoutException("Simulated acquire failure."),
-                        new TimeoutException("Simulated cleanup failure."),
-                    ],
-                    "Simulated cleanup failure."
-                ),
-        };
+        await using var storage = _CreateStorage(afterAcquireSessionAsync: () =>
+            throw new LockCleanupFailedException(
+                [
+                    new TimeoutException("Simulated acquire failure."),
+                    new TimeoutException("Simulated cleanup failure."),
+                ],
+                "Simulated cleanup failure."
+            )
+        );
         var resource = Faker.Random.AlphaNumeric(12);
 
         // when
@@ -773,7 +571,41 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) == 1;
     }
 
-    private ServiceProvider _CreateProvider(Action<SqlServerDistributedLockOptions>? configure = null)
+    private string _NewKeyPrefix() => $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
+
+    private SqlServerConnectionScopedLockStorage _CreateStorage(
+        TimeProvider? timeProvider = null,
+        string? keyPrefix = null,
+        bool pooling = true,
+        Func<ValueTask>? probeGateAcquiredAsync = null,
+        Func<ValueTask>? beforeReleaseAsync = null,
+        Func<ValueTask>? afterAcquireSessionAsync = null
+    )
+    {
+        var connectionString = pooling
+            ? fixture.ConnectionString
+            : new SqlConnectionStringBuilder(fixture.ConnectionString) { Pooling = false }.ConnectionString;
+
+        return new SqlServerConnectionScopedLockStorage(
+            Options.Create(
+                new SqlServerDistributedLockOptions
+                {
+                    ConnectionString = connectionString,
+                    KeyPrefix = keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix,
+                    EnableFencing = false,
+                }
+            ),
+            Options.Create(new DistributedLocksStorageOptions()),
+            timeProvider ?? TimeProvider.System
+        )
+        {
+            ProbeGateAcquiredAsync = probeGateAcquiredAsync,
+            BeforeReleaseAsync = beforeReleaseAsync,
+            AfterAcquireSessionAsync = afterAcquireSessionAsync,
+        };
+    }
+
+    private ServiceProvider _CreateProvider(string? keyPrefix = null, bool enableFencing = true)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -781,8 +613,8 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
             setup.UseSqlServer(options =>
             {
                 options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
-                configure?.Invoke(options);
+                options.KeyPrefix = keyPrefix ?? _NewKeyPrefix();
+                options.EnableFencing = enableFencing;
             })
         );
 

@@ -12,20 +12,18 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_reject_null_resource_sequence_before_calling_provider()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
 
         var act = async () => await provider.TryAcquireAllAsync(null!, cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<ArgumentNullException>();
-        await provider
-            .DidNotReceive()
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>());
+        await _AssertProviderNotCalledAsync(provider);
     }
 
     [Fact]
     public async Task should_validate_complete_resource_set_before_calling_provider()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
         IEnumerable<string>[] invalidSets =
         [
             [],
@@ -40,38 +38,31 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
             await act.Should().ThrowAsync<ArgumentException>();
         }
 
-        await provider
-            .DidNotReceive()
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>());
+        await _AssertProviderNotCalledAsync(provider);
     }
 
-    [Fact]
-    public async Task should_validate_acquire_timeout_before_calling_provider()
+    [Theory]
+    [InlineData(-1000)]
+    [InlineData(int.MaxValue)]
+    public async Task should_validate_acquire_timeout_before_calling_provider(int timeoutMs)
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        TimeSpan[] invalidTimeouts = [TimeSpan.FromSeconds(-1), TimeSpan.FromMilliseconds(int.MaxValue)];
+        var provider = _CreateProvider();
 
-        foreach (var invalidTimeout in invalidTimeouts)
-        {
-            var act = async () =>
-                await provider.TryAcquireAllAsync(
-                    ["A"],
-                    new DistributedLockAcquireOptions { AcquireTimeout = invalidTimeout },
-                    AbortToken
-                );
+        var act = async () =>
+            await provider.TryAcquireAllAsync(
+                ["A"],
+                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(timeoutMs) },
+                AbortToken
+            );
 
-            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
-        }
-
-        await provider
-            .DidNotReceive()
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>());
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await _AssertProviderNotCalledAsync(provider);
     }
 
     [Fact]
     public async Task should_allow_infinite_acquire_timeout()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
 
         var act = async () =>
             await provider.TryAcquireAllAsync(
@@ -86,9 +77,8 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_enumerate_once_and_acquire_distinct_resources_in_ordinal_order()
     {
-        var timeProvider = new FakeTimeProvider();
-        var provider = _CreateProvider(timeProvider);
-        var calls = new List<string>();
+        var provider = _CreateProvider();
+        List<string> calls = [];
         var enumerationCount = 0;
 
         IEnumerable<string> Resources()
@@ -99,14 +89,14 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
             yield return "B";
         }
 
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        _StubAcquire(
+            provider,
+            (resource, _, _) =>
             {
-                var resource = call.ArgAt<string>(0);
                 calls.Add(resource);
                 return Task.FromResult<IDistributedLease?>(new CompositeTestLease(resource));
-            });
+            }
+        );
 
         var result = await provider.TryAcquireAllAsync(Resources(), cancellationToken: AbortToken);
 
@@ -119,12 +109,9 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_return_original_child_for_single_canonical_resource()
     {
-#pragma warning disable AsyncFixer04 // The lease is intentionally returned by the composite before this test disposes it.
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
         await using var child = new CompositeTestLease("A", fencingToken: new LockFencingToken(42));
-        provider
-            .TryAcquireAsync("A", Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(child));
+        _StubAcquire(provider, (_, _, _) => Task.FromResult<IDistributedLease?>(child));
 
         var result = await provider.TryAcquireAllAsync(["A", "A"], cancellationToken: AbortToken);
 
@@ -134,21 +121,27 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         await provider
             .Received(1)
             .TryAcquireAsync("A", Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>());
-#pragma warning restore AsyncFixer04
     }
 
-    [Fact]
-    public async Task should_share_one_budget_across_child_acquisitions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_share_one_budget_across_child_acquisitions(bool useProviderDefault)
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var observedTimeouts = new List<TimeSpan?>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        List<TimeSpan?> observedTimeouts = [];
+
+        if (useProviderDefault)
+        {
+            provider.DefaultAcquireTimeout.Returns(TimeSpan.FromSeconds(10));
+        }
+
+        _StubAcquire(
+            provider,
+            (resource, options, _) =>
             {
-                var resource = call.ArgAt<string>(0);
-                observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(1).AcquireTimeout);
+                observedTimeouts.Add(options.AcquireTimeout);
 
                 if (string.Equals(resource, "A", StringComparison.Ordinal))
                 {
@@ -156,13 +149,14 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
                 }
 
                 return Task.FromResult<IDistributedLease?>(new CompositeTestLease(resource));
-            });
-
-        var result = await provider.TryAcquireAllAsync(
-            ["A", "B"],
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(10) },
-            AbortToken
+            }
         );
+
+        var acquireOptions = useProviderDefault
+            ? null
+            : new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(10) };
+
+        var result = await provider.TryAcquireAllAsync(["A", "B"], acquireOptions, AbortToken);
 
         result.Should().NotBeNull();
         observedTimeouts.Should().Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(7));
@@ -171,16 +165,16 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_give_every_canonical_child_one_zero_timeout_attempt()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var attempts = new List<(string Resource, TimeSpan? Timeout)>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        var provider = _CreateProvider();
+        List<(string Resource, TimeSpan? Timeout)> attempts = [];
+        _StubAcquire(
+            provider,
+            (resource, options, _) =>
             {
-                var resource = call.ArgAt<string>(0);
-                attempts.Add((resource, call.ArgAt<DistributedLockAcquireOptions>(1).AcquireTimeout));
+                attempts.Add((resource, options.AcquireTimeout));
                 return Task.FromResult<IDistributedLease?>(new CompositeTestLease(resource));
-            });
+            }
+        );
 
         var result = await provider.TryAcquireAllAsync(
             ["B", "A", "B"],
@@ -193,49 +187,18 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         attempts.Select(static attempt => attempt.Timeout).Should().OnlyContain(timeout => timeout == TimeSpan.Zero);
     }
 
-    [Fact]
-    public async Task should_share_provider_default_budget_when_options_timeout_is_null()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_release_and_dispose_held_children_when_later_acquire_fails(bool releaseOnDispose)
     {
-        var timeProvider = new FakeTimeProvider();
-        var provider = _CreateProvider(timeProvider);
-        provider.DefaultAcquireTimeout.Returns(TimeSpan.FromSeconds(10));
-        var observedTimeouts = new List<TimeSpan?>();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var resource = call.ArgAt<string>(0);
-                observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(1).AcquireTimeout);
-
-                if (string.Equals(resource, "A", StringComparison.Ordinal))
-                {
-                    timeProvider.Advance(TimeSpan.FromSeconds(3));
-                }
-
-                return Task.FromResult<IDistributedLease?>(new CompositeTestLease(resource));
-            });
-
-        var result = await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
-
-        result.Should().NotBeNull();
-        observedTimeouts.Should().Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(7));
-    }
-
-    [Fact]
-    public async Task should_release_and_dispose_held_children_when_later_acquire_fails()
-    {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
+        var provider = _CreateProvider();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : null
-                )
-            );
+        _StubAcquireAB(provider, first, second: (IDistributedLease?)null);
 
-        var result = await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
+        var options = releaseOnDispose ? null : new DistributedLockAcquireOptions { ReleaseOnDispose = false };
+        var result = await provider.TryAcquireAllAsync(["A", "B"], options, AbortToken);
 
         result.Should().BeNull();
         events.Should().Equal("release:A", "dispose:A");
@@ -248,18 +211,9 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("A");
         await using var second = new CompositeTestLease("B");
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondResult = new TaskCompletionSource<IDistributedLease?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _BlockSecondAsync(secondStarted, secondResult.Task)
-            );
+        var secondStarted = _Tcs();
+        var secondResult = _Tcs<IDistributedLease?>();
+        _StubAcquireAB(provider, first, _ => _BlockSecondAsync(secondStarted, secondResult.Task));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -296,21 +250,18 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         };
         var started = new Dictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
         var results = new Dictionary<string, TaskCompletionSource<IDistributedLease?>>(StringComparer.Ordinal);
+        string[] pending = ["B", "C", "D"];
 
-        foreach (var resource in new[] { "B", "C", "D" })
+        foreach (var resource in pending)
         {
-            started[resource] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            results[resource] = new TaskCompletionSource<IDistributedLease?>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
+            started[resource] = _Tcs();
+            results[resource] = _Tcs<IDistributedLease?>();
         }
 
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+        _StubAcquire(
+            provider,
+            (resource, _, _) =>
             {
-                var resource = call.ArgAt<string>(0);
-
                 if (string.Equals(resource, "A", StringComparison.Ordinal))
                 {
                     return Task.FromResult<IDistributedLease?>(leases[resource]);
@@ -318,7 +269,8 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
 
                 started[resource].TrySetResult();
                 return results[resource].Task;
-            });
+            }
+        );
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B", "C", "D"],
@@ -352,16 +304,10 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var events = new List<string>();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _ReturnNullAfterCancellationAsync(secondStarted, call.ArgAt<CancellationToken>(2))
-            );
+        var secondStarted = _Tcs();
+        _StubAcquireAB(provider, first, ct => _ReturnNullAfterCancellationAsync(secondStarted, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -382,23 +328,17 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var events = new List<string>();
-        var renewalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var renewalCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string> events = [];
+        var renewalStarted = _Tcs();
+        var renewalCancelled = _Tcs();
         await using var first = new CompositeTestLease(
             "A",
             events,
             renewal: (_, cancellationToken) =>
                 _BlockRenewalUntilCancellationAsync(renewalStarted, renewalCancelled, cancellationToken)
         );
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _ReturnNullAfterCancellationAsync(secondStarted, call.ArgAt<CancellationToken>(2))
-            );
+        var secondStarted = _Tcs();
+        _StubAcquireAB(provider, first, ct => _ReturnNullAfterCancellationAsync(secondStarted, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -430,17 +370,9 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("A");
         await using var second = new CompositeTestLease("B");
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondResult = new TaskCompletionSource<IDistributedLease?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _BlockSecondAsync(secondStarted, secondResult.Task)
-            );
+        var secondStarted = _Tcs();
+        var secondResult = _Tcs<IDistributedLease?>();
+        _StubAcquireAB(provider, first, _ => _BlockSecondAsync(secondStarted, secondResult.Task));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -469,17 +401,9 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("A");
         await using var second = new CompositeTestLease("B");
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondResult = new TaskCompletionSource<IDistributedLease?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _BlockSecondAsync(secondStarted, secondResult.Task)
-            );
+        var secondStarted = _Tcs();
+        var secondResult = _Tcs<IDistributedLease?>();
+        _StubAcquireAB(provider, first, _ => _BlockSecondAsync(secondStarted, secondResult.Task));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -505,24 +429,12 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_capture_late_child_and_roll_back_in_reverse_when_held_child_is_lost()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
+        var provider = _CreateProvider();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events, canObserveLoss: true);
         await using var second = new CompositeTestLease("B", events);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                if (string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal))
-                {
-                    return Task.FromResult<IDistributedLease?>(first);
-                }
-
-                var token = call.ArgAt<CancellationToken>(2);
-                secondStarted.SetResult();
-                return _ReturnLateAfterCancellationAsync(second, token);
-            });
+        var secondStarted = _Tcs();
+        _StubAcquireAB(provider, first, ct => _ReturnLateAfterCancellationAsync(secondStarted, second, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -547,24 +459,13 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_prefer_caller_cancellation_and_roll_back_a_late_child()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
+        var provider = _CreateProvider();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events);
         await using var second = new CompositeTestLease("B", events);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = _Tcs();
         using var callerSource = new CancellationTokenSource();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                if (string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal))
-                {
-                    return Task.FromResult<IDistributedLease?>(first);
-                }
-
-                secondStarted.SetResult();
-                return _ReturnLateAfterCancellationAsync(second, call.ArgAt<CancellationToken>(2));
-            });
+        _StubAcquireAB(provider, first, ct => _ReturnLateAfterCancellationAsync(secondStarted, second, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -583,19 +484,13 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_flatten_later_child_fault_after_caller_cancellation()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
+        var provider = _CreateProvider();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = _Tcs();
         var providerError = new InvalidOperationException("acquire failed while draining");
         using var callerSource = new CancellationTokenSource();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _ThrowAfterCancellationAsync(secondStarted, providerError, call.ArgAt<CancellationToken>(2))
-            );
+        _StubAcquireAB(provider, first, ct => _ThrowAfterCancellationAsync(secondStarted, providerError, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -605,17 +500,12 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
 
         await secondStarted.Task.Bounded();
         await callerSource.CancelAsync();
-        var act = async () => await acquireTask.Bounded();
 
-        var exception = (await act.Should().ThrowAsync<AggregateException>()).Which;
-        exception.InnerExceptions.Should().HaveCount(2);
-        exception
-            .InnerExceptions[0]
-            .Should()
-            .BeOfType<OperationCanceledException>()
-            .Which.CancellationToken.Should()
-            .Be(callerSource.Token);
-        exception.InnerExceptions[1].Should().BeSameAs(providerError);
+        await _AssertCancellationWithSecondaryFaultAsync(
+            async () => await acquireTask.Bounded(),
+            providerError,
+            callerSource.Token
+        );
         events.Should().Equal("release:A", "dispose:A");
     }
 
@@ -624,20 +514,10 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var events = new List<string>();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events, renewResult: false);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                if (string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal))
-                {
-                    return Task.FromResult<IDistributedLease?>(first);
-                }
-
-                return _ReturnNullAfterCancellationAsync(secondStarted, call.ArgAt<CancellationToken>(2));
-            });
+        var secondStarted = _Tcs();
+        _StubAcquireAB(provider, first, ct => _ReturnNullAfterCancellationAsync(secondStarted, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -663,9 +543,9 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var events = new List<string>();
+        List<string> events = [];
         var renewalsStarted = 0;
-        var allRenewalsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allRenewalsStarted = _Tcs();
         await using var first = new CompositeTestLease(
             "A",
             events,
@@ -676,7 +556,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
             events,
             renewal: (_, cancellationToken) => RenewAfterAllStartedAsync(false, cancellationToken)
         );
-        var thirdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdStarted = _Tcs();
 
         async Task<bool> RenewAfterAllStartedAsync(bool result, CancellationToken cancellationToken)
         {
@@ -689,17 +569,16 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
             return result;
         }
 
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                return call.ArgAt<string>(0) switch
+        _StubAcquire(
+            provider,
+            (resource, _, ct) =>
+                resource switch
                 {
                     "A" => Task.FromResult<IDistributedLease?>(first),
                     "B" => Task.FromResult<IDistributedLease?>(second),
-                    _ => _ReturnNullAfterCancellationAsync(thirdStarted, call.ArgAt<CancellationToken>(2)),
-                };
-            });
+                    _ => _ReturnNullAfterCancellationAsync(thirdStarted, ct),
+                }
+        );
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B", "C"],
@@ -727,17 +606,11 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var events = new List<string>();
+        List<string> events = [];
         var renewalError = new InvalidOperationException("renew failed");
         await using var first = new CompositeTestLease("A", events, renewalException: renewalError);
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : _ReturnNullAfterCancellationAsync(secondStarted, call.ArgAt<CancellationToken>(2))
-            );
+        var secondStarted = _Tcs();
+        _StubAcquireAB(provider, first, ct => _ReturnNullAfterCancellationAsync(secondStarted, ct));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -760,16 +633,10 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_surface_cleanup_failure_instead_of_returning_null()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
         var cleanupError = new InvalidOperationException("release failed");
         await using var first = new CompositeTestLease("A", releaseException: cleanupError);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : null
-                )
-            );
+        _StubAcquireAB(provider, first, second: (IDistributedLease?)null);
 
         var act = async () => await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
 
@@ -785,17 +652,11 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_aggregate_primary_acquire_fault_before_cleanup_fault()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
+        var provider = _CreateProvider();
         var primary = new InvalidOperationException("acquire failed");
         var cleanup = new IOException("release failed");
         await using var first = new CompositeTestLease("A", releaseException: cleanup);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : Task.FromException<IDistributedLease?>(primary)
-            );
+        _StubAcquireAB(provider, first, _ => Task.FromException<IDistributedLease?>(primary));
 
         var act = async () => await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
 
@@ -806,17 +667,11 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_roll_back_all_children_when_mixed_observability_prevents_composite_construction()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
+        var provider = _CreateProvider();
+        List<string> events = [];
         await using var first = new CompositeTestLease("A", events);
         await using var second = new CompositeTestLease("B", events, canObserveLoss: true);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : second
-                )
-            );
+        _StubAcquireAB(provider, first, second);
 
         var act = async () => await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
 
@@ -824,66 +679,29 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         events.Should().Equal("release:B", "dispose:B", "release:A", "dispose:A");
     }
 
-    [Fact]
-    public async Task should_explicitly_release_and_dispose_failed_formation_when_release_on_dispose_is_false()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async Task should_not_return_composite_when_final_child_is_lost_before_or_while_linking_tokens(
+        int? markLostOnTokenRead
+    )
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
-        await using var first = new CompositeTestLease("A", events);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : null
-                )
-            );
-
-        var result = await provider.TryAcquireAllAsync(
-            ["A", "B"],
-            new DistributedLockAcquireOptions { ReleaseOnDispose = false },
-            AbortToken
+        var provider = _CreateProvider();
+        List<string> events = [];
+        await using var first = new CompositeTestLease("A", events, canObserveLoss: true);
+        await using var second = new CompositeTestLease(
+            "B",
+            events,
+            canObserveLoss: true,
+            markLostOnTokenRead: markLostOnTokenRead
         );
 
-        result.Should().BeNull();
-        events.Should().Equal("release:A", "dispose:A");
-    }
+        if (markLostOnTokenRead is null)
+        {
+            second.MarkLost();
+        }
 
-    [Fact]
-    public async Task should_not_return_composite_when_final_child_is_already_lost()
-    {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
-        await using var first = new CompositeTestLease("A", events, canObserveLoss: true);
-        await using var second = new CompositeTestLease("B", events, canObserveLoss: true);
-        second.MarkLost();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : second
-                )
-            );
-
-        var act = async () => await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
-
-        await act.Should().ThrowAsync<LockHandleLostException>().Where(exception => exception.Resource == "B");
-        events.Should().Equal("release:B", "dispose:B", "release:A", "dispose:A");
-    }
-
-    [Fact]
-    public async Task should_reject_loss_observed_while_linking_composite_tokens()
-    {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var events = new List<string>();
-        await using var first = new CompositeTestLease("A", events, canObserveLoss: true);
-        await using var second = new CompositeTestLease("B", events, canObserveLoss: true, markLostOnTokenRead: 3);
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                Task.FromResult<IDistributedLease?>(
-                    string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal) ? first : second
-                )
-            );
+        _StubAcquireAB(provider, first, second);
 
         var act = async () => await provider.TryAcquireAllAsync(["A", "B"], cancellationToken: AbortToken);
 
@@ -894,36 +712,30 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_preserve_first_child_fault_after_caller_cancellation_as_secondary_error()
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        var providerCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var providerResult = new TaskCompletionSource<IDistributedLease?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var provider = _CreateProvider();
+        var providerCallStarted = _Tcs();
+        var providerResult = _Tcs<IDistributedLease?>();
         var providerError = new InvalidOperationException("acquire failed");
         using var callerSource = new CancellationTokenSource();
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        _StubAcquire(
+            provider,
+            (_, _, _) =>
             {
                 providerCallStarted.TrySetResult();
                 return providerResult.Task;
-            });
+            }
+        );
 
         var acquireTask = provider.TryAcquireAllAsync(["A"], cancellationToken: callerSource.Token);
         await providerCallStarted.Task.Bounded();
         await callerSource.CancelAsync();
         providerResult.TrySetException(providerError);
-        var act = async () => await acquireTask.Bounded();
 
-        var exception = (await act.Should().ThrowAsync<AggregateException>()).Which;
-        exception.InnerExceptions.Should().HaveCount(2);
-        exception
-            .InnerExceptions[0]
-            .Should()
-            .BeOfType<OperationCanceledException>()
-            .Which.CancellationToken.Should()
-            .Be(callerSource.Token);
-        exception.InnerExceptions[1].Should().BeSameAs(providerError);
+        await _AssertCancellationWithSecondaryFaultAsync(
+            async () => await acquireTask.Bounded(),
+            providerError,
+            callerSource.Token
+        );
     }
 
     [Theory]
@@ -931,10 +743,8 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [InlineData(true)]
     public async Task should_report_canonical_resource_on_failure_when_acquire_all(bool tryOnce)
     {
-        var provider = _CreateProvider(new FakeTimeProvider());
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IDistributedLease?>(null));
+        var provider = _CreateProvider();
+        _StubAcquire(provider, (_, _, _) => Task.FromResult<IDistributedLease?>(null));
         var options = new DistributedLockAcquireOptions
         {
             AcquireTimeout = tryOnce ? TimeSpan.Zero : TimeSpan.FromSeconds(10),
@@ -956,8 +766,8 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
-        var renewalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var renewalGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renewalStarted = _Tcs();
+        var renewalGate = _Tcs<bool>();
 
         // The held child's renewal is held in flight so the pending acquire can land inside the renewal window --
         // the exact interleaving where the composite must NOT mistake a successful child for an interruption.
@@ -971,19 +781,10 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await using var second = new CompositeTestLease("B");
-        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondResult = new TaskCompletionSource<IDistributedLease?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var secondStarted = _Tcs();
+        var secondResult = _Tcs<IDistributedLease?>();
         Task<IDistributedLease?>? pendingSecond = null;
-
-        provider
-            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                string.Equals(call.ArgAt<string>(0), "A", StringComparison.Ordinal)
-                    ? Task.FromResult<IDistributedLease?>(first)
-                    : pendingSecond = _BlockSecondAsync(secondStarted, secondResult.Task)
-            );
+        _StubAcquireAB(provider, first, _ => pendingSecond = _BlockSecondAsync(secondStarted, secondResult.Task));
 
         var acquireTask = provider.TryAcquireAllAsync(
             ["A", "B"],
@@ -1014,14 +815,70 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         handle!.Resource.Should().Be("A+B");
     }
 
-    private static IDistributedLock _CreateProvider(FakeTimeProvider timeProvider)
+    private static IDistributedLock _CreateProvider(FakeTimeProvider? timeProvider = null)
     {
         var provider = Substitute.For<IDistributedLock>();
-        provider.TimeProvider.Returns(timeProvider);
+        provider.TimeProvider.Returns(timeProvider ?? new FakeTimeProvider());
         provider.DefaultAcquireTimeout.Returns(TimeSpan.FromSeconds(30));
         provider.DefaultTimeUntilExpires.Returns(TimeSpan.FromMinutes(20));
         return provider;
     }
+
+    private static Task _AssertProviderNotCalledAsync(IDistributedLock provider) =>
+        provider
+            .DidNotReceive()
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>());
+
+    private static void _StubAcquire(
+        IDistributedLock provider,
+        Func<string, DistributedLockAcquireOptions, CancellationToken, Task<IDistributedLease?>> handler
+    ) =>
+        provider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                handler(
+                    call.ArgAt<string>(0),
+                    call.ArgAt<DistributedLockAcquireOptions>(1),
+                    call.ArgAt<CancellationToken>(2)
+                )
+            );
+
+    private static void _StubAcquireAB(IDistributedLock provider, IDistributedLease first, IDistributedLease? second) =>
+        _StubAcquireAB(provider, first, _ => Task.FromResult(second));
+
+    private static void _StubAcquireAB(
+        IDistributedLock provider,
+        IDistributedLease first,
+        Func<CancellationToken, Task<IDistributedLease?>> second
+    ) =>
+        _StubAcquire(
+            provider,
+            (resource, _, ct) =>
+                string.Equals(resource, "A", StringComparison.Ordinal)
+                    ? Task.FromResult<IDistributedLease?>(first)
+                    : second(ct)
+        );
+
+    private static async Task _AssertCancellationWithSecondaryFaultAsync(
+        Func<Task<IDistributedLease?>> act,
+        Exception expectedSecondary,
+        CancellationToken expectedToken
+    )
+    {
+        var exception = (await act.Should().ThrowAsync<AggregateException>()).Which;
+        exception.InnerExceptions.Should().HaveCount(2);
+        exception
+            .InnerExceptions[0]
+            .Should()
+            .BeOfType<OperationCanceledException>()
+            .Which.CancellationToken.Should()
+            .Be(expectedToken);
+        exception.InnerExceptions[1].Should().BeSameAs(expectedSecondary);
+    }
+
+    private static TaskCompletionSource _Tcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static TaskCompletionSource<T> _Tcs<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task<IDistributedLease?> _BlockSecondAsync(
         TaskCompletionSource started,
@@ -1033,17 +890,23 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         return await result.ConfigureAwait(false);
     }
 
-    private static async Task<IDistributedLease?> _ReturnLateAfterCancellationAsync(
-        IDistributedLease lateChild,
-        CancellationToken cancellationToken
-    )
+    private static async Task _WaitForCancellationAsync(CancellationToken cancellationToken)
     {
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
 
+    private static async Task<IDistributedLease?> _ReturnLateAfterCancellationAsync(
+        TaskCompletionSource started,
+        IDistributedLease lateChild,
+        CancellationToken cancellationToken
+    )
+    {
+        started.SetResult();
+        await _WaitForCancellationAsync(cancellationToken).ConfigureAwait(false);
         return lateChild;
     }
 
@@ -1054,13 +917,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     {
         await Task.Yield();
         started.SetResult();
-
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-
+        await _WaitForCancellationAsync(cancellationToken).ConfigureAwait(false);
         return null;
     }
 
@@ -1071,13 +928,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     )
     {
         started.TrySetResult();
-
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-
+        await _WaitForCancellationAsync(cancellationToken).ConfigureAwait(false);
         throw exception;
     }
 
@@ -1087,7 +938,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         CancellationToken cancellationToken
     )
     {
-        var cancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancellationObserved = _Tcs();
         await using var registration = cancellationToken.Register(
             static state => ((TaskCompletionSource)state!).TrySetResult(),
             cancellationObserved

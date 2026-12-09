@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -28,6 +29,9 @@ public abstract class RetriedPublishConformanceTests : TestBase
 {
     private const string _MessageName = "tests.retried-publish";
     private const string _ConsumerIdentity = "tests.retried-publish.consumer";
+
+    /// <summary>Gets the host the database container publishes on, which the test reads through past the route.</summary>
+    protected abstract string DatabaseHost { get; }
 
     /// <summary>Gets the host port the database container publishes, which the route forwards to.</summary>
     protected abstract int DatabaseHostPort { get; }
@@ -108,14 +112,24 @@ public abstract class RetriedPublishConformanceTests : TestBase
 
     private async Task<ServiceProvider> _BuildProviderAsync(ToxiproxyProxy proxy, ConsumeState state)
     {
+        var provider = _BuildProvider(proxy.Host, proxy.Port, state);
+
+        // Applied through the route, which also leaves an open connection in the pool, so the publish that follows
+        // sends its insert at once instead of opening a connection the held replies would refuse.
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+
+        return provider;
+    }
+
+    private ServiceProvider _BuildProvider(string host, int port, ConsumeState state)
+    {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(state);
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
-            ConfigureStorageThrough(setup, proxy.Host, proxy.Port);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(5);
+            ConfigureStorageThrough(setup, host, port);
         });
         services.ConfigureMessaging(messaging =>
         {
@@ -123,18 +137,13 @@ public abstract class RetriedPublishConformanceTests : TestBase
             messaging.AddModule<RetriedPublishModule>();
         });
 
-        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-
-        // Applied through the route, which also leaves an open connection in the pool, so the publish that follows
-        // sends its insert at once instead of opening a connection the dropped replies would refuse.
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-
-        return provider;
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
     /// <summary>
-    /// Publishes while the route drops every reply from the database. The request still reaches the database, so the
-    /// insert commits; the route closes the connection a second later, which is what the client sees fail.
+    /// Publishes while the route holds every reply from the database, and closes the connection once the insert has
+    /// committed, which is what the client sees fail. The request still reaches the database; a connection closed on
+    /// a timer instead could land before a slow insert commits, and the server then rolls the insert back.
     /// </summary>
     private async Task<Exception?> _PublishWithLostReplyAsync(
         IServiceProvider provider,
@@ -142,15 +151,28 @@ public abstract class RetriedPublishConformanceTests : TestBase
         string messageId
     )
     {
+        // A timeout of 0 drops the replies and leaves the connection open until the proxy is disabled.
         await proxy.AddToxicAsync(
             "lost-publish-reply",
             "timeout",
-            new Dictionary<string, object>(StringComparer.Ordinal) { ["timeout"] = 1000 },
+            new Dictionary<string, object>(StringComparer.Ordinal) { ["timeout"] = 0 },
             AbortToken
         );
         try
         {
-            return await _TryEnqueueAsync(provider, messageId);
+            await using var direct = _BuildProvider(DatabaseHost, DatabaseHostPort, new ConsumeState());
+            var publish = _TryEnqueueAsync(provider, messageId).AsTask();
+
+            // The publish ends on its own only when it fails before the insert commits, such as on a connection it could
+            // not open or the command timeout; the caller's precondition then reports the missing row. The default
+            // command timeout stays, so that timer is far past any insert the cut has to wait for.
+            await Eventually.UntilAsync(
+                async token => publish.IsCompleted || (await _ReadPublishedAsync(direct, messageId, token)).Count > 0,
+                cancellationToken: AbortToken
+            );
+            await proxy.DisableAsync(AbortToken);
+
+            return await publish;
         }
         finally
         {
@@ -174,7 +196,14 @@ public abstract class RetriedPublishConformanceTests : TestBase
     private ValueTask<Exception?> _TryEnqueueAsync(IServiceProvider provider, string messageId) =>
         Record.ExceptionAsync(async () => _ = await _EnqueueAsync(provider, messageId));
 
-    private async Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(IServiceProvider provider, string messageId)
+    private static Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(IServiceProvider provider, string messageId) =>
+        _ReadPublishedAsync(provider, messageId, AbortToken);
+
+    private static async Task<IReadOnlyList<MessageView>> _ReadPublishedAsync(
+        IServiceProvider provider,
+        string messageId,
+        CancellationToken cancellationToken
+    )
     {
         var page = await provider
             .GetRequiredService<IDataStorage>()
@@ -187,7 +216,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
                     Lane = MessageLane.Queue,
                     PageSize = 50,
                 },
-                AbortToken
+                cancellationToken
             );
 
         return [.. page.Items.Where(row => string.Equals(row.MessageId, messageId, StringComparison.Ordinal))];

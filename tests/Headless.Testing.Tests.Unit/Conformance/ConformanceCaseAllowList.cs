@@ -47,16 +47,6 @@ internal static class ConformanceCaseAllowList
             "SQS settles by the in-flight receipt-handle state the consumer handed out, so the case's arbitrary object sender cannot be a settlement value; AmazonSqsConsumerClientConformanceTests covers broker-observed reject with a real receipt handle."
         ),
         new(
-            "AzureStorageTests",
-            "bulk_delete_reports_each_blob_by_identity",
-            "Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not observable against the emulator; AzureBlobStorageDeleteMappingTests in Headless.Blobs.Azure.Tests.Unit pins the 404 to Ok(false) mapping."
-        ),
-        new(
-            "AzureStorageTests",
-            "bulk_delete_reports_per_entry_results",
-            "Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not observable against the emulator; AzureBlobStorageDeleteMappingTests in Headless.Blobs.Azure.Tests.Unit pins the 404 to Ok(false) mapping."
-        ),
-        new(
             "CacheIdempotencyConformanceTests",
             "should_admit_a_blocked_admission_when_the_enlisted_winner_rolls_back",
             "Needs an enlisted admission that a rollback undoes; the cache provider refuses enlistment."
@@ -162,6 +152,26 @@ internal static class ConformanceCaseAllowList
             "The in-memory store has no database clock separate from the node's, so there is no skew between them to observe; the relational storages run the case."
         ),
         new(
+            "InMemoryDataStorageTests",
+            "should_stamp_bulk_leases_and_renewals_from_the_database_clock",
+            "The in-memory store has no database clock separate from the node's, so there is no skew between them to observe; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_complete_every_received_row_inside_the_transaction_or_report_the_row_that_moved",
+            "The in-memory store has no transactions and does not implement transactional inbox completion, so there is no caller transaction for the batch to join or roll back; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_probe_a_batch_commit_from_its_completed_rows",
+            "The in-memory store has no transactions, so no batch commit can be ambiguous and it implements no commit probe; the relational storages run the case."
+        ),
+        new(
+            "InMemoryDataStorageTests",
+            "should_probe_an_all_failed_batch_commit_from_its_settle_witness",
+            "The in-memory store has no transactions, so no batch commit can be ambiguous and it implements no commit probe; the relational storages run the case."
+        ),
+        new(
             "InMemoryDistributedLockTests",
             "should_fire_handle_lost_token_when_lock_holding_connection_dies",
             "The in-process lock has no backing connection to kill."
@@ -250,11 +260,6 @@ internal static class ConformanceCaseAllowList
             "RabbitMqConsumerClientHarnessTests",
             "should_delegate_reject_callback_value",
             "RabbitMQ settles by the ulong delivery tag the consumer handed out, so the case's arbitrary object sender cannot be a settlement value; RabbitMqConsumerClientConformanceTests covers broker-observed reject with a real tag."
-        ),
-        new(
-            "RedisBlobStorageTests",
-            "token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted",
-            "Redis lists through an HSCAN cursor whose COUNT is only a hint, so a page is neither bounded by PageSize nor in ordinal order across pages; token_paging_round_trips_across_serialization covers its paging."
         ),
         new(
             "RedisDistributedLockConformanceTests",

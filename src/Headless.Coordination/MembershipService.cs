@@ -6,12 +6,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Headless.Coordination;
 
+/// <summary>
+/// The process's coordination membership: registers the node, renews it on each accepted beat, and fences it once the
+/// renewal deadline passes without one.
+/// </summary>
+/// <param name="timeProvider">
+/// The registered app clock: stamps the liveness reads the dead-owner bridges reuse, whose age they judge on the same
+/// clock as their own reconcile cadence.
+/// </param>
+/// <param name="realTimeProvider">
+/// Real elapsed time (<see cref="CoordinationRealTimeClock"/>): the fence anchors, the budget left on them, and the
+/// fence timer, because the store judges this node dead on its own clock however a test moves the app clock.
+/// </param>
 internal sealed class MembershipService(
     IMembershipStore store,
     INodeIdProvider nodeIdProvider,
     CoordinationOptions options,
     MembershipEventSource eventSource,
     TimeProvider timeProvider,
+    TimeProvider realTimeProvider,
     IHostApplicationLifetime? hostApplicationLifetime,
     ILogger<MembershipService> logger
 ) : INodeMembership, IDisposable
@@ -24,6 +37,9 @@ internal sealed class MembershipService(
     private readonly CancellationTokenSource _registrationLifetime = new();
     private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _gate = new();
+
+    // Leaf lock: held only to drop a lost lease and mark the loss, or to publish a new one, never while taking another.
+    private readonly Lock _lossGate = new();
     private readonly Lock _timerGate = new();
     private Task<NodeIdentity>? _registration;
     private ITimer? _fenceTimer;
@@ -65,9 +81,7 @@ internal sealed class MembershipService(
             // would hand ownership-sensitive work an identity while LocalMembershipLostToken stays cancelled.
             if (Volatile.Read(ref _membershipLost) != 0)
             {
-                throw new InvalidOperationException(
-                    "Local coordination membership was lost; restart the process to register a new incarnation."
-                );
+                throw _MembershipLostException();
             }
 
             // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
@@ -103,7 +117,7 @@ internal sealed class MembershipService(
 
         // Anchor before the write: the store stamps the initial LastBeat mid-call, so measuring from here keeps the
         // local fence no later than any peer's view of that LastBeat.
-        var anchor = timeProvider.GetTimestamp();
+        var anchor = realTimeProvider.GetTimestamp();
 
         // UpsertDescriptorAsync durably establishes both the cold descriptor and the initial guarded liveness row, so
         // registration writes once. The heartbeat loop owns every subsequent beat.
@@ -113,7 +127,18 @@ internal sealed class MembershipService(
         }
 
         var lease = new MembershipLease(identity, anchor);
-        _lease = lease;
+        lock (_lossGate)
+        {
+            // RegisterAsync can start this registration after a fail-stop dropped the previous lease but before the
+            // loss was visible to it. Publishing then would hand out an identity after LocalMembershipLostToken fired.
+            if (_membershipLost != 0)
+            {
+                throw _MembershipLostException();
+            }
+
+            _lease = lease;
+        }
+
         _ArmFence(lease);
         _registered.TrySetResult();
 
@@ -139,12 +164,12 @@ internal sealed class MembershipService(
         // Capture BEFORE issuing the beat: the store stamps LastBeat mid-call and peers classify Dead from
         // LastBeat + DeadThreshold, so anchoring the next fence to the call's return would grant this node overhang
         // equal to the beat's completion latency.
-        var started = timeProvider.GetTimestamp();
+        var started = realTimeProvider.GetTimestamp();
         var accepted = await store.HeartbeatAsync(lease.Identity, cancellationToken).ConfigureAwait(false);
 
         if (!accepted)
         {
-            if (_TryReplaceLease(lease, replacement: null))
+            if (_TryLoseLease(lease))
             {
                 await _SignalLocalMembershipLostAsync(lease.Identity).ConfigureAwait(false);
             }
@@ -248,7 +273,7 @@ internal sealed class MembershipService(
     // matching by identity alone would let a deadline seen on the old lease fence the renewed one.
     private async ValueTask _FailStopLeaseAsync(MembershipLease lease)
     {
-        if (!_TryReplaceLease(lease, replacement: null))
+        if (!_TryLoseLease(lease))
         {
             return;
         }
@@ -363,12 +388,38 @@ internal sealed class MembershipService(
 
     private TimeSpan _FenceRemaining(MembershipLease lease)
     {
-        return FenceBudget - timeProvider.GetElapsedTime(lease.AnchorTimestamp);
+        return FenceBudget - realTimeProvider.GetElapsedTime(lease.AnchorTimestamp);
     }
 
     private bool _IsPastFence(MembershipLease lease)
     {
         return _fenceEnabled && _FenceRemaining(lease) <= TimeSpan.Zero;
+    }
+
+    // Drops the lease and marks the process lost in one step that a registration's publish cannot fall between, so a
+    // register-if-null racing the fence (the heartbeat service's, on a host without the Jobs startup gate) never slips a
+    // fresh incarnation in after LocalMembershipLostToken fires. Only one caller wins the exchange for a lease, and no
+    // lease can follow a loss, so the loss is signalled once.
+    private bool _TryLoseLease(MembershipLease lease)
+    {
+        lock (_lossGate)
+        {
+            if (!_TryReplaceLease(lease, replacement: null))
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _membershipLost, 1);
+
+            return true;
+        }
+    }
+
+    private static InvalidOperationException _MembershipLostException()
+    {
+        return new InvalidOperationException(
+            "Local coordination membership was lost; restart the process to register a new incarnation."
+        );
     }
 
     private bool _TryReplaceLease(MembershipLease expected, MembershipLease? replacement)
@@ -394,7 +445,7 @@ internal sealed class MembershipService(
                 return;
             }
 
-            _fenceTimer ??= timeProvider.CreateTimer(
+            _fenceTimer ??= realTimeProvider.CreateTimer(
                 static state => ((MembershipService)state!)._OnFenceTimer(),
                 this,
                 Timeout.InfiniteTimeSpan,
@@ -439,19 +490,14 @@ internal sealed class MembershipService(
 
     private async ValueTask _SignalLocalMembershipLostAsync(NodeIdentity identity)
     {
-        if (Interlocked.Exchange(ref _membershipLost, 1) != 0)
-        {
-            return;
-        }
-
         try
         {
             await _localMembershipLost.CancelAsync().ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
-            // Defensive: Dispose() can race this at-most-once path during shutdown. The Interlocked guard
-            // above still ensures we proceed once; a disposed CTS just means no token observers remain.
+            // Defensive: Dispose() can race this path during shutdown. _TryLoseLease lets exactly one caller reach
+            // it, so a disposed CTS only means no token observers remain.
         }
 
         eventSource.Publish(new LocalMembershipLost(identity));

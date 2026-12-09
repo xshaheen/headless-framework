@@ -9,11 +9,16 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.Core;
 
 namespace Tests.RegularLocks;
 
 public sealed class DistributedLockTests : TestBase
 {
+    private const int _SafetyDeadlineSeconds = DistributedLockTestSupport.NonBlockingAcquireDeadlineSeconds;
+    private const int _SafetyDeadlineFiredEventId = DistributedLockTestSupport.SafetyDeadlineFiredEventId;
+    private const int _FailedToAcquireLockAfterEventId = DistributedLockTestSupport.FailedToAcquireLockAfterEventId;
+
     private readonly FakeTimeProvider _timeProvider = new();
     private readonly InMemoryDistributedLockStorage _storage;
     private readonly IDistributedLockReleaseSignal _releaseSignal = Substitute.For<IDistributedLockReleaseSignal>();
@@ -29,6 +34,7 @@ public sealed class DistributedLockTests : TestBase
         IDistributedLockStorage? storage = null,
         ILogger<DistributedLock>? logger = null,
         bool useSilentSignal = false,
+        IDistributedLockReleaseSignal? releaseSignal = null,
         TimeProvider? timeProvider = null
     )
     {
@@ -38,12 +44,65 @@ public sealed class DistributedLockTests : TestBase
         return new DistributedLock(
             storage ?? _storage,
             // A signal that announces nothing, so a waiter can only wake on its poll.
-            useSilentSignal ? Substitute.For<IDistributedLockReleaseSignal>() : _releaseSignal,
+            releaseSignal ?? (useSilentSignal ? Substitute.For<IDistributedLockReleaseSignal>() : _releaseSignal),
             options,
             _guidGenerator,
             timeProvider ?? _timeProvider,
             logger ?? LoggerFactory.CreateLogger<DistributedLock>()
         );
+    }
+
+    private string _NewResource() => Faker.Random.AlphaNumeric(10);
+
+    private static IDistributedLockStorage _CreateStorageWithInsert(
+        Func<CallInfo, ValueTask<DistributedLockAcquireResult>> handler
+    )
+    {
+        var storage = Substitute.For<IDistributedLockStorage>();
+        storage
+            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(handler);
+        return storage;
+    }
+
+    private static IDistributedLockStorage _CreateHangingStorage() =>
+        _CreateStorageWithInsert(ci => new ValueTask<DistributedLockAcquireResult>(
+            _HangUntilCancelledAsync(ci.ArgAt<CancellationToken>(3))
+        ));
+
+    private static async Task<DistributedLockAcquireResult> _HangUntilCancelledAsync(CancellationToken ct)
+    {
+        await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+        return DistributedLockAcquireResult.Failed;
+    }
+
+    private static async Task _AssertOrphanCleanupAsync(
+        IDistributedLockStorage storage,
+        string resource,
+        int expectedCalls = 1,
+        string? expectedLeaseId = null
+    )
+    {
+        if (expectedLeaseId is not null)
+        {
+            await storage
+                .Received(expectedCalls)
+                .RemoveIfEqualAsync(
+                    Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
+                    expectedLeaseId,
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        else
+        {
+            await storage
+                .Received(expectedCalls)
+                .RemoveIfEqualAsync(
+                    Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>()
+                );
+        }
     }
 
     [Fact]
@@ -59,82 +118,39 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_throw_when_resource_is_null()
     {
-        // given
         var provider = _CreateProvider();
 
-        // when
         var act = async () => await provider.TryAcquireAsync(null!, cancellationToken: AbortToken);
 
-        // then
         await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("resource");
     }
 
-    [Fact]
-    public async Task should_throw_when_resource_is_whitespace()
+    [Theory]
+    [InlineData("   ")]
+    [InlineData("aaaaaaaaaaa")]
+    public async Task should_throw_when_resource_is_whitespace_or_exceeds_max_length(string resource)
     {
-        // given
-        var provider = _CreateProvider();
+        var provider = _CreateProvider(new DistributedLockOptions { MaxResourceNameLength = 10 });
 
-        // when
-        var act = async () => await provider.TryAcquireAsync("   ", cancellationToken: AbortToken);
+        var act = async () => await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("resource");
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(resource));
     }
 
-    [Fact]
-    public async Task should_throw_when_resource_exceeds_max_length()
+    [Theory]
+    [InlineData(-5000d)]
+    [InlineData((double)int.MaxValue + 1)]
+    public async Task should_throw_when_acquire_timeout_is_out_of_range(double timeoutMs)
     {
-        // given
-        var options = new DistributedLockOptions { MaxResourceNameLength = 10 };
-        var provider = _CreateProvider(options);
-        var longResource = new string('a', 11);
-
-        // when
-        var act = async () => await provider.TryAcquireAsync(longResource, cancellationToken: AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("resource");
-    }
-
-    [Fact]
-    public async Task should_throw_when_acquire_timeout_is_negative_except_infinite()
-    {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
 
-        // when
         var act = async () =>
             await provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(-5) },
+                _NewResource(),
+                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(timeoutMs) },
                 AbortToken
             );
 
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("acquireTimeout");
-    }
-
-    [Fact]
-    public async Task should_throw_when_acquire_timeout_is_extremely_large()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var act = async () =>
-            await provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions
-                {
-                    AcquireTimeout = TimeSpan.FromMilliseconds((double)int.MaxValue + 1),
-                },
-                AbortToken
-            );
-
-        // then
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("acquireTimeout");
     }
 
@@ -143,35 +159,28 @@ public sealed class DistributedLockTests : TestBase
     [InlineData(LockMonitoringMode.AutoExtend)]
     public async Task should_throw_when_time_until_expires_is_infinite_and_monitoring_requested(LockMonitoringMode mode)
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
 
-        // when
         var act = async () =>
             await provider.TryAcquireAsync(
-                resource,
+                _NewResource(),
                 new DistributedLockAcquireOptions { TimeUntilExpires = Timeout.InfiniteTimeSpan, Monitoring = mode },
                 AbortToken
             );
 
-        // then
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("timeUntilExpires");
     }
 
     [Fact]
     public async Task should_acquire_lock_when_not_held()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var guid = new Guid(0x00112233, 0x4455, 0x6677, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff);
         _guidGenerator.Create().Returns(guid);
 
-        // when
         var result = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
         result.Should().NotBeNull();
         result!.Resource.Should().Be(resource);
         result.LeaseId.Should().Be("00112233445566778899aabbccddeeff");
@@ -181,17 +190,14 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_issue_monotonic_fencing_tokens_per_resource()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
 
-        // when
         await using var first = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var firstToken = first.FencingToken;
         await first.ReleaseAsync();
         await using var second = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
         firstToken.Should().Be(new LockFencingToken(1));
         second.FencingToken.Should().Be(new LockFencingToken(2));
     }
@@ -199,10 +205,9 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_allow_protected_resource_to_reject_stale_fencing_token()
     {
-        // given
         var provider = _CreateProvider();
         var protectedResource = new FencedProtectedResource();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
 
         await using var first = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var staleToken = first.FencingToken;
@@ -212,29 +217,22 @@ public sealed class DistributedLockTests : TestBase
         await using var second = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         protectedResource.TryWrite(second.FencingToken).Should().BeTrue();
 
-        // when
-        var accepted = protectedResource.TryWrite(staleToken);
-
-        // then
-        accepted.Should().BeFalse();
+        protectedResource.TryWrite(staleToken).Should().BeFalse();
     }
 
     [Fact]
     public async Task should_keep_fencing_token_stable_on_renew()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         await using var handle = await provider.AcquireAsync(
             resource,
             new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(5) },
             AbortToken
         );
 
-        // when
         var renewed = await handle.RenewAsync(TimeSpan.FromMinutes(5), AbortToken);
 
-        // then
         renewed.Should().BeTrue();
         handle.FencingToken.Should().Be(new LockFencingToken(1));
     }
@@ -242,57 +240,61 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_preserve_positional_cancellation_token_argument()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
 
-        // when
         var result = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
 
-        // then
         result.Should().NotBeNull();
         result!.Resource.Should().Be(resource);
     }
 
-    [Fact]
-    public async Task should_return_null_when_already_locked()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_null_when_already_locked_and_acquire_timeout_is_zero(bool preLockInStorage)
     {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var options = new DistributedLockOptions();
+        var provider = _CreateProvider(options);
+        var resource = _NewResource();
 
-        // Acquire first lock
-        var firstLock = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
-        firstLock.Should().NotBeNull();
+        if (preLockInStorage)
+        {
+            await _storage.InsertAsync(
+                options.KeyPrefix + resource,
+                "existing-lock",
+                TimeSpan.FromMinutes(5),
+                AbortToken
+            );
+        }
+        else
+        {
+            (await provider.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().NotBeNull();
+        }
 
-        // when - try to acquire second lock with zero timeout (immediate)
         var result = await provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             AbortToken
         );
 
-        // then
         result.Should().BeNull();
     }
 
     [Fact]
     public async Task should_acquire_lock_with_acquire_async_when_not_held()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
 
-        // when
         await using (var result = await provider.AcquireAsync(resource, cancellationToken: AbortToken))
         {
-            // then
             result.Resource.Should().Be(resource);
             result.LeaseId.Should().NotBeNullOrEmpty();
             result.RenewalCount.Should().Be(0);
         }
 
-        // and default releaseOnDispose releases the resource
+        // Default ReleaseOnDispose releases the resource.
         await using var reacquired = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
         reacquired.Should().NotBeNull();
     }
@@ -300,12 +302,10 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_throw_lock_acquisition_timeout_when_acquire_async_times_out()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         await using var existing = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
 
-        // when
         var act = async () =>
             await provider.AcquireAsync(
                 resource,
@@ -313,40 +313,60 @@ public sealed class DistributedLockTests : TestBase
                 AbortToken
             );
 
-        // then
         var assertion = await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
         assertion.Which.Resource.Should().Be(resource);
     }
 
-    [Fact]
-    public async Task should_throw_operation_canceled_when_acquire_async_caller_token_is_cancelled()
+    [Theory]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, 60)]
+    [InlineData(false, false, 0)]
+    public async Task should_throw_operation_canceled_when_caller_token_is_already_cancelled(
+        bool useAcquireAsync,
+        bool preLock,
+        int? timeoutSeconds
+    )
     {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var lockOptions = new DistributedLockOptions();
+        var provider = _CreateProvider(lockOptions);
+        var resource = _NewResource();
+
+        if (preLock)
+        {
+            await _storage.InsertAsync(
+                lockOptions.KeyPrefix + resource,
+                "existing-lock",
+                TimeSpan.FromMinutes(5),
+                AbortToken
+            );
+        }
+
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        // when
-        var act = async () => await provider.AcquireAsync(resource, cancellationToken: cts.Token);
+        var acquireOptions = timeoutSeconds.HasValue
+            ? new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(timeoutSeconds.Value) }
+            : null;
 
-        // then
+        Func<Task> act = useAcquireAsync
+            ? async () => _ = await provider.AcquireAsync(resource, acquireOptions, cts.Token)
+            : async () => _ = await provider.TryAcquireAsync(resource, acquireOptions, cts.Token);
+
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
     public async Task should_throw_operation_canceled_when_acquire_async_wait_is_cancelled()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         await using var existing = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var acquireTimeout = TimeSpan.FromSeconds(30);
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var waiter = _CreateProvider(timeProvider: timeProvider);
         using var cts = new CancellationTokenSource();
 
-        // when - cancelled once the waiter is parked on its retry backoff, so the cancel interrupts the wait
+        // Cancelled once the waiter is parked on its retry backoff, so the cancel interrupts the wait.
         var acquireTask = waiter.AcquireAsync(
             resource,
             new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
@@ -355,77 +375,56 @@ public sealed class DistributedLockTests : TestBase
         await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
         await cts.CancelAsync();
 
-        // then
         var act = async () => await acquireTask.Bounded();
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    [Fact]
-    public async Task should_keep_lock_when_disposed_with_release_on_dispose_false()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_respect_release_on_dispose_false_and_explicit_release(bool explicitRelease)
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var handle = await provider.AcquireAsync(
             resource,
             new DistributedLockAcquireOptions { ReleaseOnDispose = false },
             AbortToken
         );
 
-        // when
+        if (explicitRelease)
+        {
+            await handle.ReleaseAsync();
+        }
+
         await handle.DisposeAsync();
 
-        // then
-        (await provider.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeTrue();
-        await provider.ReleaseAsync(resource, handle.LeaseId, AbortToken);
+        (await provider.IsLockedAsync(resource, AbortToken)).Should().Be(!explicitRelease);
+
+        if (!explicitRelease)
+        {
+            await provider.ReleaseAsync(resource, handle.LeaseId, AbortToken);
+        }
     }
 
-    [Fact]
-    public async Task should_release_explicitly_when_release_on_dispose_false()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_acquire_lock_when_resource_is_free_and_acquire_timeout_is_zero(bool useDedicatedCts)
     {
-        // given
+        // Regression guard for issue #282 and the CanBeCanceled short-circuit: TimeSpan.Zero means
+        // "try once with no wait/retry budget", not "fail immediately", for both non-cancellable and
+        // cancellable caller tokens.
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        await using var handle = await provider.AcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { ReleaseOnDispose = false },
-            AbortToken
-        );
+        var resource = _NewResource();
+        using var callerCts = new CancellationTokenSource();
 
-        // when
-        await handle.ReleaseAsync();
-        await handle.DisposeAsync();
-
-        // then
-        (await provider.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeFalse();
-    }
-
-    [Fact]
-    public async Task should_acquire_lock_when_resource_is_free_and_acquire_timeout_is_zero()
-    {
-        // Regression guard for issue #282: TimeSpan.Zero must mean "try once with no
-        // wait/retry budget", not "fail immediately". On a free resource, the first
-        // storage attempt must complete and return a handle. Empirical observation
-        // by the messaging integration test author was that the real provider returns
-        // null every time under this configuration; see RetryProcessorDistributedLockTests
-        // line 101 comment and tests/Headless.Messaging.PostgreSql.Tests.Integration.
-
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when - try to acquire on a FREE resource with zero acquire timeout
         var result = await provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
+            useDedicatedCts ? callerCts.Token : AbortToken
         );
 
-        // then - handle must be returned; Zero is "no wait", not "no attempt"
         result.Should().NotBeNull();
         result!.Resource.Should().Be(resource);
         result.LeaseId.Should().NotBeNullOrEmpty();
@@ -434,37 +433,29 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_retry_with_exponential_backoff()
     {
-        // given
         var callCount = 0;
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(callInfo =>
-            {
-                callCount++;
-                // Succeed on 3rd attempt
-                return ValueTask.FromResult(
-                    callCount >= 3
-                        ? new DistributedLockAcquireResult(Acquired: true, FencingToken: new LockFencingToken(1))
-                        : DistributedLockAcquireResult.Failed
-                );
-            });
+        var storage = _CreateStorageWithInsert(_ =>
+        {
+            callCount++;
+            return ValueTask.FromResult(
+                callCount >= 3
+                    ? new DistributedLockAcquireResult(Acquired: true, FencingToken: new LockFencingToken(1))
+                    : DistributedLockAcquireResult.Failed
+            );
+        });
 
         var acquireTimeout = TimeSpan.FromSeconds(30);
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(storage: storage, timeProvider: timeProvider);
-        var resource = Faker.Random.AlphaNumeric(10);
 
         var acquireTask = provider.TryAcquireAsync(
-            resource,
+            _NewResource(),
             new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
             AbortToken
         );
 
-        // Fire each retry delay only after the provider has armed it. An advance that runs before the delay timer
-        // exists moves fake time without firing it, and since this clock is the only thing that ends the delay, the
-        // provider would wait for an advance that never comes. The acquire-timeout timer is the only longer one.
-        var retryDelays = new List<TimeSpan>();
+        // Fire each retry delay only after the provider has armed it; the acquire-timeout timer is the only longer one.
+        List<TimeSpan> retryDelays = [];
 
         for (var retry = 0; retry < 2; retry++)
         {
@@ -473,387 +464,183 @@ public sealed class DistributedLockTests : TestBase
             timeProvider.Advance(retryDelay);
         }
 
-        // when
         var result = await acquireTask.Bounded();
 
-        // then - should have retried and succeeded, waiting longer before the second retry
         result.Should().NotBeNull();
         callCount.Should().Be(3);
         retryDelays[1].Should().BeGreaterThan(retryDelays[0]);
     }
 
-    [Fact]
-    public async Task should_return_null_after_acquire_timeout()
+    [Theory]
+    [InlineData(null, 20)]
+    [InlineData(5, 5)]
+    [InlineData(-1, null)]
+    public async Task should_apply_default_custom_and_infinite_time_until_expires(
+        int? requestedMinutes,
+        int? expectedExpirationMinutes
+    )
     {
-        // given
-        var options = new DistributedLockOptions();
-        var provider = _CreateProvider(options);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var provider = _CreateProvider();
+        var resource = _NewResource();
+        var options = requestedMinutes switch
+        {
+            null => null,
+            < 0 => new DistributedLockAcquireOptions { TimeUntilExpires = Timeout.InfiniteTimeSpan },
+            int minutes => new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(minutes) },
+        };
 
-        // Pre-lock the resource
-        await _storage.InsertAsync(options.KeyPrefix + resource, "existing-lock", TimeSpan.FromMinutes(5), AbortToken);
+        var result = await provider.TryAcquireAsync(resource, options, AbortToken);
 
-        // when - use zero timeout for immediate failure
-        var result = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
+        result.Should().NotBeNull();
 
-        // then
-        result.Should().BeNull();
+        if (requestedMinutes is null)
+        {
+            provider.DefaultTimeUntilExpires.Should().Be(TimeSpan.FromMinutes(20));
+        }
+
+        var expiration = await provider.GetExpirationAsync(resource, AbortToken);
+
+        if (expectedExpirationMinutes.HasValue)
+        {
+            expiration.Should().NotBeNull();
+            expiration!
+                .Value.Should()
+                .BeCloseTo(TimeSpan.FromMinutes(expectedExpirationMinutes.Value), TimeSpan.FromSeconds(1));
+        }
+        else
+        {
+            expiration.Should().BeNull();
+        }
     }
 
-    [Fact]
-    public async Task should_respect_cancellation_token()
+    [Theory]
+    [InlineData(true, "*Maximum waiters per resource*")]
+    [InlineData(false, "*Maximum concurrent waiting resources*")]
+    public async Task should_throw_when_waiter_guardrail_exceeded(bool sameResource, string expectedMessage)
     {
-        // given
-        var options = new DistributedLockOptions();
-        var provider = _CreateProvider(options);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var options = sameResource
+            ? new DistributedLockOptions { MaxWaitersPerResource = 2 }
+            : new DistributedLockOptions { MaxConcurrentWaitingResources = 2 };
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var provider = _CreateProvider(options, timeProvider: timeProvider);
+        var acquireTimeout = TimeSpan.FromSeconds(30);
+        string[] resources = sameResource
+            ? ["resource1", "resource1", "resource1"]
+            : ["resource1", "resource2", "resource3"];
 
-        // Pre-lock the resource
-        await _storage.InsertAsync(options.KeyPrefix + resource, "existing-lock", TimeSpan.FromMinutes(5), AbortToken);
+        foreach (var resource in resources.Distinct(StringComparer.Ordinal))
+        {
+            await _storage.InsertAsync(
+                options.KeyPrefix + resource,
+                "lock-" + resource,
+                TimeSpan.FromMinutes(5),
+                AbortToken
+            );
+        }
 
         using var cts = new CancellationTokenSource();
-        await cts.CancelAsync();
-
-        // when
-        var act = async () =>
-            await provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMinutes(1) },
-                cts.Token
-            );
-
-        // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_use_default_time_until_expires()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
-
-        // then
-        result.Should().NotBeNull();
-        provider.DefaultTimeUntilExpires.Should().Be(TimeSpan.FromMinutes(20));
-    }
-
-    [Fact]
-    public async Task should_use_custom_time_until_expires()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        var customTtl = TimeSpan.FromMinutes(5);
-
-        // when
-        var result = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = customTtl },
-            AbortToken
-        );
-
-        // then
-        result.Should().NotBeNull();
-        // Verify through observability
-        var expiration = await provider.GetExpirationAsync(resource, AbortToken);
-        expiration.Should().NotBeNull();
-        expiration!.Value.Should().BeCloseTo(customTtl, TimeSpan.FromSeconds(1));
-    }
-
-    [Fact]
-    public async Task should_use_infinite_time_until_expires()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = Timeout.InfiniteTimeSpan },
-            AbortToken
-        );
-
-        // then
-        result.Should().NotBeNull();
-        // With infinite TTL, expiration should be null
-        var expiration = await provider.GetExpirationAsync(resource, AbortToken);
-        expiration.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_throw_when_max_waiters_exceeded()
-    {
-        // given
-        var options = new DistributedLockOptions { MaxWaitersPerResource = 2 };
-        var timeProvider = new TimerSignalingFakeTimeProvider();
-        var provider = _CreateProvider(options, timeProvider: timeProvider);
-        var resource = Faker.Random.AlphaNumeric(10);
-        var acquireTimeout = TimeSpan.FromSeconds(30);
-
-        // Pre-lock the resource
-        await _storage.InsertAsync(options.KeyPrefix + resource, "existing-lock", TimeSpan.FromMinutes(5), AbortToken);
-
-        var cts = new CancellationTokenSource();
+        var waiterToken = cts.Token;
+        List<Task<IDistributedLease?>> waiters = [];
         try
         {
-            // Start multiple waiters - each one is registered once it arms its retry backoff
-            _ = provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                cts.Token
-            );
-            await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken); // waiter1 in retry loop
+            // Start 2 waiters; each is registered once it arms its retry backoff.
+            for (var i = 0; i < 2; i++)
+            {
+                waiters.Add(
+                    provider.TryAcquireAsync(
+                        resources[i],
+                        new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
+                        waiterToken
+                    )
+                );
+                await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
+            }
 
-            _ = provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                cts.Token
-            );
-            await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken); // waiter2 in retry loop
-
-            // when - third waiter should throw immediately when max exceeded
             var act = async () =>
                 await provider
                     .TryAcquireAsync(
-                        resource,
+                        resources[2],
                         new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                        cts.Token
+                        waiterToken
                     )
                     .Bounded();
 
-            // then
-            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Maximum waiters per resource*");
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage(expectedMessage);
         }
         finally
         {
             await cts.CancelAsync();
-            cts.Dispose();
-        }
-    }
 
-    [Fact]
-    public async Task should_throw_when_max_concurrent_resources_exceeded()
-    {
-        // given
-        var options = new DistributedLockOptions { MaxConcurrentWaitingResources = 2 };
-        var timeProvider = new TimerSignalingFakeTimeProvider();
-        var provider = _CreateProvider(options, timeProvider: timeProvider);
-        var acquireTimeout = TimeSpan.FromSeconds(30);
-
-        // Pre-lock different resources
-        await _storage.InsertAsync(options.KeyPrefix + "resource1", "lock1", TimeSpan.FromMinutes(5), AbortToken);
-        await _storage.InsertAsync(options.KeyPrefix + "resource2", "lock2", TimeSpan.FromMinutes(5), AbortToken);
-        await _storage.InsertAsync(options.KeyPrefix + "resource3", "lock3", TimeSpan.FromMinutes(5), AbortToken);
-
-        var cts = new CancellationTokenSource();
-        try
-        {
-            // Start waiters on different resources; each one is registered once it arms its retry backoff
-            _ = provider.TryAcquireAsync(
-                "resource1",
-                new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                cts.Token
-            );
-            await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
-
-            _ = provider.TryAcquireAsync(
-                "resource2",
-                new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                cts.Token
-            );
-            await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
-
-            // when - third resource should throw
-            var act = async () =>
-                await provider
-                    .TryAcquireAsync(
-                        "resource3",
-                        new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
-                        cts.Token
-                    )
-                    .Bounded();
-
-            // then
-            await act.Should()
-                .ThrowAsync<InvalidOperationException>()
-                .WithMessage("*Maximum concurrent waiting resources*");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            cts.Dispose();
+            try
+            {
+                await Task.WhenAll(waiters);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected as cancelled waiters drain before cts is disposed.
+            }
         }
     }
 
     #region TimeSpan.Zero Safety Deadline Regression Tests
 
-    // Coverage for the Zero-path bypass introduced for issue #297 and the F#2 review
-    // finding from PR #284: TryAcquireAsync(acquireTimeout: TimeSpan.Zero) must bound
-    // the single storage attempt by an internal safety deadline so that a stalled
-    // lock-store call cannot hang the caller indefinitely, even when the caller's
-    // CancellationToken does not fire.
+    // Coverage for issue #297 and PR #284 F#2: TryAcquireAsync(AcquireTimeout = TimeSpan.Zero) must bound
+    // the single storage attempt by an internal safety deadline so a stalled store cannot hang indefinitely.
 
-    private const int _SafetyDeadlineSeconds = DistributedLockTestSupport.NonBlockingAcquireDeadlineSeconds; // Mirrors _NonBlockingAcquireDeadline.
-
-    private static Func<NSubstitute.Core.CallInfo, ValueTask<DistributedLockAcquireResult>> HangForeverInsert =>
-        ci => new ValueTask<DistributedLockAcquireResult>(_HangUntilCancelledAsync(ci.ArgAt<CancellationToken>(3)));
-
-    private static async Task<DistributedLockAcquireResult> _HangUntilCancelledAsync(CancellationToken ct)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_bound_hanging_try_once_with_safety_deadline_log_metric_and_cleanup(bool useCallerToken)
     {
-        await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
-        return DistributedLockAcquireResult.Failed; // Unreachable — Task.Delay throws OperationCanceledException on cancellation.
-    }
-
-    private async Task _DrainContinuationsAsync(Task acquireTask)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-
-        while (!acquireTask.IsCompleted && DateTime.UtcNow < deadline)
-        {
-            await Task.Yield();
-        }
-    }
-
-    [Fact]
-    public async Task should_return_null_when_storage_hangs_and_acquire_timeout_is_zero_and_caller_token_is_none()
-    {
-        // given — substitute storage that blocks forever on InsertAsync
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(HangForeverInsert);
-
-        var provider = _CreateProvider(storage: storage);
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when — Zero acquireTimeout, CancellationToken.None (no caller-side bound)
-        var acquireTask = provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            CancellationToken.None
-        );
-
-        // Advance past the safety deadline — virtualised via FakeTimeProvider, no wall-clock wait.
-        _timeProvider.Advance(TimeSpan.FromSeconds(_SafetyDeadlineSeconds + 1));
-        await _DrainContinuationsAsync(acquireTask);
-
-        // then — the call must complete with null rather than hang forever
-        acquireTask.IsCompleted.Should().BeTrue("safety deadline must bound the storage call");
-        var result = await acquireTask.Bounded();
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_return_null_when_safety_deadline_fires_before_caller_cancellation()
-    {
-        // given — substitute storage that hangs; caller token has a long-but-finite deadline
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(HangForeverInsert);
-
-        var provider = _CreateProvider(storage: storage);
-        var resource = Faker.Random.AlphaNumeric(10);
-        using var callerCts = new CancellationTokenSource();
-
-        // when
-        var acquireTask = provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            callerCts.Token
-        );
-
-        _timeProvider.Advance(TimeSpan.FromSeconds(_SafetyDeadlineSeconds + 1));
-        await _DrainContinuationsAsync(acquireTask);
-
-        // then — safety deadline wins, caller token is unaffected
-        var result = await acquireTask.Bounded();
-        result.Should().BeNull();
-        callerCts
-            .IsCancellationRequested.Should()
-            .BeFalse("safety deadline must fire before the caller's much-later deadline");
-    }
-
-    // EventId values live in DistributedLockTestSupport (single source across the lock test classes).
-    private const int _SafetyDeadlineFiredEventId = DistributedLockTestSupport.SafetyDeadlineFiredEventId;
-    private const int _FailedToAcquireLockAfterEventId = DistributedLockTestSupport.FailedToAcquireLockAfterEventId;
-
-    [Fact]
-    public async Task should_log_safety_deadline_eventid_and_tag_metric_stalled_when_deadline_fires()
-    {
-        // given — storage that hangs so the safety deadline (not contention) ends the attempt
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(HangForeverInsert);
-
-        var captured = new List<int>();
+        var storage = _CreateHangingStorage();
+        List<int> captured = [];
         var logger = new DistributedLockTestSupport.CapturingLogger<DistributedLock>(captured);
-
         using var meterListener = new MeterListener();
         var failedReasons = DistributedLockTestSupport.CaptureFailedReasons(meterListener, "headless.lock.failed");
-
         var provider = _CreateProvider(storage: storage, logger: logger);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
+        using var callerCts = new CancellationTokenSource();
 
-        // when
         var acquireTask = provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            CancellationToken.None
+            useCallerToken ? callerCts.Token : CancellationToken.None
         );
-        _timeProvider.Advance(TimeSpan.FromSeconds(_SafetyDeadlineSeconds + 1));
-        // Parked wait (not a busy spin): the safety CTS fired by Advance cancels the hung storage
-        // call, so the acquire completes promptly. WaitAsync fails fast if it ever hangs.
-        (await acquireTask.WaitAsync(TimeSpan.FromSeconds(30), AbortToken))
-            .Should()
-            .BeNull();
 
-        // then — distinct safety-deadline signal fires; routine-contention signal does NOT.
-        // Exclusivity is asserted on the per-provider substitute logger (isolated); the metric
-        // assertion only proves the `stalled` tag is wired, since the `headless.lock.failed`
-        // instrument is process-wide and shared with parallel tests (incl. the reader/writer lock).
+        _timeProvider.Advance(TimeSpan.FromSeconds(_SafetyDeadlineSeconds + 1));
+        await DistributedLockTestSupport.WaitUntilAsync(() => acquireTask.IsCompleted, AbortToken);
+
+        acquireTask.IsCompleted.Should().BeTrue("safety deadline must bound the storage call");
+        (await acquireTask.Bounded()).Should().BeNull();
+
+        if (useCallerToken)
+        {
+            callerCts
+                .IsCancellationRequested.Should()
+                .BeFalse("safety deadline must fire before the caller's much-later deadline");
+        }
+
         captured.Should().Contain(_SafetyDeadlineFiredEventId);
         captured.Should().NotContain(_FailedToAcquireLockAfterEventId);
         failedReasons.Should().Contain(DistributedLockMetrics.ReasonStalled);
+        await _AssertOrphanCleanupAsync(storage, resource);
     }
 
     [Fact]
     public async Task should_log_contention_at_debug_and_tag_metric_contended_when_try_once_finds_resource_held()
     {
-        // given — storage that promptly returns "not acquired": another holder has the lock, the routine outcome a
-        // standby host polling with a try-once acquire sees on every attempt
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(DistributedLockAcquireResult.Failed));
-
+        var storage = _CreateStorageWithInsert(_ => ValueTask.FromResult(DistributedLockAcquireResult.Failed));
         var logger = new LevelCapturingLogger<DistributedLock>();
-
         using var meterListener = new MeterListener();
         var failedReasons = DistributedLockTestSupport.CaptureFailedReasons(meterListener, "headless.lock.failed");
-
         var provider = _CreateProvider(storage: storage, logger: logger);
-        var resource = Faker.Random.AlphaNumeric(10);
 
-        // when
         var result = await provider.TryAcquireAsync(
-            resource,
+            _NewResource(),
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             CancellationToken.None
         );
 
-        // then — contention is logged at Debug and nothing reaches Warning; the metric is Contain-only because the
-        // instrument is process-wide.
         result.Should().BeNull();
         logger.Entries.Should().Contain((DistributedLockTestSupport.FailedToAcquireLockEventId, LogLevel.Debug));
         logger.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
@@ -863,115 +650,63 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_log_failed_to_acquire_at_warning_when_try_once_storage_call_throws()
     {
-        // given — a lock store that is unreachable, a genuine failure an operator must see
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromException<DistributedLockAcquireResult>(new TimeoutException("store unreachable")));
-
+        var storage = _CreateStorageWithInsert(_ =>
+            ValueTask.FromException<DistributedLockAcquireResult>(new TimeoutException("store unreachable"))
+        );
         var logger = new LevelCapturingLogger<DistributedLock>();
         var provider = _CreateProvider(storage: storage, logger: logger);
-        var resource = Faker.Random.AlphaNumeric(10);
 
-        // when
         var result = await provider.TryAcquireAsync(
-            resource,
+            _NewResource(),
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             CancellationToken.None
         );
 
-        // then
         result.Should().BeNull();
         logger.Entries.Should().Contain((_FailedToAcquireLockAfterEventId, LogLevel.Warning));
         logger.Entries.Should().NotContain(e => e.EventId == DistributedLockTestSupport.FailedToAcquireLockEventId);
     }
 
-    [Fact]
-    public async Task should_throw_operation_canceled_exception_when_caller_already_cancelled_and_acquire_timeout_is_zero()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_throw_operation_canceled_and_cleanup_orphan_lock_when_cancelled_mid_insert(bool tryOnce)
     {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         using var callerCts = new CancellationTokenSource();
-        await callerCts.CancelAsync();
-
-        // when — caller token is already cancelled BEFORE the call enters the helper
-        var act = async () =>
-            await provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-                callerCts.Token
+        var storage = _CreateStorageWithInsert(_ =>
+        {
+            callerCts.Cancel();
+            return ValueTask.FromException<DistributedLockAcquireResult>(
+                new OperationCanceledException(callerCts.Token)
             );
-
-        // then — the pre-call ThrowIfCancellationRequested guard fires (no storage call reached)
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_throw_operation_canceled_exception_when_caller_cancels_mid_call_during_acquire_timeout_zero()
-    {
-        // given — substitute storage that cancels the caller token mid-call (mirrors the existing
-        // should_cleanup_orphan_lock_when_acquisition_is_cancelled idiom for the non-Zero path).
-        var resource = Faker.Random.AlphaNumeric(10);
-        var storage = Substitute.For<IDistributedLockStorage>();
+        });
         var provider = _CreateProvider(storage: storage);
+        var options = tryOnce ? new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero } : null;
 
-        using var callerCts = new CancellationTokenSource();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                callerCts.Cancel();
-                return ValueTask.FromException<DistributedLockAcquireResult>(
-                    new OperationCanceledException(callerCts.Token)
-                );
-            });
+        var act = async () => await provider.TryAcquireAsync(resource, options, callerCts.Token);
 
-        // when
-        var act = async () =>
-            await provider.TryAcquireAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-                callerCts.Token
-            );
-
-        // then — OCE must propagate to caller, AND best-effort orphan cleanup must fire
         await act.Should().ThrowAsync<OperationCanceledException>();
-        await storage
-            .Received(1)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                Arg.Any<string>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertOrphanCleanupAsync(storage, resource);
     }
 
     [Fact]
     public async Task should_call_storage_exactly_once_when_acquire_timeout_is_zero_and_resource_is_held()
     {
-        // given — substitute storage that returns false (resource held) on every call
         var callCount = 0;
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref callCount);
-                return ValueTask.FromResult(DistributedLockAcquireResult.Failed);
-            });
-
+        var storage = _CreateStorageWithInsert(_ =>
+        {
+            Interlocked.Increment(ref callCount);
+            return ValueTask.FromResult(DistributedLockAcquireResult.Failed);
+        });
         var provider = _CreateProvider(storage: storage);
-        var resource = Faker.Random.AlphaNumeric(10);
 
-        // when
         var result = await provider.TryAcquireAsync(
-            resource,
+            _NewResource(),
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             AbortToken
         );
 
-        // then — single attempt, no retry loop entered. Subsequent fake-time advances must not
-        // trigger additional storage calls (proves the do-while loop is bypassed).
         result.Should().BeNull();
         callCount.Should().Be(1);
 
@@ -984,168 +719,88 @@ public sealed class DistributedLockTests : TestBase
         callCount.Should().Be(1, "Zero-path must not enter the retry/backoff loop");
     }
 
-    [Fact]
-    public async Task should_call_orphan_cleanup_when_safety_deadline_fires_during_acquire_timeout_zero()
-    {
-        // given — storage that hangs InsertAsync until the attempt token fires
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(HangForeverInsert);
-
-        var provider = _CreateProvider(storage: storage);
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var acquireTask = provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            CancellationToken.None
-        );
-
-        _timeProvider.Advance(TimeSpan.FromSeconds(_SafetyDeadlineSeconds + 1));
-        await _DrainContinuationsAsync(acquireTask);
-        await acquireTask.Bounded();
-
-        // then — orphan cleanup fires symmetrically with the non-Zero path
-        await storage
-            .Received(1)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                Arg.Any<string>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_acquire_lock_when_acquire_timeout_is_zero_and_caller_token_is_cancellable()
-    {
-        // Regression guard: the CanBeCanceled short-circuit (skipping the linked CTS for
-        // CancellationToken.None) must not regress the cancellable-caller path. Both paths
-        // must succeed when the resource is free.
-
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        using var callerCts = new CancellationTokenSource();
-
-        // when
-        var result = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            callerCts.Token
-        );
-
-        // then
-        result.Should().NotBeNull();
-        result!.Resource.Should().Be(resource);
-    }
-
     #endregion
 
     #endregion
 
-    #region ReleaseAsync Tests
+    #region ReleaseAsync & RenewAsync Tests
 
-    [Fact]
-    public async Task should_throw_when_release_resource_is_null()
+    [Theory]
+    [InlineData(true, null, "lock-id", "resource")]
+    [InlineData(true, "resource", null, "leaseId")]
+    [InlineData(false, null, "lock-id", "resource")]
+    [InlineData(false, "resource", null, "leaseId")]
+    public async Task should_throw_when_release_or_renew_argument_is_null(
+        bool isRelease,
+        string? resource,
+        string? leaseId,
+        string expectedParam
+    )
     {
-        // given
         var provider = _CreateProvider();
 
-        // when
-        var act = async () => await provider.ReleaseAsync(null!, "lock-id", AbortToken);
+        Func<Task> act = isRelease
+            ? () => provider.ReleaseAsync(resource!, leaseId!, AbortToken)
+            : async () => _ = await provider.RenewAsync(resource!, leaseId!, cancellationToken: AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("resource");
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName(expectedParam);
     }
 
-    [Fact]
-    public async Task should_throw_when_release_lock_id_is_null()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_release_lock_and_announce_when_signal_configured(bool useSilentSignal)
     {
-        // given
-        var provider = _CreateProvider();
-
-        // when
-        var act = async () => await provider.ReleaseAsync("resource", null!, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("leaseId");
-    }
-
-    [Fact]
-    public async Task should_release_lock()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
+        var provider = _CreateProvider(useSilentSignal: useSilentSignal);
+        var resource = _NewResource();
         var acquiredLock = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
         acquiredLock.Should().NotBeNull();
 
-        // when
         await provider.ReleaseAsync(resource, acquiredLock!.LeaseId, AbortToken);
 
-        // then
-        var isLocked = await provider.IsLockedAsync(resource, AbortToken);
-        isLocked.Should().BeFalse();
+        (await provider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+
+        if (!useSilentSignal)
+        {
+            _releaseSignal.Received(1).Announce(resource, acquiredLock.LeaseId);
+        }
     }
 
     [Fact]
     public async Task should_retry_release_on_transient_error_without_advancing_the_app_clock()
     {
-        // given — the provider's app clock is a FakeTimeProvider this test never advances
         var storage = Substitute.For<IDistributedLockStorage>();
         var callCount = 0;
-
         storage
             .RemoveIfEqualAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 callCount++;
-                if (callCount < 3)
-                {
-                    throw new TimeoutException("Transient error");
-                }
-
-                return ValueTask.FromResult(true);
+                return callCount < 3 ? throw new TimeoutException("Transient error") : ValueTask.FromResult(true);
             });
-
         var provider = _CreateProvider(storage: storage);
 
-        // when — the back-off waits real time, so the release completes on its own
         await provider.ReleaseAsync("resource", "lock-id", AbortToken).Bounded();
 
-        // then
         callCount.Should().Be(3);
     }
 
     [Fact]
     public async Task should_retry_a_query_on_transient_error_without_advancing_the_app_clock()
     {
-        // given — the provider's app clock is a FakeTimeProvider this test never advances
         var storage = Substitute.For<IDistributedLockStorage>();
         var callCount = 0;
-
         storage
             .ExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 callCount++;
-                if (callCount < 2)
-                {
-                    throw new TimeoutException("Transient error");
-                }
-
-                return ValueTask.FromResult(true);
+                return callCount < 2 ? throw new TimeoutException("Transient error") : ValueTask.FromResult(true);
             });
-
         var provider = _CreateProvider(storage: storage);
 
-        // when
         var isLocked = await provider.IsLockedAsync("resource", AbortToken).Bounded();
 
-        // then
         isLocked.Should().BeTrue();
         callCount.Should().Be(2);
     }
@@ -1153,16 +808,16 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_keep_monitor_registered_when_release_fails()
     {
-        // given
-        var storage = Substitute.For<IDistributedLockStorage>();
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(new DistributedLockAcquireResult(Acquired: true, FencingToken: new LockFencingToken(1)));
+        var storage = _CreateStorageWithInsert(_ =>
+            ValueTask.FromResult(
+                new DistributedLockAcquireResult(Acquired: true, FencingToken: new LockFencingToken(1))
+            )
+        );
         storage
             .RemoveIfEqualAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask<bool>>(_ => throw new InvalidOperationException("release failed"));
         var provider = _CreateProvider(storage: storage);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var handle = await provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions
@@ -1175,10 +830,8 @@ public sealed class DistributedLockTests : TestBase
         );
         handle.Should().NotBeNull();
 
-        // when
         var act = async () => await provider.ReleaseAsync(resource, handle!.LeaseId, AbortToken);
 
-        // then
         await act.Should().ThrowAsync<InvalidOperationException>();
         provider.GetActiveMonitorCount(resource).Should().Be(1);
 
@@ -1186,48 +839,20 @@ public sealed class DistributedLockTests : TestBase
     }
 
     [Fact]
-    public async Task should_announce_the_release()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        var acquiredLock = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
-        acquiredLock.Should().NotBeNull();
-
-        // when
-        await provider.ReleaseAsync(resource, acquiredLock!.LeaseId, AbortToken);
-
-        // then
-        _releaseSignal.Received(1).Announce(resource, acquiredLock.LeaseId);
-    }
-
-    [Fact]
     public async Task should_release_and_log_when_the_release_signal_throws()
     {
-        // given — a signal that breaks its no-throw contract, as a custom or broker-backed one might
         var logger = new LevelCapturingLogger<DistributedLock>();
         var releaseSignal = Substitute.For<IDistributedLockReleaseSignal>();
         releaseSignal
             .When(x => x.Announce(Arg.Any<string>(), Arg.Any<string>()))
             .Do(_ => throw new InvalidOperationException("broker unavailable"));
-        var provider = new DistributedLock(
-            _storage,
-            releaseSignal,
-            new DistributedLockOptions(),
-            _guidGenerator,
-            _timeProvider,
-            logger
-        );
-        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
-        var resource = Faker.Random.AlphaNumeric(10);
+        var provider = _CreateProvider(logger: logger, releaseSignal: releaseSignal);
+        var resource = _NewResource();
         var acquiredLock = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
         acquiredLock.Should().NotBeNull();
 
-        // when
         var act = async () => await provider.ReleaseAsync(resource, acquiredLock!.LeaseId, AbortToken);
 
-        // then — the confirmed release stands and the failure is logged as a warning
         await act.Should().NotThrowAsync();
         (await provider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
         releaseSignal.Received(1).Announce(resource, acquiredLock!.LeaseId);
@@ -1236,53 +861,41 @@ public sealed class DistributedLockTests : TestBase
             .Contain((DistributedLockTestSupport.ReleaseSignalAnnounceFailedEventId, LogLevel.Warning));
     }
 
-    [Fact]
-    public async Task should_not_announce_the_release_when_a_try_once_lease_skips_the_wake_up()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_respect_notify_waiters_on_release_for_try_once_lease(bool notifyWaitersOnRelease)
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var acquiredLock = await provider.TryAcquireAsync(
             resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero, NotifyWaitersOnRelease = false },
+            new DistributedLockAcquireOptions
+            {
+                AcquireTimeout = TimeSpan.Zero,
+                NotifyWaitersOnRelease = notifyWaitersOnRelease,
+            },
             AbortToken
         );
         acquiredLock.Should().NotBeNull();
 
-        // when
         await acquiredLock!.DisposeAsync();
 
-        // then
-        (await provider.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeFalse();
-        _releaseSignal.DidNotReceiveWithAnyArgs().Announce(default!, default!);
-    }
+        (await provider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
 
-    [Fact]
-    public async Task should_announce_the_release_when_a_try_once_lease_keeps_the_default_wake_up()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        var acquiredLock = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        acquiredLock.Should().NotBeNull();
-
-        // when
-        await acquiredLock!.DisposeAsync();
-
-        // then
-        _releaseSignal.Received(1).Announce(resource, acquiredLock.LeaseId);
+        if (notifyWaitersOnRelease)
+        {
+            _releaseSignal.Received(1).Announce(resource, acquiredLock.LeaseId);
+        }
+        else
+        {
+            _releaseSignal.DidNotReceiveWithAnyArgs().Announce(default!, default!);
+        }
     }
 
     [Fact]
     public async Task should_reject_skipping_the_wake_up_when_the_acquirer_waits()
     {
-        // given
         var provider = _CreateProvider();
         var options = new DistributedLockAcquireOptions
         {
@@ -1290,45 +903,23 @@ public sealed class DistributedLockTests : TestBase
             NotifyWaitersOnRelease = false,
         };
 
-        // when
-        var act = async () => await provider.TryAcquireAsync(Faker.Random.AlphaNumeric(10), options, AbortToken);
+        var act = async () => await provider.TryAcquireAsync(_NewResource(), options, AbortToken);
 
-        // then
         await act.Should().ThrowAsync<ArgumentException>().WithMessage("*NotifyWaitersOnRelease*");
-    }
-
-    [Fact]
-    public async Task should_release_when_no_release_transport_is_configured()
-    {
-        // given
-        var provider = _CreateProvider(useSilentSignal: true);
-        var resource = Faker.Random.AlphaNumeric(10);
-        var acquiredLock = await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
-
-        // when
-        await provider.ReleaseAsync(resource, acquiredLock!.LeaseId, AbortToken);
-
-        // then
-        (await provider.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeFalse();
     }
 
     [Fact]
     public async Task should_return_without_announcing_when_release_exceeds_dispose_timeout()
     {
-        // given — storage hangs forever on remove. DisposeTimeout bounds the release so application
-        // shutdown is never blocked by sustained storage unavailability; on timeout the release
-        // returns without throwing, skips the wake-up announcement, and the record TTL is the fallback.
         var storage = Substitute.For<IDistributedLockStorage>();
         storage
             .RemoveIfEqualAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ => new ValueTask<bool>(new TaskCompletionSource<bool>().Task));
+        var provider = _CreateProvider(
+            new DistributedLockOptions { DisposeTimeout = TimeSpan.FromSeconds(5) },
+            storage
+        );
 
-        var options = new DistributedLockOptions { DisposeTimeout = TimeSpan.FromSeconds(5) };
-        var provider = _CreateProvider(options, storage: storage);
-
-        // when — run release and advance time past the dispose timeout
         var releaseTask = provider.ReleaseAsync("resource", "lock-id", AbortToken);
 
         for (var i = 0; i < 10; i++)
@@ -1339,7 +930,6 @@ public sealed class DistributedLockTests : TestBase
 
         var act = async () => await releaseTask.Bounded();
 
-        // then — no throw and no announcement (an unconfirmed release must not wake waiters early)
         await act.Should().NotThrowAsync();
         _releaseSignal.DidNotReceiveWithAnyArgs().Announce(default!, default!);
     }
@@ -1347,16 +937,13 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public async Task should_acquire_waiting_lock_with_polling_when_no_release_transport_is_configured()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         await using var existing = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
         var acquireTimeout = TimeSpan.FromSeconds(30);
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var waiter = _CreateProvider(useSilentSignal: true, timeProvider: timeProvider);
 
-        // when - the release happens only once the waiter is parked on its backoff, and fake time is then the only
-        // thing that can wake it
         var acquireTask = waiter.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
@@ -1373,7 +960,6 @@ public sealed class DistributedLockTests : TestBase
 
         var acquiredLock = await acquireTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then
         acquiredLock.Should().NotBeNull();
         acquiredLock!.Resource.Should().Be(resource);
     }
@@ -1381,21 +967,18 @@ public sealed class DistributedLockTests : TestBase
     [Fact]
     public void should_log_once_when_the_default_signal_reaches_no_other_host()
     {
-        // given
-        var captured = new List<int>();
+        List<int> captured = [];
         var logger = new DistributedLockTestSupport.CapturingLogger<LocalDistributedLockReleaseSignal>(captured);
+        using var serviceProvider = new ServiceCollection().BuildServiceProvider();
 
-        // when
-        _ = new LocalDistributedLockReleaseSignal(new ServiceCollection().BuildServiceProvider(), logger);
+        _ = new LocalDistributedLockReleaseSignal(serviceProvider, logger);
 
-        // then - the operator sees why waiters on other hosts fall back to polling
         captured.Should().ContainSingle().Which.Should().Be(16);
     }
 
     [Fact]
     public void should_hand_each_release_to_every_local_listener_when_the_default_signal_announces()
     {
-        // given
         var first = Substitute.For<IDistributedLockReleaseListener>();
         var second = Substitute.For<IDistributedLockReleaseListener>();
         var services = new ServiceCollection();
@@ -1404,154 +987,51 @@ public sealed class DistributedLockTests : TestBase
         using var serviceProvider = services.BuildServiceProvider();
         var signal = new LocalDistributedLockReleaseSignal(serviceProvider, logger: null);
 
-        // when
         signal.Announce("resource", "lease");
 
-        // then
         first.Received(1).OnReleased("resource", "lease");
         second.Received(1).OnReleased("resource", "lease");
     }
 
-    #endregion
-
-    #region RenewAsync Tests
-
     [Fact]
-    public async Task should_throw_when_renew_resource_is_null()
+    public async Task should_renew_lock_and_extend_expiration_if_held()
     {
-        // given
         var provider = _CreateProvider();
-
-        // when
-        var act = async () => await provider.RenewAsync(null!, "lock-id", cancellationToken: AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("resource");
-    }
-
-    [Fact]
-    public async Task should_throw_when_renew_lock_id_is_null()
-    {
-        // given
-        var provider = _CreateProvider();
-
-        // when
-        var act = async () => await provider.RenewAsync("resource", null!, cancellationToken: AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("leaseId");
-    }
-
-    [Fact]
-    public async Task should_renew_lock_if_held()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
+        var resource = _NewResource();
         var acquiredLock = await provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(5) },
             AbortToken
         );
         acquiredLock.Should().NotBeNull();
-
-        // when
-        var result = await provider.RenewAsync(
-            resource,
-            acquiredLock!.LeaseId,
-            timeUntilExpires: TimeSpan.FromMinutes(10),
-            cancellationToken: AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_return_false_if_lock_not_held()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.RenewAsync(
-            resource,
-            "non-existent-lock-id",
-            timeUntilExpires: TimeSpan.FromMinutes(10),
-            cancellationToken: AbortToken
-        );
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_extend_expiration()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        var acquiredLock = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(5) },
-            AbortToken
-        );
-        acquiredLock.Should().NotBeNull();
-
         var expirationBefore = await provider.GetExpirationAsync(resource, AbortToken);
 
-        // when
-        await provider.RenewAsync(
+        var result = await provider.RenewAsync(
             resource,
             acquiredLock!.LeaseId,
             timeUntilExpires: TimeSpan.FromMinutes(30),
             cancellationToken: AbortToken
         );
 
-        // then
+        result.Should().BeTrue();
         var expirationAfter = await provider.GetExpirationAsync(resource, AbortToken);
         expirationAfter.Should().NotBeNull();
         expirationAfter!.Value.Should().BeGreaterThan(expirationBefore!.Value);
     }
 
     [Fact]
-    public async Task should_cleanup_orphan_lock_when_acquisition_is_cancelled()
+    public async Task should_return_false_if_lock_not_held()
     {
-        // given
-        var resource = Faker.Random.AlphaNumeric(10);
-        var storage = Substitute.For<IDistributedLockStorage>();
-        var provider = _CreateProvider(storage: storage);
+        var provider = _CreateProvider();
 
-        using var cts = new CancellationTokenSource();
+        var result = await provider.RenewAsync(
+            _NewResource(),
+            "non-existent-lock-id",
+            timeUntilExpires: TimeSpan.FromMinutes(10),
+            cancellationToken: AbortToken
+        );
 
-        // Mock storage to simulate cancellation during InsertAsync. The provider scopes the
-        // resource with options.KeyPrefix before calling storage, so the matcher must accept
-        // any key (a specific `resource` would never match and the lambda would never run).
-        storage
-            .InsertAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                cts.Cancel();
-                return ValueTask.FromException<DistributedLockAcquireResult>(new OperationCanceledException(cts.Token));
-            });
-
-        // when
-        var act = async () => await provider.TryAcquireAsync(resource, cancellationToken: cts.Token);
-
-        // then - it must throw because the caller's token was cancelled
-        await act.Should().ThrowAsync<OperationCanceledException>();
-
-        // Verify that RemoveIfEqualAsync was called for best-effort cleanup (scoped key).
-        await storage
-            .Received(1)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                Arg.Any<string>(),
-                Arg.Any<CancellationToken>()
-            );
+        result.Should().BeFalse();
     }
 
     [Theory]
@@ -1559,83 +1039,60 @@ public sealed class DistributedLockTests : TestBase
     [InlineData(true)]
     public async Task should_release_own_write_and_retry_when_insert_faults_after_committing(bool infiniteTtl)
     {
-        // given - the first insert commits the key, then its reply is lost
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var fault = new FaultingLockStorage(new InMemoryDistributedLockStorage(timeProvider));
         var provider = _CreateProvider(storage: fault.Storage, timeProvider: timeProvider);
-        var resource = Faker.Random.AlphaNumeric(10);
-        var acquireTimeout = TimeSpan.FromSeconds(30);
+        var resource = _NewResource();
 
         var acquireTask = provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions
             {
-                AcquireTimeout = acquireTimeout,
+                AcquireTimeout = TimeSpan.FromSeconds(30),
                 TimeUntilExpires = infiniteTtl ? Timeout.InfiniteTimeSpan : null,
             },
             AbortToken
         );
 
-        // Fire the first retry delay once armed. Only one delay is fired: a retry that collides with the caller's
-        // own committed key would wait for a second delay that never comes and fail the bound below.
+        // Fire only the first retry delay: a colliding retry would wait for a second delay that never comes.
         var retryDelay = await timeProvider.WaitForTimerAsync(dueTime => dueTime < TimeSpan.FromSeconds(1), AbortToken);
         timeProvider.Advance(retryDelay);
 
-        // when
         var result = await acquireTask.Bounded();
 
-        // then
         result.Should().NotBeNull();
         result!.LeaseId.Should().Be(fault.FirstLeaseId);
         fault.InsertCalls.Should().Be(2);
-        await fault
-            .Storage.Received(1)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                fault.FirstLeaseId!,
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertOrphanCleanupAsync(fault.Storage, resource, expectedLeaseId: fault.FirstLeaseId);
     }
 
     [Fact]
     public async Task should_release_own_write_when_insert_faults_after_committing_and_acquire_timeout_is_zero()
     {
-        // given - the only insert commits the key with no expiry, then its reply is lost
         var fault = new FaultingLockStorage(_storage);
         var provider = _CreateProvider(storage: fault.Storage);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var options = new DistributedLockAcquireOptions
         {
             AcquireTimeout = TimeSpan.Zero,
             TimeUntilExpires = Timeout.InfiniteTimeSpan,
         };
 
-        // when
         var first = await provider.TryAcquireAsync(resource, options, AbortToken);
 
-        // then
         first.Should().BeNull();
-        await fault
-            .Storage.Received(1)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                fault.FirstLeaseId!,
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertOrphanCleanupAsync(fault.Storage, resource, expectedLeaseId: fault.FirstLeaseId);
 
-        var second = await provider.TryAcquireAsync(resource, options, AbortToken);
-        second.Should().NotBeNull();
+        (await provider.TryAcquireAsync(resource, options, AbortToken)).Should().NotBeNull();
     }
 
     [Fact]
     public async Task should_release_own_write_on_exit_when_cleanup_also_faults_during_outage()
     {
-        // given - the first insert commits the key with no expiry and its reply is lost, the immediate cleanup fails
-        // in the same outage, and every later insert collides with the caller's own key
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var fault = new FaultingLockStorage(new InMemoryDistributedLockStorage(timeProvider), failFirstRemove: true);
         var provider = _CreateProvider(storage: fault.Storage, timeProvider: timeProvider);
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
         var acquireTimeout = TimeSpan.FromSeconds(2);
 
         var acquireTask = provider.TryAcquireAsync(
@@ -1648,22 +1105,13 @@ public sealed class DistributedLockTests : TestBase
             AbortToken
         );
 
-        // Once the first retry delay is armed, move past the acquire timeout so the loop ends without the lock.
         await timeProvider.WaitForTimerAsync(dueTime => dueTime < TimeSpan.FromSeconds(1), AbortToken);
         timeProvider.Advance(acquireTimeout);
 
-        // when
         var result = await acquireTask.Bounded();
 
-        // then - the exit cleanup removed the caller's own key, so the resource is free again
         result.Should().BeNull();
-        await fault
-            .Storage.Received(2)
-            .RemoveIfEqualAsync(
-                Arg.Is<string>(s => s.EndsWith(resource, StringComparison.Ordinal)),
-                fault.FirstLeaseId!,
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertOrphanCleanupAsync(fault.Storage, resource, expectedCalls: 2, expectedLeaseId: fault.FirstLeaseId);
 
         var later = await provider.TryAcquireAsync(
             resource,
@@ -1699,18 +1147,14 @@ public sealed class DistributedLockTests : TestBase
             Storage
                 .RemoveIfEqualAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns(ci =>
-                {
-                    if (failFirstRemove && Interlocked.Increment(ref _removeCalls) == 1)
-                    {
-                        return ValueTask.FromException<bool>(new TimeoutException("Storage still unreachable."));
-                    }
-
-                    return inner.RemoveIfEqualAsync(
-                        ci.ArgAt<string>(0),
-                        ci.ArgAt<string>(1),
-                        ci.ArgAt<CancellationToken>(2)
-                    );
-                });
+                    failFirstRemove && Interlocked.Increment(ref _removeCalls) == 1
+                        ? ValueTask.FromException<bool>(new TimeoutException("Storage still unreachable."))
+                        : inner.RemoveIfEqualAsync(
+                            ci.ArgAt<string>(0),
+                            ci.ArgAt<string>(1),
+                            ci.ArgAt<CancellationToken>(2)
+                        )
+                );
         }
 
         public IDistributedLockStorage Storage { get; } = Substitute.For<IDistributedLockStorage>();
@@ -1732,7 +1176,6 @@ public sealed class DistributedLockTests : TestBase
             if (Interlocked.Increment(ref _insertCalls) == 1)
             {
                 FirstLeaseId = leaseId;
-
                 throw new TimeoutException("Reply lost after the write committed.");
             }
 
@@ -1742,159 +1185,63 @@ public sealed class DistributedLockTests : TestBase
 
     #endregion
 
-    #region IsLockedAsync Tests
-
-    [Fact]
-    public async Task should_return_false_when_not_locked()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.IsLockedAsync(resource, AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    #endregion
-
     #region Observability Tests
 
     [Fact]
-    public async Task should_get_expiration_for_locked_resource()
+    public async Task should_report_unlocked_and_empty_observability_state_when_no_locks_held()
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
+        var resource = _NewResource();
+
+        (await provider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+        (await provider.GetExpirationAsync(resource, AbortToken)).Should().BeNull();
+        (await provider.GetLockInfoAsync(resource, AbortToken)).Should().BeNull();
+        (await provider.GetActiveLocksCountAsync(AbortToken)).Should().Be(0);
+        (await provider.ListActiveLocksAsync(AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_report_expiration_and_lock_info_for_locked_resource()
+    {
+        var provider = _CreateProvider();
+        var resource = _NewResource();
         var ttl = TimeSpan.FromMinutes(10);
-        await provider.TryAcquireAsync(
+        var acquiredLock = await provider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { TimeUntilExpires = ttl },
             AbortToken
         );
 
-        // when
-        var result = await provider.GetExpirationAsync(resource, AbortToken);
+        var expiration = await provider.GetExpirationAsync(resource, AbortToken);
+        var lockInfo = await provider.GetLockInfoAsync(resource, AbortToken);
 
-        // then
-        result.Should().NotBeNull();
-        result!.Value.Should().BeCloseTo(ttl, TimeSpan.FromSeconds(1));
+        expiration.Should().NotBeNull();
+        expiration!.Value.Should().BeCloseTo(ttl, TimeSpan.FromSeconds(1));
+        lockInfo.Should().NotBeNull();
+        lockInfo!.Resource.Should().Be(resource);
+        lockInfo.LeaseId.Should().Be(acquiredLock!.LeaseId);
+        lockInfo.TimeToLive.Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task should_return_null_expiration_when_not_locked()
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public async Task should_list_and_count_active_locks(int lockCount)
     {
-        // given
         var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.GetExpirationAsync(resource, AbortToken);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_get_lock_info()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        var acquiredLock = await provider.TryAcquireAsync(
-            resource,
-            new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(5) },
-            AbortToken
-        );
-
-        // when
-        var result = await provider.GetLockInfoAsync(resource, AbortToken);
-
-        // then
-        result.Should().NotBeNull();
-        result!.Resource.Should().Be(resource);
-        result.LeaseId.Should().Be(acquiredLock!.LeaseId);
-        result.TimeToLive.Should().NotBeNull();
-    }
-
-    [Fact]
-    public async Task should_return_null_lock_info_when_not_locked()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-
-        // when
-        var result = await provider.GetLockInfoAsync(resource, AbortToken);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_list_active_locks()
-    {
-        // given
-        var provider = _CreateProvider();
-        var resources = Enumerable.Range(0, 3).Select(_ => Faker.Random.AlphaNumeric(10)).ToList();
+        string[] resources = [.. Enumerable.Range(0, lockCount).Select(i => $"res-{i}-{_NewResource()}")];
 
         foreach (var resource in resources)
         {
             await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
         }
 
-        // when
-        var result = await provider.ListActiveLocksAsync(AbortToken);
+        var activeLocks = await provider.ListActiveLocksAsync(AbortToken);
+        var activeCount = await provider.GetActiveLocksCountAsync(AbortToken);
 
-        // then
-        result.Should().HaveCount(3);
-        result.Select(l => l.Resource).Should().BeEquivalentTo(resources);
-    }
-
-    [Fact]
-    public async Task should_get_active_locks_count()
-    {
-        // given
-        var provider = _CreateProvider();
-        for (var i = 0; i < 5; i++)
-        {
-            var resource = Faker.Random.AlphaNumeric(10);
-            await provider.TryAcquireAsync(resource, cancellationToken: AbortToken);
-        }
-
-        // when
-        var result = await provider.GetActiveLocksCountAsync(AbortToken);
-
-        // then
-        result.Should().Be(5);
-    }
-
-    [Fact]
-    public async Task should_return_zero_active_locks_count_when_empty()
-    {
-        // given
-        var provider = _CreateProvider();
-
-        // when
-        var result = await provider.GetActiveLocksCountAsync(AbortToken);
-
-        // then
-        result.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_return_empty_list_when_no_active_locks()
-    {
-        // given
-        var provider = _CreateProvider();
-
-        // when
-        var result = await provider.ListActiveLocksAsync(AbortToken);
-
-        // then
-        result.Should().BeEmpty();
+        activeLocks.Should().HaveCount(lockCount);
+        activeLocks.Select(l => l.Resource).Should().BeEquivalentTo(resources);
+        activeCount.Should().Be(lockCount);
     }
 
     #endregion
@@ -1911,7 +1258,6 @@ public sealed class DistributedLockTests : TestBase
             }
 
             _lastSeenFence = token;
-
             return true;
         }
     }

@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -23,9 +21,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     private static readonly DateTime _EndedAt = new(2026, 11, 5, 12, 0, 5, DateTimeKind.Utc);
 
     [Fact]
-    public virtual async Task retry_writes_and_the_success_write_close_three_attempts_in_order()
-    {
-        await _RunAsync(
+    public virtual Task retry_writes_and_the_success_write_close_three_attempts_in_order() =>
+        _RunAsync(
             "attempts-retries",
             async (store, owner, ct) =>
             {
@@ -34,9 +31,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
                 for (var retry = 1; retry <= 2; retry++)
                 {
-                    (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
-                        .Should()
-                        .BeTrue();
+                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
                     var retryWrite = _State(job, owner)
                         .SetProperty(x => x.RetryCount, retry)
                         .SetProperty(x => x.FailureFingerprint, _Fingerprint)
@@ -44,9 +39,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                     (await store.UpdateTimeJobAsync(retryWrite, ct)).Should().Be(1);
                 }
 
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
+                await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
                 var success = _State(job, owner)
                     .SetProperty(x => x.Status, JobStatus.Succeeded)
                     .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
@@ -74,12 +67,10 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 attempts[2].FailureFingerprint.Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task store_failing_a_run_of_a_dead_node_leaves_no_open_attempt()
-    {
-        await _RunAsync(
+    public virtual Task store_failing_a_run_of_a_dead_node_leaves_no_open_attempt() =>
+        _RunAsync(
             "attempts-dead-failed",
             async (store, _, ct) =>
             {
@@ -87,25 +78,13 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 var job = Guid.NewGuid();
                 await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
                 var occurrence = await _SeedRunningOccurrenceAsync(dead, NodeDeathPolicy.MarkFailed, lapsed: true, ct);
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), dead, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
-                (
-                    await store.OpenCronJobOccurrenceAttemptAsync(
-                        JobsLeaseTables.CronOccurrence(occurrence, 1),
-                        dead,
-                        _StartedAt,
-                        ct
-                    )
-                )
-                    .Should()
-                    .BeTrue();
+                await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
+                await _OpenOccurrenceAttemptAsync(store, occurrence, dead, ct);
 
                 (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
                 (await store.ReleaseDeadNodeOccurrenceResourcesAsync(dead, ct)).Total.Should().Be(1);
 
-                var attempt = (await store.GetTimeJobAttemptsAsync(job, ct)).Should().ContainSingle().Subject;
-                attempt.EndedAt.Should().NotBeNull();
+                var attempt = await _OnlyClosedAttemptAsync(store, job, ct);
                 attempt.StartedAt.Should().Be(_StartedAt);
                 attempt.OwnerId.Should().Be(dead);
                 attempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
@@ -121,34 +100,21 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 occurrenceAttempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task node_death_reclaim_to_idle_closes_the_attempt_as_lost_and_the_next_claim_opens_another()
-    {
-        await _RunAsync(
+    public virtual Task node_death_reclaim_to_idle_closes_the_attempt_as_lost_and_the_next_claim_opens_another() =>
+        _RunAsync(
             "attempts-dead-idle",
             async (store, owner, ct) =>
             {
                 const string dead = "attempts-dead-idle@1";
                 var job = Guid.NewGuid();
                 await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.Retry, ct);
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), dead, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
+                await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
 
                 (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
                 var reclaimed = (await store.AcquireImmediateTimeJobsAsync([job], ct)).Should().ContainSingle().Subject;
-                (
-                    await store.OpenTimeJobAttemptAsync(
-                        JobsLeaseTables.TimeJob(job, reclaimed.Lease.Generation),
-                        owner,
-                        _StartedAt,
-                        ct
-                    )
-                )
-                    .Should()
-                    .BeTrue();
+                await _OpenTimeAttemptAsync(store, job, owner, reclaimed.Lease.Generation, ct);
 
                 var attempts = await store.GetTimeJobAttemptsAsync(job, ct);
                 attempts.Select(x => x.Number).Should().Equal(1, 2);
@@ -160,12 +126,10 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 attempts[1].EndedAt.Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task skip_reclaim_stalled_lease_and_shutdown_release_each_close_the_attempt_with_their_outcome()
-    {
-        await _RunAsync(
+    public virtual Task skip_reclaim_stalled_lease_and_shutdown_release_each_close_the_attempt_with_their_outcome() =>
+        _RunAsync(
             "attempts-outcomes",
             async (store, owner, ct) =>
             {
@@ -182,25 +146,10 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                     lapsed: true,
                     ct
                 );
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(skipped, 1), dead, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(stalled, 1), owner, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(released, 1), owner, _StartedAt, ct))
-                    .Should()
-                    .BeTrue();
-                (
-                    await store.OpenCronJobOccurrenceAttemptAsync(
-                        JobsLeaseTables.CronOccurrence(stalledOccurrence, 1),
-                        owner,
-                        _StartedAt,
-                        ct
-                    )
-                )
-                    .Should()
-                    .BeTrue();
+                await _OpenTimeAttemptAsync(store, skipped, dead, cancellationToken: ct);
+                await _OpenTimeAttemptAsync(store, stalled, owner, cancellationToken: ct);
+                await _OpenTimeAttemptAsync(store, released, owner, cancellationToken: ct);
+                await _OpenOccurrenceAttemptAsync(store, stalledOccurrence, owner, ct);
 
                 (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
                 (await store.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(1);
@@ -225,19 +174,17 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 var handedBack = await _OnlyClosedAttemptAsync(store, released, ct);
                 handedBack.Outcome.Should().Be(JobAttemptOutcome.Released);
                 handedBack.ExceptionMessage.Should().Be("host stopped");
-                var lostOccurrence = (await store.GetCronJobOccurrenceAttemptsAsync(stalledOccurrence, ct))
+                (await store.GetCronJobOccurrenceAttemptsAsync(stalledOccurrence, ct))
                     .Should()
                     .ContainSingle()
-                    .Subject;
-                lostOccurrence.Outcome.Should().Be(JobAttemptOutcome.Lost);
+                    .Which.Outcome.Should()
+                    .Be(JobAttemptOutcome.Lost);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_close_with_no_open_attempt_inserts_one_closed_attempt_with_what_it_knows()
-    {
-        await _RunAsync(
+    public virtual Task a_close_with_no_open_attempt_inserts_one_closed_attempt_with_what_it_knows() =>
+        _RunAsync(
             "attempts-lost-open",
             async (store, owner, ct) =>
             {
@@ -270,12 +217,10 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 storeClosed.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt()
-    {
-        await _RunAsync(
+    public virtual Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt() =>
+        _RunAsync(
             "attempts-release",
             async (store, owner, ct) =>
             {
@@ -290,50 +235,37 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 (await store.GetTimeJobAttemptsAsync(job, ct)).Should().BeEmpty();
             }
         );
-    }
 
     [Fact]
     public virtual async Task deleting_a_chain_deletes_every_members_attempts()
     {
-        await _RunAsync(
-            "attempts-chain-delete",
-            async (store, _, ct) =>
-            {
-                var root = Guid.NewGuid();
-                var child = Guid.NewGuid();
-                var unrelated = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(root, _Function, (int)JobStatus.Failed, null, ct);
-                await fixture.SeedTimeJobAsync(child, _Function, (int)JobStatus.Idle, null, ct);
-                await fixture.SeedTimeJobAsync(unrelated, _Function, (int)JobStatus.Failed, null, ct);
-                await _SetParentAsync(child, root, ct);
-                await _AddClosedAttemptsAsync(ct, root, child, unrelated);
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("attempts-chain-delete", ct);
+        var root = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var unrelated = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(root, _Function, (int)JobStatus.Failed, null, ct);
+        await fixture.SeedTimeJobAsync(child, _Function, (int)JobStatus.Idle, null, ct);
+        await fixture.SeedTimeJobAsync(unrelated, _Function, (int)JobStatus.Failed, null, ct);
+        await _SetParentAsync(child, root, ct);
+        await _AddClosedAttemptsAsync(host.Services, ct, root, child, unrelated);
 
-                (await store.RemoveTimeJobsAsync([root], ct)).Should().Be(2);
+        (await host.Persistence.RemoveTimeJobsAsync([root], ct)).Should().Be(2);
 
-                (await _CountTimeJobAttemptsAsync(ct)).Should().Be(1, "only the unrelated run keeps its attempt");
-                (await store.GetTimeJobAttemptsAsync(unrelated, ct)).Should().ContainSingle();
-            }
-        );
+        (await _CountTimeJobAttemptsAsync(host.Services, ct))
+            .Should()
+            .Be(1, "only the unrelated run keeps its attempt");
+        (await host.Persistence.GetTimeJobAttemptsAsync(unrelated, ct)).Should().ContainSingle();
     }
 
     [Fact]
-    public virtual async Task deleting_a_cron_job_deletes_its_occurrences_attempts()
-    {
-        await _RunAsync(
+    public virtual Task deleting_a_cron_job_deletes_its_occurrences_attempts() =>
+        _RunAsync(
             "attempts-cron-delete",
             async (store, owner, ct) =>
             {
                 var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
-                (
-                    await store.OpenCronJobOccurrenceAttemptAsync(
-                        JobsLeaseTables.CronOccurrence(occurrence, 1),
-                        owner,
-                        _StartedAt,
-                        ct
-                    )
-                )
-                    .Should()
-                    .BeTrue();
+                await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
                 var cronJobId = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence, ct))
                     .Single()
                     .CronJobId;
@@ -343,12 +275,10 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Should().BeEmpty();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task an_attempt_closes_once_when_two_writers_race_to_end_a_run()
-    {
-        await _RunAsync(
+    public virtual Task an_attempt_closes_once_when_two_writers_race_to_end_a_run() =>
+        _RunAsync(
             "attempts-race",
             async (store, owner, ct) =>
             {
@@ -357,9 +287,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 {
                     var job = Guid.NewGuid();
                     await _SeedRunningTimeJobAsync(job, owner, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
-                    (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
-                        .Should()
-                        .BeTrue();
+                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
                     var success = _State(job, owner)
                         .SetProperty(x => x.Status, JobStatus.Succeeded)
                         .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
@@ -378,29 +306,25 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 }
             }
         );
-    }
 
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public virtual async Task retry_reclaim_charges_only_an_attempt_in_flight_when_the_run_lapses_during_an_in_process_retry_wait(
+    public virtual Task retry_reclaim_charges_only_an_attempt_in_flight_when_the_run_lapses_during_an_in_process_retry_wait(
         bool deadNode,
         bool nextAttemptStarted
-    )
-    {
-        await _RunAsync(
+    ) =>
+        _RunAsync(
             "attempts-retry-wait",
             async (store, owner, ct) =>
             {
                 var job = Guid.NewGuid();
                 await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
                 var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
-                var timeJobRow = JobsLeaseTables.TimeJob(job, 1);
-                var occurrenceRow = JobsLeaseTables.CronOccurrence(occurrence, 1);
-                (await store.OpenTimeJobAttemptAsync(timeJobRow, owner, _StartedAt, ct)).Should().BeTrue();
-                (await store.OpenCronJobOccurrenceAttemptAsync(occurrenceRow, owner, _StartedAt, ct)).Should().BeTrue();
+                await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
+                await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
 
                 // The executor's in-process retry write charges the failed attempt and closes it; the run stays
                 // InProgress through the wait.
@@ -413,10 +337,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
                 if (nextAttemptStarted)
                 {
-                    (await store.OpenTimeJobAttemptAsync(timeJobRow, owner, _StartedAt, ct)).Should().BeTrue();
-                    (await store.OpenCronJobOccurrenceAttemptAsync(occurrenceRow, owner, _StartedAt, ct))
-                        .Should()
-                        .BeTrue();
+                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
+                    await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
                 }
 
                 await _ExpireLeasesAsync(owner, ct);
@@ -431,8 +353,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                     (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
                 }
 
-                var storedJob = await store.GetTimeJobByIdAsync(job, ct);
-                storedJob!.Status.Should().Be(JobStatus.Idle);
+                var storedJob = (await store.GetTimeJobByIdAsync(job, ct))!;
+                storedJob.Status.Should().Be(JobStatus.Idle);
                 var storedOccurrence = (await store.GetAllCronJobOccurrencesAsync(predicate: null, ct)).Single(x =>
                     x.Id == occurrence
                 );
@@ -442,43 +364,18 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
                 var occurrenceOutcomes = (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Select(x =>
                     x.Outcome
                 );
-                if (nextAttemptStarted)
-                {
-                    storedJob.RetryCount.Should().Be(2, "the second attempt was running when the lease lapsed");
-                    storedOccurrence.RetryCount.Should().Be(2);
-                    jobOutcomes.Should().Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Lost);
-                    occurrenceOutcomes.Should().Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Lost);
-                }
-                else
-                {
-                    storedJob
-                        .RetryCount.Should()
-                        .Be(1, "the retry write already charged the failed attempt; none was running");
-                    storedOccurrence.RetryCount.Should().Be(1);
-                    jobOutcomes.Should().Equal(JobAttemptOutcome.Failed);
-                    occurrenceOutcomes.Should().Equal(JobAttemptOutcome.Failed);
-                }
+                var expectedRetries = nextAttemptStarted ? 2 : 1;
+                JobAttemptOutcome?[] expectedOutcomes = nextAttemptStarted
+                    ? [JobAttemptOutcome.Failed, JobAttemptOutcome.Lost]
+                    : [JobAttemptOutcome.Failed];
+                storedJob.RetryCount.Should().Be(expectedRetries);
+                storedOccurrence.RetryCount.Should().Be(expectedRetries);
+                jobOutcomes.Should().Equal(expectedOutcomes);
+                occurrenceOutcomes.Should().Equal(expectedOutcomes);
             }
         );
-    }
 
     #region Helpers
-
-    private async Task _ExpireLeasesAsync(string ownerId, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        foreach (var table in new[] { fixture.QualifiedTimeJobsTable, fixture.QualifiedCronJobOccurrencesTable })
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = fixture.Sql(
-                $"UPDATE {table} SET \"LeaseExpiresAt\" = @past WHERE \"LeaseHolder\" = @owner;"
-            );
-            JobsCoordinationFixtureExtensions.AddParameter(command, "@past", DateTimeOffset.UtcNow.AddMinutes(-5));
-            JobsCoordinationFixtureExtensions.AddParameter(command, "@owner", ownerId);
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
-    }
 
     private async Task _RunAsync(
         string nodeId,
@@ -486,28 +383,32 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     )
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(nodeId);
-        _host = host;
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync(nodeId, ct);
+        await scenario(host.Persistence, host.OwnerTag, ct);
+    }
 
-        try
+    private async Task _ExpireLeasesAsync(string ownerId, CancellationToken cancellationToken)
+    {
+        var past = DateTimeOffset.UtcNow.AddMinutes(-5);
+        string[] tables = [fixture.QualifiedTimeJobsTable, fixture.QualifiedCronJobOccurrencesTable];
+        foreach (var table in tables)
         {
-            await scenario(_Store(host), _Owner(host), ct);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-            _host = null;
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {table} SET \"LeaseExpiresAt\" = @past WHERE \"LeaseHolder\" = @owner;",
+                cancellationToken,
+                ("@past", past),
+                ("@owner", ownerId)
+            );
         }
     }
 
-    private IHost? _host;
-
-    private async Task _AddClosedAttemptsAsync(CancellationToken cancellationToken, params Guid[] runIds)
+    private static async Task _AddClosedAttemptsAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken,
+        params Guid[] runIds
+    )
     {
-        await using var scope = _host!.Services.CreateAsyncScope();
+        await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<JobsDbContext>();
         foreach (var runId in runIds)
         {
@@ -528,26 +429,60 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task<int> _CountTimeJobAttemptsAsync(CancellationToken cancellationToken)
+    private static async Task<int> _CountTimeJobAttemptsAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    )
     {
-        await using var scope = _host!.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<JobsDbContext>();
-
-        return await db.Set<TimeJobAttemptEntity>().CountAsync(cancellationToken);
+        await using var scope = services.CreateAsyncScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<JobsDbContext>()
+            .Set<TimeJobAttemptEntity>()
+            .CountAsync(cancellationToken);
     }
 
-    private async Task _SetParentAsync(Guid child, Guid parent, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ParentId\" = @parent WHERE \"Id\" = @child;"
+    private Task _SetParentAsync(Guid child, Guid parent, CancellationToken cancellationToken) =>
+        fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ParentId\" = @parent WHERE \"Id\" = @child;",
+            cancellationToken,
+            ("@parent", parent),
+            ("@child", child)
         );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@parent", parent);
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@child", child);
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
+
+    private static async Task _OpenTimeAttemptAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Guid id,
+        string owner,
+        long generation = 1,
+        CancellationToken cancellationToken = default
+    ) =>
+        (
+            await store.OpenTimeJobAttemptAsync(
+                JobsLeaseTables.TimeJob(id, generation),
+                owner,
+                _StartedAt,
+                cancellationToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+    private static async Task _OpenOccurrenceAttemptAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Guid id,
+        string owner,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await store.OpenCronJobOccurrenceAttemptAsync(
+                JobsLeaseTables.CronOccurrence(id, 1),
+                owner,
+                _StartedAt,
+                cancellationToken
+            )
+        )
+            .Should()
+            .BeTrue();
 
     private static async Task<TimeJobAttemptEntity> _OnlyClosedAttemptAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
@@ -557,9 +492,11 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     {
         var attempt = (await store.GetTimeJobAttemptsAsync(id, cancellationToken)).Should().ContainSingle().Subject;
         attempt.EndedAt.Should().NotBeNull("the write that left InProgress closed the attempt");
-
         return attempt;
     }
+
+    // Wide margins, so database-clock drift between seed and sweep cannot flip a row between lapsed and live.
+    private static DateTime _LeaseExpiry(bool lapsed) => DateTime.UtcNow.AddMinutes(lapsed ? -5 : 10);
 
     private Task _SeedRunningTimeJobAsync(
         Guid id,
@@ -567,19 +504,16 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         bool lapsed,
         NodeDeathPolicy policy,
         CancellationToken cancellationToken
-    )
-    {
-        // Wide margins, so database-clock drift between seed and sweep cannot flip a row between lapsed and live.
-        return fixture.SeedTimeJobAsync(
+    ) =>
+        fixture.SeedTimeJobAsync(
             id,
             _Function,
             (int)JobStatus.InProgress,
             owner,
             cancellationToken,
             policy,
-            lapsed ? DateTime.UtcNow.AddMinutes(-5) : DateTime.UtcNow.AddMinutes(10)
+            _LeaseExpiry(lapsed)
         );
-    }
 
     private async Task<Guid> _SeedRunningOccurrenceAsync(
         string owner,
@@ -597,7 +531,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             (int)JobStatus.InProgress,
             owner,
             policy,
-            lapsed ? DateTime.UtcNow.AddMinutes(-5) : DateTime.UtcNow.AddMinutes(10),
+            _LeaseExpiry(lapsed),
             DateTime.UtcNow.AddMinutes(-1),
             cancellationToken
         );
@@ -609,9 +543,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         JobAttemptOutcome outcome,
         string? exceptionMessage = null,
         string? failureFingerprint = null
-    )
-    {
-        return new JobAttemptEnd
+    ) =>
+        new()
         {
             Outcome = outcome,
             StartedAt = _StartedAt,
@@ -619,23 +552,15 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             ExceptionMessage = exceptionMessage,
             FailureFingerprint = failureFingerprint,
         };
-    }
 
-    private static JobExecutionState _State(Guid id, string owner)
-    {
-        return new JobExecutionState
+    private static JobExecutionState _State(Guid id, string owner) =>
+        new()
         {
             FunctionName = _Function,
             JobId = id,
             ClaimOwner = owner,
             ClaimGeneration = 1,
         };
-    }
-
-    private static string _Owner(IHost host) => host.Services.GetRequiredService<INodeMembership>().GetOwnerTag()!;
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
     #endregion
 }

@@ -1,12 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
-using Headless.Coordination;
 using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -23,9 +20,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     private const string _CronFunction = "report.build";
 
     [Fact]
-    public virtual async Task the_run_list_pages_both_kinds_in_execution_time_order_with_no_repeat_or_gap()
-    {
-        await _RunAsync(
+    public virtual Task the_run_list_pages_both_kinds_in_execution_time_order_with_no_repeat_or_gap() =>
+        _RunAsync(
             "reads-paging",
             async (store, _, ct) =>
             {
@@ -60,12 +56,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 occurrencesOnly.Should().Equal(o1, o3, o4, o5, o9);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_search_matches_function_id_business_key_and_description_literally_ignoring_case()
-    {
-        await _RunAsync(
+    public virtual Task a_search_matches_function_id_business_key_and_description_literally_ignoring_case() =>
+        _RunAsync(
             "reads-search",
             async (store, _, ct) =>
             {
@@ -83,8 +77,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     cancellationToken: ct
                 );
 
-                async Task<List<Guid>> searchAsync(string text) =>
-                    await _ReadAllPagesAsync(store, new JobRunQuery { Text = text }, pageSize: 10, ct);
+                Task<List<Guid>> searchAsync(string text) =>
+                    _ReadAllPagesAsync(store, new JobRunQuery { Text = text }, pageSize: 10, ct);
 
                 (await searchAsync("50%")).Should().Equal(percent.Id);
                 (await searchAsync("50% OFF")).Should().Equal(percent.Id);
@@ -97,12 +91,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .Be(new JobRunCount(1, Capped: false));
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_run_serves_its_progress_time_only_once_it_reports_and_its_retry_settings()
-    {
-        await _RunAsync(
+    public virtual Task a_run_serves_its_progress_time_only_once_it_reports_and_its_retry_settings() =>
+        _RunAsync(
             "reads-progress-retries",
             async (store, _, ct) =>
             {
@@ -144,12 +136,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 occurrenceRun.Retries.Should().Be(2);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_count_over_ten_thousand_rows_stops_at_ten_thousand_and_reports_capped()
-    {
-        await _RunAsync(
+    public virtual Task a_count_over_ten_thousand_rows_stops_at_ten_thousand_and_reports_capped() =>
+        _RunAsync(
             "reads-count",
             async (store, _, ct) =>
             {
@@ -171,16 +161,15 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 other.Should().Be(new JobRunCount(1, Capped: false));
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_failed_occurrence_leaves_its_group_once_a_later_one_succeeds_and_a_failed_time_job_stays_until_requeued()
-    {
-        await _RunAsync(
+    public virtual Task a_failed_occurrence_leaves_its_group_once_a_later_one_succeeds_and_a_failed_time_job_stays_until_requeued() =>
+        _RunAsync(
             "reads-groups",
             async (store, _, ct) =>
             {
                 var at = _Minute(-60);
+                var recentSince = DateTimeOffset.UtcNow.AddHours(-1);
                 var cron = await _SeedCronAsync(ct);
                 await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at.AddMinutes(-10), ct);
                 await _AddOccurrenceAsync(store, cron, JobStatus.Failed, at, ct, fingerprint: "v1:occurrence");
@@ -194,15 +183,11 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     executedAt: DateTimeOffset.UtcNow.AddHours(-3)
                 );
 
-                var before = await store.GetJobFailureGroupsAsync(DateTimeOffset.UtcNow.AddHours(-1), null, ct);
+                var before = await store.GetJobFailureGroupsAsync(recentSince, null, ct);
                 await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at.AddMinutes(10), ct);
-                var afterLaterSuccess = await store.GetJobFailureGroupsAsync(
-                    DateTimeOffset.UtcNow.AddHours(-1),
-                    null,
-                    ct
-                );
+                var afterLaterSuccess = await store.GetJobFailureGroupsAsync(recentSince, null, ct);
                 (await store.RequeueTimeJobAsync(job, traceParent: null, ct)).Should().Be(JobRequeueOutcome.Requeued);
-                var afterRequeue = await store.GetJobFailureGroupsAsync(DateTimeOffset.UtcNow.AddHours(-1), null, ct);
+                var afterRequeue = await store.GetJobFailureGroupsAsync(recentSince, null, ct);
 
                 before
                     .Select(x => (x.Function, x.FailureFingerprint, x.Count, x.RecentCount))
@@ -217,12 +202,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .Equal((_Function, "v1:time", 1));
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_superseded_keyed_job_and_a_chain_member_are_not_actionable()
-    {
-        await _RunAsync(
+    public virtual Task a_superseded_keyed_job_and_a_chain_member_are_not_actionable() =>
+        _RunAsync(
             "reads-actionable",
             async (store, _, ct) =>
             {
@@ -249,12 +232,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .Be(JobRequeueOutcome.SupersededGeneration);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_requeue_scope_leaves_out_a_run_changed_after_the_high_water_mark()
-    {
-        await _RunAsync(
+    public virtual Task a_requeue_scope_leaves_out_a_run_changed_after_the_high_water_mark() =>
+        _RunAsync(
             "reads-requeue-scope",
             async (store, _, ct) =>
             {
@@ -314,12 +295,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .Be(JobRequeueOutcome.NotFailed, "a resent chunk changes nothing");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_cancel_scope_keeps_a_running_run_that_reported_progress_after_confirm()
-    {
-        await _RunAsync(
+    public virtual Task a_cancel_scope_keeps_a_running_run_that_reported_progress_after_confirm() =>
+        _RunAsync(
             "reads-cancel-scope",
             async (store, _, ct) =>
             {
@@ -357,12 +336,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 delete.Targets.Should().BeEmpty("a running run is never deleted");
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_delete_applies_only_while_the_marker_is_unchanged()
-    {
-        await _RunAsync(
+    public virtual Task a_delete_applies_only_while_the_marker_is_unchanged() =>
+        _RunAsync(
             "reads-delete",
             async (store, _, ct) =>
             {
@@ -396,12 +373,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 (await store.GetCronJobOccurrenceByIdAsync(occurrence, ct)).Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task the_overview_figures_count_the_last_24_hours_and_the_24_hours_before()
-    {
-        await _RunAsync(
+    public virtual Task the_overview_figures_count_the_last_24_hours_and_the_24_hours_before() =>
+        _RunAsync(
             "reads-overview",
             async (store, _, ct) =>
             {
@@ -432,12 +407,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 figures.Previous.Should().Be(new JobRunWindowFigures(Succeeded: 1, Failed: 2, Late: 1));
             }
         );
-    }
 
     [Fact]
-    public virtual async Task the_trace_list_and_the_id_reads_return_the_runs_they_name()
-    {
-        await _RunAsync(
+    public virtual Task the_trace_list_and_the_id_reads_return_the_runs_they_name() =>
+        _RunAsync(
             "reads-trace",
             async (store, _, ct) =>
             {
@@ -466,42 +439,21 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 (await store.GetJobRunAsync(Guid.NewGuid(), ct)).Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_correlation_read_returns_only_runs_whose_id_matches_character_for_character()
-    {
-        await _RunAsync(
+    public virtual Task a_correlation_read_returns_only_runs_whose_id_matches_character_for_character() =>
+        _RunAsync(
             "reads-correlation-case",
             async (store, _, ct) =>
             {
                 var at = _Minute(-60);
-                // An occurrence takes its correlation id from its cron job when it is created.
-                var upperCron = await _SeedCronAsync(ct, correlationId: "C-42");
-                var lowerCron = await _SeedCronAsync(ct, correlationId: "c-42");
-                var upper = await _AddTimeJobAsync(store, JobStatus.Succeeded, at, ct, correlationId: "C-42");
-                var lower = await _AddTimeJobAsync(
+                var (upper, lower, upperOccurrence, lowerOccurrence) = await _SeedCaseVariantCorrelationRunsAsync(
                     store,
                     JobStatus.Succeeded,
-                    at.AddMinutes(1),
-                    ct,
-                    correlationId: "c-42"
+                    at,
+                    ct
                 );
                 await _AddTimeJobAsync(store, JobStatus.Succeeded, at.AddMinutes(2), ct, correlationId: "c-42 ");
-                var upperOccurrence = await _AddOccurrenceAsync(
-                    store,
-                    upperCron,
-                    JobStatus.Succeeded,
-                    at.AddMinutes(3),
-                    ct
-                );
-                var lowerOccurrence = await _AddOccurrenceAsync(
-                    store,
-                    lowerCron,
-                    JobStatus.Succeeded,
-                    at.AddMinutes(4),
-                    ct
-                );
 
                 var lowerRead = await store.ReadJobRunsByCorrelationAsync("c-42", 10, ct);
                 var upperRead = await store.ReadJobRunsByCorrelationAsync("C-42", 10, ct);
@@ -528,44 +480,24 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .Equal(new Dictionary<JobStatus, int> { [JobStatus.Succeeded] = 1 });
             }
         );
-    }
 
     [Fact]
-    public virtual async Task an_operation_scope_for_a_correlation_id_never_reaches_a_run_with_a_different_case()
-    {
-        await _RunAsync(
+    public virtual Task an_operation_scope_for_a_correlation_id_never_reaches_a_run_with_a_different_case() =>
+        _RunAsync(
             "reads-correlation-scope",
             async (store, _, ct) =>
             {
                 var at = _Minute(-60);
-                var upperCron = await _SeedCronAsync(ct, correlationId: "C-42");
-                var lowerCron = await _SeedCronAsync(ct, correlationId: "c-42");
-                var upper = await _AddTimeJobAsync(store, JobStatus.Failed, at, ct, correlationId: "C-42");
-                var lower = await _AddTimeJobAsync(
+                var (upper, lower, upperOccurrence, lowerOccurrence) = await _SeedCaseVariantCorrelationRunsAsync(
                     store,
                     JobStatus.Failed,
-                    at.AddMinutes(1),
-                    ct,
-                    correlationId: "c-42"
-                );
-                var upperOccurrence = await _AddOccurrenceAsync(
-                    store,
-                    upperCron,
-                    JobStatus.Failed,
-                    at.AddMinutes(2),
-                    ct
-                );
-                var lowerOccurrence = await _AddOccurrenceAsync(
-                    store,
-                    lowerCron,
-                    JobStatus.Failed,
-                    at.AddMinutes(3),
+                    at,
                     ct
                 );
                 var highWater = (await store.GetLatestChangeMarkerAsync(ct))!.Value;
                 var query = new JobRunQuery { CorrelationId = "c-42" };
 
-                foreach (var kind in new[] { JobOperationKind.Requeue, JobOperationKind.Delete })
+                foreach (var kind in (JobOperationKind[])[JobOperationKind.Requeue, JobOperationKind.Delete])
                 {
                     var scope = _Scope(kind, highWater) with { Query = query };
 
@@ -589,12 +521,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                     .BeEquivalentTo(new Dictionary<JobStatus, int> { [JobStatus.Failed] = 2 });
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_correlation_read_lists_a_chain_oldest_first_with_each_causation_key()
-    {
-        await _RunAsync(
+    public virtual Task a_correlation_read_lists_a_chain_oldest_first_with_each_causation_key() =>
+        _RunAsync(
             "reads-correlation-chain",
             async (store, _, ct) =>
             {
@@ -624,12 +554,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 runs.Should().OnlyContain(x => x.Kind == JobRunKind.TimeJob);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_correlation_read_returns_an_occurrence_that_has_not_run_with_its_due_time()
-    {
-        await _RunAsync(
+    public virtual Task a_correlation_read_returns_an_occurrence_that_has_not_run_with_its_due_time() =>
+        _RunAsync(
             "reads-correlation-due",
             async (store, _, ct) =>
             {
@@ -650,12 +578,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 run.ExecutedAt.Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_correlation_read_fills_its_limit_from_confirmed_runs_when_case_variants_crowd_the_store_matches()
-    {
-        await _RunAsync(
+    public virtual Task a_correlation_read_fills_its_limit_from_confirmed_runs_when_case_variants_crowd_the_store_matches() =>
+        _RunAsync(
             "reads-correlation-limit",
             async (store, _, ct) =>
             {
@@ -687,49 +613,36 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 (await store.ReadJobRunsByCorrelationAsync("load-1", 5000, ct)).Should().HaveCount(600);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task a_correlation_read_filters_on_the_correlation_id_column_in_the_store()
-    {
-        var ct = AbortToken;
-        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildInterceptedHost("reads-correlation-sql", capture);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
-        {
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            await _AddTimeJobAsync(store, JobStatus.Succeeded, _Minute(-60), ct, correlationId: "indexed-1");
-
-            capture.Clear();
-            await store.ReadJobRunsByCorrelationAsync("indexed-1", 10, ct);
-
-            foreach (var table in new[] { "TimeJobs", "CronJobOccurrences" })
+    public virtual Task a_correlation_read_filters_on_the_correlation_id_column_in_the_store() =>
+        _RunInterceptedAsync(
+            "reads-correlation-sql",
+            async (store, capture, ct) =>
             {
-                var statement = capture
-                    .Statements.Should()
-                    .ContainSingle(sql => sql.Contains(fixture.JobsTable(table), StringComparison.Ordinal))
-                    .Subject;
-                // PostgreSQL names the column correlation_id, SQL Server CorrelationId.
-                var where = statement[statement.IndexOf("WHERE", StringComparison.Ordinal)..]
-                    .Replace("_", "", StringComparison.Ordinal);
+                await _AddTimeJobAsync(store, JobStatus.Succeeded, _Minute(-60), ct, correlationId: "indexed-1");
 
-                where.Should().ContainEquivalentOf("CorrelationId", "the filter seeks the CorrelationId index");
+                capture.Clear();
+                await store.ReadJobRunsByCorrelationAsync("indexed-1", 10, ct);
+
+                foreach (var table in (string[])["TimeJobs", "CronJobOccurrences"])
+                {
+                    var statement = capture
+                        .Statements.Should()
+                        .ContainSingle(sql => sql.Contains(fixture.JobsTable(table), StringComparison.Ordinal))
+                        .Subject;
+                    // PostgreSQL names the column correlation_id, SQL Server CorrelationId.
+                    var where = statement[statement.IndexOf("WHERE", StringComparison.Ordinal)..]
+                        .Replace("_", "", StringComparison.Ordinal);
+
+                    where.Should().ContainEquivalentOf("CorrelationId", "the filter seeks the CorrelationId index");
+                }
             }
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
+        );
 
     [Fact]
-    public virtual async Task per_function_stats_count_both_kinds()
-    {
-        await _RunAsync(
+    public virtual Task per_function_stats_count_both_kinds() =>
+        _RunAsync(
             "reads-stats",
             async (store, _, ct) =>
             {
@@ -753,12 +666,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 charge.LastExecutedAt.Should().Be(latest);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_return_no_last_run_when_a_cron_job_has_no_started_occurrence()
-    {
-        await _RunAsync(
+    public virtual Task should_return_no_last_run_when_a_cron_job_has_no_started_occurrence() =>
+        _RunAsync(
             "reads-last-run-none",
             async (store, _, ct) =>
             {
@@ -773,12 +684,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRuns.Should().BeEmpty();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_return_the_occurrence_latest_by_execution_time_when_a_cron_job_ran_several_times()
-    {
-        await _RunAsync(
+    public virtual Task should_return_the_occurrence_latest_by_execution_time_when_a_cron_job_ran_several_times() =>
+        _RunAsync(
             "reads-last-run-latest",
             async (store, _, ct) =>
             {
@@ -808,12 +717,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRun.Value.ExecutedAt.Should().Be(endedFirst);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_keep_a_finished_last_run_when_a_later_occurrence_is_idle_or_queued()
-    {
-        await _RunAsync(
+    public virtual Task should_keep_a_finished_last_run_when_a_later_occurrence_is_idle_or_queued() =>
+        _RunAsync(
             "reads-last-run-waiting",
             async (store, _, ct) =>
             {
@@ -830,12 +737,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRun.Status.Should().Be(JobStatus.Succeeded);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_return_a_running_last_run_without_an_end_time_when_the_latest_occurrence_is_in_progress()
-    {
-        await _RunAsync(
+    public virtual Task should_return_a_running_last_run_without_an_end_time_when_the_latest_occurrence_is_in_progress() =>
+        _RunAsync(
             "reads-last-run-running",
             async (store, _, ct) =>
             {
@@ -852,12 +757,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRun.ExecutedAt.Should().BeNull();
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_return_each_cron_job_its_own_last_run_when_two_cron_jobs_ran()
-    {
-        await _RunAsync(
+    public virtual Task should_return_each_cron_job_its_own_last_run_when_two_cron_jobs_ran() =>
+        _RunAsync(
             "reads-last-run-two",
             async (store, _, ct) =>
             {
@@ -878,12 +781,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRuns[second].Status.Should().Be(JobStatus.Succeeded);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_return_the_run_lists_newest_occurrence_when_two_share_an_execution_time()
-    {
-        await _RunAsync(
+    public virtual Task should_return_the_run_lists_newest_occurrence_when_two_share_an_execution_time() =>
+        _RunAsync(
             "reads-last-run-tie",
             async (store, _, ct) =>
             {
@@ -907,53 +808,40 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 lastRuns[cron].OccurrenceId.Should().Be(newestFirst.Runs.Should().ContainSingle().Subject.Id);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task should_read_every_last_run_in_one_query_when_several_cron_jobs_ran()
-    {
-        var ct = AbortToken;
-        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildInterceptedHost("reads-last-run-sql", capture);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
-        {
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var at = _Minute(-60);
-
-            for (var index = 0; index < 4; index++)
+    public virtual Task should_read_every_last_run_in_one_query_when_several_cron_jobs_ran() =>
+        _RunInterceptedAsync(
+            "reads-last-run-sql",
+            async (store, capture, ct) =>
             {
-                var cron = await _SeedCronAsync(ct);
-                await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at, ct);
-                await _AddOccurrenceAsync(store, cron, JobStatus.Failed, at.AddMinutes(index + 1), ct);
+                var at = _Minute(-60);
+
+                for (var index = 0; index < 4; index++)
+                {
+                    var cron = await _SeedCronAsync(ct);
+                    await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at, ct);
+                    await _AddOccurrenceAsync(store, cron, JobStatus.Failed, at.AddMinutes(index + 1), ct);
+                }
+
+                capture.Clear();
+                var lastRuns = await store.GetCronJobLastRunsAsync(ct);
+
+                lastRuns.Should().HaveCount(4);
+                lastRuns.Values.Should().OnlyContain(lastRun => lastRun.Status == JobStatus.Failed);
+                // Scoped to the occurrences table: the host's own services may read other tables in the meantime.
+                capture
+                    .Statements.Where(sql =>
+                        sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal)
+                    )
+                    .Should()
+                    .ContainSingle("the read is one query, never one per cron job");
             }
-
-            capture.Clear();
-            var lastRuns = await store.GetCronJobLastRunsAsync(ct);
-
-            lastRuns.Should().HaveCount(4);
-            lastRuns.Values.Should().OnlyContain(lastRun => lastRun.Status == JobStatus.Failed);
-            // Scoped to the occurrences table: the host's own services may read other tables in the meantime.
-            capture
-                .Statements.Where(sql =>
-                    sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal)
-                )
-                .Should()
-                .ContainSingle("the read is one query, never one per cron job");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
+        );
 
     [Fact]
-    public virtual async Task bucketed_counts_place_each_run_by_execution_time_and_count_an_empty_bucket_as_zero()
-    {
-        await _RunAsync(
+    public virtual Task bucketed_counts_place_each_run_by_execution_time_and_count_an_empty_bucket_as_zero() =>
+        _RunAsync(
             "reads-buckets",
             async (store, _, ct) =>
             {
@@ -1003,12 +891,10 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 occurrences.Sum(x => x.Counts!.Values.Sum()).Should().Be(1);
             }
         );
-    }
 
     [Fact]
-    public virtual async Task in_progress_runs_are_counted_per_claim_owner()
-    {
-        await _RunAsync(
+    public virtual Task in_progress_runs_are_counted_per_claim_owner() =>
+        _RunAsync(
             "reads-running",
             async (store, owner, ct) =>
             {
@@ -1026,7 +912,6 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
                 capped[owner].Should().Be(new JobRunCount(1, Capped: true));
             }
         );
-    }
 
     #region Helpers
 
@@ -1036,23 +921,46 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     )
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(nodeId);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync(nodeId, ct);
+        await scenario(host.Persistence, host.OwnerTag, ct);
+    }
 
-        try
-        {
-            await scenario(
-                host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
-                host.Services.GetRequiredService<INodeMembership>().GetOwnerTag()!,
-                ct
-            );
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+    private async Task _RunInterceptedAsync(
+        string nodeId,
+        Func<
+            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
+            DbCommandRecorderInterceptor,
+            CancellationToken,
+            Task
+        > scenario
+    )
+    {
+        var ct = AbortToken;
+        var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
+        await using var host = await fixture.StartInterceptedHostAsync(nodeId, capture, cancellationToken: ct);
+        await scenario(host.Persistence, capture, ct);
+    }
+
+    private async Task<(
+        Guid Upper,
+        Guid Lower,
+        Guid UpperOccurrence,
+        Guid LowerOccurrence
+    )> _SeedCaseVariantCorrelationRunsAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobStatus status,
+        DateTime at,
+        CancellationToken cancellationToken
+    )
+    {
+        // An occurrence takes its correlation id from its cron job when it is created.
+        var upperCron = await _SeedCronAsync(cancellationToken, correlationId: "C-42");
+        var lowerCron = await _SeedCronAsync(cancellationToken, correlationId: "c-42");
+        var upper = await _AddTimeJobAsync(store, status, at, cancellationToken, correlationId: "C-42");
+        var lower = await _AddTimeJobAsync(store, status, at.AddMinutes(1), cancellationToken, correlationId: "c-42");
+        var upperOccurrence = await _AddOccurrenceAsync(store, upperCron, status, at.AddMinutes(3), cancellationToken);
+        var lowerOccurrence = await _AddOccurrenceAsync(store, lowerCron, status, at.AddMinutes(4), cancellationToken);
+        return (upper, lower, upperOccurrence, lowerOccurrence);
     }
 
     private static async Task<List<Guid>> _ReadAllPagesAsync(
@@ -1076,16 +984,14 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         return ids;
     }
 
-    private static JobOperationScope _Scope(JobOperationKind kind, DateTime highWater)
-    {
-        return new JobOperationScope
+    private static JobOperationScope _Scope(JobOperationKind kind, DateTime highWater) =>
+        new()
         {
             Kind = kind,
             Query = new JobRunQuery(),
             HighWaterMark = highWater,
             ConfirmedAt = DateTimeOffset.UtcNow.AddMinutes(1),
         };
-    }
 
     private static async Task _StartAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
@@ -1222,46 +1128,43 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         Guid cronJobId,
         string correlationId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"UPDATE {fixture.QualifiedCronJobsTable} SET \"CorrelationId\" = @correlationId WHERE \"Id\" = @id;"
-        );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@correlationId", correlationId);
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", cronJobId);
-        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
-    }
+    ) =>
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedCronJobsTable} SET \"CorrelationId\" = @correlationId WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@correlationId", correlationId),
+                ("@id", cronJobId)
+            )
+        )
+            .Should()
+            .Be(1);
 
-    private async Task _SetCronRetriesAsync(Guid cronJobId, int retries, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"UPDATE {fixture.QualifiedCronJobsTable} SET \"Retries\" = @retries WHERE \"Id\" = @id;"
-        );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@retries", retries);
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", cronJobId);
-        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
-    }
+    private async Task _SetCronRetriesAsync(Guid cronJobId, int retries, CancellationToken cancellationToken) =>
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedCronJobsTable} SET \"Retries\" = @retries WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@retries", retries),
+                ("@id", cronJobId)
+            )
+        )
+            .Should()
+            .Be(1);
 
     // A keyed row reaches Failed only by executing, which a storage test does not drive; set it directly instead.
-    private async Task _MarkTimeJobFailedAsync(Guid id, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = @status, \"ExceptionMessage\" = 'boom' "
-                + "WHERE \"Id\" = @id;"
-        );
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@status", nameof(JobStatus.Failed));
-        JobsCoordinationFixtureExtensions.AddParameter(command, "@id", id);
-        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
-    }
+    private async Task _MarkTimeJobFailedAsync(Guid id, CancellationToken cancellationToken) =>
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = @status, \"ExceptionMessage\" = 'boom' "
+                    + "WHERE \"Id\" = @id;",
+                cancellationToken,
+                ("@status", nameof(JobStatus.Failed)),
+                ("@id", id)
+            )
+        )
+            .Should()
+            .Be(1);
 
     // Whole minutes, so an instant survives both providers' timestamp precision.
     private static DateTime _Minute(int minutesFromNow)

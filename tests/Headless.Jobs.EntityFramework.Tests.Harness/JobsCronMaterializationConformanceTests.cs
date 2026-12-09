@@ -19,12 +19,13 @@ namespace Tests;
 
 public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOptionsBuilder> configureStore) : TestBase
 {
+    private static readonly DateTime _BaseTime = new(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     public virtual async Task bulk_reads_definitions_once_after_ordered_locks()
     {
         var log = new CommandLog();
-        var factory = await _SetupAsync(log);
         var definitions = _Definitions();
-        await _SeedAsync(factory, definitions);
+        var factory = await _SetupAsync(log, definitions: definitions);
         var candidates = definitions
             .AsEnumerable()
             .Reverse()
@@ -43,8 +44,8 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         log.LockIds.Should().Equal(definitions.Select(x => x.Id).Order());
         log.Reads.Should().Be(1);
         log.Phases.Should().Equal("lock", "lock", "lock", "read");
-        await using var context = factory.CreateDbContext();
-        var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().ToArrayAsync(AbortToken);
+
+        var stored = await _LoadOccurrencesAsync(factory);
         stored.Should().HaveCount(6);
         foreach (var candidate in candidates.Concat(stored))
         {
@@ -71,9 +72,8 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
     public virtual async Task missing_definition_rolls_back_and_leaves_inputs_unchanged()
     {
         var log = new CommandLog();
-        var factory = await _SetupAsync(log);
         var definition = _Definitions()[0];
-        await _SeedAsync(factory, [definition]);
+        var factory = await _SetupAsync(log, definitions: [definition]);
         var candidates = new[]
         {
             _Occurrence(definition.Id),
@@ -89,8 +89,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
 
         log.Armed = false;
         candidates.Should().OnlyContain(row => row.Function == "stale-caller");
-        await using var context = factory.CreateDbContext();
-        (await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().CountAsync(AbortToken)).Should().Be(0);
+        (await _LoadOccurrencesAsync(factory)).Should().BeEmpty();
         // A subsequent write to the fenced definition must succeed after the failed transaction rolls back.
         (await factory.Store.InsertCronJobOccurrencesAsync([candidates[0]], AbortToken))
             .Should()
@@ -101,9 +100,8 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
     {
         var log = new CommandLog();
         var fault = new SaveFault();
-        var factory = await _SetupAsync(log, fault);
         var definitions = _Definitions();
-        await _SeedAsync(factory, definitions);
+        var factory = await _SetupAsync(log, fault, definitions);
         var candidates = definitions.Select(definition => _Occurrence(definition.Id)).ToArray();
         fault.Armed = true;
         log.Armed = true;
@@ -117,22 +115,21 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         fault.Entities.Should().OnlyHaveUniqueItems();
         log.LockIds.Should().Equal(definitions.Select(x => x.Id).Order().Concat(definitions.Select(x => x.Id).Order()));
         log.Reads.Should().Be(2);
-        await using var context = factory.CreateDbContext();
-        var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().ToArrayAsync(AbortToken);
+
+        var stored = await _LoadOccurrencesAsync(factory);
         stored.Should().HaveCount(3);
         foreach (var row in stored.Concat(candidates))
         {
             row.Request.Should().Equal(definitions.Single(x => x.Id == row.CronJobId).Request!);
-            row.ExecutionTime.Should().Be(new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            row.ExecutionTime.Should().Be(_BaseTime);
         }
     }
 
     public virtual async Task definition_edit_waits_until_the_complete_snapshot_batch_commits()
     {
         var log = new CommandLog { PauseRead = true };
-        var factory = await _SetupAsync(log);
         var definitions = _Definitions();
-        await _SeedAsync(factory, definitions);
+        var factory = await _SetupAsync(log, definitions: definitions);
         var candidates = definitions.Select(definition => _Occurrence(definition.Id)).ToArray();
         log.Armed = true;
         var insert = factory.Store.InsertCronJobOccurrencesAsync(candidates, AbortToken);
@@ -159,21 +156,24 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         }
 
         log.Armed = false;
-        await using var context = factory.CreateDbContext();
-        var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().ToArrayAsync(AbortToken);
-        foreach (var occurrence in stored)
+        foreach (var occurrence in await _LoadOccurrencesAsync(factory))
         {
             var definition = definitions.Single(x => x.Id == occurrence.CronJobId);
             occurrence.Function.Should().Be(definition.Function);
             occurrence.Request.Should().Equal(definition.Request!);
         }
 
+        await using var context = factory.CreateDbContext();
         (await context.Set<CronJobEntity>().SingleAsync(x => x.Id == definitions[0].Id, AbortToken))
             .Function.Should()
             .Be("edited-after-snapshot");
     }
 
-    private async Task<MaterializationFactory> _SetupAsync(CommandLog log, SaveFault? fault = null)
+    private async Task<MaterializationFactory> _SetupAsync(
+        CommandLog log,
+        SaveFault? fault = null,
+        CronJobEntity[]? definitions = null
+    )
     {
         var options = new DbContextOptionsBuilder<MaterializationContext>();
         configureStore(options);
@@ -195,14 +195,21 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             """;
         await context.Database.ExecuteSqlRawAsync(dropTables, AbortToken);
         await context.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
+        if (definitions is { Length: > 0 })
+        {
+            context.Set<CronJobEntity>().AddRange(definitions);
+            await context.SaveChangesAsync(AbortToken);
+        }
+
         return factory;
     }
 
-    private static async Task _SeedAsync(MaterializationFactory factory, CronJobEntity[] definitions)
+    private static async Task<CronJobOccurrenceEntity<CronJobEntity>[]> _LoadOccurrencesAsync(
+        MaterializationFactory factory
+    )
     {
         await using var context = factory.CreateDbContext();
-        await context.Set<CronJobEntity>().AddRangeAsync(definitions);
-        await context.SaveChangesAsync(AbortToken);
+        return await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().ToArrayAsync(AbortToken);
     }
 
     private static CronJobEntity[] _Definitions() =>
@@ -215,12 +222,12 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
                     Id = Guid.Parse(
                         string.Create(CultureInfo.InvariantCulture, $"0000000{i}-0000-0000-0000-00000000000{4 - i}")
                     ),
-                    Function = "materialization-" + i.ToString(CultureInfo.InvariantCulture),
+                    Function = string.Create(CultureInfo.InvariantCulture, $"materialization-{i}"),
                     ContractVersion = "1",
                     Expression = "0 * * * * *",
                     Request = [(byte)i],
-                    CorrelationId = "correlation-" + i.ToString(CultureInfo.InvariantCulture),
-                    CausationId = "cause-" + i.ToString(CultureInfo.InvariantCulture),
+                    CorrelationId = string.Create(CultureInfo.InvariantCulture, $"correlation-{i}"),
+                    CausationId = string.Create(CultureInfo.InvariantCulture, $"cause-{i}"),
                 }),
         ];
 
@@ -231,71 +238,55 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             CronJobId = definitionId,
             Function = "stale-caller",
             Request = [88],
-            ExecutionTime = new DateTime(2035, 1, 1, 0, minute, 0, DateTimeKind.Utc),
+            ExecutionTime = _BaseTime.AddMinutes(minute),
         };
 
     private sealed class MaterializationContext(DbContextOptions<MaterializationContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            var naming = HeadlessStorageNaming.ForProvider(Database.ProviderName);
             modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>(
-                    "jobs_bulk_materialization",
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
+                new CronJobConfigurations<CronJobEntity>("jobs_bulk_materialization", naming)
             );
             modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>(
-                    "jobs_bulk_materialization",
-                    HeadlessStorageNaming.ForProvider(Database.ProviderName)
-                )
+                new CronJobOccurrenceConfigurations<CronJobEntity>("jobs_bulk_materialization", naming)
             );
         }
     }
 
-    private sealed class MaterializationFactory(DbContextOptions<MaterializationContext> options)
-        : IDbContextFactory<MaterializationContext>
+    private sealed class MaterializationFactory : IDbContextFactory<MaterializationContext>
     {
-        public MaterializationContext CreateDbContext() => new(options);
+        private readonly DbContextOptions<MaterializationContext> _options;
 
-        public JobsEfCorePersistenceProvider<MaterializationContext, TimeJobEntity, CronJobEntity> Store
+        public MaterializationFactory(DbContextOptions<MaterializationContext> options)
         {
-            get
-            {
-                var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
-                var owner = new OwnerIdentity();
-                var scheduler = new SchedulerOptionsBuilder();
-                return new(
+            _options = options;
+            var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
+            var owner = new HarnessFixedOwnerIdentity("materialization-tests");
+            var scheduler = new SchedulerOptionsBuilder();
+            Store = new(
+                this,
+                options,
+                TimeProvider.System,
+                guidGenerator,
+                owner,
+                scheduler,
+                null,
+                new EfCoreCasJobsClaimStrategy<MaterializationContext, TimeJobEntity, CronJobEntity>(
                     this,
-                    options,
                     TimeProvider.System,
                     guidGenerator,
                     owner,
-                    scheduler,
-                    null,
-                    new EfCoreCasJobsClaimStrategy<MaterializationContext, TimeJobEntity, CronJobEntity>(
-                        this,
-                        TimeProvider.System,
-                        guidGenerator,
-                        owner,
-                        scheduler
-                    ),
-                    NullLogger.Instance
-                );
-            }
+                    scheduler
+                ),
+                NullLogger.Instance
+            );
         }
-    }
 
-    private sealed class OwnerIdentity : IJobsOwnerIdentity
-    {
-        public string DisplayOwner => "materialization-tests";
-        public CancellationToken MembershipLostToken => AbortToken;
+        public MaterializationContext CreateDbContext() => new(_options);
 
-        public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
-        {
-            owner = DisplayOwner;
-            return true;
-        }
+        public JobsEfCorePersistenceProvider<MaterializationContext, TimeJobEntity, CronJobEntity> Store { get; }
     }
 
     private sealed class CommandLog : DbCommandInterceptor
@@ -315,14 +306,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             CancellationToken cancellationToken = default
         )
         {
-            if (
-                Armed
-                && command.CommandText.StartsWith("UPDATE", StringComparison.Ordinal)
-                && (
-                    command.CommandText.Contains("ScheduleRevision", StringComparison.Ordinal)
-                    || command.CommandText.Contains("schedule_revision", StringComparison.Ordinal)
-                )
-            )
+            if (Armed && _Matches(command, "UPDATE", "ScheduleRevision", "schedule_revision"))
             {
                 LockIds.Add(command.Parameters.Cast<DbParameter>().Select(x => x.Value).OfType<Guid>().Single());
                 Phases.Add("lock");
@@ -338,14 +322,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             CancellationToken cancellationToken = default
         )
         {
-            if (
-                Armed
-                && command.CommandText.StartsWith("SELECT", StringComparison.Ordinal)
-                && (
-                    command.CommandText.Contains("CronJobs", StringComparison.Ordinal)
-                    || command.CommandText.Contains("cron_jobs", StringComparison.Ordinal)
-                )
-            )
+            if (Armed && _Matches(command, "SELECT", "CronJobs", "cron_jobs"))
             {
                 Reads++;
                 Phases.Add("read");
@@ -359,6 +336,13 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
 
             return result;
         }
+
+        private static bool _Matches(DbCommand command, string verb, string pascal, string snake) =>
+            command.CommandText.StartsWith(verb, StringComparison.Ordinal)
+            && (
+                command.CommandText.Contains(pascal, StringComparison.Ordinal)
+                || command.CommandText.Contains(snake, StringComparison.Ordinal)
+            );
     }
 
     public sealed class RetryFaultException : Exception;

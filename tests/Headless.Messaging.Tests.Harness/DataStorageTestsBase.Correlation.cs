@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Security.Claims;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 
@@ -17,51 +16,19 @@ public abstract partial class DataStorageTestsBase
         // given: three ids that differ only by case and a trailing space, on both tables
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
-        var prefix = $"ord-{Guid.NewGuid():N}-";
         var name = $"correlation-ordinal-{Guid.NewGuid():N}";
-        var variants = new[] { prefix + "C-42", prefix + "c-42", prefix + "c-42 " };
-        var published = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        var received = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        foreach (var variant in variants)
-        {
-            published[variant] = (
-                await storage.StoreMessageAsync(name, _CorrelatedMessage(variant), cancellationToken: AbortToken)
-            ).StorageId;
-            received[variant] = (
-                await storage.StoreReceivedMessageAsync(
-                    name,
-                    $"correlation.ordinal.{Guid.NewGuid():N}",
-                    _CorrelatedMessage(variant),
-                    AbortToken
-                )
-            ).StorageId;
-        }
+        var (variants, published, received) = await _SeedOrdinalVariantsAsync(
+            storage,
+            $"ord-{Guid.NewGuid():N}-",
+            name,
+            "correlation.ordinal"
+        );
 
         // when / then: each id finds its own row on each table and no other
         foreach (var variant in variants)
         {
-            var publishedPage = await monitoring.ListMessagesAsync(
-                new MessageListQuery
-                {
-                    MessageType = MessageType.Publish,
-                    Name = name,
-                    CorrelationId = variant,
-                },
-                after: null,
-                pageSize: 50,
-                AbortToken
-            );
-            var receivedPage = await monitoring.ListMessagesAsync(
-                new MessageListQuery
-                {
-                    MessageType = MessageType.Subscribe,
-                    Name = name,
-                    CorrelationId = variant,
-                },
-                after: null,
-                pageSize: 50,
-                AbortToken
-            );
+            var publishedPage = await _ListByCorrelationAsync(monitoring, MessageType.Publish, name, variant);
+            var receivedPage = await _ListByCorrelationAsync(monitoring, MessageType.Subscribe, name, variant);
             var count = await monitoring.CountMessagesAsync(
                 new MessageListQuery
                 {
@@ -84,32 +51,17 @@ public abstract partial class DataStorageTestsBase
         // given: three ids that differ only by case and a trailing space, on both tables
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
-        var prefix = $"trace-ord-{Guid.NewGuid():N}-";
-        var name = $"trace-ordinal-{Guid.NewGuid():N}";
-        var published = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        var received = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        foreach (var variant in new[] { prefix + "C-42", prefix + "c-42", prefix + "c-42 " })
-        {
-            published[variant] = (
-                await storage.StoreMessageAsync(name, _CorrelatedMessage(variant), cancellationToken: AbortToken)
-            ).StorageId;
-            received[variant] = (
-                await storage.StoreReceivedMessageAsync(
-                    name,
-                    $"trace.ordinal.{Guid.NewGuid():N}",
-                    _CorrelatedMessage(variant),
-                    AbortToken
-                )
-            ).StorageId;
-        }
+        var (variants, published, received) = await _SeedOrdinalVariantsAsync(
+            storage,
+            $"trace-ord-{Guid.NewGuid():N}-",
+            $"trace-ordinal-{Guid.NewGuid():N}",
+            "trace.ordinal"
+        );
 
         // when / then: each id returns its own row of each table and no other
-        foreach (var variant in published.Keys)
+        foreach (var variant in variants)
         {
-            var trace = await monitoring.GetCorrelatedMessagesAsync(
-                new MessageTraceQuery { CorrelationId = variant, Limit = 10 },
-                AbortToken
-            );
+            var trace = await _TraceAsync(monitoring, variant);
 
             trace.Published.Select(static row => row.StorageId).Should().Equal(published[variant]);
             trace.Received.Select(static row => row.StorageId).Should().Equal(received[variant]);
@@ -122,7 +74,6 @@ public abstract partial class DataStorageTestsBase
         // given: a published message and a received one that a replay then followed with a second generation
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
-        var operations = storage.GetInboxOperationsApi();
         var correlationId = $"trace-chain-{Guid.NewGuid():N}";
         var causationId = $"cause-{Guid.NewGuid():N}";
         var origin = _CorrelatedMessage(correlationId, causationId, $"trace-chain-msg-{Guid.NewGuid():N}");
@@ -130,25 +81,22 @@ public abstract partial class DataStorageTestsBase
         var published = await storage.StoreMessageAsync(origin.Name, origin, cancellationToken: AbortToken);
         var root = await _AdmitInboxAsync(storage, origin);
         await _CompleteInboxForReplayAsync(storage, root.Message);
-        var child = await operations.ForceReprocessAsync(
-            new InboxOperationRequest(
-                Guid.NewGuid(),
-                root.Message.InboxGeneration!.IncarnationId,
-                StatusName.Failed,
-                "replay for the trace",
-                new OperatorAuthorizationContext(
-                    new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "trace-operator")], "test"))
-                )
-            ),
-            AbortToken
-        );
+        var child = await storage
+            .GetInboxOperationsApi()
+            .ForceReprocessAsync(
+                new InboxOperationRequest(
+                    Guid.NewGuid(),
+                    root.Message.InboxGeneration!.IncarnationId,
+                    StatusName.Failed,
+                    "replay for the trace",
+                    _Operator("trace-operator")
+                ),
+                AbortToken
+            );
         child.Outcome.Should().Be(InboxOperationOutcome.Applied);
 
         // when
-        var trace = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-            AbortToken
-        );
+        var trace = await _TraceAsync(monitoring, correlationId);
 
         // then: the published row, and both generations with the causation the envelope carried, the replay's child
         // included
@@ -172,7 +120,7 @@ public abstract partial class DataStorageTestsBase
         var monitoring = storage.GetMonitoringApi();
         var correlationId = $"trace-limit-{Guid.NewGuid():N}";
         var name = $"trace-limit-{Guid.NewGuid():N}";
-        var stored = new List<Guid>();
+        List<Guid> stored = [];
         foreach (var batch in Enumerable.Range(0, 700).Chunk(20))
         {
             var rows = await Task.WhenAll(
@@ -186,14 +134,8 @@ public abstract partial class DataStorageTestsBase
         }
 
         // when
-        var limited = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 500 },
-            AbortToken
-        );
-        var whole = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 1000 },
-            AbortToken
-        );
+        var limited = await _TraceAsync(monitoring, correlationId, limit: 500);
+        var whole = await _TraceAsync(monitoring, correlationId, limit: 1000);
 
         // then: one row past the limit, and they are the oldest ones, in the order a read of every row gives
         limited.Published.Should().HaveCount(501);
@@ -235,31 +177,9 @@ public abstract partial class DataStorageTestsBase
         );
 
         // when
-        var found = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = fits, Limit = 10 },
-            AbortToken
-        );
-        var notFound = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = tooLong, Limit = 10 },
-            AbortToken
-        );
-        var prefixTrace = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = prefix, Limit = 10 },
-            AbortToken
-        );
-
-        async Task<MessageListPage> listAsync(MessageType type, string correlationId) =>
-            await monitoring.ListMessagesAsync(
-                new MessageListQuery
-                {
-                    MessageType = type,
-                    Name = name,
-                    CorrelationId = correlationId,
-                },
-                after: null,
-                pageSize: 50,
-                AbortToken
-            );
+        var found = await _TraceAsync(monitoring, fits);
+        var notFound = await _TraceAsync(monitoring, tooLong);
+        var prefixTrace = await _TraceAsync(monitoring, prefix);
 
         // then: both receives stored their rows, the id at the limit is found, and neither the longer id nor its
         // 200-character prefix finds a row on either table
@@ -272,10 +192,11 @@ public abstract partial class DataStorageTestsBase
         notFound.Published.Should().BeEmpty();
         prefixTrace.Received.Should().BeEmpty();
         prefixTrace.Published.Should().BeEmpty();
-        (await listAsync(MessageType.Subscribe, tooLong)).Items.Should().BeEmpty();
-        (await listAsync(MessageType.Subscribe, prefix)).Items.Should().BeEmpty();
-        (await listAsync(MessageType.Publish, tooLong)).Items.Should().BeEmpty();
-        (await listAsync(MessageType.Publish, prefix)).Items.Should().BeEmpty();
+        foreach (var messageType in (MessageType[])[MessageType.Subscribe, MessageType.Publish])
+        {
+            (await _ListByCorrelationAsync(monitoring, messageType, name, tooLong)).Items.Should().BeEmpty();
+            (await _ListByCorrelationAsync(monitoring, messageType, name, prefix)).Items.Should().BeEmpty();
+        }
     }
 
     [Fact]
@@ -284,7 +205,7 @@ public abstract partial class DataStorageTestsBase
         // given: a row on an unrecognized lane that carries the correlation id, beside a Bus row that carries it too
         var storage = GetStorage();
         var monitoring = storage.GetMonitoringApi();
-        foreach (var published in new[] { true, false })
+        foreach (var published in (bool[])[true, false])
         {
             var correlationId = $"trace-lane-{Guid.NewGuid():N}";
             var unknown = await SeedUnsupportedLaneRetryRowAsync(
@@ -320,10 +241,7 @@ public abstract partial class DataStorageTestsBase
                 ).StorageId;
 
             // when
-            var trace = await monitoring.GetCorrelatedMessagesAsync(
-                new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-                AbortToken
-            );
+            var trace = await _TraceAsync(monitoring, correlationId);
 
             // then: only the recognized row is traced; the other surfaces through the unknown-lane read alone
             var rows = published ? trace.Published : trace.Received;
@@ -366,10 +284,7 @@ public abstract partial class DataStorageTestsBase
         );
 
         // when
-        var trace = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-            AbortToken
-        );
+        var trace = await _TraceAsync(monitoring, correlationId);
 
         // then: a delayed row is due at its publish time, and any other row at its next retry or dispatch time
         var delayedRow = trace.Published.Single(row => row.StorageId == delayed.StorageId);
@@ -397,14 +312,7 @@ public abstract partial class DataStorageTestsBase
         var first = await storage.StoreReceivedMessageAsync(name, consumer, CreateMessage(messageId), AbortToken);
         // A redelivery rewrites only a row that is due, so the first attempt fails for a retry that is due now.
         await _FailReceivedAttemptAsync(storage, first, RetryDelay.Exactly(TimeSpan.Zero));
-        (
-            await monitoring.GetCorrelatedMessagesAsync(
-                new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-                AbortToken
-            )
-        )
-            .Received.Should()
-            .BeEmpty();
+        (await _TraceAsync(monitoring, correlationId)).Received.Should().BeEmpty();
 
         // when: the broker redelivers it, now carrying the ids
         var second = await storage.StoreReceivedMessageAsync(
@@ -416,22 +324,9 @@ public abstract partial class DataStorageTestsBase
 
         // then: the same row is rewritten, and both the filter and the trace find it with its causation id
         second.StorageId.Should().Be(first.StorageId);
-        var listed = await monitoring.ListMessagesAsync(
-            new MessageListQuery
-            {
-                MessageType = MessageType.Subscribe,
-                Name = name,
-                CorrelationId = correlationId,
-            },
-            after: null,
-            pageSize: 50,
-            AbortToken
-        );
+        var listed = await _ListByCorrelationAsync(monitoring, MessageType.Subscribe, name, correlationId);
         listed.Items.Select(static row => row.StorageId).Should().Equal(first.StorageId);
-        var trace = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-            AbortToken
-        );
+        var trace = await _TraceAsync(monitoring, correlationId);
         trace.Received.Should().ContainSingle();
         trace.Received[0].StorageId.Should().Be(first.StorageId);
         trace.Received[0].CausationId.Should().Be(causationId);
@@ -447,17 +342,66 @@ public abstract partial class DataStorageTestsBase
         var correlationId = $"c-body-{Guid.NewGuid():N}";
         var impostor = _CorrelatedMessage(
             "c-other",
-            causationId: null,
-            messageId: null,
-            value: new Dictionary<string, string> { [Headers.CorrelationId] = correlationId }
+            value: new Dictionary<string, string>(StringComparer.Ordinal) { [Headers.CorrelationId] = correlationId }
         );
         await storage.StoreMessageAsync(name, impostor, cancellationToken: AbortToken);
 
         // when
-        var listed = await monitoring.ListMessagesAsync(
+        var listed = await _ListByCorrelationAsync(monitoring, MessageType.Publish, name, correlationId);
+        var trace = await _TraceAsync(monitoring, correlationId);
+
+        // then
+        listed.Items.Should().BeEmpty();
+        trace.Published.Should().BeEmpty();
+    }
+
+    private static async Task<(
+        string[] Variants,
+        Dictionary<string, Guid> Published,
+        Dictionary<string, Guid> Received
+    )> _SeedOrdinalVariantsAsync(IDataStorage storage, string prefix, string name, string consumerPrefix)
+    {
+        string[] variants = [prefix + "C-42", prefix + "c-42", prefix + "c-42 "];
+        var published = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        var received = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var variant in variants)
+        {
+            published[variant] = (
+                await storage.StoreMessageAsync(name, _CorrelatedMessage(variant), cancellationToken: AbortToken)
+            ).StorageId;
+            received[variant] = (
+                await storage.StoreReceivedMessageAsync(
+                    name,
+                    $"{consumerPrefix}.{Guid.NewGuid():N}",
+                    _CorrelatedMessage(variant),
+                    AbortToken
+                )
+            ).StorageId;
+        }
+
+        return (variants, published, received);
+    }
+
+    private static ValueTask<MessageTraceResult> _TraceAsync(
+        IMonitoringApi monitoring,
+        string correlationId,
+        int limit = 10
+    ) =>
+        monitoring.GetCorrelatedMessagesAsync(
+            new MessageTraceQuery { CorrelationId = correlationId, Limit = limit },
+            AbortToken
+        );
+
+    private static ValueTask<MessageListPage> _ListByCorrelationAsync(
+        IMonitoringApi monitoring,
+        MessageType messageType,
+        string name,
+        string correlationId
+    ) =>
+        monitoring.ListMessagesAsync(
             new MessageListQuery
             {
-                MessageType = MessageType.Publish,
+                MessageType = messageType,
                 Name = name,
                 CorrelationId = correlationId,
             },
@@ -465,15 +409,6 @@ public abstract partial class DataStorageTestsBase
             pageSize: 50,
             AbortToken
         );
-        var trace = await monitoring.GetCorrelatedMessagesAsync(
-            new MessageTraceQuery { CorrelationId = correlationId, Limit = 10 },
-            AbortToken
-        );
-
-        // then
-        listed.Items.Should().BeEmpty();
-        trace.Published.Should().BeEmpty();
-    }
 
     private static Message _CorrelatedMessage(
         string correlationId,

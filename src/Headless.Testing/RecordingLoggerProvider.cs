@@ -41,6 +41,7 @@ public sealed class RecordingLoggerProvider(
     private readonly LogLevel _minLevel = minLevel;
     private readonly AsyncLocal<ImmutableStack<object>?> _scopes = new();
     private readonly ConcurrentQueue<RecordedLogEntry> _entries = new();
+    private ImmutableList<EntryWaiter> _waiters = [];
 
     /// <summary>
     /// Creates a provider that records entries whose category equals <paramref name="categoryPrefix"/> or starts with
@@ -59,6 +60,81 @@ public sealed class RecordingLoggerProvider(
     public void Clear()
     {
         _entries.Clear();
+    }
+
+    /// <summary>
+    /// Waits until an entry that satisfies <paramref name="predicate"/> is recorded, and returns it. An entry recorded
+    /// before the call counts, so the wait completes at once when one already matches.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wait completes on the <c>Log</c> call that records the matching entry; it never polls. The predicate runs on
+    /// the logging thread for each entry recorded while the wait is pending, so keep it cheap and free of side effects.
+    /// A predicate that throws fails the wait with its exception and never fails the code that logged.
+    /// </para>
+    /// <para>
+    /// <paramref name="timeout"/> is measured in real time, not on an app clock a test controls, because the code that
+    /// logs runs on real threads. Pass <see cref="Timeout.InfiniteTimeSpan"/> to wait until
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </para>
+    /// </remarks>
+    /// <param name="predicate">The condition the awaited entry satisfies.</param>
+    /// <param name="timeout">How long to wait for a matching entry.</param>
+    /// <param name="cancellationToken">Token that cancels the wait.</param>
+    /// <returns>The first recorded entry that satisfies <paramref name="predicate"/>.</returns>
+    /// <exception cref="TimeoutException">No recorded entry satisfied <paramref name="predicate"/> within <paramref name="timeout"/>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled first.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is negative and not <see cref="Timeout.InfiniteTimeSpan"/>.
+    /// </exception>
+    public async Task<RecordedLogEntry> WaitForEntryAsync(
+        Func<RecordedLogEntry, bool> predicate,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(predicate);
+
+        if (timeout != Timeout.InfiniteTimeSpan)
+        {
+            Argument.IsPositiveOrZero(timeout);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Register before scanning, so an entry logged between the scan and the registration still reaches the waiter.
+        var waiter = new EntryWaiter(predicate);
+        ImmutableInterlocked.Update(ref _waiters, static (list, item) => list.Add(item), waiter);
+
+        try
+        {
+            foreach (var entry in _entries)
+            {
+                if (waiter.TryMatch(entry))
+                {
+                    break;
+                }
+            }
+
+            try
+            {
+                return await waiter.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"No log entry matched within {timeout.TotalMilliseconds:0.###} ms; {_entries.Count} recorded entries did not match."
+                    ),
+                    ex
+                );
+            }
+        }
+        finally
+        {
+            ImmutableInterlocked.Update(ref _waiters, static (list, item) => list.Remove(item), waiter);
+        }
     }
 
     /// <inheritdoc />
@@ -179,18 +255,23 @@ public sealed class RecordingLoggerProvider(
                 }
             }
 
-            owner._entries.Enqueue(
-                new RecordedLogEntry(
-                    category,
-                    logLevel,
-                    eventId,
-                    formatter(state, exception),
-                    properties,
-                    scopes,
-                    exception,
-                    originalFormat
-                )
+            var entry = new RecordedLogEntry(
+                category,
+                logLevel,
+                eventId,
+                formatter(state, exception),
+                properties,
+                scopes,
+                exception,
+                originalFormat
             );
+
+            owner._entries.Enqueue(entry);
+
+            foreach (var waiter in Volatile.Read(ref owner._waiters))
+            {
+                waiter.TryMatch(entry);
+            }
         }
     }
 
@@ -208,6 +289,46 @@ public sealed class RecordingLoggerProvider(
             Exception? exception,
             Func<TState, Exception?, string> formatter
         ) => inner.Log(logLevel, eventId, state, exception, formatter);
+    }
+
+    private sealed class EntryWaiter(Func<RecordedLogEntry, bool> predicate)
+    {
+        // Continuations run off the logging thread, so a test awaiting the entry never runs inside the code that logged.
+        private readonly TaskCompletionSource<RecordedLogEntry> _completion = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task<RecordedLogEntry> Task => _completion.Task;
+
+        public bool TryMatch(RecordedLogEntry entry)
+        {
+            if (_completion.Task.IsCompleted)
+            {
+                return true;
+            }
+
+            bool matches;
+
+            try
+            {
+                matches = predicate(entry);
+            }
+#pragma warning disable CA1031 // A predicate failure belongs to the waiting test, never to the code that logged
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _completion.TrySetException(ex);
+                return true;
+            }
+
+            if (!matches)
+            {
+                return false;
+            }
+
+            _completion.TrySetResult(entry);
+            return true;
+        }
     }
 
     private sealed class ScopePop(AsyncLocal<ImmutableStack<object>?> scopes, ImmutableStack<object>? previous)

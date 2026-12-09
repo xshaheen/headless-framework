@@ -31,50 +31,29 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     public override Task should_expire_terminal_poison_inbox_and_allow_readmission(MessageLane lane) =>
         base.should_expire_terminal_poison_inbox_and_allow_readmission(lane);
 
-    protected override async Task PreparePoisonInboxRecoveryAsync(Guid storageId, CancellationToken cancellationToken)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                UPDATE headless.MessagingReceived SET Content=N'not-json',NextRetryAt=DATEADD(minute,-1,SYSUTCDATETIME()),LeaseExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    protected override Task PreparePoisonInboxRecoveryAsync(Guid storageId, CancellationToken cancellationToken) =>
+        _ExecuteAsync(
+            "UPDATE headless.MessagingReceived SET Content=N'not-json',NextRetryAt=DATEADD(minute,-1,SYSUTCDATETIME()),LeaseExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
-    protected override async Task<PersistedInboxPoisonState> ReadInboxPoisonStateAsync(
+    protected override Task<PersistedInboxPoisonState> ReadInboxPoisonStateAsync(
         Guid storageId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        return await connection.QuerySingleAsync<PersistedInboxPoisonState>(
-            new CommandDefinition(
-                """
-                SELECT CONVERT(datetimeoffset(7),SYSUTCDATETIME()) AS DatabaseNow,StatusName,TerminalAt,EffectiveExpiresAt,AttemptId,NextRetryAt,LeaseState,Content FROM headless.MessagingReceived WHERE Id=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    ) =>
+        _QuerySingleAsync<PersistedInboxPoisonState>(
+            "SELECT CONVERT(datetimeoffset(7),SYSUTCDATETIME()) AS DatabaseNow,StatusName,TerminalAt,EffectiveExpiresAt,AttemptId,NextRetryAt,LeaseState,Content FROM headless.MessagingReceived WHERE Id=@Id;",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
-    protected override async Task ExpirePoisonInboxAsync(Guid storageId, CancellationToken cancellationToken)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                UPDATE headless.MessagingReceived SET EffectiveExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    protected override Task ExpirePoisonInboxAsync(Guid storageId, CancellationToken cancellationToken) =>
+        _ExecuteAsync(
+            "UPDATE headless.MessagingReceived SET EffectiveExpiresAt=DATEADD(minute,-1,SYSUTCDATETIME()) WHERE Id=@Id;",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
@@ -146,28 +125,20 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     }
 
     /// <inheritdoc />
-    protected override async Task<DateTime?> GetDatabaseUtcNowAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        return await connection.ExecuteScalarAsync<DateTime>("SELECT SYSUTCDATETIME()");
-    }
+    protected override async Task<DateTime?> GetDatabaseUtcNowAsync(CancellationToken cancellationToken) =>
+        await _ExecuteScalarAsync<DateTime>("SELECT SYSUTCDATETIME()", cancellationToken: cancellationToken);
 
     /// <inheritdoc />
     protected override async Task<PersistedLeaseIdentity?> GetPersistedLeaseIdentityAsync(
         bool published,
         Guid storageId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        var tableName = published ? "MessagingPublished" : "MessagingReceived";
-        return await connection.QuerySingleAsync<PersistedLeaseIdentity>(
-            $"SELECT LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder FROM headless.{tableName} WHERE Id = @Id",
-            new { Id = storageId }
+    ) =>
+        await _QuerySingleAsync<PersistedLeaseIdentity>(
+            $"SELECT LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder FROM headless.{(published ? "MessagingPublished" : "MessagingReceived")} WHERE Id = @Id",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
     /// <inheritdoc />
     protected override async Task<Guid?> SeedUnsupportedLaneRetryRowAsync(
@@ -192,30 +163,26 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 (@Id, 'v1', 'unsupported-lane', @Content, @IntentType, 0, @Added, NULL, @NextRetryAt, 1, 1, @LeaseExpiresAt, 'stale-unsupported-lane-owner', 'Failed', @MessageId, @CorrelationId{receivedValues});
             """;
 
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                sql,
-                new
-                {
-                    Id = id,
-                    Content = content,
-                    IntentType = rawLane,
-                    Added = TimeProvider.GetUtcNow(),
-                    NextRetryAt = nextRetryAt,
-                    LeaseExpiresAt = nextRetryAt,
-                    MessageId = $"unsupported-lane-{id:N}",
-                    CorrelationId = correlationId,
-                    ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                        "v1",
-                        $"unsupported-lane-{id:N}",
-                        rawLane,
-                        "unsupported-lane-consumer"
-                    ),
-                },
-                cancellationToken: cancellationToken
-            )
+        await _ExecuteAsync(
+            sql,
+            new
+            {
+                Id = id,
+                Content = content,
+                IntentType = rawLane,
+                Added = TimeProvider.GetUtcNow(),
+                NextRetryAt = nextRetryAt,
+                LeaseExpiresAt = nextRetryAt,
+                MessageId = $"unsupported-lane-{id:N}",
+                CorrelationId = correlationId,
+                ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
+                    "v1",
+                    $"unsupported-lane-{id:N}",
+                    rawLane,
+                    "unsupported-lane-consumer"
+                ),
+            },
+            cancellationToken
         );
 
         return id;
@@ -238,18 +205,18 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             WHERE Id=@Id;
             """;
 
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        return await connection.QuerySingleAsync<PersistedPoisonRetryState>(
-            new CommandDefinition(sql, new { Id = storageId }, cancellationToken: cancellationToken)
-        );
+        return await _QuerySingleAsync<PersistedPoisonRetryState>(sql, new { Id = storageId }, cancellationToken);
     }
 
-    private IDataStorage _CreateStorage(TimeProvider timeProvider, SqlServerOptions? storageOptions = null)
+    private RelationalDataStorage _CreateStorage(
+        TimeProvider timeProvider,
+        SqlServerOptions? storageOptions = null,
+        IOptions<MessagingOptions>? messagingOptions = null
+    )
     {
         return new RelationalDataStorage(
             (storageOptions ?? _sqlServerOptions!.Value).ToStorage(),
-            _messagingOptions!,
+            messagingOptions ?? _messagingOptions!,
             TestStorageOptions.For(),
             _tableNames!,
             _serializer!,
@@ -289,29 +256,20 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     protected SqlServerTestFixture Fixture => fixture;
 
     /// <inheritdoc />
-    protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize)
-    {
-        return _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize });
-    }
+    protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize) =>
+        _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize });
 
     /// <inheritdoc />
-    protected override async Task<int> CountReceivedMessagesByIdentityAsync(
+    protected override Task<int> CountReceivedMessagesByIdentityAsync(
         string messageId,
         string consumerIdentity,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        const string sql =
-            "SELECT COUNT(*) FROM headless.MessagingReceived WHERE [MessageId] = @MessageId AND [ConsumerIdentity] = @ConsumerIdentity";
-
-        return await connection.ExecuteScalarAsync<int>(
-            sql,
-            new { MessageId = messageId, ConsumerIdentity = consumerIdentity }
+    ) =>
+        _ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM headless.MessagingReceived WHERE [MessageId] = @MessageId AND [ConsumerIdentity] = @ConsumerIdentity",
+            new { MessageId = messageId, ConsumerIdentity = consumerIdentity },
+            cancellationToken
         );
-    }
 
     /// <inheritdoc />
     public override async ValueTask InitializeAsync()
@@ -326,10 +284,9 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     protected override async ValueTask DisposeAsyncCore()
     {
         // Clean up tables after tests
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        await connection.ExecuteAsync(
-            "TRUNCATE TABLE headless.MessagingPublished; TRUNCATE TABLE headless.MessagingReceived;"
+        await _ExecuteAsync(
+            "TRUNCATE TABLE headless.MessagingPublished; TRUNCATE TABLE headless.MessagingReceived;",
+            cancellationToken: AbortToken
         );
 
         await base.DisposeAsyncCore();
@@ -455,8 +412,10 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         return base.should_store_and_find_rows_under_a_version_containing_sql_metacharacters();
     }
 
-    [Fact]
-    public async Task should_commit_scheduled_message_and_not_before_state_in_one_transaction()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_persist_scheduled_message_only_when_transaction_commits(bool commit)
     {
         var storage = GetStorage();
         var publishAt = TimeProvider.System.GetUtcNow().AddMinutes(30);
@@ -465,7 +424,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
 
         var stored = await storage.StoreScheduledMessageAsync(
-            "scheduled-transaction-commit",
+            commit ? "scheduled-transaction-commit" : "scheduled-transaction-rollback",
             new MediumMessage
             {
                 StorageId = Guid.Empty,
@@ -477,39 +436,27 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             transaction,
             AbortToken
         );
-        await transaction.CommitAsync(AbortToken);
+
+        if (commit)
+        {
+            await transaction.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await transaction.RollbackAsync(AbortToken);
+        }
 
         var retrieved = await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
-        retrieved.Should().NotBeNull();
-        retrieved!.ExpiresAt.Should().BeCloseTo(publishAt, TimeSpan.FromSeconds(1));
-        retrieved.NextRetryAt.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_rollback_scheduled_message_and_not_before_state_together()
-    {
-        var storage = GetStorage();
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
-
-        var stored = await storage.StoreScheduledMessageAsync(
-            "scheduled-transaction-rollback",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = CreateMessage(),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-            },
-            TimeProvider.System.GetUtcNow().AddMinutes(30),
-            transaction,
-            AbortToken
-        );
-        await transaction.RollbackAsync(AbortToken);
-
-        var retrieved = await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
-        retrieved.Should().BeNull();
+        if (commit)
+        {
+            retrieved.Should().NotBeNull();
+            retrieved!.ExpiresAt.Should().BeCloseTo(publishAt, TimeSpan.FromSeconds(1));
+            retrieved.NextRetryAt.Should().BeNull();
+        }
+        else
+        {
+            retrieved.Should().BeNull();
+        }
     }
 
     [Fact]
@@ -566,13 +513,9 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_create_database_schema()
     {
-        // given, when
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        // then
-        var result = await connection.QueryFirstOrDefaultAsync<string>(
-            "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'headless'"
+        var result = await _QueryFirstOrDefaultAsync<string>(
+            "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = 'headless'",
+            cancellationToken: AbortToken
         );
         result.Should().Be("headless");
     }
@@ -610,6 +553,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             .Should()
             .BeTrue();
 
+        const string succeededSql =
+            "SELECT CAST(CASE WHEN StatusName='Succeeded' THEN 1 ELSE 0 END AS bit) FROM headless.MessagingReceived WHERE Id=@Id";
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
@@ -618,7 +563,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             .BeTrue();
         var succeededInside = await connection.ExecuteScalarAsync<bool>(
             new CommandDefinition(
-                "SELECT CAST(CASE WHEN StatusName='Succeeded' THEN 1 ELSE 0 END AS bit) FROM headless.MessagingReceived WHERE Id=@Id",
+                succeededSql,
                 new { Id = message.StorageId },
                 transaction,
                 cancellationToken: AbortToken
@@ -629,11 +574,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await transaction.RollbackAsync(AbortToken);
 
         var succeededOutside = await connection.ExecuteScalarAsync<bool>(
-            new CommandDefinition(
-                "SELECT CAST(CASE WHEN StatusName='Succeeded' THEN 1 ELSE 0 END AS bit) FROM headless.MessagingReceived WHERE Id=@Id",
-                new { Id = message.StorageId },
-                cancellationToken: AbortToken
-            )
+            new CommandDefinition(succeededSql, new { Id = message.StorageId }, cancellationToken: AbortToken)
         );
         succeededOutside.Should().BeFalse();
     }
@@ -643,16 +584,10 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [InlineData("MessagingReceived")]
     public async Task should_create_tables(string tableName)
     {
-        // given, when
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        // then
-        var result = await connection.QueryFirstOrDefaultAsync<string>(
-            $"""
-            SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
-            WHERE TABLE_SCHEMA = 'headless' AND TABLE_NAME = '{tableName}'
-            """
+        var result = await _QueryFirstOrDefaultAsync<string>(
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'headless' AND TABLE_NAME = @TableName",
+            new { TableName = tableName },
+            AbortToken
         );
         result.Should().Be(tableName);
     }
@@ -662,22 +597,14 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [InlineData("MessagingReceived")]
     public async Task should_create_lease_holder_column_with_the_default_width(string tableName)
     {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var dataType = await connection.QueryFirstOrDefaultAsync<string>(
+        var (dataType, maxLength) = await _QuerySingleAsync<(string DataType, int? MaxLength)>(
             """
-            SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+            SELECT DATA_TYPE AS DataType, CHARACTER_MAXIMUM_LENGTH AS MaxLength
+            FROM INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA = 'headless' AND TABLE_NAME = @TableName AND COLUMN_NAME = 'LeaseHolder'
             """,
-            new { TableName = tableName }
-        );
-        var maxLength = await connection.QueryFirstOrDefaultAsync<int?>(
-            """
-            SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS
-            WHERE TABLE_SCHEMA = 'headless' AND TABLE_NAME = @TableName AND COLUMN_NAME = 'LeaseHolder'
-            """,
-            new { TableName = tableName }
+            new { TableName = tableName },
+            AbortToken
         );
 
         dataType.Should().Be("nvarchar");
@@ -685,17 +612,9 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     }
 
     [Fact]
-    public async Task should_return_sqlserver_monitoring_api()
+    public void should_return_sqlserver_monitoring_api()
     {
-        // given
-        var storage = GetStorage();
-
-        // when
-        var monitoringApi = storage.GetMonitoringApi();
-
-        // then
-        monitoringApi.Should().BeOfType<RelationalMonitoringApi>();
-        await Task.CompletedTask;
+        GetStorage().GetMonitoringApi().Should().BeOfType<RelationalMonitoringApi>();
     }
 
     [Theory]
@@ -707,7 +626,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         var queueStorage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 1 });
         var serializer = GetSerializer();
         var now = TimeProvider.GetUtcNow();
-        var published = string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal);
+        var published = tableName is "MessagingPublished";
         var unknownId = (
             await SeedUnsupportedLaneRetryRowAsync(
                 busStorage,
@@ -732,20 +651,20 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertHealthyRetryRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
                 tableName,
                 busId,
                 serializer.Serialize(CreateMessage("healthy-bus-retry")),
-                now.AddMinutes(-4),
+                nextRetryAt: now.AddMinutes(-4),
                 rawLane: 0
             );
-            await _InsertHealthyRetryRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
                 tableName,
                 queueId,
                 serializer.Serialize(CreateMessage("healthy-queue-retry")),
-                now.AddMinutes(-3),
+                nextRetryAt: now.AddMinutes(-3),
                 rawLane: 1
             );
         }
@@ -765,26 +684,18 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
 
         claims[0].Select(message => message.StorageId).Should().Equal(busId);
         claims[1].Select(message => message.StorageId).Should().Equal(queueId);
-        var unknownAfter = await GetPersistedPoisonRetryStateAsync(busStorage, published, unknownId, AbortToken);
-        unknownAfter.Should().Be(unknownBefore, "automatic pickup must not mutate unknown lanes");
-        var betweenUnknownAfter = await GetPersistedPoisonRetryStateAsync(
-            busStorage,
-            published,
-            betweenUnknownId,
-            AbortToken
-        );
-        betweenUnknownAfter
+        (await GetPersistedPoisonRetryStateAsync(busStorage, published, unknownId, AbortToken))
+            .Should()
+            .Be(unknownBefore, "automatic pickup must not mutate unknown lanes");
+        (await GetPersistedPoisonRetryStateAsync(busStorage, published, betweenUnknownId, AbortToken))
             .Should()
             .Be(betweenUnknownBefore, "unknown lanes between valid rows must not consume claim capacity or be mutated");
 
-        await using (var repairConnection = new SqlConnection(fixture.ConnectionString))
-        {
-            await repairConnection.OpenAsync(AbortToken);
-            await repairConnection.ExecuteAsync(
-                $"UPDATE headless.{tableName} SET IntentType = 1, LeaseState = 3, LeaseExpiresAt = NULL WHERE Id = @Id",
-                new { Id = unknownId }
-            );
-        }
+        await _ExecuteAsync(
+            $"UPDATE headless.{tableName} SET IntentType = 1, LeaseState = 3, LeaseExpiresAt = NULL WHERE Id = @Id",
+            new { Id = unknownId },
+            AbortToken
+        );
 
         var repaired = await _ClaimRetryAsync(queueStorage, published, MessageLane.Queue);
         repaired.Select(message => message.StorageId).Should().Equal(unknownId);
@@ -833,54 +744,59 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 unknownExpiredId,
                 serializer.Serialize(CreateMessage("unknown-expired")),
-                StatusName.Failed,
-                expiresAt: now.AddHours(-2),
                 nextRetryAt: null,
+                statusName: StatusName.Failed,
+                expiresAt: now.AddHours(-2),
                 rawLane: 70
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 unknownDelayedId,
                 serializer.Serialize(CreateMessage("unknown-delayed")),
-                StatusName.Delayed,
-                expiresAt: now.AddMinutes(-30),
                 nextRetryAt: null,
+                statusName: StatusName.Delayed,
+                expiresAt: now.AddMinutes(-30),
                 rawLane: 71
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 unknownQueuedId,
                 serializer.Serialize(CreateMessage("unknown-queued")),
-                StatusName.Queued,
-                expiresAt: now.AddMinutes(-20),
                 nextRetryAt: null,
+                statusName: StatusName.Queued,
+                expiresAt: now.AddMinutes(-20),
                 rawLane: 72
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 validDelayedId,
                 serializer.Serialize(CreateMessage("valid-delayed")),
-                StatusName.Delayed,
-                expiresAt: now.AddMinutes(-10),
                 nextRetryAt: null,
+                statusName: StatusName.Delayed,
+                expiresAt: now.AddMinutes(-10),
                 rawLane: 0
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 validQueuedId,
                 serializer.Serialize(CreateMessage("valid-queued")),
-                StatusName.Queued,
-                expiresAt: now.AddMinutes(-5),
                 nextRetryAt: null,
+                statusName: StatusName.Queued,
+                expiresAt: now.AddMinutes(-5),
                 rawLane: 1
             );
         }
 
-        var scheduled = new List<MediumMessage>();
+        List<MediumMessage> scheduled = [];
         await storage.ScheduleMessagesOfDelayedAsync(
             (_, messages) =>
             {
@@ -901,6 +817,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         claimed.Select(message => message.StorageId).Should().BeEquivalentTo([validDelayedId, validQueuedId]);
         deleted.Should().Be(0);
 
+        Guid[] unknownIds = [unknownExpiredId, unknownDelayedId, unknownQueuedId];
         await using var assertConnection = new SqlConnection(fixture.ConnectionString);
         var unknownRows = (
             await assertConnection.QueryAsync<(Guid Id, short IntentType, string StatusName, short LeaseState)>(
@@ -910,7 +827,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 WHERE Id IN @Ids
                 ORDER BY Id;
                 """,
-                new { Ids = new[] { unknownExpiredId, unknownDelayedId, unknownQueuedId } }
+                new { Ids = unknownIds }
             )
         ).ToList();
         unknownRows.Should().HaveCount(3);
@@ -925,7 +842,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [InlineData("MessagingReceived")]
     public async Task should_terminalize_poison_retry_row_when_content_cannot_deserialize(string tableName)
     {
-        // given
         var storage = GetStorage();
         var id = Guid.NewGuid();
         var now = TimeProvider.GetUtcNow();
@@ -933,44 +849,38 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertPoisonRetryRowAsync(connection, tableName, id, now);
+            await _InsertRetryRowAsync(
+                connection,
+                tableName,
+                id,
+                content: "not-json",
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
+            );
         }
 
-        // when
-        var picked = string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal)
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-
-        // then
+        var picked = await _ClaimRetryAsync(storage, tableName is "MessagingPublished", MessageLane.Bus);
         picked.Should().NotContain(message => message.StorageId == id);
 
-        await using var assertConnection = new SqlConnection(fixture.ConnectionString);
-        await assertConnection.OpenAsync(AbortToken);
-
-        var statusName = await assertConnection.ExecuteScalarAsync<string>(
-            $"SELECT StatusName FROM headless.{tableName} WHERE Id = @Id",
-            new { Id = id }
-        );
-        var nextRetryAt = await assertConnection.ExecuteScalarAsync<DateTimeOffset?>(
-            $"SELECT NextRetryAt FROM headless.{tableName} WHERE Id = @Id",
-            new { Id = id }
-        );
-        var leaseState = await assertConnection.ExecuteScalarAsync<short>(
-            $"SELECT LeaseState FROM headless.{tableName} WHERE Id = @Id",
-            new { Id = id }
+        var exceptionColumn = tableName is "MessagingReceived" ? "ExceptionInfo" : "CAST(NULL AS nvarchar(max))";
+        var row = await _QuerySingleAsync<(
+            string StatusName,
+            DateTimeOffset? NextRetryAt,
+            short LeaseState,
+            string? ExceptionInfo
+        )>(
+            $"SELECT StatusName, NextRetryAt, LeaseState, {exceptionColumn} AS ExceptionInfo FROM headless.{tableName} WHERE Id = @Id",
+            new { Id = id },
+            AbortToken
         );
 
-        statusName.Should().Be(nameof(StatusName.Failed));
-        nextRetryAt.Should().BeNull();
-        leaseState.Should().NotBe((short)RowLeaseState.Active);
+        row.StatusName.Should().Be(nameof(StatusName.Failed));
+        row.NextRetryAt.Should().BeNull();
+        row.LeaseState.Should().NotBe((short)RowLeaseState.Active);
 
-        if (string.Equals(tableName, "MessagingReceived", StringComparison.Ordinal))
+        if (tableName is "MessagingReceived")
         {
-            var exceptionInfo = await assertConnection.ExecuteScalarAsync<string?>(
-                "SELECT ExceptionInfo FROM headless.MessagingReceived WHERE Id = @Id",
-                new { Id = id }
-            );
-            exceptionInfo.Should().Contain("JsonException");
+            row.ExceptionInfo.Should().Contain("JsonException");
         }
     }
 
@@ -990,27 +900,31 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertPoisonRetryRowAsync(connection, tableName, poisonId, now);
-            await _InsertHealthyRetryRowAsync(
+            await _InsertRetryRowAsync(
+                connection,
+                tableName,
+                poisonId,
+                content: "not-json",
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
+            );
+            await _InsertRetryRowAsync(
                 connection,
                 tableName,
                 healthyId,
                 serializer.Serialize(CreateMessage("healthy-retry")),
-                now
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
             );
         }
 
-        var picked = string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal)
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-
+        var picked = await _ClaimRetryAsync(storage, tableName is "MessagingPublished", MessageLane.Bus);
         picked.Select(message => message.StorageId).Should().Contain(healthyId).And.NotContain(poisonId);
 
-        await using var assertConnection = new SqlConnection(fixture.ConnectionString);
-        await assertConnection.OpenAsync(AbortToken);
-        var poisonNextRetryAt = await assertConnection.ExecuteScalarAsync<DateTimeOffset?>(
+        var poisonNextRetryAt = await _ExecuteScalarAsync<DateTimeOffset?>(
             $"SELECT NextRetryAt FROM headless.{tableName} WHERE Id = @Id",
-            new { Id = poisonId }
+            new { Id = poisonId },
+            AbortToken
         );
         poisonNextRetryAt.Should().BeNull();
     }
@@ -1018,7 +932,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_apply_scheduler_batch_size_across_delayed_and_queued_branches()
     {
-        // given
         var storage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
         var now = DateTimeOffset.UtcNow;
@@ -1028,28 +941,27 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 delayedId,
                 serializer.Serialize(CreateMessage("sql-delayed")),
-                StatusName.Delayed,
-                expiresAt: now,
-                nextRetryAt: null
+                nextRetryAt: null,
+                statusName: StatusName.Delayed,
+                expiresAt: now
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 queuedId,
                 serializer.Serialize(CreateMessage("sql-queued")),
-                StatusName.Queued,
-                expiresAt: now.AddMinutes(-2),
-                nextRetryAt: null
+                nextRetryAt: null,
+                statusName: StatusName.Queued,
+                expiresAt: now.AddMinutes(-2)
             );
         }
 
-        var scheduled = new List<MediumMessage>();
-
-        // when
+        List<MediumMessage> scheduled = [];
         await storage.ScheduleMessagesOfDelayedAsync(
             (_, messages) =>
             {
@@ -1059,15 +971,14 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             AbortToken
         );
 
-        // then
         scheduled.Should().ContainSingle();
-        new[] { delayedId, queuedId }.Should().Contain(scheduled[0].StorageId);
+        Guid[] expectedIds = [delayedId, queuedId];
+        expectedIds.Should().Contain(scheduled[0].StorageId);
     }
 
     [Fact]
     public async Task should_not_lock_scheduler_candidates_beyond_batch_size()
     {
-        // given
         var firstStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var secondStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
@@ -1076,34 +987,34 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-
             for (var index = 0; index < 3; index++)
             {
-                await _InsertPublishedRowAsync(
+                await _InsertRetryRowAsync(
                     connection,
+                    "MessagingPublished",
                     Guid.NewGuid(),
                     serializer.Serialize(CreateMessage($"sql-delayed-{index}")),
-                    StatusName.Delayed,
-                    expiresAt: now.AddMinutes(-10 + index),
-                    nextRetryAt: null
+                    nextRetryAt: null,
+                    statusName: StatusName.Delayed,
+                    expiresAt: now.AddMinutes(-10 + index)
                 );
-                await _InsertPublishedRowAsync(
+                await _InsertRetryRowAsync(
                     connection,
+                    "MessagingPublished",
                     Guid.NewGuid(),
                     serializer.Serialize(CreateMessage($"sql-queued-{index}")),
-                    StatusName.Queued,
-                    expiresAt: now.AddMinutes(-20 + index),
-                    nextRetryAt: null
+                    nextRetryAt: null,
+                    statusName: StatusName.Queued,
+                    expiresAt: now.AddMinutes(-20 + index)
                 );
             }
         }
 
-        var firstMessages = new List<MediumMessage>();
-        var secondMessages = new List<MediumMessage>();
+        List<MediumMessage> firstMessages = [];
+        List<MediumMessage> secondMessages = [];
         var firstSchedulerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirstScheduler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // when
         var firstSchedule = firstStorage
             .ScheduleMessagesOfDelayedAsync(
                 async (_, messages) =>
@@ -1130,7 +1041,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         releaseFirstScheduler.SetResult();
         await firstSchedule.WaitAsync(AbortToken).Bounded();
 
-        // then
         firstMessages.Should().ContainSingle();
         secondMessages.Should().ContainSingle();
         secondMessages[0].StorageId.Should().NotBe(firstMessages[0].StorageId);
@@ -1139,7 +1049,6 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public async Task should_pick_oldest_retry_rows_with_configured_batch_size()
     {
-        // given
         var storage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 2 });
         var serializer = GetSerializer();
         var now = DateTimeOffset.UtcNow;
@@ -1150,37 +1059,31 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 oldestId,
                 serializer.Serialize(CreateMessage("sql-oldest")),
-                StatusName.Failed,
-                expiresAt: null,
                 nextRetryAt: now.AddMinutes(-3)
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 middleId,
                 serializer.Serialize(CreateMessage("sql-middle")),
-                StatusName.Failed,
-                expiresAt: null,
                 nextRetryAt: now.AddMinutes(-2)
             );
-            await _InsertPublishedRowAsync(
+            await _InsertRetryRowAsync(
                 connection,
+                "MessagingPublished",
                 newestId,
                 serializer.Serialize(CreateMessage("sql-newest")),
-                StatusName.Failed,
-                expiresAt: null,
                 nextRetryAt: now.AddMinutes(-1)
             );
         }
 
-        // when
         var picked = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)).ToList();
 
-        // then
         picked.Select(message => message.StorageId).Should().BeEquivalentTo([oldestId, middleId]);
         picked.Should().NotContain(message => message.StorageId == newestId);
     }
@@ -1229,21 +1132,16 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 )
                     .Should()
                     .Be(readCommittedSnapshotEnabled);
-                await _InsertHealthyRetryRowAsync(
+                await _InsertRetryRowAsync(
                     connection,
                     tableName,
                     retryId,
                     GetSerializer().Serialize(CreateMessage("sql-rcsi-recovery")),
-                    DateTimeOffset.UtcNow.AddMinutes(-1)
+                    nextRetryAt: DateTimeOffset.UtcNow.AddMinutes(-1)
                 );
             }
 
-            var claimed = await _ClaimRetryAsync(
-                storage,
-                string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal),
-                MessageLane.Bus
-            );
-
+            var claimed = await _ClaimRetryAsync(storage, tableName is "MessagingPublished", MessageLane.Bus);
             claimed.Should().ContainSingle(message => message.StorageId == retryId);
         }
         finally
@@ -1256,25 +1154,45 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     }
 
     // -------------------------------------------------------------------------
-    // Filtered-index shape verification — pins the SQL Server analog of the
-    // PostgreSqlStorageTests partial-index test (`should_key_retry_pickup_index_on_version_then_next_retry_at`).
-    // Regression to a different key order or missing filter predicate would silently
-    // expand the index footprint and break the planner's ability to seek directly to
-    // pickup-eligible rows.
+    // Filtered-index shape verification — pins key column order and filter
+    // predicates so schema/query drift fails fast.
     // -------------------------------------------------------------------------
 
     [Theory]
-    [InlineData("MessagingReceived", "IX_MessagingReceived_Version_NextRetryAt")]
-    [InlineData("MessagingPublished", "IX_MessagingPublished_Version_NextRetryAt")]
-    public async Task should_key_retry_pickup_filtered_index_on_version_lane_then_next_retry_at(
+    [InlineData(
+        "MessagingReceived",
+        "IX_MessagingReceived_Version_NextRetryAt",
+        "Version,IntentType,NextRetryAt",
+        "NextRetryAt",
+        "IS NOT NULL"
+    )]
+    [InlineData(
+        "MessagingPublished",
+        "IX_MessagingPublished_Version_NextRetryAt",
+        "Version,IntentType,NextRetryAt",
+        "NextRetryAt",
+        "IS NOT NULL"
+    )]
+    [InlineData("MessagingReceived", "IX_MessagingReceived_LeaseHolder_Active", "LeaseHolder", "LeaseState", "(1)")]
+    [InlineData("MessagingPublished", "IX_MessagingPublished_LeaseHolder_Active", "LeaseHolder", "LeaseState", "(1)")]
+    [InlineData(
+        "MessagingReceived",
+        "IX_MessagingReceived_Sequence",
+        "ConsumerIdentity,SequenceKey,SequenceNo",
+        "SequenceKey",
+        "IS NOT NULL"
+    )]
+    public async Task should_key_filtered_indexes_with_expected_columns_and_predicates(
         string tableName,
-        string indexName
+        string indexName,
+        string expectedColumnsCsv,
+        string filterToken1,
+        string filterToken2
     )
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        // Key column order — equality predicates lead; NextRetryAt remains the trailing range key.
         var columns = (
             await connection.QueryAsync<string>(
                 """
@@ -1294,64 +1212,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             )
         ).ToList();
 
-        columns
-            .Should()
-            .BeEquivalentTo(
-                new[] { "Version", "IntentType", "NextRetryAt" },
-                opts => opts.WithStrictOrdering(),
-                "filtered-index key order must match the pickup query's seek path"
-            );
-
-        // Filtered predicate — must be NextRetryAt IS NOT NULL so terminal rows are physically
-        // excluded from the index and the planner does not pay for them on every probe.
-        var filterDefinition = await connection.QueryFirstOrDefaultAsync<string>(
-            """
-            SELECT i.filter_definition
-            FROM sys.indexes i
-            JOIN sys.objects o ON o.object_id = i.object_id
-            JOIN sys.schemas s ON s.schema_id = o.schema_id
-            WHERE s.name = N'headless'
-              AND o.name = @TableName
-              AND i.name = @IndexName;
-            """,
-            new { TableName = tableName, IndexName = indexName }
-        );
-
-        filterDefinition
-            .Should()
-            .NotBeNull("the retry-pickup index must be a filtered index, not a full nonclustered index")
-            .And.Contain("NextRetryAt", "the filter must reference NextRetryAt")
-            .And.Contain("IS NOT NULL", "the filter must exclude rows with NULL NextRetryAt");
-    }
-
-    [Theory]
-    [InlineData("MessagingReceived", "IX_MessagingReceived_LeaseHolder_Active")]
-    [InlineData("MessagingPublished", "IX_MessagingPublished_LeaseHolder_Active")]
-    public async Task should_key_lease_holder_filtered_index_on_active_leases(string tableName, string indexName)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var columns = (
-            await connection.QueryAsync<string>(
-                """
-                SELECT c.name
-                FROM sys.indexes i
-                JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-                JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-                JOIN sys.objects o ON o.object_id = i.object_id
-                JOIN sys.schemas s ON s.schema_id = o.schema_id
-                WHERE s.name = N'headless'
-                  AND o.name = @TableName
-                  AND i.name = @IndexName
-                  AND ic.is_included_column = 0
-                ORDER BY ic.key_ordinal;
-                """,
-                new { TableName = tableName, IndexName = indexName }
-            )
-        ).ToList();
-
-        columns.Should().BeEquivalentTo(["LeaseHolder"], opts => opts.WithStrictOrdering());
+        columns.Should().BeEquivalentTo(expectedColumnsCsv.Split(','), opts => opts.WithStrictOrdering());
 
         var filterDefinition = await connection.QueryFirstOrDefaultAsync<string>(
             """
@@ -1366,210 +1227,110 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             new { TableName = tableName, IndexName = indexName }
         );
 
-        filterDefinition
-            .Should()
-            .NotBeNull("the dead-owner reclaim index must be filtered, not a full nonclustered index")
-            .And.Contain("LeaseState", "the filter must reference the lease state")
-            .And.Contain("(1)", "the filter must keep only active leases");
+        filterDefinition.Should().NotBeNull().And.Contain(filterToken1).And.Contain(filterToken2);
     }
 
-    [Fact]
-    public async Task should_key_the_sequence_index_on_consumer_key_and_admission_order_of_keyed_rows()
+    private async Task<int> _ExecuteAsync(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.ExecuteAsync(new CommandDefinition(sql, param, cancellationToken: cancellationToken));
+    }
 
-        var columns = (
-            await connection.QueryAsync<string>(
-                """
-                SELECT c.name
-                FROM sys.indexes i
-                JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-                JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-                JOIN sys.objects o ON o.object_id = i.object_id
-                JOIN sys.schemas s ON s.schema_id = o.schema_id
-                WHERE s.name = N'headless'
-                  AND o.name = N'MessagingReceived'
-                  AND i.name = N'IX_MessagingReceived_Sequence'
-                  AND ic.is_included_column = 0
-                ORDER BY ic.key_ordinal;
-                """
-            )
-        ).ToList();
-
-        columns
-            .Should()
-            .BeEquivalentTo(["ConsumerIdentity", "SequenceKey", "SequenceNo"], opts => opts.WithStrictOrdering());
-
-        var filterDefinition = await connection.QueryFirstOrDefaultAsync<string>(
-            """
-            SELECT i.filter_definition
-            FROM sys.indexes i
-            JOIN sys.objects o ON o.object_id = i.object_id
-            JOIN sys.schemas s ON s.schema_id = o.schema_id
-            WHERE s.name = N'headless'
-              AND o.name = N'MessagingReceived'
-              AND i.name = N'IX_MessagingReceived_Sequence';
-            """
+    private async Task<T?> _ExecuteScalarAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
         );
-
-        filterDefinition.Should().NotBeNull().And.Contain("SequenceKey").And.Contain("IS NOT NULL");
     }
 
-    private RelationalDataStorage _CreateStorage(MessagingOptions messagingOptions)
+    private async Task<T> _QuerySingleAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
     {
-        return _CreateStorage(messagingOptions, fixture.ConnectionString);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.QuerySingleAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
+        );
     }
 
-    private RelationalDataStorage _CreateStorage(MessagingOptions messagingOptions, string connectionString)
+    private async Task<T?> _QueryFirstOrDefaultAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
     {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.QueryFirstOrDefaultAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
+        );
+    }
+
+    private RelationalDataStorage _CreateStorage(MessagingOptions messagingOptions, string? connectionString = null)
+    {
+        _EnsureInitialized();
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
         messagingOptions.FailedMessageExpiredAfter = 3600;
 
-        var sqlServerOptions = Options.Create(new SqlServerOptions { ConnectionString = connectionString });
-
-        return new RelationalDataStorage(
-            sqlServerOptions.Value.ToStorage(),
-            Options.Create(messagingOptions),
-            TestStorageOptions.For(),
-            TestStorageOptions.TableNames(),
-            GetSerializer(),
-            new SequentialGuidGenerator(SequentialGuidType.SqlServer),
+        return _CreateStorage(
             TimeProvider.System,
-            NodeMembership,
-            NullLogger<RelationalDataStorage>.Instance
+            new SqlServerOptions { ConnectionString = connectionString ?? fixture.ConnectionString },
+            Options.Create(messagingOptions)
         );
     }
 
-    private static async Task _InsertPoisonRetryRowAsync(
+    private static Task _InsertRetryRowAsync(
         SqlConnection connection,
         string tableName,
         Guid id,
-        DateTimeOffset now
-    )
-    {
-        if (string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal))
-        {
-            await connection.ExecuteAsync(
-                """
-                INSERT INTO headless.MessagingPublished
-                    (Id, Version, Name, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId)
-                VALUES
-                    (@Id, 'v1', 'poison-published', 'not-json', 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Now = now,
-                    NextRetryAt = now.AddMinutes(-1),
-                    MessageId = $"poison-{id:N}",
-                }
-            );
-            return;
-        }
-
-        await connection.ExecuteAsync(
-            """
-            INSERT INTO headless.MessagingReceived
-                (Id, Version, Name, ConsumerIdentity, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId, ExceptionInfo, ConsumerIdentityHash)
-            VALUES
-                (@Id, 'v1', 'poison-received', 'poison-group', 'not-json', 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId, NULL, @ConsumerIdentityHash);
-            """,
-            new
-            {
-                Id = id,
-                Now = now,
-                NextRetryAt = now.AddMinutes(-1),
-                MessageId = $"poison-{id:N}",
-                ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
-                    $"poison-{id:N}",
-                    0,
-                    "poison-group"
-                ),
-            }
-        );
-    }
-
-    private static Task _InsertPublishedRowAsync(
-        SqlConnection connection,
-        Guid id,
         string content,
-        StatusName statusName,
-        DateTimeOffset? expiresAt,
         DateTimeOffset? nextRetryAt,
-        short rawLane = 0
+        StatusName statusName = StatusName.Failed,
+        DateTimeOffset? expiresAt = null,
+        short rawLane = 0,
+        DateTimeOffset? added = null
     )
     {
+        var published = tableName is "MessagingPublished";
+        var receivedColumns = published ? string.Empty : ", ConsumerIdentity, ExceptionInfo, ConsumerIdentityHash";
+        var receivedValues = published ? string.Empty : ", 'healthy-group', NULL, @ConsumerIdentityHash";
+        var messageId = $"sql-{id:N}";
+
         return connection.ExecuteAsync(
-            """
-            INSERT INTO headless.MessagingPublished
-                (Id, Version, Name, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId)
+            $"""
+            INSERT INTO headless.{tableName}
+                (Id, Version, Name, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId{receivedColumns})
             VALUES
-                (@Id, 'v1', 'sql-provider-test', @Content, @IntentType, 0, @Now, @ExpiresAt, @NextRetryAt, @StatusName, @MessageId);
+                (@Id, 'v1', @Name, @Content, @IntentType, 0, @Added, @ExpiresAt, @NextRetryAt, @StatusName, @MessageId{receivedValues});
             """,
             new
             {
                 Id = id,
+                Name = published ? "sql-provider-test" : "healthy-received",
                 Content = content,
-                Now = DateTimeOffset.UtcNow,
+                IntentType = rawLane,
+                Added = added ?? nextRetryAt ?? DateTimeOffset.UtcNow,
                 ExpiresAt = expiresAt,
                 NextRetryAt = nextRetryAt,
-                IntentType = rawLane,
                 StatusName = statusName.ToString("G"),
-                MessageId = $"sql-{id:N}",
-            }
-        );
-    }
-
-    private static Task _InsertHealthyRetryRowAsync(
-        SqlConnection connection,
-        string tableName,
-        Guid id,
-        string content,
-        DateTimeOffset nextRetryAt,
-        short rawLane = 0
-    )
-    {
-        if (string.Equals(tableName, "MessagingPublished", StringComparison.Ordinal))
-        {
-            return connection.ExecuteAsync(
-                """
-                INSERT INTO headless.MessagingPublished
-                    (Id, Version, Name, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId)
-                VALUES
-                    (@Id, 'v1', 'healthy-published', @Content, @IntentType, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Content = content,
-                    Now = nextRetryAt,
-                    NextRetryAt = nextRetryAt,
-                    IntentType = rawLane,
-                    MessageId = $"healthy-{id:N}",
-                }
-            );
-        }
-
-        return connection.ExecuteAsync(
-            """
-            INSERT INTO headless.MessagingReceived
-                (Id, Version, Name, ConsumerIdentity, Content, IntentType, Retries, Added, ExpiresAt, NextRetryAt, StatusName, MessageId, ExceptionInfo, ConsumerIdentityHash)
-            VALUES
-                (@Id, 'v1', 'healthy-received', 'healthy-group', @Content, @IntentType, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId, NULL, @ConsumerIdentityHash);
-            """,
-            new
-            {
-                Id = id,
-                Content = content,
-                Now = nextRetryAt,
-                NextRetryAt = nextRetryAt,
-                IntentType = rawLane,
-                MessageId = $"healthy-{id:N}",
+                MessageId = messageId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
                     "v1",
-                    $"healthy-{id:N}",
+                    messageId,
                     rawLane,
                     "healthy-group"
                 ),

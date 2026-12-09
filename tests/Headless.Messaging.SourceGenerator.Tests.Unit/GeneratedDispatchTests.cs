@@ -176,6 +176,54 @@ public sealed class GeneratedDispatchTests : TestBase
         }
         """;
 
+    // Two batch contracts on one class, one implemented explicitly, with lifecycle hooks and a disposal.
+    private const string _BatchSource = """
+        using System;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Headless.Messaging;
+
+        namespace Billing;
+
+        public sealed record OrderPlaced(string Number);
+        public sealed record OrderCancelled(string Number);
+
+        [QueueConsumer("billing.order-projection")]
+        public sealed class OrderProjection(Tests.DispatchProbe probe)
+            : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>, IConsumerLifecycle, IDisposable
+        {
+            ValueTask IConsumeBatch<OrderPlaced>.ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+            {
+                foreach (var member in context.Messages)
+                {
+                    probe.Calls.Add("placed:" + member.Message.Number);
+                }
+
+                return default;
+            }
+
+            public ValueTask ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken)
+            {
+                probe.Calls.Add("cancelled:" + context.Messages.Count);
+                return default;
+            }
+
+            public ValueTask OnStartingAsync(CancellationToken cancellationToken)
+            {
+                probe.Calls.Add("starting");
+                return default;
+            }
+
+            public ValueTask OnStoppingAsync(CancellationToken cancellationToken)
+            {
+                probe.Calls.Add("stopping");
+                return default;
+            }
+
+            public void Dispose() => probe.Calls.Add("disposed");
+        }
+        """;
+
     private const string _InvoiceProjection = "billing.invoice-projection";
 
     private const string _PriceCache = "billing.price-cache";
@@ -191,8 +239,8 @@ public sealed class GeneratedDispatchTests : TestBase
         var probe = provider.GetRequiredService<DispatchProbe>();
 
         // when
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken);
 
         // then
         probe
@@ -225,7 +273,7 @@ public sealed class GeneratedDispatchTests : TestBase
 
         await using var provider = new ServiceCollection().AddSingleton<DispatchProbe>().BuildServiceProvider();
         var unrelated = _Context(typeof(UnrelatedMessage), "X-1");
-        var dispatch = () => declarations[0].Dispatch(provider, unrelated, AbortToken).AsTask();
+        var dispatch = () => declarations[0].Dispatch!(provider, unrelated, AbortToken).AsTask();
         await dispatch
             .Should()
             .ThrowAsync<InvalidOperationException>()
@@ -251,8 +299,8 @@ public sealed class GeneratedDispatchTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
+        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken);
 
         // then - one container instance served both deliveries, and the dispatcher never disposed it
         probe
@@ -321,7 +369,7 @@ public sealed class GeneratedDispatchTests : TestBase
             new SubscriptionEstablishedContext(_PriceCache, ["prices"], IsReconnect: false, 1),
             AbortToken
         );
-        await priceCache.Dispatch(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken);
+        await priceCache.Dispatch!(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken);
 
         // then
         probe.Calls.Should().Equal("resolved", "established:1", "price:SKU-1");
@@ -354,7 +402,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "7");
 
         // when
-        await responder.Dispatch(provider, context, AbortToken);
+        await responder.Dispatch!(provider, context, AbortToken);
 
         // then
         provider.GetRequiredService<DispatchProbe>().Calls.Should().Equal("quote:7");
@@ -375,7 +423,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "NONE");
 
         // when
-        await responder.Dispatch(provider, context, AbortToken);
+        await responder.Dispatch!(provider, context, AbortToken);
 
         // then
         context.Reply.Should().BeNull();
@@ -391,7 +439,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["InvoicePaid"], "INV-2");
 
         // when
-        await declarations[0].Dispatch(provider, context, AbortToken);
+        await declarations[0].Dispatch!(provider, context, AbortToken);
 
         // then
         context.Reply.Should().BeNull();
@@ -403,7 +451,7 @@ public sealed class GeneratedDispatchTests : TestBase
     {
         // given
         var declarations = _RegisterGeneratedModule(_OverloadedConstructorSource, out var messageTypes);
-        var dispatch = declarations.Single().Dispatch;
+        var dispatch = declarations.Single().Dispatch!;
         var probe = new DispatchProbe();
         await using var withoutClock = new ServiceCollection().AddSingleton(probe).BuildServiceProvider();
         await using var withClock = new ServiceCollection()
@@ -424,7 +472,7 @@ public sealed class GeneratedDispatchTests : TestBase
     {
         // given
         var declarations = _RegisterGeneratedModule(_PreferredConstructorSource, out var messageTypes);
-        var dispatch = declarations.Single().Dispatch;
+        var dispatch = declarations.Single().Dispatch!;
         var probe = new DispatchProbe();
         await using var provider = new ServiceCollection()
             .AddSingleton(probe)
@@ -437,6 +485,62 @@ public sealed class GeneratedDispatchTests : TestBase
 
         // then
         probe.Calls.Should().Equal("preferred:L-1", "preferred:L-2");
+    }
+
+    [Fact]
+    public void should_declare_every_batch_message_of_a_class_with_its_one_batch_dispatch_and_no_single_dispatch()
+    {
+        // when
+        var declarations = _RegisterGeneratedModule(_BatchSource, out _);
+
+        // then
+        declarations.Select(x => x.MessageType.Name).Should().Equal("OrderCancelled", "OrderPlaced");
+        declarations.Should().OnlyContain(x => x.Lane == MessageLane.Queue && x.Dispatch == null);
+        declarations[0].BatchDispatch.Should().NotBeNull().And.Be(declarations[1].BatchDispatch);
+    }
+
+    [Fact]
+    public async Task should_invoke_the_batch_consume_overload_that_matches_the_typed_batch_context_inside_the_lifecycle_hooks()
+    {
+        // given
+        var dispatch = _RegisterGeneratedModule(_BatchSource, out var messageTypes)[0].BatchDispatch!;
+        await using var provider = new ServiceCollection().AddSingleton<DispatchProbe>().BuildServiceProvider();
+
+        // when
+        await dispatch(provider, _BatchContext(messageTypes["OrderPlaced"], "ORD-1", "ORD-2"), AbortToken);
+        await dispatch(provider, _BatchContext(messageTypes["OrderCancelled"], "ORD-3"), AbortToken);
+
+        // then - the hooks run once per batch, not once per message
+        provider
+            .GetRequiredService<DispatchProbe>()
+            .Calls.Should()
+            .Equal(
+                "starting",
+                "placed:ORD-1",
+                "placed:ORD-2",
+                "stopping",
+                "disposed",
+                "starting",
+                "cancelled:1",
+                "stopping",
+                "disposed"
+            );
+    }
+
+    [Fact]
+    public async Task should_reject_a_batch_of_a_message_the_class_does_not_consume_in_batches()
+    {
+        // given
+        var dispatch = _RegisterGeneratedModule(_BatchSource, out _)[0].BatchDispatch!;
+        await using var provider = new ServiceCollection().AddSingleton<DispatchProbe>().BuildServiceProvider();
+
+        // when
+        var act = () => dispatch(provider, _BatchContext(typeof(UnrelatedMessage), "X-1"), AbortToken).AsTask();
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*OrderProjection*batches*UnrelatedMessage*");
     }
 
     public sealed record UnrelatedMessage(string Number);
@@ -471,6 +575,27 @@ public sealed class GeneratedDispatchTests : TestBase
         catalog.AddModule(module, builder => register.Invoke(null, [builder]));
 
         return catalog.Consumers;
+    }
+
+    /// <summary>Builds the typed batch context the runtime would hand the batch dispatcher for these messages.</summary>
+    private static ConsumeBatchContext _BatchContext(Type messageType, params string[] numbers)
+    {
+        var memberType = typeof(ConsumeContext<>).MakeGenericType(messageType);
+        var members = Array.CreateInstance(memberType, numbers.Length);
+        for (var index = 0; index < numbers.Length; index++)
+        {
+            members.SetValue(_Context(messageType, numbers[index]), index);
+        }
+
+        var contextType = typeof(ConsumeBatchContext<>).MakeGenericType(messageType);
+        var context = (ConsumeBatchContext)Activator.CreateInstance(contextType)!;
+        contextType
+            .GetProperty(
+                nameof(ConsumeBatchContext<>.Messages),
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+            )!
+            .SetValue(context, members);
+        return context;
     }
 
     /// <summary>Builds the typed context the runtime would hand the dispatcher for one message.</summary>
