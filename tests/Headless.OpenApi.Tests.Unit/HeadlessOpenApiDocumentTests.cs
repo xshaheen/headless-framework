@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json.Nodes;
+using Headless.Api;
 using Headless.Idempotency;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
@@ -169,6 +170,37 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)document.Operation("/explicit/attributed", "get")["operationId"]).Should().Be("Explicit_Attributed");
         ((string?)document.Operation("/api/products/search", "get")["operationId"]).Should().Be("Products_Search");
     }
+
+    [Fact]
+    public async Task should_take_the_innermost_explicit_operation_id_and_number_repeats_in_one_document()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                var orders = app.MapGroup("/orders").WithOperationId("Orders_Group");
+                orders.MapGet("/own", () => TypedResults.Ok("own")).WithOperationId("Orders_Own");
+                orders.MapGet("/attributed", _GetAttributedOrder);
+                orders.MapGet("/first", () => TypedResults.Ok("first"));
+                orders.MapGet("/second", () => TypedResults.Ok("second"));
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/orders/own", "get")["operationId"]).Should().Be("Orders_Own");
+        ((string?)document.Operation("/orders/attributed", "get")["operationId"]).Should().Be("Orders_Attributed");
+
+        string?[] grouped =
+        [
+            (string?)document.Operation("/orders/first", "get")["operationId"],
+            (string?)document.Operation("/orders/second", "get")["operationId"],
+        ];
+        grouped.Should().BeEquivalentTo(["Orders_Group", "Orders_Group2"]);
+    }
+
+    [OperationId("Orders_Attributed")]
+    private static Ok<string> _GetAttributedOrder() => TypedResults.Ok("attributed");
 
     [Theory]
     [InlineData(false)]
