@@ -14,7 +14,7 @@ namespace Headless.Api;
 /// and the handler is never invoked. Matching environments pass through normally.
 /// </summary>
 /// <remarks>
-/// A Minimal API endpoint enforces it under the <c>ApplyEndpointAttributes()</c> convention from
+/// A Minimal API endpoint enforces it under the <c>EnforceEndpointAttributes()</c> convention from
 /// <c>Headless.Api.MinimalApi</c>, which <c>MapApiSurface</c> applies to every surface endpoint. Without the convention
 /// the endpoint keeps serving while Headless.OpenApi leaves it out of the document.
 /// </remarks>

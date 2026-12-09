@@ -16,54 +16,63 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each check reads only the request, so it wraps the request delegate from a final convention. A final convention runs
-/// once the handler's attributes and every group and endpoint convention have added their metadata; a regular
-/// convention on a group runs before the handler's attributes join the metadata and would miss them.
+/// It runs from a final convention, once the handler's attributes and every group and endpoint convention have added
+/// their metadata; a regular convention on a group runs before the handler's attributes join the metadata. The host
+/// environment cannot change while the app runs, so the environment is judged once, here: an endpoint missing from it
+/// answers 404 and nothing else, and an available one pays nothing per request.
 /// </para>
 /// <para>
-/// An endpoint that carries none of the attributes runs unwrapped. A check applied from several places (a surface, a
-/// group, the endpoint's own convention method) wraps the endpoint once. On an MVC action, MVC already runs the
-/// action's and controller's attributes as filters, and its <c>If-Match</c> filter reads the endpoint's metadata, so only
-/// an environment or <c>Vary</c> attribute that a convention added as metadata (<c>MapControllers().WithMetadata(...)</c>)
-/// is enforced here; Headless.OpenApi already reads that metadata.
+/// A check applied from several places (a surface, a group, the endpoint's own convention method) applies once. On an
+/// MVC action, MVC already runs the action's and controller's attributes as filters, and its <c>If-Match</c> filter reads
+/// the endpoint's metadata, so only an environment or <c>Vary</c> attribute that a convention added as metadata
+/// (<c>MapControllers().WithMetadata(...)</c>) is enforced here.
 /// </para>
 /// </remarks>
 internal static class EndpointAttributeConventions
 {
-    /// <summary>Wraps <paramref name="endpoint"/>'s request delegate with the check of each attribute it carries.</summary>
+    /// <summary>Applies the check of each attribute <paramref name="endpoint"/> carries.</summary>
     public static void Apply(EndpointBuilder endpoint)
     {
-        var mvcFilters = _MvcFilters(endpoint);
+        var (ifMatch, vary, environment) = (false, false, false);
 
-        // Innermost first: the environment check wraps last, so an endpoint that does not exist here answers 404 before
-        // any other check runs, as an MVC resource filter answers before action filters.
-        if (endpoint.Metadata.OfType<VaryByAcceptLanguageAttribute>().Any(x => mvcFilters?.Contains(x) != true))
+        foreach (var item in endpoint.Metadata)
+        {
+            ifMatch |= item is RequireIfMatchAttribute;
+            vary |= item is VaryByAcceptLanguageAttribute;
+            environment |= item is IEnvironmentRestrictionMetadata;
+        }
+
+        if (!ifMatch && !vary && !environment)
+        {
+            return;
+        }
+
+        var mvcFilters = vary || environment ? _MvcFilters(endpoint) : null;
+
+        if (vary && endpoint.Metadata.OfType<VaryByAcceptLanguageAttribute>().Any(x => mvcFilters?.Contains(x) != true))
         {
             AcceptLanguageVary.Apply(endpoint);
         }
 
-        if (mvcFilters is null)
+        if (ifMatch)
         {
-            _ApplyIfMatch(endpoint);
+            ApplyIfMatch(endpoint);
         }
 
-        _ApplyEnvironment(endpoint, mvcFilters);
+        // Last, so an endpoint missing from this environment answers 404 in place of every check above.
+        if (environment)
+        {
+            _ApplyEnvironment(endpoint, mvcFilters);
+        }
     }
 
     /// <summary>Wraps <paramref name="endpoint"/>'s request delegate with the <c>If-Match</c> check when it requires one.</summary>
     public static void ApplyIfMatch(EndpointBuilder endpoint)
     {
-        if (_MvcFilters(endpoint) is null)
-        {
-            _ApplyIfMatch(endpoint);
-        }
-    }
-
-    private static void _ApplyIfMatch(EndpointBuilder endpoint)
-    {
         if (
             endpoint.Metadata.Contains(IfMatchAppliedMarker.Instance)
             || endpoint.RequestDelegate is not { } next
+            || _IsMvcAction(endpoint)
             || !endpoint.Metadata.OfType<RequireIfMatchAttribute>().Any()
         )
         {
@@ -79,37 +88,27 @@ internal static class EndpointAttributeConventions
 
     private static void _ApplyEnvironment(EndpointBuilder endpoint, HashSet<object>? mvcFilters)
     {
-        if (endpoint.Metadata.Contains(EnvironmentAppliedMarker.Instance) || endpoint.RequestDelegate is not { } next)
-        {
-            return;
-        }
-
-        IEnvironmentRestrictionMetadata[] restrictions =
-        [
-            .. endpoint.Metadata.OfType<IEnvironmentRestrictionMetadata>().Where(x => mvcFilters?.Contains(x) != true),
-        ];
-
-        if (restrictions.Length == 0)
+        if (endpoint.Metadata.Contains(EnvironmentAppliedMarker.Instance))
         {
             return;
         }
 
         endpoint.Metadata.Add(EnvironmentAppliedMarker.Instance);
-        endpoint.RequestDelegate = context =>
+        var environment = endpoint.ApplicationServices.GetRequiredService<IHostEnvironment>();
+
+        foreach (var restriction in endpoint.Metadata.OfType<IEnvironmentRestrictionMetadata>())
         {
-            var environment = context.RequestServices.GetRequiredService<IHostEnvironment>();
-
-            foreach (var restriction in restrictions)
+            if (mvcFilters?.Contains(restriction) != true && !restriction.IsAvailableIn(environment))
             {
-                if (!restriction.IsAvailableIn(environment))
-                {
-                    return EnvironmentRestriction.WriteNotFoundAsync(context);
-                }
-            }
+                endpoint.RequestDelegate = EnvironmentRestriction.WriteNotFoundAsync;
 
-            return next(context);
-        };
+                return;
+            }
+        }
     }
+
+    // An MVC action's endpoint carries its descriptor; MVC checks If-Match there with its own filter.
+    private static bool _IsMvcAction(EndpointBuilder endpoint) => endpoint.Metadata.OfType<ActionDescriptor>().Any();
 
     // The filters MVC runs on an action endpoint, which it also copies into the endpoint's metadata; null for an endpoint
     // that is not an MVC action. Compared by reference, so the same attribute added again as metadata still counts.

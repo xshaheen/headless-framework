@@ -15,7 +15,7 @@ public static class RouteBuilderExtensions
     /// </summary>
     /// <remarks>
     /// It adds <see cref="RequireIfMatchAttribute"/> metadata and checks the header before the handler's arguments are
-    /// bound. A handler that already carries <c>[RequireIfMatch]</c> under <see cref="ApplyEndpointAttributes{TBuilder}"/>
+    /// bound. A handler that already carries <c>[RequireIfMatch]</c> under <see cref="EnforceEndpointAttributes{TBuilder}"/>
     /// is checked once.
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
@@ -60,8 +60,9 @@ public static class RouteBuilderExtensions
     /// <remarks>
     /// <para>
     /// It reads the endpoint's final metadata: the handler's own attributes, and the same attributes added with
-    /// <c>WithMetadata(...)</c> on the endpoint or a group. Each check reads only the request, so it runs before the
-    /// handler's arguments are bound, the environment check first. An endpoint that carries none of the attributes runs
+    /// <c>WithMetadata(...)</c> on the endpoint or a group. The environment is judged once, when the endpoint is built:
+    /// an endpoint missing from it answers 404 to every request. The other checks read only the request, so they run
+    /// before the handler's arguments are bound. An endpoint that carries none of the attributes runs
     /// unchanged.
     /// </para>
     /// <para>
@@ -76,7 +77,7 @@ public static class RouteBuilderExtensions
     /// <param name="builder">The builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
-    public static TBuilder ApplyEndpointAttributes<TBuilder>(this TBuilder builder)
+    public static TBuilder EnforceEndpointAttributes<TBuilder>(this TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
         Argument.IsNotNull(builder);

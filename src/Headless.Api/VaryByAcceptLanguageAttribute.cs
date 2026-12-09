@@ -19,7 +19,7 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// A Minimal API handler gets the behavior of the <see cref="VaryByAcceptLanguageEndpointConventionBuilderExtensions"/>
-/// convention under the <c>ApplyEndpointAttributes()</c> convention from <c>Headless.Api.MinimalApi</c>, which
+/// convention under the <c>EnforceEndpointAttributes()</c> convention from <c>Headless.Api.MinimalApi</c>, which
 /// <c>MapApiSurface</c> applies to every surface endpoint. For route groups, or every controller at once, use the
 /// <c>VaryByAcceptLanguage()</c> convention.
 /// </para>

@@ -93,9 +93,9 @@ public sealed class EntityTagConcurrencyTests : TestBase
             .RequireIfMatch();
         app.MapPut("/orders-by-metadata/{id}", (string id) => TypedResults.Ok(id))
             .WithMetadata(new RequireIfMatchAttribute())
-            .ApplyEndpointAttributes();
+            .EnforceEndpointAttributes();
         app.MapGroup("")
-            .ApplyEndpointAttributes()
+            .EnforceEndpointAttributes()
             .MapPut("/orders-by-attribute/{id}", [RequireIfMatch] (string id) => TypedResults.Ok(id));
         app.MapGroup("/tagged")
             .WithEntityTag()

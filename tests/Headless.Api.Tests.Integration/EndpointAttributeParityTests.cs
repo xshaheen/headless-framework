@@ -15,7 +15,7 @@ using Microsoft.Net.Http.Headers;
 namespace Tests;
 
 /// <summary>
-/// Pins that each request attribute answers the same on a Minimal API handler under ApplyEndpointAttributes() as on
+/// Pins that each request attribute answers the same on a Minimal API handler under EnforceEndpointAttributes() as on
 /// the MVC action that carries it.
 /// </summary>
 public sealed class EndpointAttributeParityTests : TestBase
@@ -104,7 +104,7 @@ public sealed class EndpointAttributeParityTests : TestBase
             application
                 .MapControllers()
                 .WithMetadata(new RequireEnvironmentAttribute("Development"))
-                .ApplyEndpointAttributes()
+                .EnforceEndpointAttributes()
         );
         using var client = _CreateClient(app);
 
@@ -120,7 +120,7 @@ public sealed class EndpointAttributeParityTests : TestBase
     {
         // given
         await using var app = await _CreateAppAsync(controllers: application =>
-            application.MapControllers().WithMetadata(new VaryByAcceptLanguageAttribute()).ApplyEndpointAttributes()
+            application.MapControllers().WithMetadata(new VaryByAcceptLanguageAttribute()).EnforceEndpointAttributes()
         );
         using var client = _CreateClient(app);
 
@@ -140,7 +140,7 @@ public sealed class EndpointAttributeParityTests : TestBase
         // given
         var checks = 0;
         await using var app = await _CreateAppAsync(
-            controllers: application => application.MapControllers().ApplyEndpointAttributes(),
+            controllers: application => application.MapControllers().EnforceEndpointAttributes(),
             ifMatchValidator: _ =>
             {
                 Interlocked.Increment(ref checks);
@@ -197,7 +197,7 @@ public sealed class EndpointAttributeParityTests : TestBase
         });
         app.MapHeadlessEndpoints();
 
-        var minimal = app.MapGroup("/parity-minimal").ApplyEndpointAttributes();
+        var minimal = app.MapGroup("/parity-minimal").EnforceEndpointAttributes();
         minimal.MapPut("/if-match", [RequireIfMatch] (IIfMatchContext ifMatch) => ifMatch.EntityTag!.OpaqueValue);
         minimal.MapGet("/development-only", [RequireEnvironment("Development")] () => "ran");
         minimal.MapGet("/not-in-test", [BlockInEnvironment(EnvironmentNames.Test)] () => "ran");

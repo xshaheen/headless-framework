@@ -15,7 +15,7 @@ namespace Tests.Filters;
 
 /// <summary>
 /// Pins that the request attributes a Minimal API handler carries act on it, as MVC makes them act on an action, under
-/// ApplyEndpointAttributes(), RequireIfMatch(), and MapApiSurface.
+/// EnforceEndpointAttributes(), RequireIfMatch(), and MapApiSurface.
 /// </summary>
 public sealed class EndpointAttributeConventionsTests : TestBase
 {
@@ -24,7 +24,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
     {
         var context = await _InvokeAsync(
             endpoints =>
-                endpoints.MapGroup("").ApplyEndpointAttributes().MapPut("/orders", [RequireIfMatch] () => "ran"),
+                endpoints.MapGroup("").EnforceEndpointAttributes().MapPut("/orders", [RequireIfMatch] () => "ran"),
             "/orders"
         );
 
@@ -39,7 +39,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .MapPut("/orders", [RequireIfMatch] (IIfMatchContext ifMatch) => ifMatch.EntityTag!.OpaqueValue),
             "/orders",
             request => request.Headers.IfMatch = "\"revision-42\""
@@ -121,7 +121,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .MapPut("/orders", () => "ran")
                     .WithMetadata(new RequireIfMatchAttribute()),
             "/orders"
@@ -139,11 +139,11 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .RequireIfMatch()
                     .MapPut("/orders", [RequireIfMatch] () => "ran")
                     .RequireIfMatch()
-                    .ApplyEndpointAttributes(),
+                    .EnforceEndpointAttributes(),
             "/orders",
             request => request.Headers.IfMatch = "\"revision-42\"",
             configure: services =>
@@ -174,7 +174,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
         var context = await _InvokeAsync(
             endpoints =>
             {
-                var group = endpoints.MapGroup("").ApplyEndpointAttributes();
+                var group = endpoints.MapGroup("").EnforceEndpointAttributes();
                 group.MapGet("/development-only", [RequireEnvironment("Development")] () => "ran");
                 group.MapGet("/not-in-production", [BlockInEnvironment("Production")] () => "ran");
             },
@@ -194,11 +194,11 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .MapGet("/restricted", () => "ran")
                     .WithMetadata(restriction)
-                    .ApplyEndpointAttributes(),
+                    .EnforceEndpointAttributes(),
             "/restricted"
         );
 
@@ -213,7 +213,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .MapPut("/orders", [RequireEnvironment("Development")] [RequireIfMatch] () => "ran"),
             "/orders"
         );
@@ -228,7 +228,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .VaryByAcceptLanguage()
                     .MapGet("/localized", [VaryByAcceptLanguage] () => "ran"),
             "/localized"
@@ -245,7 +245,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
             endpoints =>
                 endpoints
                     .MapGroup("")
-                    .ApplyEndpointAttributes()
+                    .EnforceEndpointAttributes()
                     .MapGet("/localized", [VaryByAcceptLanguage] () => "ran"),
             "/localized"
         );
@@ -257,7 +257,7 @@ public sealed class EndpointAttributeConventionsTests : TestBase
     public async Task should_leave_an_unmarked_endpoint_unchanged()
     {
         var context = await _InvokeAsync(
-            endpoints => endpoints.MapGroup("").ApplyEndpointAttributes().MapPut("/plain", () => "ran"),
+            endpoints => endpoints.MapGroup("").EnforceEndpointAttributes().MapPut("/plain", () => "ran"),
             "/plain"
         );
 

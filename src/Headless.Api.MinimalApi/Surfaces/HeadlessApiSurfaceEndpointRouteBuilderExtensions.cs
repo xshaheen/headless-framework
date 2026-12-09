@@ -19,7 +19,7 @@ public static class HeadlessApiSurfaceEndpointRouteBuilderExtensions
     /// <remarks>
     /// An endpoint with no tag of its own is tagged with the surface's OpenAPI title. Every endpoint refuses an enum sent
     /// as a number, as <see cref="RouteBuilderExtensions.RejectEnumNumbers{TBuilder}"/> describes, and enforces the
-    /// request attributes its handler carries, as <see cref="RouteBuilderExtensions.ApplyEndpointAttributes{TBuilder}"/>
+    /// request attributes its handler carries, as <see cref="RouteBuilderExtensions.EnforceEndpointAttributes{TBuilder}"/>
     /// describes. Chain
     /// <see cref="RouteBuilderExtensions.ValidateArguments{TBuilder}"/> on the returned group to validate arguments
     /// across the surface.
@@ -77,9 +77,8 @@ public static class HeadlessApiSurfaceEndpointRouteBuilderExtensions
             }
         });
         group.RejectEnumNumbers();
-        // Registered after the enum guard so its environment check wraps outermost: an endpoint missing from this
-        // environment answers 404 before any value is checked.
-        group.ApplyEndpointAttributes();
+        // Registered after the enum guard, so an endpoint missing from this environment answers 404 in its place.
+        group.EnforceEndpointAttributes();
         configure?.Invoke(group);
         return group;
     }
