@@ -573,13 +573,18 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
     {
         var coordinationOptions = options ?? new CoordinationOptions();
         var source = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider());
+
+        // The returned fake is the real-time clock the beats and the fence run on; the app clock stays frozen, so a
+        // test that steps the fake proves the membership ignores the app clock.
         timeProvider ??= new FakeTimeProvider();
+        var realTime = realTimeProvider ?? timeProvider;
         var membership = new MembershipService(
             store,
             new StaticNodeIdProvider(new NodeId("local")),
             coordinationOptions,
             source,
-            timeProvider,
+            new FakeTimeProvider(),
+            realTime,
             new FakeHostApplicationLifetime(),
             NullLogger<MembershipService>.Instance
         );
@@ -588,8 +593,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             membership,
             source,
             coordinationOptions,
-            timeProvider,
-            realTimeProvider ?? timeProvider,
+            realTime,
             participants ?? [],
             logger ?? NullLogger<MembershipHeartbeatBackgroundService>.Instance
         );
