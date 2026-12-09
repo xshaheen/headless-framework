@@ -17,9 +17,10 @@ namespace Headless.Dashboard;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Under <see cref="AuthMode.Host"/>, each module's view and operate policies (<see cref="DashboardModuleCatalog.GetPolicy"/>)
-/// are evaluated against the session's copied claims; a <see langword="null"/> policy is the host's default policy. A
-/// module may be operated only by a user who may also view it. Basic and API-key authentication share one credential
+/// Under <see cref="AuthMode.Host"/>, each module's view, operate, and payload policies
+/// (<see cref="DashboardModuleCatalog.GetPolicy"/>) are evaluated against the session's copied claims; a
+/// <see langword="null"/> policy is the host's default policy. A module may be operated, or its payloads read, only by
+/// a user who may also view it. Basic and API-key authentication share one credential
 /// for every module, so an authenticated user may view and operate everything, and <see cref="AuthMode.None"/> opens
 /// everything to everyone.
 /// </para>
@@ -35,7 +36,8 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
     private const string _Name = SetupDashboard.AuthenticationName;
 
     /// <summary>
-    /// Returns, for every registered module, whether <paramref name="user"/> may view and operate it.
+    /// Returns, for every registered module, whether <paramref name="user"/> may view and operate it and read its
+    /// payloads.
     /// </summary>
     /// <param name="context">The request the policies are evaluated for.</param>
     /// <param name="user">The session's principal.</param>
@@ -55,7 +57,12 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
             var open = config.Mode == AuthMode.None || _IsAuthenticated(user);
             foreach (var id in catalog.ModuleIds)
             {
-                access[id] = new DashboardModuleAccess { CanView = open, CanOperate = open };
+                access[id] = new DashboardModuleAccess
+                {
+                    CanView = open,
+                    CanOperate = open,
+                    CanReadPayload = open,
+                };
             }
 
             return access;
@@ -119,6 +126,26 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
         }
 
         return (await _FindViewAsync(config.Host, passes).ConfigureAwait(false)).Passed;
+    }
+
+    /// <summary>
+    /// Whether the current request may read the stored payloads of the module <paramref name="moduleId"/>, such as
+    /// message headers and bodies, or search their content. A call the module's peer scheme admitted carries the
+    /// decision its serving node made and signed; any other request is judged by its session.
+    /// </summary>
+    /// <param name="context">The current request.</param>
+    /// <param name="moduleId">The module whose payloads are read.</param>
+    /// <exception cref="InvalidOperationException">A module or the shell names a policy the host does not register.</exception>
+    public async Task<bool> CanReadPayloadAsync(HttpContext context, string moduleId)
+    {
+        if (DashboardPeerAdmission.IsAdmitted(context, moduleId) && DashboardForwarding.IsForwarded(context.User))
+        {
+            return DashboardForwarding.MayReadPayload(context.User);
+        }
+
+        var session = await GetSessionSnapshotAsync(context).ConfigureAwait(false);
+
+        return session.MayReadPayload(moduleId);
     }
 
     /// <summary>
@@ -237,8 +264,14 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
         var policy = catalog.GetPolicy(moduleId);
         var canView = await passes(policy.ViewPolicy).ConfigureAwait(false);
         var canOperate = canView && await passes(policy.OperatePolicy).ConfigureAwait(false);
+        var canReadPayload = canView && await passes(policy.PayloadPolicy).ConfigureAwait(false);
 
-        return new DashboardModuleAccess { CanView = canView, CanOperate = canOperate };
+        return new DashboardModuleAccess
+        {
+            CanView = canView,
+            CanOperate = canOperate,
+            CanReadPayload = canReadPayload,
+        };
     }
 
     private static async Task<bool> _ShellCanOperateAsync(
@@ -252,7 +285,12 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
 
     private DashboardSessionSnapshot _Everything(bool authenticated, string? name)
     {
-        var access = new DashboardModuleAccess { CanView = authenticated, CanOperate = authenticated };
+        var access = new DashboardModuleAccess
+        {
+            CanView = authenticated,
+            CanOperate = authenticated,
+            CanReadPayload = authenticated,
+        };
 
         return new DashboardSessionSnapshot
         {
@@ -310,6 +348,12 @@ internal sealed record DashboardModuleAccess
 
     /// <summary>Gets a value indicating whether the user may run the module's state-changing requests.</summary>
     public required bool CanOperate { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the user may read the module's stored payloads, such as message headers and
+    /// bodies, and search their content.
+    /// </summary>
+    public required bool CanReadPayload { get; init; }
 }
 
 /// <summary>The current request's session, as the shell reports it to its page and on <c>api/auth/info</c>.</summary>
@@ -332,6 +376,10 @@ internal sealed record DashboardSessionSnapshot
 
     /// <summary>Returns whether the user may operate the module.</summary>
     public bool MayOperate(string moduleId) => Modules.TryGetValue(moduleId, out var access) && access.CanOperate;
+
+    /// <summary>Returns whether the user may read the module's stored payloads.</summary>
+    public bool MayReadPayload(string moduleId) =>
+        Modules.TryGetValue(moduleId, out var access) && access.CanReadPayload;
 }
 
 /// <summary>The outcome of checking whether a host user may hold a shell session.</summary>

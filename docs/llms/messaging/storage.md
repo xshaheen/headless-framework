@@ -185,6 +185,28 @@ The fingerprint comes from `Headless.FailureFingerprint.Compute`: the innermost 
 
 Group by the fingerprint plus a hash of the consumer identity, never by the raw identity or text: SQL Server ignores trailing spaces when it compares strings.
 
+## Personal data
+
+Messaging stores each message as you publish it, so a body that carries a name, an email, or an address puts that personal data in the database. Messaging does not encrypt or mask it. Your app decides how the stored copy is protected.
+
+| Where (PostgreSQL / SQL Server) | Holds | Kept until |
+| --- | --- | --- |
+| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceedMessageExpiredAfter` (1 day) after success, `FailedMessageExpiredAfter` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
+| `exception_info` / `ExceptionInfo` in the same tables | The failure text, which can quote a value from the body | The row's own retention |
+| The broker | Its own copy of each message | The broker's retention and acknowledgement rules, which Messaging does not control |
+
+Protect the stored copy in this order:
+
+1. **Keep personal data out of the payload.** Publish an id and let the consumer read the details it needs, so the stored envelope holds no personal fields. This also covers the broker copy, which nothing else on this list reaches.
+2. **Encrypt the database at rest.** Use Transparent Data Encryption on SQL Server, and the managed service's storage encryption or an encrypted volume on PostgreSQL. This protects disks and backups, not a user who can query the tables.
+3. **Shorten retention** to the shortest window your operators need: `SucceedMessageExpiredAfter` and `FailedMessageExpiredAfter` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
+4. **Mask failure text.** Call `AddHeadlessRedaction()` so `ExceptionInfo` is stored masked; see [Failure text and fingerprint](#failure-text-and-fingerprint). Without a redactor the text is stored as thrown, and the dashboard shows it to every user who may view the module.
+5. **Limit who reads payloads in the dashboard.** Set `MessagingDashboardOptions.PayloadPolicy` to a host policy narrower than the view policy. A user who passes only the view policy sees each message without its headers and body and cannot search content; see [Payload permission](dashboard.md#payload-permission).
+
+Messaging has no erasure by data subject. To remove a person's data before retention ends, purge or delete the rows that hold it with the dashboard's commands or the [operator APIs](operations.md#operator-apis). Both remove only terminal rows, so a row still waiting for a send or a retry keeps its copy until it ends.
+
+**Verify:** query the published table for a recent row and confirm its `content` holds no personal field; sign in to the dashboard as a user who passes the view policy but not `PayloadPolicy` and confirm a message's Headers and Body tabs read `Needs payload permission`.
+
 ---
 
 ## Headless.Messaging.Storage.InMemory

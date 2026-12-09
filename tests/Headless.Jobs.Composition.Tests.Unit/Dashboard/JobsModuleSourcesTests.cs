@@ -58,6 +58,7 @@ public sealed class JobsModuleSourcesTests : TestBase
                 CountLimit = 100_000,
                 SampleSize = 5,
                 User = _User,
+                CanReadPayload = true,
             },
             AbortToken
         );

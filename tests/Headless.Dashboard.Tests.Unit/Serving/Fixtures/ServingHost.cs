@@ -66,8 +66,24 @@ internal static partial class ServingHost
 
     public static readonly DashboardSessionSnapshot Operator = Session(
         "operator",
-        ("diag", new DashboardModuleAccess { CanView = true, CanOperate = true }),
-        ("legacy", new DashboardModuleAccess { CanView = true, CanOperate = false })
+        (
+            "diag",
+            new DashboardModuleAccess
+            {
+                CanView = true,
+                CanOperate = true,
+                CanReadPayload = true,
+            }
+        ),
+        (
+            "legacy",
+            new DashboardModuleAccess
+            {
+                CanView = true,
+                CanOperate = false,
+                CanReadPayload = true,
+            }
+        )
     );
 
     public static IFileProvider ModuleFiles(string folder)

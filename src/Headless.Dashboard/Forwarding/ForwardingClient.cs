@@ -36,6 +36,9 @@ internal sealed class ForwardingClient(
     /// <param name="operate">
     /// Whether this node decided the operator may operate; the peer acts at the lower of this and its own ceiling.
     /// </param>
+    /// <param name="payload">
+    /// Whether this node decided the operator may read the module's payloads; the peer withholds them otherwise.
+    /// </param>
     public Task<ForwardResponse> SendAsync(
         DiscoveredPeer peer,
         string moduleId,
@@ -44,6 +47,7 @@ internal sealed class ForwardingClient(
         string path,
         ClaimsPrincipal? user,
         bool operate,
+        bool payload,
         byte[]? json,
         CancellationToken cancellationToken
     )
@@ -56,6 +60,7 @@ internal sealed class ForwardingClient(
             path,
             user,
             operate,
+            payload,
             json,
             relayed: false,
             cancellationToken
@@ -73,10 +78,11 @@ internal sealed class ForwardingClient(
         string fromNode,
         string path,
         ClaimsPrincipal? user,
+        bool payload,
         CancellationToken cancellationToken
     )
     {
-        return RelayAsync(peer, moduleId, fromNode, HttpMethod.Get, path, json: null, user, cancellationToken);
+        return RelayAsync(peer, moduleId, fromNode, HttpMethod.Get, path, json: null, user, payload, cancellationToken);
     }
 
     /// <summary>
@@ -92,6 +98,7 @@ internal sealed class ForwardingClient(
         string path,
         byte[]? json,
         ClaimsPrincipal? user,
+        bool payload,
         CancellationToken cancellationToken
     )
     {
@@ -103,6 +110,7 @@ internal sealed class ForwardingClient(
             path,
             user,
             operate: false,
+            payload,
             json,
             relayed: true,
             cancellationToken
@@ -117,6 +125,7 @@ internal sealed class ForwardingClient(
         string path,
         ClaimsPrincipal? user,
         bool operate,
+        bool payload,
         byte[]? json,
         bool relayed,
         CancellationToken cancellationToken
@@ -147,6 +156,7 @@ internal sealed class ForwardingClient(
                     path,
                     user,
                     operate,
+                    payload,
                     json,
                     relayed,
                     cancellationToken
@@ -183,6 +193,7 @@ internal sealed class ForwardingClient(
         string path,
         ClaimsPrincipal? user,
         bool operate,
+        bool payload,
         byte[]? json,
         bool relayed,
         CancellationToken cancellationToken
@@ -212,6 +223,15 @@ internal sealed class ForwardingClient(
             ForwardingProtocol.AccessHeader,
             operate ? ForwardingProtocol.AccessOperate : ForwardingProtocol.AccessView
         );
+
+        if (payload)
+        {
+            request.Headers.TryAddWithoutValidation(
+                ForwardingProtocol.PayloadHeader,
+                ForwardingProtocol.PayloadAllowed
+            );
+        }
+
         request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
         request.Headers.TryAddWithoutValidation(CommandEndpoints.ChannelHeader, "ui");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

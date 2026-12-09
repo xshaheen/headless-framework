@@ -66,6 +66,7 @@ internal static class NodePing
                     "/peer/ping",
                     user: null,
                     operate: false,
+                    payload: false,
                     json: null,
                     timeout.Token
                 )

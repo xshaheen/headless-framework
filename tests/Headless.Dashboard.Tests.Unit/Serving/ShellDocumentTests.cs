@@ -97,7 +97,15 @@ public sealed class ShellDocumentTests : TestBase
         const string name = "</script><b>";
         var session = ServingHost.Session(
             name,
-            ("diag", new DashboardModuleAccess { CanView = true, CanOperate = true })
+            (
+                "diag",
+                new DashboardModuleAccess
+                {
+                    CanView = true,
+                    CanOperate = true,
+                    CanReadPayload = true,
+                }
+            )
         );
         await using var app = await ServingHost.StartAsync(configure: null, session, beforeRouting: null, AbortToken);
         using var client = app.GetTestClient();
@@ -154,7 +162,15 @@ public sealed class ShellDocumentTests : TestBase
     {
         var session = ServingHost.Session(
             "viewer",
-            ("diag", new DashboardModuleAccess { CanView = true, CanOperate = false })
+            (
+                "diag",
+                new DashboardModuleAccess
+                {
+                    CanView = true,
+                    CanOperate = false,
+                    CanReadPayload = true,
+                }
+            )
         );
         await using var app = await ServingHost.StartAsync(configure: null, session, beforeRouting: null, AbortToken);
         using var client = app.GetTestClient();
@@ -165,6 +181,32 @@ public sealed class ShellDocumentTests : TestBase
         modules.Should().ContainSingle();
         modules[0].GetProperty("id").GetString().Should().Be("diag");
         modules[0].GetProperty("canOperate").GetBoolean().Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_inline_the_session_payload_permission_of_each_module(bool canReadPayload)
+    {
+        var session = ServingHost.Session(
+            "viewer",
+            (
+                "diag",
+                new DashboardModuleAccess
+                {
+                    CanView = true,
+                    CanOperate = false,
+                    CanReadPayload = canReadPayload,
+                }
+            )
+        );
+        await using var app = await ServingHost.StartAsync(configure: null, session, beforeRouting: null, AbortToken);
+        using var client = app.GetTestClient();
+
+        var document = ServingHost.Parse(await client.GetStringAsync("/headless/", AbortToken));
+
+        var diag = document.State!.Value.GetProperty("modules").EnumerateArray().Single();
+        diag.GetProperty("canReadPayload").GetBoolean().Should().Be(canReadPayload);
     }
 
     [Fact]
