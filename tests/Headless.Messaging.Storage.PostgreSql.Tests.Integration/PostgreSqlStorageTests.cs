@@ -36,50 +36,29 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     public override Task should_expire_terminal_poison_inbox_and_allow_readmission(MessageLane lane) =>
         base.should_expire_terminal_poison_inbox_and_allow_readmission(lane);
 
-    protected override async Task PreparePoisonInboxRecoveryAsync(Guid storageId, CancellationToken cancellationToken)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                UPDATE headless.messaging_received SET "content"='not-json',"next_retry_at"=statement_timestamp()-INTERVAL '1 minute',"lease_expires_at"=statement_timestamp()-INTERVAL '1 minute' WHERE "id"=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    protected override Task PreparePoisonInboxRecoveryAsync(Guid storageId, CancellationToken cancellationToken) =>
+        _ExecuteAsync(
+            """UPDATE headless.messaging_received SET "content"='not-json',"next_retry_at"=statement_timestamp()-INTERVAL '1 minute',"lease_expires_at"=statement_timestamp()-INTERVAL '1 minute' WHERE "id"=@Id;""",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
-    protected override async Task<PersistedInboxPoisonState> ReadInboxPoisonStateAsync(
+    protected override Task<PersistedInboxPoisonState> ReadInboxPoisonStateAsync(
         Guid storageId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        return await connection.QuerySingleAsync<PersistedInboxPoisonState>(
-            new CommandDefinition(
-                """
-                SELECT statement_timestamp() AS "DatabaseNow","status_name" AS "StatusName","terminal_at" AS "TerminalAt","effective_expires_at" AS "EffectiveExpiresAt","attempt_id" AS "AttemptId","next_retry_at" AS "NextRetryAt","lease_state" AS "LeaseState","content" AS "Content" FROM headless.messaging_received WHERE "id"=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    ) =>
+        _QuerySingleAsync<PersistedInboxPoisonState>(
+            """SELECT statement_timestamp() AS "DatabaseNow","status_name" AS "StatusName","terminal_at" AS "TerminalAt","effective_expires_at" AS "EffectiveExpiresAt","attempt_id" AS "AttemptId","next_retry_at" AS "NextRetryAt","lease_state" AS "LeaseState","content" AS "Content" FROM headless.messaging_received WHERE "id"=@Id;""",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
-    protected override async Task ExpirePoisonInboxAsync(Guid storageId, CancellationToken cancellationToken)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                UPDATE headless.messaging_received SET "effective_expires_at"=statement_timestamp()-INTERVAL '1 minute' WHERE "id"=@Id;
-                """,
-                new { Id = storageId },
-                cancellationToken: cancellationToken
-            )
+    protected override Task ExpirePoisonInboxAsync(Guid storageId, CancellationToken cancellationToken) =>
+        _ExecuteAsync(
+            """UPDATE headless.messaging_received SET "effective_expires_at"=statement_timestamp()-INTERVAL '1 minute' WHERE "id"=@Id;""",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
@@ -151,28 +130,20 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     /// <inheritdoc />
-    protected override async Task<DateTime?> GetDatabaseUtcNowAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        return await connection.ExecuteScalarAsync<DateTime>("SELECT statement_timestamp()");
-    }
+    protected override async Task<DateTime?> GetDatabaseUtcNowAsync(CancellationToken cancellationToken) =>
+        await _ExecuteScalarAsync<DateTime>("SELECT statement_timestamp()", cancellationToken: cancellationToken);
 
     /// <inheritdoc />
     protected override async Task<PersistedLeaseIdentity?> GetPersistedLeaseIdentityAsync(
         bool published,
         Guid storageId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        var tableName = published ? "messaging_published" : "messaging_received";
-        return await connection.QuerySingleAsync<PersistedLeaseIdentity>(
-            $"""SELECT "lease_generation" AS "LeaseGeneration", "lease_state" AS "LeaseState", "lease_expires_at" AS "LeaseExpiresAt", "lease_holder" AS "LeaseHolder" FROM headless.{tableName} WHERE "id"=@Id""",
-            new { Id = storageId }
+    ) =>
+        await _QuerySingleAsync<PersistedLeaseIdentity>(
+            $"""SELECT "lease_generation" AS "LeaseGeneration", "lease_state" AS "LeaseState", "lease_expires_at" AS "LeaseExpiresAt", "lease_holder" AS "LeaseHolder" FROM headless.{(published ? "messaging_published" : "messaging_received")} WHERE "id"=@Id""",
+            new { Id = storageId },
+            cancellationToken
         );
-    }
 
     /// <inheritdoc />
     protected override async Task<Guid?> SeedUnsupportedLaneRetryRowAsync(
@@ -199,30 +170,26 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 (@Id, 'v1', 'unsupported-lane', @Content, @IntentType, 0, @Added, NULL, @NextRetryAt, 1, 1, @LeaseExpiresAt, 'stale-unsupported-lane-owner', 'Failed', @MessageId, @CorrelationId{receivedValues});
             """;
 
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                sql,
-                new
-                {
-                    Id = id,
-                    Content = content,
-                    IntentType = rawLane,
-                    Added = TimeProvider.GetUtcNow(),
-                    NextRetryAt = nextRetryAt,
-                    LeaseExpiresAt = nextRetryAt,
-                    MessageId = $"unsupported-lane-{id:N}",
-                    CorrelationId = correlationId,
-                    ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                        "v1",
-                        $"unsupported-lane-{id:N}",
-                        rawLane,
-                        "unsupported-lane-consumer"
-                    ),
-                },
-                cancellationToken: cancellationToken
-            )
+        await _ExecuteAsync(
+            sql,
+            new
+            {
+                Id = id,
+                Content = content,
+                IntentType = rawLane,
+                Added = TimeProvider.GetUtcNow(),
+                NextRetryAt = nextRetryAt,
+                LeaseExpiresAt = nextRetryAt,
+                MessageId = $"unsupported-lane-{id:N}",
+                CorrelationId = correlationId,
+                ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
+                    "v1",
+                    $"unsupported-lane-{id:N}",
+                    rawLane,
+                    "unsupported-lane-consumer"
+                ),
+            },
+            cancellationToken
         );
 
         return id;
@@ -247,18 +214,18 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             WHERE "id"=@Id;
             """;
 
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        return await connection.QuerySingleAsync<PersistedPoisonRetryState>(
-            new CommandDefinition(sql, new { Id = storageId }, cancellationToken: cancellationToken)
-        );
+        return await _QuerySingleAsync<PersistedPoisonRetryState>(sql, new { Id = storageId }, cancellationToken);
     }
 
-    private IDataStorage _CreateStorage(TimeProvider timeProvider, PostgreSqlOptions? storageOptions = null)
+    private IDataStorage _CreateStorage(
+        TimeProvider timeProvider,
+        PostgreSqlOptions? storageOptions = null,
+        IOptions<MessagingOptions>? messagingOptions = null
+    )
     {
         return new RelationalDataStorage(
             (storageOptions ?? _postgreSqlOptions!.Value).ToStorage(),
-            _messagingOptions!,
+            messagingOptions ?? _messagingOptions!,
             TestStorageOptions.For(),
             _tableNames!,
             _serializer!,
@@ -306,17 +273,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
         messagingOptions.FailedMessageExpiredAfter = 3600;
 
-        return new RelationalDataStorage(
-            _postgreSqlOptions!.Value.ToStorage(),
-            Options.Create(messagingOptions),
-            TestStorageOptions.For(),
-            _tableNames!,
-            _serializer!,
-            new SequentialGuidGenerator(SequentialGuidType.Version7),
-            TimeProvider.System,
-            NodeMembership,
-            NullLogger<RelationalDataStorage>.Instance
-        );
+        return _CreateStorage(TimeProvider.System, messagingOptions: Options.Create(messagingOptions));
     }
 
     /// <inheritdoc />
@@ -324,21 +281,13 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         string messageId,
         string consumerIdentity,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        const string sql =
-            "SELECT COUNT(*) FROM headless.messaging_received WHERE \"message_id\" = @MessageId AND \"consumer_identity\" = @ConsumerIdentity";
-
-        var rowCount = await connection.ExecuteScalarAsync<long>(
-            sql,
-            new { MessageId = messageId, ConsumerIdentity = consumerIdentity }
-        );
-
-        return (int)rowCount;
-    }
+    ) =>
+        (int)
+            await _ExecuteScalarAsync<long>(
+                "SELECT COUNT(*) FROM headless.messaging_received WHERE \"message_id\" = @MessageId AND \"consumer_identity\" = @ConsumerIdentity",
+                new { MessageId = messageId, ConsumerIdentity = consumerIdentity },
+                cancellationToken
+            );
 
     /// <inheritdoc />
     public override async ValueTask InitializeAsync()
@@ -350,16 +299,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
         // Other classes in this collection share the tables and do not all clean up after themselves, so a test that
         // counts rows (the backlog reads) starts from empty tables rather than from whatever ran before it.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.ExecuteAsync(
-            new CommandDefinition(
-                """
-                TRUNCATE TABLE headless.messaging_published;
-                TRUNCATE TABLE headless.messaging_received;
-                """,
-                cancellationToken: AbortToken
-            )
-        );
+        await _TruncateTablesAsync(AbortToken);
     }
 
     /// <inheritdoc />
@@ -368,17 +308,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         // Clean up tables after tests (ignore errors if schema doesn't exist)
         try
         {
-            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-            await connection.OpenAsync();
-            await connection.ExecuteAsync(
-                new CommandDefinition(
-                    """
-                    TRUNCATE TABLE headless.messaging_published;
-                    TRUNCATE TABLE headless.messaging_received;
-                    """,
-                    cancellationToken: AbortToken
-                )
-            );
+            await _TruncateTablesAsync(AbortToken);
         }
         catch (PostgresException)
         {
@@ -703,12 +633,9 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         NodeMembership.SetIdentity("fast-clock-redelivery-owner");
         (await storage.LeaseReceiveAsync(stored, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
 
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        var before = await connection.QuerySingleAsync<PersistedLease>(
-            """SELECT statement_timestamp() AS "DatabaseTimeAfter", "lease_generation" AS "LeaseGeneration", "lease_expires_at" AS "LeaseExpiresAt", "lease_holder" AS "LeaseHolder" FROM headless.messaging_received WHERE "id"=@Id""",
-            new { Id = stored.StorageId }
-        );
+        const string leaseSql =
+            """SELECT statement_timestamp() AS "DatabaseTimeAfter", "lease_generation" AS "LeaseGeneration", "lease_expires_at" AS "LeaseExpiresAt", "lease_holder" AS "LeaseHolder" FROM headless.messaging_received WHERE "id"=@Id""";
+        var before = await _QuerySingleAsync<PersistedLease>(leaseSql, new { Id = stored.StorageId }, AbortToken);
 
         var fastClockStorage = _CreateStorage(
             new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddYears(10))
@@ -719,10 +646,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             origin,
             AbortToken
         );
-        var after = await connection.QuerySingleAsync<PersistedLease>(
-            """SELECT statement_timestamp() AS "DatabaseTimeAfter", "lease_generation" AS "LeaseGeneration", "lease_expires_at" AS "LeaseExpiresAt", "lease_holder" AS "LeaseHolder" FROM headless.messaging_received WHERE "id"=@Id""",
-            new { Id = stored.StorageId }
-        );
+        var after = await _QuerySingleAsync<PersistedLease>(leaseSql, new { Id = stored.StorageId }, AbortToken);
 
         redelivery.StorageId.Should().NotBe(stored.StorageId, "the active-lease guard must reject the upsert");
         after.LeaseGeneration.Should().Be(before.LeaseGeneration);
@@ -733,13 +657,9 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [Fact]
     public async Task should_create_database_schema()
     {
-        // given, when
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        // then
-        var result = await connection.QueryFirstOrDefaultAsync<string>(
-            "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'headless'"
+        var result = await _QueryFirstOrDefaultAsync<string>(
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'headless'",
+            cancellationToken: AbortToken
         );
         result.Should().Be("headless");
     }
@@ -777,6 +697,8 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             .Should()
             .BeTrue();
 
+        const string succeededSql =
+            """SELECT "status_name"='Succeeded' FROM headless.messaging_received WHERE "id"=@Id""";
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
@@ -785,7 +707,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             .BeTrue();
         var succeededInside = await connection.ExecuteScalarAsync<bool>(
             new CommandDefinition(
-                """SELECT "status_name"='Succeeded' FROM headless.messaging_received WHERE "id"=@Id""",
+                succeededSql,
                 new { Id = message.StorageId },
                 transaction,
                 cancellationToken: AbortToken
@@ -796,11 +718,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await transaction.RollbackAsync(AbortToken);
 
         var succeededOutside = await connection.ExecuteScalarAsync<bool>(
-            new CommandDefinition(
-                """SELECT "status_name"='Succeeded' FROM headless.messaging_received WHERE "id"=@Id""",
-                new { Id = message.StorageId },
-                cancellationToken: AbortToken
-            )
+            new CommandDefinition(succeededSql, new { Id = message.StorageId }, cancellationToken: AbortToken)
         );
         succeededOutside.Should().BeFalse();
     }
@@ -810,152 +728,80 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [InlineData("headless.messaging_received")]
     public async Task should_create_tables(string tableName)
     {
-        // given, when
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
         var parts = tableName.Split('.');
-        var schema = parts[0];
-        var table = parts[1];
-
-        // then
-        var result = await connection.QueryFirstOrDefaultAsync<string>(
-            $"""
-            SELECT table_name FROM information_schema.tables
-            WHERE table_catalog = current_database() AND table_schema = '{schema}' AND table_name = '{table}'
+        var result = await _QueryFirstOrDefaultAsync<string>(
             """
-        );
-        result.Should().Be(table);
-    }
-
-    [Fact]
-    public async Task should_return_postgresql_monitoring_api()
-    {
-        // given
-        var storage = GetStorage();
-
-        // when
-        var monitoringApi = storage.GetMonitoringApi();
-
-        // then
-        monitoringApi.Should().BeOfType<RelationalMonitoringApi>();
-        await Task.CompletedTask;
-    }
-
-    [Theory]
-    [InlineData("messaging_published")]
-    [InlineData("messaging_received")]
-    public async Task should_create_status_name_added_composite_index(string table)
-    {
-        // #508 — the initializer creates the final ("status_name","added","id") dashboard index directly; the id
-        // key column serves the status-filtered keyset list.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var indexDef = await connection.QueryFirstOrDefaultAsync<string>(
-            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'headless' AND indexname = @IndexName",
-            new { IndexName = $"idx_{table}_status_name_added" }
-        );
-
-        indexDef.Should().NotBeNull().And.Contain("(status_name, added, id)");
-        // The dashboard counts filter on intent_type too; carrying it lets them read the index alone.
-        indexDef.Should().Contain("INCLUDE (intent_type)");
-    }
-
-    [Fact]
-    public async Task should_create_queued_partial_index_on_published()
-    {
-        // #509 — partial index for the Queued branch of the delayed scheduler's OR predicate.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var indexDef = await connection.QueryFirstOrDefaultAsync<string>(
-            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'headless' AND indexname = 'idx_messaging_published_version_expires_at_queued'"
-        );
-
-        indexDef.Should().NotBeNull();
-        indexDef.Should().Contain("(version, expires_at)");
-        indexDef.Should().Contain("WHERE").And.Contain("Queued");
-    }
-
-    [Theory]
-    [InlineData("messaging_published")]
-    [InlineData("messaging_received")]
-    public async Task should_create_content_trgm_gin_index_when_pg_trgm_available(string table)
-    {
-        // #507 — the container role can CREATE EXTENSION pg_trgm, so the trigram content indexes are
-        // created (happy path). This also proves moving CREATE EXTENSION out of the transaction did not
-        // regress trigram-index creation. Managed-PG graceful degradation (the exception block around CREATE
-        // EXTENSION and the pg_extension probe in the content-search step) is covered by the restricted-role tests.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var indexDef = await connection.QueryFirstOrDefaultAsync<string>(
-            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'headless' AND indexname = @IndexName",
-            new { IndexName = $"idx_{table}_content_trgm" }
-        );
-
-        indexDef.Should().NotBeNull();
-        indexDef.Should().Contain("gin").And.Contain("gin_trgm_ops");
-    }
-
-    [Fact]
-    public async Task should_initialize_core_schema_when_restricted_role_cannot_create_pg_trgm()
-    {
-        await RestrictedPostgreSqlDatabase.ExecuteAsync(
-            preinstallTrgm: false,
-            async connectionString =>
-            {
-                await TestMessagingSchema.ApplyAsync(connectionString, cancellationToken: AbortToken);
-
-                await using var connection = new NpgsqlConnection(connectionString);
-                await connection.OpenAsync(AbortToken);
-                var tables = await connection.ExecuteScalarAsync<int>(
-                    new CommandDefinition(
-                        "SELECT COUNT(1) FROM information_schema.tables WHERE table_schema = 'headless' AND table_name IN ('messaging_published', 'messaging_received')",
-                        cancellationToken: AbortToken
-                    )
-                );
-                var coreIndexes = await connection.ExecuteScalarAsync<int>(
-                    new CommandDefinition(
-                        "SELECT COUNT(1) FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_status_name_added', 'idx_messaging_received_status_name_added')",
-                        cancellationToken: AbortToken
-                    )
-                );
-                var trgmIndexes = await connection.ExecuteScalarAsync<int>(
-                    new CommandDefinition(
-                        "SELECT COUNT(1) FROM pg_indexes WHERE schemaname = 'headless' AND indexname LIKE 'idx_%_content_trgm'",
-                        cancellationToken: AbortToken
-                    )
-                );
-
-                tables.Should().Be(2);
-                coreIndexes.Should().Be(2);
-                trgmIndexes.Should().Be(0);
-            },
+            SELECT table_name FROM information_schema.tables
+            WHERE table_catalog = current_database() AND table_schema = @Schema AND table_name = @Table
+            """,
+            new { Schema = parts[0], Table = parts[1] },
             AbortToken
         );
+        result.Should().Be(parts[1]);
     }
 
     [Fact]
-    public async Task should_create_trgm_indexes_for_restricted_role_when_extension_is_preinstalled()
+    public void should_return_postgresql_monitoring_api()
+    {
+        GetStorage().GetMonitoringApi().Should().BeOfType<RelationalMonitoringApi>();
+    }
+
+    [Theory]
+    // #508 — ("status_name","added","id") with INCLUDE (intent_type) serves dashboard counts and status-filtered keyset list.
+    [InlineData("idx_messaging_published_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
+    [InlineData("idx_messaging_received_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
+    // #509 — partial index for the Queued branch of the delayed scheduler's OR predicate.
+    [InlineData("idx_messaging_published_version_expires_at_queued", "(version, expires_at)|WHERE|Queued")]
+    // #507 — trigram content indexes created when pg_trgm is available (managed-PG degradation is covered by restricted-role tests).
+    [InlineData("idx_messaging_published_content_trgm", "gin|gin_trgm_ops")]
+    [InlineData("idx_messaging_received_content_trgm", "gin|gin_trgm_ops")]
+    public async Task should_create_expected_pg_indexes(string indexName, string expectedTokensPipe)
+    {
+        var indexDef = await _QueryFirstOrDefaultAsync<string>(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'headless' AND indexname = @IndexName",
+            new { IndexName = indexName },
+            AbortToken
+        );
+
+        indexDef.Should().NotBeNull();
+        foreach (var token in expectedTokensPipe.Split('|'))
+        {
+            indexDef.Should().Contain(token);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 2)]
+    public async Task should_initialize_schema_for_restricted_role_according_to_pg_trgm_availability(
+        bool preinstallTrgm,
+        int expectedTrgmIndexes
+    )
     {
         await RestrictedPostgreSqlDatabase.ExecuteAsync(
-            preinstallTrgm: true,
+            preinstallTrgm,
             async connectionString =>
             {
                 await TestMessagingSchema.ApplyAsync(connectionString, cancellationToken: AbortToken);
 
                 await using var connection = new NpgsqlConnection(connectionString);
                 await connection.OpenAsync(AbortToken);
-                var trgmIndexes = await connection.ExecuteScalarAsync<int>(
+                var trgmPredicate = preinstallTrgm
+                    ? "indexname IN ('idx_messaging_published_content_trgm', 'idx_messaging_received_content_trgm')"
+                    : "indexname LIKE 'idx_%_content_trgm'";
+                var counts = await connection.QuerySingleAsync<(int Tables, int CoreIndexes, int TrgmIndexes)>(
                     new CommandDefinition(
-                        "SELECT COUNT(1) FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_content_trgm', 'idx_messaging_received_content_trgm')",
+                        $"""
+                        SELECT
+                            (SELECT COUNT(1)::int FROM information_schema.tables WHERE table_schema = 'headless' AND table_name IN ('messaging_published', 'messaging_received')) AS "Tables",
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_status_name_added', 'idx_messaging_received_status_name_added')) AS "CoreIndexes",
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND {trgmPredicate}) AS "TrgmIndexes";
+                        """,
                         cancellationToken: AbortToken
                     )
                 );
 
-                trgmIndexes.Should().Be(2);
+                counts.Should().Be((2, 2, expectedTrgmIndexes));
             },
             AbortToken
         );
@@ -966,7 +812,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [InlineData("messaging_received")]
     public async Task should_terminalize_poison_retry_row_when_content_cannot_deserialize(string tableName)
     {
-        // given
         var storage = GetStorage();
         var id = Guid.NewGuid();
         var now = TimeProvider.GetUtcNow();
@@ -974,44 +819,39 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await using (var connection = new NpgsqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertPoisonRetryRowAsync(connection, tableName, id, now);
+            await _InsertRetryRowAsync(
+                connection,
+                tableName,
+                id,
+                rawLane: 0,
+                content: "not-json",
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
+            );
         }
 
-        // when
-        var picked = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-
-        // then
+        var picked = await _ClaimRetryAsync(storage, tableName, MessageLane.Bus);
         picked.Should().NotContain(message => message.StorageId == id);
 
-        await using var assertConnection = new NpgsqlConnection(fixture.ConnectionString);
-        await assertConnection.OpenAsync(AbortToken);
-
-        var statusName = await assertConnection.ExecuteScalarAsync<string>(
-            $"""SELECT "status_name" FROM headless.{tableName} WHERE "id" = @Id""",
-            new { Id = id }
-        );
-        var nextRetryAt = await assertConnection.ExecuteScalarAsync<DateTimeOffset?>(
-            $"""SELECT "next_retry_at" FROM headless.{tableName} WHERE "id" = @Id""",
-            new { Id = id }
-        );
-        var leaseState = await assertConnection.ExecuteScalarAsync<short>(
-            $"""SELECT "lease_state" FROM headless.{tableName} WHERE "id" = @Id""",
-            new { Id = id }
+        var exceptionColumn = tableName is "messaging_received" ? "\"exception_info\"" : "NULL::text";
+        var row = await _QuerySingleAsync<(
+            string StatusName,
+            DateTimeOffset? NextRetryAt,
+            short LeaseState,
+            string? ExceptionInfo
+        )>(
+            $"""SELECT "status_name" AS "StatusName", "next_retry_at" AS "NextRetryAt", "lease_state" AS "LeaseState", {exceptionColumn} AS "ExceptionInfo" FROM headless.{tableName} WHERE "id" = @Id""",
+            new { Id = id },
+            AbortToken
         );
 
-        statusName.Should().Be(nameof(StatusName.Failed));
-        nextRetryAt.Should().BeNull();
-        leaseState.Should().NotBe((short)RowLeaseState.Active);
+        row.StatusName.Should().Be(nameof(StatusName.Failed));
+        row.NextRetryAt.Should().BeNull();
+        row.LeaseState.Should().NotBe((short)RowLeaseState.Active);
 
-        if (string.Equals(tableName, "messaging_received", StringComparison.Ordinal))
+        if (tableName is "messaging_received")
         {
-            var exceptionInfo = await assertConnection.ExecuteScalarAsync<string?>(
-                """SELECT "exception_info" FROM headless.messaging_received WHERE "id" = @Id""",
-                new { Id = id }
-            );
-            exceptionInfo.Should().Contain("JsonException");
+            row.ExceptionInfo.Should().Contain("JsonException");
         }
     }
 
@@ -1031,27 +871,33 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await using (var connection = new NpgsqlConnection(fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await _InsertPoisonRetryRowAsync(connection, tableName, poisonId, now);
-            await _InsertHealthyRetryRowAsync(
+            await _InsertRetryRowAsync(
+                connection,
+                tableName,
+                poisonId,
+                rawLane: 0,
+                content: "not-json",
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
+            );
+            await _InsertRetryRowAsync(
                 connection,
                 tableName,
                 healthyId,
-                serializer.Serialize(CreateMessage("healthy-retry")),
-                now
+                rawLane: 0,
+                content: serializer.Serialize(CreateMessage("healthy-retry")),
+                nextRetryAt: now.AddMinutes(-1),
+                added: now
             );
         }
 
-        var picked = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-
+        var picked = await _ClaimRetryAsync(storage, tableName, MessageLane.Bus);
         picked.Select(message => message.StorageId).Should().Contain(healthyId).And.NotContain(poisonId);
 
-        await using var assertConnection = new NpgsqlConnection(fixture.ConnectionString);
-        await assertConnection.OpenAsync(AbortToken);
-        var poisonNextRetryAt = await assertConnection.ExecuteScalarAsync<DateTimeOffset?>(
+        var poisonNextRetryAt = await _ExecuteScalarAsync<DateTimeOffset?>(
             $"""SELECT "next_retry_at" FROM headless.{tableName} WHERE "id" = @Id""",
-            new { Id = poisonId }
+            new { Id = poisonId },
+            AbortToken
         );
         poisonNextRetryAt.Should().BeNull();
     }
@@ -1086,14 +932,10 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         var unknownAheadBefore = await _ReadPersistedRowJsonAsync(connection, tableName, unknownAheadId);
         var unknownBetweenBefore = await _ReadPersistedRowJsonAsync(connection, tableName, unknownBetweenId);
 
-        var busClaimTask = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
-            ? storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken).AsTask()
-            : storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken).AsTask();
-        var queueClaimTask = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
-            ? storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Queue, AbortToken).AsTask()
-            : storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken).AsTask();
-
-        var claimed = await Task.WhenAll(busClaimTask, queueClaimTask);
+        var claimed = await Task.WhenAll(
+            _ClaimRetryAsync(storage, tableName, MessageLane.Bus),
+            _ClaimRetryAsync(storage, tableName, MessageLane.Queue)
+        );
 
         claimed[0].Should().ContainSingle(message => message.StorageId == busId);
         claimed[1].Should().ContainSingle(message => message.StorageId == queueId);
@@ -1105,9 +947,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             new { Id = unknownAheadId }
         );
 
-        var repairedClaim = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
-            ? await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken)
-            : await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
+        var repairedClaim = await _ClaimRetryAsync(storage, tableName, MessageLane.Bus);
         repairedClaim.Should().ContainSingle(message => message.StorageId == unknownAheadId);
     }
 
@@ -1165,7 +1005,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         );
         var before = await _ReadPersistedRowJsonAsync(connection, tableName, id);
 
-        var reclaimed = string.Equals(tableName, "messaging_published", StringComparison.Ordinal)
+        var reclaimed = tableName is "messaging_published"
             ? await storage.ReclaimDeadPublishedOwnersAsync([deadOwner], AbortToken)
             : await storage.ReclaimDeadReceivedOwnersAsync([deadOwner], AbortToken);
 
@@ -1220,14 +1060,13 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [InlineData("messaging_received", "next_retry_at")]
     public async Task should_use_timestamptz_for_time_columns(string table, string column)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var dataType = await connection.QueryFirstOrDefaultAsync<string>(
-            $"""
-            SELECT data_type FROM information_schema.columns
-            WHERE table_schema = 'headless' AND table_name = '{table}' AND column_name = '{column}'
+        var dataType = await _QueryFirstOrDefaultAsync<string>(
             """
+            SELECT data_type FROM information_schema.columns
+            WHERE table_schema = 'headless' AND table_name = @Table AND column_name = @Column
+            """,
+            new { Table = table, Column = column },
+            AbortToken
         );
         dataType.Should().Be("timestamp with time zone");
     }
@@ -1237,22 +1076,14 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [InlineData("messaging_received")]
     public async Task should_create_lease_holder_column_with_the_default_width(string table)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var dataType = await connection.QueryFirstOrDefaultAsync<string>(
+        var (dataType, maxLength) = await _QuerySingleAsync<(string DataType, int? MaxLength)>(
             """
-            SELECT data_type FROM information_schema.columns
+            SELECT data_type AS "DataType", character_maximum_length AS "MaxLength"
+            FROM information_schema.columns
             WHERE table_schema = 'headless' AND table_name = @Table AND column_name = 'lease_holder'
             """,
-            new { Table = table }
-        );
-        var maxLength = await connection.QueryFirstOrDefaultAsync<int?>(
-            """
-            SELECT character_maximum_length FROM information_schema.columns
-            WHERE table_schema = 'headless' AND table_name = @Table AND column_name = 'lease_holder'
-            """,
-            new { Table = table }
+            new { Table = table },
+            AbortToken
         );
 
         dataType.Should().Be("character varying");
@@ -1260,60 +1091,37 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     // -------------------------------------------------------------------------
-    // EXPLAIN ANALYZE — verify the retry-pickup query plans use the partial
-    // index (idx_*_next_retry). A regression to a full sequential scan would
-    // silently degrade throughput at high message volumes; pinning the plan
-    // in tests fails fast on accidental schema/query drift.
+    // EXPLAIN ANALYZE & partial-index shape — pin key columns, partial predicates,
+    // and query plans so accidental schema/query drift fails fast.
     // -------------------------------------------------------------------------
 
     [Theory]
-    [InlineData("idx_messaging_received_version_next_retry_at")]
-    [InlineData("idx_messaging_published_version_next_retry_at")]
-    public async Task should_key_retry_pickup_index_on_version_lane_then_next_retry_at(string indexName)
-    {
-        // Pin every equality predicate before the NextRetryAt range so each lane gets an isolated seek.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var columns = (
-            await connection.QueryAsync<string>(
-                """
-                SELECT a.attname
-                FROM pg_index i
-                JOIN pg_class c ON c.oid = i.indexrelid
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
-                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                WHERE n.nspname = 'headless'
-                  AND c.relname = @IndexName
-                  AND k.ord <= i.indnkeyatts
-                ORDER BY k.ord;
-                """,
-                new { IndexName = indexName }
-            )
-        ).ToList();
-
-        columns.Should().BeEquivalentTo(["version", "intent_type", "next_retry_at"], opts => opts.WithStrictOrdering());
-
-        // Filtered predicate must be `NextRetryAt IS NOT NULL` so terminal rows are physically
-        // excluded from the index — keeps it small even under high failed-message volume.
-        var predicate = await connection.QueryFirstOrDefaultAsync<string>(
-            """
-            SELECT pg_get_expr(i.indpred, i.indrelid, true)
-            FROM pg_index i
-            JOIN pg_class c ON c.oid = i.indexrelid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'headless' AND c.relname = @IndexName;
-            """,
-            new { IndexName = indexName }
-        );
-        predicate.Should().NotBeNull().And.Contain("next_retry_at").And.Contain("IS NOT NULL");
-    }
-
-    [Theory]
-    [InlineData("idx_messaging_received_lease_holder_active")]
-    [InlineData("idx_messaging_published_lease_holder_active")]
-    public async Task should_key_lease_holder_index_on_active_leases(string indexName)
+    [InlineData(
+        "idx_messaging_received_version_next_retry_at",
+        "version,intent_type,next_retry_at",
+        "next_retry_at",
+        "IS NOT NULL"
+    )]
+    [InlineData(
+        "idx_messaging_published_version_next_retry_at",
+        "version,intent_type,next_retry_at",
+        "next_retry_at",
+        "IS NOT NULL"
+    )]
+    [InlineData("idx_messaging_received_lease_holder_active", "lease_holder", "lease_state", "= 1")]
+    [InlineData("idx_messaging_published_lease_holder_active", "lease_holder", "lease_state", "= 1")]
+    [InlineData(
+        "idx_messaging_received_sequence",
+        "consumer_identity,sequence_key,sequence_no",
+        "sequence_key",
+        "IS NOT NULL"
+    )]
+    public async Task should_key_partial_indexes_with_expected_columns_and_predicates(
+        string indexName,
+        string expectedColumnsCsv,
+        string predicateToken1,
+        string predicateToken2
+    )
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -1336,7 +1144,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             )
         ).ToList();
 
-        columns.Should().BeEquivalentTo(["lease_holder"], opts => opts.WithStrictOrdering());
+        columns.Should().BeEquivalentTo(expectedColumnsCsv.Split(','), opts => opts.WithStrictOrdering());
 
         var predicate = await connection.QueryFirstOrDefaultAsync<string>(
             """
@@ -1348,48 +1156,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             """,
             new { IndexName = indexName }
         );
-
-        predicate.Should().NotBeNull().And.Contain("lease_state").And.Contain("= 1");
-    }
-
-    [Fact]
-    public async Task should_key_the_sequence_index_on_consumer_key_and_admission_order_of_keyed_rows()
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-
-        var columns = (
-            await connection.QueryAsync<string>(
-                """
-                SELECT a.attname
-                FROM pg_index i
-                JOIN pg_class c ON c.oid = i.indexrelid
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
-                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                WHERE n.nspname = 'headless'
-                  AND c.relname = 'idx_messaging_received_sequence'
-                  AND k.ord <= i.indnkeyatts
-                ORDER BY k.ord;
-                """
-            )
-        ).ToList();
-
-        columns
-            .Should()
-            .BeEquivalentTo(["consumer_identity", "sequence_key", "sequence_no"], opts => opts.WithStrictOrdering());
-
-        var predicate = await connection.QueryFirstOrDefaultAsync<string>(
-            """
-            SELECT pg_get_expr(i.indpred, i.indrelid, true)
-            FROM pg_index i
-            JOIN pg_class c ON c.oid = i.indexrelid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'headless' AND c.relname = 'idx_messaging_received_sequence';
-            """
-        );
-
-        predicate.Should().NotBeNull().And.Contain("sequence_key").And.Contain("IS NOT NULL");
+        predicate.Should().NotBeNull().And.Contain(predicateToken1).And.Contain(predicateToken2);
     }
 
     [Theory]
@@ -1466,10 +1233,10 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
         // then — the plan should reference the partial index.
         planJson.Should().NotBeNullOrEmpty();
-        var nodeTypes = _CollectNodeTypes(planJson!);
-        var indexNames = _CollectIndexNames(planJson!);
+        var nodeTypes = _CollectPlanProperties(planJson!, "Node Type");
+        var indexNames = _CollectPlanProperties(planJson!, "Index Name");
 
-        var indexScanNodeTypes = new[] { "Index Scan", "Index Only Scan", "Bitmap Index Scan", "Bitmap Heap Scan" };
+        string[] indexScanNodeTypes = ["Index Scan", "Index Only Scan", "Bitmap Index Scan", "Bitmap Heap Scan"];
         nodeTypes.Should().Contain(t => indexScanNodeTypes.Contains(t));
         indexNames
             .Should()
@@ -1595,136 +1362,89 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         }
     }
 
-    private static List<string> _CollectNodeTypes(string explainJson)
+    private async Task<int> _ExecuteAsync(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
     {
-        var nodeTypes = new List<string>();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.ExecuteAsync(new CommandDefinition(sql, param, cancellationToken: cancellationToken));
+    }
+
+    private async Task<T?> _ExecuteScalarAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
+        );
+    }
+
+    private async Task<T> _QuerySingleAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.QuerySingleAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
+        );
+    }
+
+    private async Task<T?> _QueryFirstOrDefaultAsync<T>(
+        string sql,
+        object? param = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.QueryFirstOrDefaultAsync<T>(
+            new CommandDefinition(sql, param, cancellationToken: cancellationToken)
+        );
+    }
+
+    private Task _TruncateTablesAsync(CancellationToken cancellationToken) =>
+        _ExecuteAsync(
+            """
+            TRUNCATE TABLE headless.messaging_published;
+            TRUNCATE TABLE headless.messaging_received;
+            """,
+            cancellationToken: cancellationToken
+        );
+
+    private static Task<IEnumerable<MediumMessage>> _ClaimRetryAsync(
+        IDataStorage storage,
+        string tableName,
+        MessageLane lane
+    ) =>
+        (
+            tableName is "messaging_published"
+                ? storage.GetPublishedMessagesOfNeedRetryAsync(lane, AbortToken)
+                : storage.GetReceivedMessagesOfNeedRetryAsync(lane, null, AbortToken)
+        ).AsTask();
+
+    private static List<string> _CollectPlanProperties(string explainJson, string propertyName)
+    {
+        List<string> values = [];
         using var doc = JsonDocument.Parse(explainJson);
         foreach (var planEntry in doc.RootElement.EnumerateArray())
         {
             if (planEntry.TryGetProperty("Plan", out var rootPlan))
             {
-                _WalkPlanForProperty(rootPlan, "Node Type", nodeTypes);
+                _WalkPlanForProperty(rootPlan, propertyName, values);
             }
         }
 
-        return nodeTypes;
-    }
-
-    private static List<string> _CollectIndexNames(string explainJson)
-    {
-        var indexNames = new List<string>();
-        using var doc = JsonDocument.Parse(explainJson);
-        foreach (var planEntry in doc.RootElement.EnumerateArray())
-        {
-            if (planEntry.TryGetProperty("Plan", out var rootPlan))
-            {
-                _WalkPlanForProperty(rootPlan, "Index Name", indexNames);
-            }
-        }
-
-        return indexNames;
-    }
-
-    private static async Task _InsertPoisonRetryRowAsync(
-        NpgsqlConnection connection,
-        string tableName,
-        Guid id,
-        DateTimeOffset now
-    )
-    {
-        if (string.Equals(tableName, "messaging_published", StringComparison.Ordinal))
-        {
-            await connection.ExecuteAsync(
-                """
-                INSERT INTO headless.messaging_published
-                    ("id", "version", "name", "content", "intent_type", "retries", "added", "expires_at", "next_retry_at", "status_name", "message_id")
-                VALUES
-                    (@Id, 'v1', 'poison-published', 'not-json', 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Now = now,
-                    NextRetryAt = now.AddMinutes(-1),
-                    MessageId = $"poison-{id:N}",
-                }
-            );
-            return;
-        }
-
-        await connection.ExecuteAsync(
-            """
-            INSERT INTO headless.messaging_received
-                ("id", "version", "name", "consumer_identity", "content", "intent_type", "retries", "added", "expires_at", "next_retry_at", "status_name", "message_id", "exception_info", "consumer_identity_hash")
-            VALUES
-                (@Id, 'v1', 'poison-received', 'poison-group', 'not-json', 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId, NULL, @ConsumerIdentityHash);
-            """,
-            new
-            {
-                Id = id,
-                Now = now,
-                NextRetryAt = now.AddMinutes(-1),
-                MessageId = $"poison-{id:N}",
-                ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
-                    $"poison-{id:N}",
-                    0,
-                    "poison-group"
-                ),
-            }
-        );
-    }
-
-    private static Task _InsertHealthyRetryRowAsync(
-        NpgsqlConnection connection,
-        string tableName,
-        Guid id,
-        string content,
-        DateTimeOffset now
-    )
-    {
-        if (string.Equals(tableName, "messaging_published", StringComparison.Ordinal))
-        {
-            return connection.ExecuteAsync(
-                """
-                INSERT INTO headless.messaging_published
-                    ("id", "version", "name", "content", "intent_type", "retries", "added", "expires_at", "next_retry_at", "status_name", "message_id")
-                VALUES
-                    (@Id, 'v1', 'healthy-published', @Content, 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Content = content,
-                    Now = now,
-                    NextRetryAt = now.AddMinutes(-1),
-                    MessageId = $"healthy-{id:N}",
-                }
-            );
-        }
-
-        return connection.ExecuteAsync(
-            """
-            INSERT INTO headless.messaging_received
-                ("id", "version", "name", "consumer_identity", "content", "intent_type", "retries", "added", "expires_at", "next_retry_at", "status_name", "message_id", "exception_info", "consumer_identity_hash")
-            VALUES
-                (@Id, 'v1', 'healthy-received', 'healthy-group', @Content, 0, 0, @Now, NULL, @NextRetryAt, 'Failed', @MessageId, NULL, @ConsumerIdentityHash);
-            """,
-            new
-            {
-                Id = id,
-                Content = content,
-                Now = now,
-                NextRetryAt = now.AddMinutes(-1),
-                MessageId = $"healthy-{id:N}",
-                ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
-                    $"healthy-{id:N}",
-                    0,
-                    "healthy-group"
-                ),
-            }
-        );
+        return values;
     }
 
     private static Task _InsertRetryRowAsync(
@@ -1735,52 +1455,38 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         string content,
         DateTimeOffset? nextRetryAt,
         string statusName = nameof(StatusName.Failed),
-        DateTimeOffset? expiresAt = null
+        DateTimeOffset? expiresAt = null,
+        DateTimeOffset? added = null
     )
     {
-        if (string.Equals(tableName, "messaging_published", StringComparison.Ordinal))
-        {
-            return connection.ExecuteAsync(
-                """
-                INSERT INTO headless.messaging_published
-                    ("id", "version", "name", "content", "intent_type", "retries", "inline_attempts", "added", "expires_at", "next_retry_at", "status_name", "message_id")
-                VALUES
-                    (@Id, 'v1', 'lane-contract-published', @Content, @RawLane, 0, 0, @Added, @ExpiresAt, @NextRetryAt, @StatusName, @MessageId);
-                """,
-                new
-                {
-                    Id = id,
-                    Content = content,
-                    RawLane = rawLane,
-                    Added = nextRetryAt ?? expiresAt ?? TimeProvider.System.GetUtcNow(),
-                    ExpiresAt = expiresAt,
-                    NextRetryAt = nextRetryAt,
-                    StatusName = statusName,
-                    MessageId = $"lane-contract-{id:N}",
-                }
-            );
-        }
+        var published = tableName is "messaging_published";
+        var receivedColumns = published
+            ? string.Empty
+            : ", \"consumer_identity\", \"exception_info\", \"consumer_identity_hash\"";
+        var receivedValues = published ? string.Empty : ", 'lane-contract-group', NULL, @ConsumerIdentityHash";
+        var messageId = $"lane-contract-{id:N}";
 
         return connection.ExecuteAsync(
-            """
-            INSERT INTO headless.messaging_received
-                ("id", "version", "name", "consumer_identity", "content", "intent_type", "retries", "inline_attempts", "added", "expires_at", "next_retry_at", "status_name", "message_id", "exception_info", "consumer_identity_hash")
+            $"""
+            INSERT INTO headless.{tableName}
+                ("id", "version", "name", "content", "intent_type", "retries", "inline_attempts", "added", "expires_at", "next_retry_at", "status_name", "message_id"{receivedColumns})
             VALUES
-                (@Id, 'v1', 'lane-contract-received', 'lane-contract-group', @Content, @RawLane, 0, 0, @Added, @ExpiresAt, @NextRetryAt, @StatusName, @MessageId, NULL, @ConsumerIdentityHash);
+                (@Id, 'v1', @Name, @Content, @RawLane, 0, 0, @Added, @ExpiresAt, @NextRetryAt, @StatusName, @MessageId{receivedValues});
             """,
             new
             {
                 Id = id,
+                Name = published ? "lane-contract-published" : "lane-contract-received",
                 Content = content,
                 RawLane = rawLane,
-                Added = nextRetryAt ?? expiresAt ?? TimeProvider.System.GetUtcNow(),
+                Added = added ?? nextRetryAt ?? expiresAt ?? TimeProvider.System.GetUtcNow(),
                 ExpiresAt = expiresAt,
                 NextRetryAt = nextRetryAt,
                 StatusName = statusName,
-                MessageId = $"lane-contract-{id:N}",
+                MessageId = messageId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
                     "v1",
-                    $"lane-contract-{id:N}",
+                    messageId,
                     rawLane,
                     "lane-contract-group"
                 ),
