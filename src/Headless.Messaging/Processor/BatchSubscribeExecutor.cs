@@ -250,7 +250,7 @@ internal sealed class BatchSubscribeExecutor(
 
     /// <summary>
     /// Takes one rate-limit permit per row that will run, holding no lease while it waits, so a throttled batch holds
-    /// neither a connection nor lease time. A row the retry pickup already took a permit for spends that one.
+    /// neither a connection nor lease time.
     /// </summary>
     private async Task _AcquirePermitsAsync(
         ConsumerExecutorDescriptor descriptor,
@@ -267,13 +267,9 @@ internal sealed class BatchSubscribeExecutor(
         var permits = 0;
         foreach (var row in rows)
         {
-            if (row.HoldsRateLimitPermit)
+            // A row past its deadline will not run, so it leaves its permit to live work.
+            if (!DeliverByEnvelope.IsExpired(row.Origin.Headers, now))
             {
-                row.HoldsRateLimitPermit = false;
-            }
-            else if (!DeliverByEnvelope.IsExpired(row.Origin.Headers, now))
-            {
-                // A row past its deadline will not run, so it leaves its permit to live work.
                 permits++;
             }
         }

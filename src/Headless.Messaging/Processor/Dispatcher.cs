@@ -595,27 +595,6 @@ internal sealed class Dispatcher
                     .ConfigureAwait(false);
             }
 
-            if (batch is not null)
-            {
-                if (!await _TryStartRetryAsync(attempt).ConfigureAwait(false))
-                {
-                    return false;
-                }
-
-                var batchExecutionState = new RetryExecutionState { RunsOnPickupTask = true };
-                try
-                {
-                    await _ExecuteBatchRetryAsync(_batchExecutor!, message, batch, batchExecutionState)
-                        .ConfigureAwait(false);
-                }
-                finally
-                {
-                    await attempt.CompleteAsync(batchExecutionState.LeaseClearedByTransition).ConfigureAwait(false);
-                }
-
-                return true;
-            }
-
             if (_ShouldUseParallelExecute(message))
             {
                 return await _WriteReceivedRetryAsync(message, attempt, cancellationToken).ConfigureAwait(false);
@@ -1293,6 +1272,18 @@ internal sealed class Dispatcher
             : new RetryExecutionState { DefersWhenThrottled = true };
         try
         {
+            // A batch consumer's retry runs as a batch of one, never through the batcher or the single-message path.
+            if (
+                executionState is not null
+                && _batchExecutor is { } batchExecutor
+                && (descriptor ?? _ResolveStoredConsumer(message)) is { IsBatch: true } batchConsumer
+            )
+            {
+                await _ExecuteBatchRetryAsync(batchExecutor, message, batchConsumer, executionState)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             if (executionState is null)
             {

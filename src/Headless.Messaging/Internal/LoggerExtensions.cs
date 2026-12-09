@@ -1314,7 +1314,7 @@ internal static partial class LoggerExtensions
     internal static partial void SequenceGatePutBackFailed(this ILogger logger, Exception exception, Guid storageId);
 
     [LoggerMessage(
-        EventId = 4148,
+        EventId = 4158,
         EventName = "WaitingRowsHoldFailed",
         Level = LogLevel.Warning,
         Message = "Holding {Count} messages buffered on this host for a batch consumer failed; the hold is retried on the next pass, and a row left unheld past its dispatch grace is taken by the retry pickup and runs on its own."
