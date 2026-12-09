@@ -12,7 +12,7 @@ namespace Headless.Messaging;
 public sealed class TenantPropagationPublishMiddleware(
     ICurrentTenant currentTenant,
     ILogger<TenantPropagationPublishMiddleware>? logger = null
-) : IPublishMiddleware<PublishContext>
+) : IPublishMiddleware<PublishContext>, IBatchSafePublishMiddleware
 {
     /// <summary>Framework priority for tenant stamping middleware.</summary>
     public const int Priority = -1000;

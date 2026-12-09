@@ -189,11 +189,12 @@ internal sealed class MessagePublisher(
             capabilities.EnsureOutboxSupported(lane, scheduled: decision.PublishAt is not null);
         }
 
-        // A batched run holds a row only for a publish no middleware wraps. Any other publish first writes the rows held
-        // so far, before its middleware runs, so its middleware sees only its own store, as without a batch, and the
-        // rows still land in publish order.
+        // A batched run holds a row only for a publish no middleware wraps, or only framework middleware that rewrites
+        // the options before the inner publish and still runs here, so the held row carries what it stamped. Any other
+        // publish first writes the rows held so far, before its middleware runs, so its middleware sees only its own
+        // store, as without a batch, and the rows still land in publish order.
         var holdIn = batch;
-        if (batch is not null && !_CanHold(content, lane, options, decision))
+        if (batch is not null && !await _CanHoldAsync(content, lane, options, decision).ConfigureAwait(false))
         {
             await batch.FlushAsync(cancellationToken).ConfigureAwait(false);
             holdIn = null;
@@ -323,10 +324,17 @@ internal sealed class MessagePublisher(
             );
     }
 
-    private bool _CanHold<T>(T? content, MessageLane lane, MessageOptions? options, DeliveryDecision decision)
+    private async ValueTask<bool> _CanHoldAsync<T>(
+        T? content,
+        MessageLane lane,
+        MessageOptions? options,
+        DeliveryDecision decision
+    )
     {
         return decision.Path is DeliveryPath.DurableEnlisted
-            && !publishPipeline.HasMiddleware(content, lane, options, decision);
+            && !await publishPipeline
+                .HasBatchUnsafeMiddlewareAsync(content, lane, options, decision)
+                .ConfigureAwait(false);
     }
 
     private DeliveryCoordination _ResolveCoordination(IUnitOfWork? unitOfWork)

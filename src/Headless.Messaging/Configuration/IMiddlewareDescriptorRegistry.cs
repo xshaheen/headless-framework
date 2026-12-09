@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Messaging.Internal;
 
 namespace Headless.Messaging;
 
@@ -156,7 +157,6 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
     {
         lock (_lock)
         {
-            var hasPublishDescriptors = false;
             var bus = new List<MiddlewareDescriptor>();
             var typed = new List<MiddlewareDescriptor>();
 
@@ -172,8 +172,6 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
                     continue;
                 }
 
-                hasPublishDescriptors = true;
-
                 if (descriptor.Scope == MiddlewareScope.Bus)
                 {
                     bus.Add(descriptor);
@@ -186,7 +184,9 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
 
             descriptors = _Sort(bus).Concat(_Sort(typed)).ToArray();
 
-            return hasPublishDescriptors;
+            // Only middleware that runs for this message counts: a typed middleware for another message on the lane
+            // would otherwise mark every publish as wrapped and keep the outbox store batch from holding its row.
+            return descriptors.Count > 0;
         }
     }
 
@@ -321,6 +321,9 @@ internal sealed class MiddlewareDescriptor(
     public MessageLane Lane { get; } = lane;
 
     public long Order { get; } = order;
+
+    /// <summary>Whether an outbox store batch may hold the row of a publish this middleware wraps.</summary>
+    public bool IsBatchSafe { get; } = typeof(IBatchSafePublishMiddleware).IsAssignableFrom(middlewareType);
 
     public int Priority { get; private set; }
 
