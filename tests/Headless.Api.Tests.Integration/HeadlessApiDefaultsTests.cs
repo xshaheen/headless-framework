@@ -9,6 +9,7 @@ using Headless.Api.ServiceDefaults;
 using Headless.Http;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -463,9 +464,7 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // exception handler and the status-code rewriter after the request culture has been restored
         await using var app = await _CreateAppAsync(application =>
         {
-            application.UseRequestLocalization(options =>
-                options.SetDefaultCulture("en").AddSupportedCultures("en", "ar").AddSupportedUICultures("en", "ar")
-            );
+            _UseEnglishAndArabicLocalization(application);
             application.MapGet(
                 "/validation",
                 IResult () =>
@@ -488,6 +487,84 @@ public sealed class HeadlessApiDefaultsTests : TestBase
             .GetString()
             .Should()
             .Be(Messages.ResourceManager.GetString(detailKey, CultureInfo.GetCultureInfo("ar")));
+    }
+
+    [Theory]
+    [InlineData(true, "ar", "ar")]
+    [InlineData(false, "ar", "ar")]
+    [InlineData(false, null, "en")]
+    public async Task should_run_an_app_exception_handler_in_the_request_culture(
+        bool registeredBeforeHeadless,
+        string? acceptLanguage,
+        string expectedCulture
+    )
+    {
+        // given - the app's handler is a peer of the framework's, registered on either side of AddHeadless, and
+        // localization runs inside UseHeadless, so its culture has unwound by the time the handlers run
+        Action<IServiceCollection> addProbe = static services =>
+            services.AddExceptionHandler<CultureProbeExceptionHandler>();
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                _UseEnglishAndArabicLocalization(application);
+                application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+            },
+            configureAppServices: registeredBeforeHeadless ? null : addProbe,
+            configureAppServicesBeforeHeadless: registeredBeforeHeadless ? addProbe : null
+        );
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/culture-probe");
+
+        if (acceptLanguage is not null)
+        {
+            request.Headers.AcceptLanguage.ParseAdd(acceptLanguage);
+        }
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be(expectedCulture);
+    }
+
+    [Fact]
+    public async Task should_restore_the_culture_after_an_app_exception_handler_throws()
+    {
+        // given - a startup filter puts a middleware outside UseHeadless, so it sees the culture both before the
+        // exception handler runs and after the handler's failure has propagated back out
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                _UseEnglishAndArabicLocalization(application);
+                application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+            },
+            configureAppServices: services =>
+            {
+                services.AddExceptionHandler<ThrowingCultureProbeExceptionHandler>();
+                services.AddSingleton<IStartupFilter, CultureAroundPipelineStartupFilter>();
+            }
+        );
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/culture-probe");
+        request.Headers.AcceptLanguage.ParseAdd("ar");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then - the failing handler ran in Arabic, and the code outside it is back on the culture it started with
+        var cultures = (await response.Content.ReadAsStringAsync(AbortToken)).Split('|');
+        cultures.Should().HaveCount(3);
+        cultures[1].Should().Be("ar");
+        cultures[2].Should().Be(cultures[0]);
+        cultures[0].Should().NotBe("ar");
+    }
+
+    private static void _UseEnglishAndArabicLocalization(WebApplication application)
+    {
+        application.UseRequestLocalization(options =>
+            options.SetDefaultCulture("en").AddSupportedCultures("en", "ar").AddSupportedUICultures("en", "ar")
+        );
     }
 
     private async Task<WebApplication> _CreateAppAsync(
@@ -529,5 +606,80 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     private static HttpClient _CreateClient(WebApplication app)
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+    }
+
+    private const string _SeenCultureKey = "culture-probe:seen";
+
+    private sealed class CultureProbeException() : Exception("culture probe");
+
+    /// <summary>Answers the probe with the UI culture it ran under.</summary>
+    private sealed class CultureProbeExceptionHandler : IExceptionHandler
+    {
+        public async ValueTask<bool> TryHandleAsync(
+            HttpContext httpContext,
+            Exception exception,
+            CancellationToken cancellationToken
+        )
+        {
+            if (exception is not CultureProbeException)
+            {
+                return false;
+            }
+
+            httpContext.Response.StatusCode = StatusCodes.Status422UnprocessableEntity;
+            await httpContext.Response.WriteAsync(CultureInfo.CurrentUICulture.Name, cancellationToken);
+            return true;
+        }
+    }
+
+    /// <summary>Records the UI culture it ran under, then fails.</summary>
+    private sealed class ThrowingCultureProbeExceptionHandler : IExceptionHandler
+    {
+        public ValueTask<bool> TryHandleAsync(
+            HttpContext httpContext,
+            Exception exception,
+            CancellationToken cancellationToken
+        )
+        {
+            httpContext.Items[_SeenCultureKey] = CultureInfo.CurrentUICulture.Name;
+            throw new InvalidOperationException("The app's exception handler failed.");
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>before|seen|after</c>: the UI culture outside the pipeline before and after it ran, and the one the
+    /// failing handler recorded.
+    /// </summary>
+    private sealed class CultureAroundPipelineStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+        {
+            return builder =>
+            {
+                builder.Use(
+                    async (HttpContext context, RequestDelegate inner) =>
+                    {
+                        var before = CultureInfo.CurrentUICulture.Name;
+
+                        try
+                        {
+                            await inner(context);
+                        }
+                        catch (CultureProbeException)
+                        {
+                            // The exception handler rethrows the original exception when a handler fails.
+                        }
+
+                        var seen = context.Items[_SeenCultureKey] as string;
+                        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                        await context.Response.WriteAsync(
+                            $"{before}|{seen}|{CultureInfo.CurrentUICulture.Name}",
+                            context.RequestAborted
+                        );
+                    }
+                );
+                next(builder);
+            };
+        }
     }
 }

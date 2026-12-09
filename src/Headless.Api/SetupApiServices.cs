@@ -69,7 +69,9 @@ public static class SetupApiServices
         /// <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/> with a
         /// <c>CustomizeProblemDetails</c> hook that normalizes the response through the creator, and
         /// <see cref="HeadlessApiExceptionHandler"/> as a singleton
-        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>.
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>. Every registered
+        /// <see cref="Microsoft.AspNetCore.Diagnostics.IExceptionHandler"/>, the application's own included whether
+        /// registered before or after this call, runs inside the culture the request negotiated.
         /// </summary>
         /// <remarks>
         /// The exception handler maps the following exception types to HTTP status codes:
@@ -128,6 +130,10 @@ public static class SetupApiServices
             // AddExceptionHandler<T>() uses plain AddSingleton which is not idempotent; using
             // TryAddEnumerable directly collapses duplicate registrations to a single descriptor.
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IExceptionHandler, HeadlessApiExceptionHandler>());
+
+            // The exception handler middleware runs every handler after request localization has unwound, so each
+            // one, the app's own included and wherever it was registered, is wrapped to re-apply the request culture.
+            RequestCultureExceptionHandlers.Register(services);
 
             return services;
         }
