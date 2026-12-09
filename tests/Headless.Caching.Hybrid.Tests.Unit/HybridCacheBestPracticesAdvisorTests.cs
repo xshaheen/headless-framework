@@ -14,397 +14,141 @@ namespace Tests;
 /// </summary>
 public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
 {
-    // ────────────────────────────────────────────────────────────
     // Check 1 — AutoRecoveryDelay > 5 minutes
-    // ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task should_warn_when_auto_recovery_enabled_and_delay_exceeds_threshold()
+    [Theory]
+    [InlineData(true, 6, true)] // > 5-minute threshold
+    [InlineData(false, 10, false)] // auto-recovery disabled
+    [InlineData(true, 5, false)] // exactly the threshold — not exceeded
+    public async Task should_evaluate_auto_recovery_delay_threshold(
+        bool enableAutoRecovery,
+        int delayMinutes,
+        bool expectWarning
+    )
     {
         var options = new HybridCacheOptions
         {
-            EnableAutoRecovery = true,
-            AutoRecoveryDelay = TimeSpan.FromMinutes(6), // > 5-minute threshold
+            EnableAutoRecovery = enableAutoRecovery,
+            AutoRecoveryDelay = TimeSpan.FromMinutes(delayMinutes),
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
+        var warnings = await _ValidateWarningsAsync(options);
+        _AssertWarning(warnings, "AutoRecoveryDelayTooLarge", expectWarning);
     }
 
-    [Fact]
-    public async Task should_not_warn_when_auto_recovery_disabled_even_if_delay_exceeds_threshold()
-    {
-        var options = new HybridCacheOptions
-        {
-            EnableAutoRecovery = false,
-            AutoRecoveryDelay = TimeSpan.FromMinutes(10),
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_auto_recovery_delay_is_within_threshold()
-    {
-        var options = new HybridCacheOptions
-        {
-            EnableAutoRecovery = true,
-            AutoRecoveryDelay = TimeSpan.FromMinutes(5), // exactly the threshold — not exceeded
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeFalse();
-    }
-
-    // ────────────────────────────────────────────────────────────
     // Check 6 — auto-recovery enabled but circuit breaker disabled
-    // ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task should_warn_when_auto_recovery_enabled_but_circuit_breaker_disabled()
+    [Theory]
+    [InlineData(true, 0, true)] // breaker disabled — no bypass window
+    [InlineData(false, 0, false)] // auto-recovery disabled
+    [InlineData(true, 30, false)] // breaker on — bypass window exists
+    public async Task should_evaluate_auto_recovery_circuit_breaker_pairing(
+        bool enableAutoRecovery,
+        int breakerSeconds,
+        bool expectWarning
+    )
     {
         var options = new HybridCacheOptions
         {
-            EnableAutoRecovery = true,
-            DistributedCacheCircuitBreakerDuration = TimeSpan.Zero, // breaker disabled (the default) — no bypass window
+            EnableAutoRecovery = enableAutoRecovery,
+            DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(breakerSeconds),
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeTrue();
+        var warnings = await _ValidateWarningsAsync(options);
+        _AssertWarning(warnings, "AutoRecoveryWithoutCircuitBreaker", expectWarning);
     }
 
-    [Fact]
-    public async Task should_not_warn_about_circuit_breaker_when_auto_recovery_disabled()
-    {
-        var options = new HybridCacheOptions
-        {
-            EnableAutoRecovery = false,
-            DistributedCacheCircuitBreakerDuration = TimeSpan.Zero,
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_auto_recovery_paired_with_a_circuit_breaker()
-    {
-        var options = new HybridCacheOptions
-        {
-            EnableAutoRecovery = true,
-            DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30), // breaker on — bypass window exists
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryWithoutCircuitBreaker").Should().BeFalse();
-    }
-
-    // ────────────────────────────────────────────────────────────
     // Check 2 — FailSafeMaxDuration <= Duration
-    // ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task should_warn_when_fail_safe_enabled_but_max_duration_not_beyond_duration()
+    [Theory]
+    [InlineData(true, 10, 10, true)] // equal — no reserve
+    [InlineData(true, 10, 5, true)] // less — definitely no reserve
+    [InlineData(true, 10, 60, false)] // proper reserve
+    [InlineData(false, 10, 5, false)] // fail-safe disabled
+    public async Task should_evaluate_fail_safe_max_duration_against_duration(
+        bool isFailSafeEnabled,
+        int durationMinutes,
+        int maxDurationMinutes,
+        bool expectWarning
+    )
     {
         var options = new HybridCacheOptions
         {
             DefaultEntryOptions = new CacheEntryOptions
             {
-                Duration = TimeSpan.FromMinutes(10),
-                IsFailSafeEnabled = true,
-                FailSafeMaxDuration = TimeSpan.FromMinutes(10), // equal — no reserve
+                Duration = TimeSpan.FromMinutes(durationMinutes),
+                IsFailSafeEnabled = isFailSafeEnabled,
+                FailSafeMaxDuration = TimeSpan.FromMinutes(maxDurationMinutes),
             },
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
+        var warnings = await _ValidateWarningsAsync(options);
+        _AssertWarning(warnings, "FailSafeMaxDurationNotBeyondDuration", expectWarning);
     }
 
-    [Fact]
-    public async Task should_warn_when_fail_safe_max_duration_less_than_duration()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(10),
-                IsFailSafeEnabled = true,
-                FailSafeMaxDuration = TimeSpan.FromMinutes(5), // less — definitely no reserve
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_fail_safe_max_duration_exceeds_duration()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(10),
-                IsFailSafeEnabled = true,
-                FailSafeMaxDuration = TimeSpan.FromHours(1), // proper reserve
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_fail_safe_disabled_even_if_max_duration_not_beyond()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(10),
-                IsFailSafeEnabled = false,
-                FailSafeMaxDuration = TimeSpan.FromMinutes(5),
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeFalse();
-    }
-
-    // ────────────────────────────────────────────────────────────
     // Check 3 — FactorySoftTimeout finite but IsFailSafeEnabled = false
-    // ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task should_warn_when_soft_timeout_set_but_fail_safe_disabled()
+    [Theory]
+    [InlineData(500, false, true)] // finite soft timeout with fail-safe off
+    [InlineData(500, true, false)] // finite soft timeout with fail-safe on
+    [InlineData(-1, false, false)] // infinite soft timeout
+    public async Task should_evaluate_soft_timeout_without_fail_safe(
+        int softTimeoutSeconds,
+        bool isFailSafeEnabled,
+        bool expectWarning
+    )
     {
-        var options = new HybridCacheOptions
+        var entryOptions = new CacheEntryOptions
         {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(5),
-                FactorySoftTimeout = TimeSpan.FromSeconds(500),
-                IsFailSafeEnabled = false,
-            },
+            Duration = TimeSpan.FromMinutes(5),
+            IsFailSafeEnabled = isFailSafeEnabled,
+            FactorySoftTimeout =
+                softTimeoutSeconds < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(softTimeoutSeconds),
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_soft_timeout_set_and_fail_safe_enabled()
-    {
-        var options = new HybridCacheOptions
+        if (isFailSafeEnabled)
         {
-            DefaultEntryOptions = new CacheEntryOptions
+            entryOptions = entryOptions with
             {
-                Duration = TimeSpan.FromMinutes(5),
-                IsFailSafeEnabled = true,
                 FailSafeMaxDuration = TimeSpan.FromHours(1),
-                FactorySoftTimeout = TimeSpan.FromSeconds(500),
                 BackgroundFactoryCeiling = TimeSpan.FromSeconds(30),
-            },
-        };
+            };
+        }
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
+        var warnings = await _ValidateWarningsAsync(new HybridCacheOptions { DefaultEntryOptions = entryOptions });
+        _AssertWarning(warnings, "FactorySoftTimeoutInertWithoutFailSafe", expectWarning);
     }
 
-    [Fact]
-    public async Task should_not_warn_when_soft_timeout_is_infinite()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(5),
-                FactorySoftTimeout = Timeout.InfiniteTimeSpan,
-                IsFailSafeEnabled = false,
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
-    }
-
-    // ────────────────────────────────────────────────────────────
     // Check 4 — EagerRefreshThreshold >= 0.95
-    // ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task should_warn_when_eager_refresh_threshold_at_or_above_limit()
+    [Theory]
+    [InlineData(0.95f, true)] // exactly at the limit
+    [InlineData(0.99f, true)] // above the limit
+    [InlineData(0.80f, false)] // below the limit
+    [InlineData(null, false)] // not set
+    public async Task should_evaluate_eager_refresh_threshold(float? threshold, bool expectWarning)
     {
         var options = new HybridCacheOptions
         {
             DefaultEntryOptions = new CacheEntryOptions
             {
                 Duration = TimeSpan.FromMinutes(5),
-                EagerRefreshThreshold = 0.95f, // exactly at the limit
+                EagerRefreshThreshold = threshold,
             },
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
+        var warnings = await _ValidateWarningsAsync(options);
+        _AssertWarning(warnings, "EagerRefreshThresholdTooHigh", expectWarning);
     }
-
-    [Fact]
-    public async Task should_warn_when_eager_refresh_threshold_above_limit()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(5),
-                EagerRefreshThreshold = 0.99f,
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_eager_refresh_threshold_below_limit()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions
-            {
-                Duration = TimeSpan.FromMinutes(5),
-                EagerRefreshThreshold = 0.80f,
-            },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_eager_refresh_threshold_not_set()
-    {
-        var options = new HybridCacheOptions
-        {
-            DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
-        };
-
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeFalse();
-    }
-
-    // ────────────────────────────────────────────────────────────
-    // Silence — no DefaultEntryOptions
-    // ────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task should_emit_no_entry_option_warnings_when_default_entry_options_not_set()
     {
-        var options = new HybridCacheOptions(); // DefaultEntryOptions is null
+        var warnings = await _ValidateWarningsAsync(new HybridCacheOptions());
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _Warnings(logs)
+        warnings
             .Should()
-            .NotContain(e =>
-                e.Name == "FailSafeMaxDurationNotBeyondDuration"
-                || e.Name == "FactorySoftTimeoutInertWithoutFailSafe"
-                || e.Name == "EagerRefreshThresholdTooHigh"
-            );
+            .NotContain([
+                "FailSafeMaxDurationNotBeyondDuration",
+                "FactorySoftTimeoutInertWithoutFailSafe",
+                "EagerRefreshThresholdTooHigh",
+            ]);
     }
-
-    // ────────────────────────────────────────────────────────────
-    // Multiple warnings can fire together
-    // ────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task should_emit_all_applicable_warnings_for_maximally_misconfigured_options()
@@ -423,52 +167,45 @@ public sealed class HybridCacheBestPracticesAdvisorTests : TestBase
             },
         };
 
-        using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger);
+        var warnings = await _ValidateWarningsAsync(options);
 
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
-        _HasWarning(logs, "FailSafeMaxDurationNotBeyondDuration").Should().BeTrue();
-        _HasWarning(logs, "EagerRefreshThresholdTooHigh").Should().BeTrue();
-        // FactorySoftTimeoutInertWithoutFailSafe is NOT raised: IsFailSafeEnabled=true here
-        _HasWarning(logs, "FactorySoftTimeoutInertWithoutFailSafe").Should().BeFalse();
+        warnings.Should().Contain("AutoRecoveryDelayTooLarge");
+        warnings.Should().Contain("FailSafeMaxDurationNotBeyondDuration");
+        warnings.Should().Contain("EagerRefreshThresholdTooHigh");
+        warnings.Should().NotContain("FactorySoftTimeoutInertWithoutFailSafe");
     }
-
-    // (Check 5 — "no invalidation consumer registered" — was removed: a host without a backplane fails its startup
-    // check instead, so the advisor no longer carries that input. Coverage lives in
-    // HybridCacheBackplaneRegistrationTests.)
-
-    // ────────────────────────────────────────────────────────────
-    // Named instances — the advisor inspects the named options (re-review N14)
-    // ────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task should_advise_a_named_instance_using_its_own_options()
     {
-        // A per-named-instance advisor inspects that instance's options; the instance-name logging scope must not
-        // suppress advising.
         var options = new HybridCacheOptions { EnableAutoRecovery = true, AutoRecoveryDelay = TimeSpan.FromMinutes(6) };
 
+        var warnings = await _ValidateWarningsAsync(options, instanceName: "products");
+
+        warnings.Should().Contain("AutoRecoveryDelayTooLarge");
+    }
+
+    private static async Task<string[]> _ValidateWarningsAsync(HybridCacheOptions options, string? instanceName = null)
+    {
         using var logs = new RecordingLoggerProvider();
-        var logger = logs.CreateLogger<HybridCacheBestPracticesAdvisor>();
-        var advisor = new HybridCacheBestPracticesAdvisor(options, logger, instanceName: "products");
-
-        await advisor.ValidateAsync(AbortToken);
-
-        _HasWarning(logs, "AutoRecoveryDelayTooLarge").Should().BeTrue();
-    }
-
-    private static IEnumerable<EventId> _Warnings(RecordingLoggerProvider logs)
-    {
-        return logs.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.EventId);
-    }
-
-    private static bool _HasWarning(RecordingLoggerProvider logs, string eventName)
-    {
-        return logs.Entries.Any(e =>
-            e.Level == LogLevel.Warning && string.Equals(e.EventId.Name, eventName, StringComparison.Ordinal)
+        var advisor = new HybridCacheBestPracticesAdvisor(
+            options,
+            logs.CreateLogger<HybridCacheBestPracticesAdvisor>(),
+            instanceName: instanceName
         );
+        await advisor.ValidateAsync(AbortToken);
+        return [.. logs.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.EventId.Name).OfType<string>()];
+    }
+
+    private static void _AssertWarning(string[] warnings, string eventName, bool expected)
+    {
+        if (expected)
+        {
+            warnings.Should().Contain(eventName);
+        }
+        else
+        {
+            warnings.Should().NotContain(eventName);
+        }
     }
 }

@@ -33,7 +33,7 @@ Other packages:
 
 ## Agent Rules
 
-- Install `Headless.Api.ServiceDefaults` for a new API. Do not register compression, security headers, JSON defaults, OpenTelemetry, OpenAPI, or problem details by hand: `AddHeadless()` does it. Pass toggles through `AddHeadless(configureServices: options => ...)`.
+- Install `Headless.Api.ServiceDefaults` for a new API. Do not register compression, security headers, JSON defaults, OpenTelemetry, OpenAPI, or problem details by hand: `AddHeadless()` and `UseHeadless()` do it. The security headers are listed in [Standard middleware order](#standard-middleware-order). Pass toggles through `AddHeadless(configureServices: options => ...)`.
 - Call `UseHeadless()` first in the pipeline, then add the app's own middleware after it. To drop an edge step, turn off its switch in `UseHeadless(options => ...)`. Do not turn a step off and re-add it by hand, because that breaks the fixed order. See [Standard middleware order](#standard-middleware-order).
 - Configure proxies (`KnownProxies`, `KnownIPNetworks`, `ForwardLimit`, `ForwardedHeaders`) with `builder.Services.Configure<ForwardedHeadersOptions>(...)`. Do not call `app.UseForwardedHeaders()` a second time: each pass consumes one more `X-Forwarded-For` hop.
 - Keep `TrustForwardedHeadersFromAnyProxy` off unless only trusted proxy infrastructure can reach the service. With it on, any client can spoof the forwarded host and scheme.
@@ -118,9 +118,11 @@ The exception handler covers MVC actions, Minimal API endpoints, and middleware 
 | 5 | `UseHttpsRedirection()`, never in Development or Test | `UseHttpsRedirection` |
 | 6 | `UseHsts()`, never in Development or Test | `UseHsts` |
 | 7 | Adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control` | `SetNoCacheWhenMissingCacheHeaders` |
+| 8 | Adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `X-Frame-Options: SAMEORIGIN`, each only when the response does not set it, in every environment | `UseSecurityHeaders` |
 
 - Status-code pages run outside the exception handler, so bare status responses from middleware, including the 408s from ASP.NET Core's request-timeout middleware, become problem details.
 - HTTPS redirection and HSTS never run in Development or Test, because those hosts usually serve plain HTTP and `TestServer` cannot follow the redirect.
+- The security headers reach every response your app or a later `UseHeadless()` step writes, problem details from the exception handler and status-code pages included. An HTTPS redirect, outside Development and Test, ends the request before this step and carries none of them. A header your endpoint or middleware sets keeps its value. `UseHeadless()` sends no `Content-Security-Policy`, because any default policy would break a dashboard or API reference page on the same host. Set a policy per endpoint yourself. `X-Frame-Options: SAMEORIGIN` stops other origins from framing your pages. To let one origin frame a page, send `Content-Security-Policy: frame-ancestors <origin>` from that endpoint, which browsers apply instead of `X-Frame-Options`, or turn `UseSecurityHeaders` off.
 - Middleware you add after `UseHeadless()` runs inside every step, so the exception handler and the status-code rewriter cover it.
 - Add `UseRequestLocalization()` after `UseHeadless()` and before any middleware that writes localized text itself, such as `UseRateLimiter()` and `UseAuthorization()`. When a `RouteDataRequestCultureProvider` reads the culture from route values, add it after `UseRouting()` instead.
 - Put middleware that must see every request and response before the edge, such as `UseHttpLogging()`, before `UseHeadless()`. It then sees the proxy's address, not the forwarded client's.

@@ -2,12 +2,10 @@
 
 using System.Text.Json;
 using Headless.AuditLog;
-using Headless.Hosting;
 using Headless.Serializer;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Npgsql;
 
 namespace Tests;
 
@@ -15,34 +13,36 @@ namespace Tests;
 public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fixture) : TestBase
 {
     private const string _Schema = "audit_log_pg_raw";
+    private static readonly DateTimeOffset _Timestamp = new(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task should_initialize_table_and_round_trip_audit_entry()
+    public async Task should_initialize_table_and_round_trip_audit_entry_with_typed_json_values()
     {
-        // given
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-
-        // when
-        await host.StartAsync(AbortToken);
+        // given — PascalCase property names match ChangedFields, and enums are stored by name
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var createdAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
+        // when
         await store.SaveAsync(
             [
                 new AuditLogEntryData
                 {
-                    Action = "entity.created",
-                    ChangeType = AuditChangeType.Created,
+                    Action = "entity.updated",
+                    ChangeType = AuditChangeType.Updated,
                     EntityType = "Order",
                     EntityId = "ORD-1",
                     TenantId = "tenant-1",
                     UserId = "user-1",
-                    NewValues = new Dictionary<string, object?>(StringComparer.Ordinal) { ["total"] = 42 },
-                    ChangedFields = ["total"],
-                    CreatedAt = createdAt,
+                    OldValues = new Dictionary<string, object?>(StringComparer.Ordinal) { ["TotalAmount"] = 10m },
+                    NewValues = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["TotalAmount"] = 12.5m,
+                        ["Change"] = AuditChangeType.Deleted,
+                    },
+                    ChangedFields = ["TotalAmount"],
+                    CreatedAt = _Timestamp,
                 },
             ],
             savingContext: new object(),
@@ -50,7 +50,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
         );
         var entries = (
             await reader.QueryAsync(
-                new() { Action = "entity.created", TenantId = "tenant-1" },
+                new() { Action = "entity.updated", TenantId = "tenant-1" },
                 cancellationToken: AbortToken
             )
         ).Items;
@@ -60,84 +60,33 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
             .Should()
             .BeTrue();
         (await _JsonColumnTypeAsync("new_values")).Should().Be("jsonb");
-        entries.Should().ContainSingle();
-        entries[0].EntityId.Should().Be("ORD-1");
-        entries[0].ChangedFields.Should().Equal("total");
-        entries[0].NewValues.Should().ContainKey("total");
-    }
-
-    [Fact]
-    public async Task should_read_changed_values_back_under_their_property_names_as_json_elements()
-    {
-        // given — captured property names are PascalCase, and ChangedFields names the same keys
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-
-        await store.SaveAsync(
-            [
-                new AuditLogEntryData
-                {
-                    Action = "entity.updated",
-                    ChangeType = AuditChangeType.Updated,
-                    EntityType = "Order",
-                    EntityId = "ORD-2",
-                    TenantId = "tenant-names",
-                    OldValues = new Dictionary<string, object?>(StringComparer.Ordinal) { ["TotalAmount"] = 10m },
-                    NewValues = new Dictionary<string, object?>(StringComparer.Ordinal)
-                    {
-                        ["TotalAmount"] = 12.5m,
-                        ["Change"] = AuditChangeType.Deleted,
-                    },
-                    ChangedFields = ["TotalAmount"],
-                    CreatedAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero),
-                },
-            ],
-            savingContext: new object(),
-            AbortToken
-        );
-
-        // when
-        var entry = (
-            await reader.QueryAsync(new() { TenantId = "tenant-names" }, cancellationToken: AbortToken)
-        ).Items.Single();
-
-        // then
-        var changed = entry.ChangedFields!.Single();
+        var entry = entries.Should().ContainSingle().Subject;
+        entry.EntityId.Should().Be("ORD-1");
+        var changed = entry.ChangedFields.Should().ContainSingle().Which;
+        changed.Should().Be("TotalAmount");
         entry.NewValues![changed].Should().BeOfType<JsonElement>().Which.GetDecimal().Should().Be(12.5m);
         entry.OldValues![changed].Should().BeOfType<JsonElement>().Which.GetDecimal().Should().Be(10m);
-        // Enums are stored by name, so reordering an enum never changes what history says
         entry.NewValues["Change"].Should().BeOfType<JsonElement>().Which.GetString().Should().Be("deleted");
     }
 
     [Fact]
     public void should_leave_the_shared_json_serializer_to_the_host()
     {
-        // given — the shared serializer carries the host's JSON options for caches and blob metadata; a storage that
-        // registered its own first would decide those options by registration order
-        using var host = _CreateHost();
+        // given — the shared serializer carries the host's JSON options for caches and blob metadata
+        using var host = PostgreSqlTestDatabase.CreateHost(fixture.ConnectionString, _Schema);
 
-        // when
-        var serializer = host.Services.GetService<IJsonSerializer>();
-
-        // then
-        serializer.Should().BeNull();
+        // when / then
+        host.Services.GetService<IJsonSerializer>().Should().BeNull();
     }
 
     [Fact]
     public async Task should_persist_all_entries_across_multiple_chunks_when_batch_exceeds_chunk_size()
     {
         // given — chunk size is 500 rows; 550 forces two chunks
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var createdAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
         const int totalEntries = 550;
         var entries = Enumerable
@@ -150,7 +99,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                 EntityId = $"ORD-{i:D4}",
                 TenantId = "tenant-batch",
                 NewValues = new Dictionary<string, object?>(StringComparer.Ordinal) { ["index"] = i },
-                CreatedAt = createdAt,
+                CreatedAt = _Timestamp,
             })
             .ToArray();
 
@@ -174,35 +123,36 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
     }
 
     [Fact]
-    public async Task should_reject_null_read_query()
+    public async Task should_reject_invalid_read_queries()
     {
         // given
-        using var host = _CreateHost();
+        using var host = PostgreSqlTestDatabase.CreateHost(fixture.ConnectionString, _Schema);
         await using var scope = host.Services.CreateAsyncScope();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
 
-        // when
-        var act = () => reader.QueryAsync(null!, cancellationToken: AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentNullException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public async Task should_reject_non_positive_read_query_size(int size)
-    {
-        // given
-        using var host = _CreateHost();
-        await using var scope = host.Services.CreateAsyncScope();
-        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-
-        // when
-        var act = () => reader.QueryAsync(new() { Size = size }, cancellationToken: AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        // when / then
+        await FluentActions
+            .Awaiting(() => reader.QueryAsync(null!, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>();
+        await FluentActions
+            .Awaiting(() => reader.QueryAsync(new() { Size = 0 }, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() => reader.QueryAsync(new() { Size = -1 }, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                reader.QueryAsync(
+                    new() { Action = "order.created", ActionPrefix = "order." },
+                    cancellationToken: AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("query");
     }
 
     [Theory]
@@ -212,13 +162,10 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
     {
         // given — pairs share a timestamp so the Id tie-break decides order at page boundaries, and timestamps
         // one microsecond apart catch any parameter binding that rounds the continuation position
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var t0 = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
         var entries = Enumerable
             .Range(0, 7)
             .Select(i => new AuditLogEntryData
@@ -226,7 +173,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                 Action = "paging.test",
                 EntityId = $"e{i}",
                 TenantId = "tenant-paging",
-                CreatedAt = t0.AddTicks(i / 2 * 10),
+                CreatedAt = _Timestamp.AddTicks(i / 2 * 10),
             })
             .ToArray();
         await store.SaveAsync(entries, savingContext: new object(), AbortToken);
@@ -278,13 +225,10 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
     public async Task should_filter_by_account_and_correlation_ids()
     {
         // given
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var createdAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
         await store.SaveAsync(
             [
                 new AuditLogEntryData
@@ -293,7 +237,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                     EntityId = "match",
                     AccountId = "acc-1",
                     CorrelationId = "corr-1",
-                    CreatedAt = createdAt,
+                    CreatedAt = _Timestamp,
                 },
                 new AuditLogEntryData
                 {
@@ -301,7 +245,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                     EntityId = "other-account",
                     AccountId = "acc-2",
                     CorrelationId = "corr-1",
-                    CreatedAt = createdAt,
+                    CreatedAt = _Timestamp,
                 },
                 new AuditLogEntryData
                 {
@@ -309,7 +253,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                     EntityId = "other-correlation",
                     AccountId = "acc-1",
                     CorrelationId = "corr-2",
-                    CreatedAt = createdAt,
+                    CreatedAt = _Timestamp,
                 },
             ],
             savingContext: new object(),
@@ -325,21 +269,14 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
         byCorrelation.Items.Select(e => e.EntityId).Should().BeEquivalentTo("match", "other-account");
     }
 
-    [Theory]
-    [InlineData("order_", "order_created")]
-    [InlineData("50%", "50%off.applied")]
-    [InlineData("[draft]", "[draft].saved")]
-    [InlineData("a\\b", "a\\b.ran")]
-    public async Task should_match_action_prefix_literally(string prefix, string expectedAction)
+    [Fact]
+    public async Task should_match_action_prefix_literally()
     {
         // given — each decoy matches the prefix only when its wildcard characters are left unescaped
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var createdAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
         string[] actions =
         [
             "order_created",
@@ -352,44 +289,32 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
             "ab.ran",
         ];
         await store.SaveAsync(
-            actions.Select(action => new AuditLogEntryData { Action = action, CreatedAt = createdAt }).ToArray(),
+            actions.Select(action => new AuditLogEntryData { Action = action, CreatedAt = _Timestamp }).ToArray(),
             savingContext: new object(),
             AbortToken
         );
 
-        // when
-        var page = await reader.QueryAsync(new() { ActionPrefix = prefix }, cancellationToken: AbortToken);
+        (string Prefix, string Expected)[] cases =
+        [
+            ("order_", "order_created"),
+            ("50%", "50%off.applied"),
+            ("[draft]", "[draft].saved"),
+            ("a\\b", "a\\b.ran"),
+        ];
 
-        // then
-        page.Items.Select(e => e.Action).Should().Equal(expectedAction);
-    }
-
-    [Fact]
-    public async Task should_reject_read_query_with_both_action_and_action_prefix()
-    {
-        // given
-        using var host = _CreateHost();
-        await using var scope = host.Services.CreateAsyncScope();
-        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-
-        // when
-        var act = () =>
-            reader.QueryAsync(
-                new() { Action = "order.created", ActionPrefix = "order." },
-                cancellationToken: AbortToken
-            );
-
-        // then
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("query");
+        // when / then
+        foreach (var (prefix, expectedAction) in cases)
+        {
+            var page = await reader.QueryAsync(new() { ActionPrefix = prefix }, cancellationToken: AbortToken);
+            page.Items.Select(e => e.Action).Should().Equal(expectedAction);
+        }
     }
 
     [Fact]
     public async Task should_commit_writer_entry_immediately()
     {
         // given
-        await _DropSchemaAsync();
-        using var host = _CreateHost();
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<IAuditLogWriter<object>>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
@@ -405,32 +330,15 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
         page.Items.Should().ContainSingle().Which.Success.Should().BeFalse();
     }
 
-    private IHost _CreateHost()
+    private Task<IHost> _StartHostAsync()
     {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options => options.Schema = _Schema);
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        return builder.Build();
+        return PostgreSqlTestDatabase.StartHostAsync(fixture.ConnectionString, _Schema, cancellationToken: AbortToken);
     }
 
-    private async Task _DropSchemaAsync()
+    private Task<bool> _TableExistsAsync(string tableName)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand($"""DROP SCHEMA IF EXISTS "{_Schema}" CASCADE;""", connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
-
-    private async Task<bool> _TableExistsAsync(string tableName)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
+        return PostgreSqlTestDatabase.ScalarAsync<bool>(
+            fixture.ConnectionString,
             """
             SELECT EXISTS (
                 SELECT 1
@@ -438,29 +346,22 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
                 WHERE table_schema = @schema AND table_name = @table
             )
             """,
-            connection
+            [("schema", _Schema), ("table", tableName)],
+            AbortToken
         );
-        command.Parameters.AddWithValue("schema", _Schema);
-        command.Parameters.AddWithValue("table", tableName);
-
-        return (bool)(await command.ExecuteScalarAsync(AbortToken))!;
     }
 
-    private async Task<string> _JsonColumnTypeAsync(string columnName)
+    private Task<string> _JsonColumnTypeAsync(string columnName)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
+        return PostgreSqlTestDatabase.ScalarAsync<string>(
+            fixture.ConnectionString,
             """
             SELECT data_type
             FROM information_schema.columns
             WHERE table_schema = @schema AND table_name = 'audit_log_entries' AND column_name = @column
             """,
-            connection
+            [("schema", _Schema), ("column", columnName)],
+            AbortToken
         );
-        command.Parameters.AddWithValue("schema", _Schema);
-        command.Parameters.AddWithValue("column", columnName);
-
-        return (string)(await command.ExecuteScalarAsync(AbortToken))!;
     }
 }

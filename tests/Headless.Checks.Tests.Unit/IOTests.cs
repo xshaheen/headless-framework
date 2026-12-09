@@ -9,220 +9,115 @@ public sealed class IoTests
     [Fact]
     public void can_read_and_write_and_seek()
     {
-        // given
         using var stream = new MemoryStream();
 
-        // then
         Argument.CanRead(stream);
         Argument.CanWrite(stream);
         Argument.CanSeek(stream);
     }
 
     [Fact]
-    public void should_throw_for_stream_not_at_start_position_when_is_at_start_position()
+    public void should_throw_for_invalid_stream_state_and_capabilities()
     {
-        // given
         using var stream = new MemoryStream();
         stream.Write([0x01]);
         stream.Position = 1;
 
-        // when
-        var action = () => Argument.IsAtStartPosition(stream);
-
-        // then
-        action
+        ((Action)(() => Argument.IsAtStartPosition(stream)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage(
                 "The stream argument \"stream\" of type <MemoryStream must be at the starting position. (Actual Position 1) (Parameter 'stream')"
             );
-    }
 
-    [Fact]
-    public void should_throw_when_can_read_stream_cannot_be_read()
-    {
-        // given
-        using var stream = new NonReadableStream();
+        using var nonReadable = new NonReadableStream();
+        ((Action)(() => Argument.CanRead(nonReadable))).Should().ThrowExactly<ArgumentException>();
 
-        // when
-        var action = () => Argument.CanRead(stream);
+        using var nonWritable = new MemoryStream([], writable: false);
+        ((Action)(() => Argument.CanWrite(nonWritable))).Should().ThrowExactly<ArgumentException>();
 
-        // then
-        action.Should().ThrowExactly<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_can_write_stream_cannot_be_written()
-    {
-        // given
-        using var stream = new MemoryStream([], writable: false);
-
-        // when
-        var action = () => Argument.CanWrite(stream);
-
-        // then
-        action.Should().ThrowExactly<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_can_seek_stream_cannot_seek()
-    {
-        // given
-        using var stream = new NonSeekableStream();
-
-        // when
-        var action = () => Argument.CanSeek(stream);
-
-        // then
-        action
+        using var nonSeekable = new NonSeekableStream();
+        ((Action)(() => Argument.CanSeek(nonSeekable)))
             .Should()
             .ThrowExactly<ArgumentException>()
-            .WithMessage("Stream \"stream\" (NonSeekableStream) doesn't support seeking. (Parameter 'stream')");
-    }
-
-    // FileExists tests
-
-    [Fact]
-    public void should_return_path_when_file_exists_file_exists()
-    {
-        // given - use a file that always exists
-        var path = typeof(IoTests).Assembly.Location;
-
-        // when
-        var result = Argument.FileExists(path);
-
-        // then
-        result.Should().Be(path);
+            .WithMessage(
+                "Stream \"nonSeekable\" (NonSeekableStream) doesn't support seeking. (Parameter 'nonSeekable')"
+            );
     }
 
     [Fact]
-    public void should_throw_when_file_exists_file_does_not_exist()
+    public void should_return_path_when_file_or_directory_exists()
     {
-        // given
+        var filePath = typeof(IoTests).Assembly.Location;
+        var directoryPath = Path.GetTempPath();
+
+        Argument.FileExists(filePath).Should().Be(filePath);
+        Argument.DirectoryExists(directoryPath).Should().Be(directoryPath);
+    }
+
+    [Fact]
+    public void should_throw_when_file_does_not_exist()
+    {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "nonexistent.txt");
+        const string customMessage = "Custom file not found message";
 
-        // when
-        var action = () => Argument.FileExists(path);
-
-        // then
-        action
+        ((Action)(() => Argument.FileExists(path)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage($"The file \"path\" at path \"{path}\" does not exist. (Parameter 'path')");
+
+        ((Action)(() => Argument.FileExists(path, customMessage)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage($"{customMessage} (Parameter 'path')");
     }
 
     [Fact]
-    public void should_throw_for_null_path_when_file_exists()
+    public void should_throw_when_directory_does_not_exist()
     {
-        // given
-        const string? path = null;
-
-        // when
-        var action = () => Argument.FileExists(path);
-
-        // then
-        action.Should().ThrowExactly<ArgumentNullException>().WithParameterName("path");
-    }
-
-    [Fact]
-    public void should_throw_for_empty_path_when_file_exists()
-    {
-        // given
-        const string path = "";
-
-        // when
-        var action = () => Argument.FileExists(path);
-
-        // then
-        action.Should().ThrowExactly<ArgumentException>().WithParameterName("path");
-    }
-
-    [Fact]
-    public void should_use_custom_message_when_file_exists()
-    {
-        // given
-        const string path = "/nonexistent/file.txt";
-        const string customMessage = "Custom file not found message";
-
-        // when
-        var action = () => Argument.FileExists(path, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ArgumentException>().WithMessage($"{customMessage} (Parameter 'path')");
-    }
-
-    // DirectoryExists tests
-
-    [Fact]
-    public void should_return_path_when_directory_exists_directory_exists()
-    {
-        // given - use temp directory that always exists
-        var path = Path.GetTempPath();
-
-        // when
-        var result = Argument.DirectoryExists(path);
-
-        // then
-        result.Should().Be(path);
-    }
-
-    [Fact]
-    public void should_throw_when_directory_exists_directory_does_not_exist()
-    {
-        // given
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "nonexistent");
+        const string customMessage = "Custom directory not found message";
 
-        // when
-        var action = () => Argument.DirectoryExists(path);
-
-        // then
-        action
+        ((Action)(() => Argument.DirectoryExists(path)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage($"The directory \"path\" at path \"{path}\" does not exist. (Parameter 'path')");
+
+        ((Action)(() => Argument.DirectoryExists(path, customMessage)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage($"{customMessage} (Parameter 'path')");
     }
 
     [Fact]
-    public void should_throw_for_null_path_when_directory_exists()
+    public void should_throw_for_null_path_when_file_or_directory_exists()
     {
-        // given
         const string? path = null;
 
-        // when
-        var action = () => Argument.DirectoryExists(path);
-
-        // then
-        action.Should().ThrowExactly<ArgumentNullException>().WithParameterName("path");
+        ((Action)(() => Argument.FileExists(path)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("path");
+        ((Action)(() => Argument.DirectoryExists(path)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("path");
     }
 
     [Fact]
-    public void should_throw_for_empty_path_when_directory_exists()
+    public void should_throw_for_empty_path_when_file_or_directory_exists()
     {
-        // given
         const string path = "";
 
-        // when
-        var action = () => Argument.DirectoryExists(path);
-
-        // then
-        action.Should().ThrowExactly<ArgumentException>().WithParameterName("path");
+        ((Action)(() => Argument.FileExists(path)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithParameterName("path");
+        ((Action)(() => Argument.DirectoryExists(path)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithParameterName("path");
     }
-
-    [Fact]
-    public void should_use_custom_message_when_directory_exists()
-    {
-        // given
-        const string path = "/nonexistent/directory";
-        const string customMessage = "Custom directory not found message";
-
-        // when
-        var action = () => Argument.DirectoryExists(path, customMessage);
-
-        // then
-        action.Should().ThrowExactly<ArgumentException>().WithMessage($"{customMessage} (Parameter 'path')");
-    }
-
-    // Helper classes for testing
 
     private sealed class NonReadableStream : MemoryStream
     {

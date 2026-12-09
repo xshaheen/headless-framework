@@ -3,7 +3,6 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Headless.Context;
 using Headless.Coordination;
@@ -155,21 +154,17 @@ public static partial class JobsCoordinationFixtureExtensions
     /// becomes <c>"lease_expires_at"</c> on a snake_case backend and stays as written otherwise. Shared scenarios write
     /// their seed and probe SQL once, in the PascalCase the property names use, and run it on both backends.
     /// </summary>
-    public static string Sql(this IJobsCoordinationFixture fixture, string sql)
-    {
-        return fixture.NamingStyle is StorageNamingStyle.PascalCase
+    public static string Sql(this IJobsCoordinationFixture fixture, string sql) =>
+        fixture.NamingStyle is StorageNamingStyle.PascalCase
             ? sql
             : _QuotedPascalIdentifier.Replace(
                 sql,
                 match => "\"" + HeadlessStorageNaming.Apply(fixture.NamingStyle, match.Groups["name"].Value) + "\""
             );
-    }
 
     /// <summary>The name of a Jobs table on this backend, from its PascalCase default (<c>TimeJobs</c>).</summary>
-    public static string JobsTable(this IJobsCoordinationFixture fixture, string pascalTable)
-    {
-        return HeadlessStorageNaming.Apply(fixture.NamingStyle, pascalTable);
-    }
+    public static string JobsTable(this IJobsCoordinationFixture fixture, string pascalTable) =>
+        HeadlessStorageNaming.Apply(fixture.NamingStyle, pascalTable);
 
     [GeneratedRegex(
         "\"(?<name>[A-Z][A-Za-z0-9]*)\"",
@@ -227,9 +222,8 @@ public static partial class JobsCoordinationFixtureExtensions
         bool runBackgroundServices = false,
         bool fastMembership = false,
         Action<IServiceCollection>? configureServices = null
-    )
-    {
-        return _BuildHost<JobsDbContext>(
+    ) =>
+        _BuildHost<JobsDbContext>(
             fixture,
             nodeId,
             HeadlessStorageDefaults.Schema,
@@ -243,16 +237,14 @@ public static partial class JobsCoordinationFixtureExtensions
             runBackgroundServices: runBackgroundServices,
             configureServices: configureServices
         );
-    }
 
     /// <summary>
     /// Builds a host with a custom Jobs DbContext so provider SQL can be verified against renamed mappings. Mapping
     /// scenarios never wait for a node to die, so the host runs on the steady membership profile.
     /// </summary>
     public static IHost BuildMappedHost<TDbContext>(this IJobsCoordinationFixture fixture, string nodeId, string schema)
-        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
-    {
-        return _BuildHost<TDbContext>(
+        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity> =>
+        _BuildHost<TDbContext>(
             fixture,
             nodeId,
             schema,
@@ -260,7 +252,6 @@ public static partial class JobsCoordinationFixtureExtensions
             null,
             membershipTimings: SteadyMembershipTimings
         );
-    }
 
     /// <summary>
     /// Builds a host whose <em>real</em> Jobs DbContext carries <paramref name="interceptor" />, so a test can read
@@ -274,9 +265,8 @@ public static partial class JobsCoordinationFixtureExtensions
         IInterceptor interceptor,
         TimeSpan? leaseDuration = null,
         TimeProvider? timeProvider = null
-    )
-    {
-        return _BuildHost<JobsDbContext>(
+    ) =>
+        _BuildHost<JobsDbContext>(
             fixture,
             nodeId,
             HeadlessStorageDefaults.Schema,
@@ -287,21 +277,19 @@ public static partial class JobsCoordinationFixtureExtensions
             interceptor,
             membershipTimings: SteadyMembershipTimings
         );
-    }
 
-    private static IHost _BuildHost<TDbContext>(
+    private static HostApplicationBuilder _CreateBaseHostBuilder<TDbContext>(
         IJobsCoordinationFixture fixture,
         string nodeId,
         string schema,
         MembershipLostBehavior lostBehavior,
-        TimeProvider? timeProvider,
         TimeSpan? leaseDuration = null,
         bool useNativeClaims = true,
         IInterceptor? interceptor = null,
+        Action<DbContextOptionsBuilder>? configureDbOptions = null,
         Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
         (TimeSpan Heartbeat, TimeSpan Suspicion, TimeSpan Dead, TimeSpan DeadRetention)? membershipTimings = null,
-        bool runBackgroundServices = false,
-        Action<IServiceCollection>? configureServices = null
+        bool runBackgroundServices = false
     )
         where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
     {
@@ -355,6 +343,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 ef.UseJobsDbContext<TDbContext>(db =>
                 {
                     fixture.ConfigureStore(db);
+                    configureDbOptions?.Invoke(db);
                     if (interceptor is not null)
                     {
                         db.AddInterceptors(interceptor);
@@ -366,6 +355,38 @@ public static partial class JobsCoordinationFixtureExtensions
                 }
             });
         });
+
+        return builder;
+    }
+
+    private static IHost _BuildHost<TDbContext>(
+        IJobsCoordinationFixture fixture,
+        string nodeId,
+        string schema,
+        MembershipLostBehavior lostBehavior,
+        TimeProvider? timeProvider,
+        TimeSpan? leaseDuration = null,
+        bool useNativeClaims = true,
+        IInterceptor? interceptor = null,
+        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        (TimeSpan Heartbeat, TimeSpan Suspicion, TimeSpan Dead, TimeSpan DeadRetention)? membershipTimings = null,
+        bool runBackgroundServices = false,
+        Action<IServiceCollection>? configureServices = null
+    )
+        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+    {
+        var builder = _CreateBaseHostBuilder<TDbContext>(
+            fixture,
+            nodeId,
+            schema,
+            lostBehavior,
+            leaseDuration,
+            useNativeClaims,
+            interceptor,
+            configureJobs: configureJobs,
+            membershipTimings: membershipTimings,
+            runBackgroundServices: runBackgroundServices
+        );
 
         // Lets a test inject a deliberately skewed clock to prove the EF lease-expiry path reads the DB clock, not
         // this node's TimeProvider (#316 clock-skew). Registered last so it wins over the framework's default.
@@ -472,42 +493,18 @@ public static partial class JobsCoordinationFixtureExtensions
     )
         where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
     {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-
-        builder.Services.AddHeadlessHostIdentity(options => options.HostName = nodeId);
-        builder.Services.AddHeadlessCoordination(setup =>
-        {
-            fixture.ConfigureCoordination(setup);
-            setup.Configure(options =>
-            {
-                // No enqueue scenario waits for a node to die, so these hosts run the steady profile: on the
-                // second-scale one, a heartbeat stalled past 1.2 s by a loaded run declares the live node Dead, the
-                // store rejects its identity, and the node self-fences and stops the host while it is still starting.
-                options.ClusterName = ClusterName;
-                options.HeartbeatInterval = SteadyMembershipTimings.Heartbeat;
-                options.SuspicionThreshold = SteadyMembershipTimings.Suspicion;
-                options.DeadThreshold = SteadyMembershipTimings.Dead;
-                options.DeadRetentionWindow = SteadyMembershipTimings.DeadRetention;
-                // Fence at DeadThreshold, where these hosts fenced before the margin existed: these hosts exercise
-                // claims and stamping, not the margin.
-                options.SelfFenceMargin = TimeSpan.Zero;
-            });
-        });
-
-        builder.Services.AddHeadlessJobs(options =>
-        {
-            options.DisableBackgroundServices();
-            options.AddModule<CoordinatedJobsModule>();
-            options.ConfigureStorage(storage => storage.Schema = schema);
-            options.UseEntityFramework(ef =>
-                ef.UseJobsDbContext<TDbContext>(db =>
-                {
-                    fixture.ConfigureStore(db);
-                    configureOptions?.Invoke(db);
-                })
-            );
-        });
+        // No enqueue scenario waits for a node to die, so these hosts run the steady profile: on the second-scale one,
+        // a heartbeat stalled past 1.2 s by a loaded run declares the live node Dead, the store rejects its identity,
+        // and the node self-fences and stops the host while it is still starting.
+        var builder = _CreateBaseHostBuilder<TDbContext>(
+            fixture,
+            nodeId,
+            schema,
+            MembershipLostBehavior.StopMembershipOnly,
+            useNativeClaims: false,
+            configureDbOptions: configureOptions,
+            membershipTimings: SteadyMembershipTimings
+        );
 
         if (sideEffectsProbe is not null)
         {
@@ -549,18 +546,345 @@ public static partial class JobsCoordinationFixtureExtensions
         return builder.Build();
     }
 
-    /// <summary>Creates the atomicity probe table (outside any coordinated transaction) and clears its rows.</summary>
-    public static async Task CreateProbeTableAsync(
+    /// <summary>Resets the database, builds a host, creates the Jobs schema, and starts it, returning an auto-stopping handle.</summary>
+    public static Task<StartedJobsHost> StartHostAsync(
         this IJobsCoordinationFixture fixture,
+        string nodeId,
+        CancellationToken cancellationToken
+    ) => fixture.StartHostAsync(nodeId, resetDatabase: true, cancellationToken: cancellationToken);
+
+    /// <summary>Builds and optionally resets, creates schema, starts, and prepares a Jobs host handle that stops and disposes on <c>await using</c>.</summary>
+    public static Task<StartedJobsHost> StartHostAsync(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        bool resetDatabase = true,
+        bool createSchema = true,
+        bool start = true,
+        bool waitForStampOwner = false,
+        bool stopBackgroundRecovery = false,
+        MembershipLostBehavior lostBehavior = MembershipLostBehavior.StopMembershipOnly,
+        TimeProvider? timeProvider = null,
+        TimeSpan? leaseDuration = null,
+        bool useNativeClaims = true,
+        IInterceptor? interceptor = null,
+        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null,
+        bool runBackgroundServices = false,
+        bool fastMembership = false,
+        Action<IServiceCollection>? configureServices = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        _BootstrapHostAsync<JobsDbContext>(
+            fixture,
+            () =>
+                fixture.BuildHost(
+                    nodeId,
+                    lostBehavior,
+                    timeProvider,
+                    leaseDuration,
+                    useNativeClaims,
+                    interceptor,
+                    configureJobs,
+                    runBackgroundServices,
+                    fastMembership,
+                    configureServices
+                ),
+            resetDatabase,
+            createSchema,
+            start,
+            waitForStampOwner,
+            stopBackgroundRecovery,
+            cancellationToken
+        );
+
+    /// <summary>Starts an additional peer or restarted host against the already-reset database and existing schema.</summary>
+    public static Task<StartedJobsHost> StartPeerHostAsync(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        CancellationToken cancellationToken
+    ) =>
+        fixture.StartHostAsync(nodeId, resetDatabase: false, createSchema: false, cancellationToken: cancellationToken);
+
+    /// <summary>Starts an additional peer or restarted host with custom options against the existing schema.</summary>
+    public static Task<StartedJobsHost> StartPeerHostAsync(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        bool start = true,
+        bool waitForStampOwner = false,
+        bool useNativeClaims = true,
+        bool fastMembership = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        fixture.StartHostAsync(
+            nodeId,
+            resetDatabase: false,
+            createSchema: false,
+            start: start,
+            waitForStampOwner: waitForStampOwner,
+            useNativeClaims: useNativeClaims,
+            fastMembership: fastMembership,
+            cancellationToken: cancellationToken
+        );
+
+    /// <summary>Resets the database, builds a mapped host for <typeparamref name="TDbContext" />, creates its schema, and starts it.</summary>
+    public static Task<StartedJobsHost> StartMappedHostAsync<TDbContext>(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        string schema,
+        CancellationToken cancellationToken
+    )
+        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity> =>
+        _BootstrapHostAsync<TDbContext>(
+            fixture,
+            () => fixture.BuildMappedHost<TDbContext>(nodeId, schema),
+            resetDatabase: true,
+            createSchema: true,
+            start: true,
+            waitForStampOwner: false,
+            stopBackgroundRecovery: false,
+            cancellationToken: cancellationToken
+        );
+
+    /// <summary>Builds and optionally starts an intercepted host whose EF commands are observed by <paramref name="interceptor" />.</summary>
+    public static Task<StartedJobsHost> StartInterceptedHostAsync(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        IInterceptor interceptor,
+        TimeSpan? leaseDuration = null,
+        TimeProvider? timeProvider = null,
+        bool resetDatabase = true,
+        bool createSchema = true,
+        bool start = true,
+        CancellationToken cancellationToken = default
+    ) =>
+        _BootstrapHostAsync<JobsDbContext>(
+            fixture,
+            () => fixture.BuildInterceptedHost(nodeId, interceptor, leaseDuration, timeProvider),
+            resetDatabase,
+            createSchema,
+            start,
+            waitForStampOwner: false,
+            stopBackgroundRecovery: false,
+            cancellationToken
+        );
+
+    /// <summary>Resets the database, builds and starts a coordinated-enqueue host, optionally creating the probe table.</summary>
+    internal static async Task<StartedJobsHost> StartCoordinatedEnqueueHostAsync(
+        this IJobsCoordinationFixture fixture,
+        string nodeId,
+        bool createProbeTable = false,
+        bool includeMessaging = false,
+        JobsSideEffectsProbe? sideEffectsProbe = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var handle = await _BootstrapHostAsync<JobsDbContext>(
+            fixture,
+            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
+            resetDatabase: true,
+            createSchema: true,
+            start: true,
+            waitForStampOwner: false,
+            stopBackgroundRecovery: false,
+            cancellationToken: cancellationToken
+        );
+        if (!createProbeTable)
+        {
+            return handle;
+        }
+
+        try
+        {
+            await fixture.CreateProbeTableAsync(cancellationToken);
+            return handle;
+        }
+        catch
+        {
+            await handle.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<StartedJobsHost> _BootstrapHostAsync<TDbContext>(
+        IJobsCoordinationFixture fixture,
+        Func<IHost> buildHost,
+        bool resetDatabase,
+        bool createSchema,
+        bool start,
+        bool waitForStampOwner,
+        bool stopBackgroundRecovery,
+        CancellationToken cancellationToken
+    )
+        where TDbContext : DbContext
+    {
+        if (resetDatabase)
+        {
+            await fixture.ResetDatabaseAsync(cancellationToken);
+        }
+
+        var handle = new StartedJobsHost(buildHost(), started: false);
+        try
+        {
+            if (createSchema)
+            {
+                await CreateJobsSchemaAsync<TDbContext>(handle.Host, cancellationToken);
+            }
+
+            if (start)
+            {
+                await handle.Host.StartAsync(cancellationToken);
+                handle.MarkStarted();
+            }
+
+            if (stopBackgroundRecovery)
+            {
+                foreach (var service in handle.Services.GetServices<IHostedService>())
+                {
+                    if (service is IDeadOwnerRecoveryBridge)
+                    {
+                        await service.StopAsync(cancellationToken);
+                    }
+                }
+            }
+
+            if (waitForStampOwner)
+            {
+                await WaitForStampOwnerAsync(handle.Host, cancellationToken);
+            }
+
+            return handle;
+        }
+        catch
+        {
+            await handle.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Executes a provider-adapted SQL statement (double-quoted PascalCase identifiers adapted via <see cref="Sql" />).</summary>
+    public static Task<int> ExecuteSqlAsync(
+        this IJobsCoordinationFixture fixture,
+        string sql,
+        CancellationToken cancellationToken,
+        params (string Name, object? Value)[] parameters
+    ) =>
+        _WithCommandAsync(
+            fixture,
+            fixture.Sql(sql),
+            static (cmd, ct) => cmd.ExecuteNonQueryAsync(ct),
+            parameters,
+            cancellationToken
+        );
+
+    /// <summary>Reads the store's current UTC instant on a fresh connection.</summary>
+    public static async Task<DateTime> ReadStoreUtcNowAsync(
+        this IJobsCoordinationFixture fixture,
+        CancellationToken cancellationToken
+    ) =>
+        await _ExecuteScalarRawAsync(fixture, $"SELECT {fixture.UtcNowSqlExpression};", cancellationToken) switch
+        {
+            DateTimeOffset instant => instant.UtcDateTime,
+            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
+            _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
+        };
+
+    /// <summary>Reads a single row from a provider-adapted SQL query, throwing when no row matches.</summary>
+    public static Task<T> QuerySingleRowAsync<T>(
+        this IJobsCoordinationFixture fixture,
+        string sql,
+        Func<DbDataReader, CancellationToken, Task<T>> map,
+        string notFoundMessage,
+        CancellationToken cancellationToken,
+        params (string Name, object? Value)[] parameters
+    ) =>
+        _WithCommandAsync(
+            fixture,
+            fixture.Sql(sql),
+            async (command, ct) =>
+            {
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                if (!await reader.ReadAsync(ct))
+                {
+                    throw new InvalidOperationException(notFoundMessage);
+                }
+
+                return await map(reader, ct);
+            },
+            parameters,
+            cancellationToken
+        );
+
+    /// <summary>Reads all rows from a provider-adapted SQL query.</summary>
+    public static Task<List<T>> QueryRowsAsync<T>(
+        this IJobsCoordinationFixture fixture,
+        string sql,
+        Func<DbDataReader, CancellationToken, Task<T>> map,
+        CancellationToken cancellationToken,
+        params (string Name, object? Value)[] parameters
+    ) =>
+        _WithCommandAsync(
+            fixture,
+            fixture.Sql(sql),
+            async (command, ct) =>
+            {
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                var rows = new List<T>();
+                while (await reader.ReadAsync(ct))
+                {
+                    rows.Add(await map(reader, ct));
+                }
+
+                return rows;
+            },
+            parameters,
+            cancellationToken
+        );
+
+    private static Task<int> _ExecuteNonQueryRawAsync(
+        IJobsCoordinationFixture fixture,
+        string sql,
+        CancellationToken cancellationToken,
+        params (string Name, object? Value)[] parameters
+    ) =>
+        _WithCommandAsync(
+            fixture,
+            sql,
+            static (cmd, ct) => cmd.ExecuteNonQueryAsync(ct),
+            parameters,
+            cancellationToken
+        );
+
+    private static Task<object?> _ExecuteScalarRawAsync(
+        IJobsCoordinationFixture fixture,
+        string sql,
+        CancellationToken cancellationToken,
+        params (string Name, object? Value)[] parameters
+    ) => _WithCommandAsync(fixture, sql, static (cmd, ct) => cmd.ExecuteScalarAsync(ct), parameters, cancellationToken);
+
+    private static async Task<T> _WithCommandAsync<T>(
+        IJobsCoordinationFixture fixture,
+        string sql,
+        Func<DbCommand, CancellationToken, Task<T>> execute,
+        (string Name, object? Value)[] parameters,
         CancellationToken cancellationToken
     )
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = fixture.CreateProbeTableSql;
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            AddParameter(command, name, value);
+        }
+
+        return await execute(command, cancellationToken);
     }
+
+    /// <summary>Creates the atomicity probe table (outside any coordinated transaction) and clears its rows.</summary>
+    public static Task CreateProbeTableAsync(
+        this IJobsCoordinationFixture fixture,
+        CancellationToken cancellationToken
+    ) => _ExecuteNonQueryRawAsync(fixture, fixture.CreateProbeTableSql, cancellationToken);
 
     /// <summary>Inserts one probe row inside the supplied coordinated transaction (a stand-in domain write).</summary>
     public static async Task InsertProbeRowAsync(
@@ -579,41 +903,25 @@ public static partial class JobsCoordinationFixtureExtensions
     public static Task<int> CountProbeRowsAsync(
         this IJobsCoordinationFixture fixture,
         CancellationToken cancellationToken
-    )
-    {
-        return _CountAsync(fixture, "SELECT COUNT(*) FROM jobs_probe;", cancellationToken);
-    }
+    ) => _CountAsync(fixture, "SELECT COUNT(*) FROM jobs_probe;", cancellationToken);
 
     /// <summary>Counts TimeJob rows on an independent connection (observes committed state only).</summary>
     public static Task<int> CountTimeJobsAsync(
         this IJobsCoordinationFixture fixture,
         CancellationToken cancellationToken
-    )
-    {
-        return _CountAsync(fixture, $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable};", cancellationToken);
-    }
+    ) => _CountAsync(fixture, $"SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable};", cancellationToken);
 
     /// <summary>Counts CronJob rows on an independent connection (observes committed state only).</summary>
     public static Task<int> CountCronJobsAsync(
         this IJobsCoordinationFixture fixture,
         CancellationToken cancellationToken
-    )
-    {
-        return _CountAsync(fixture, $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobsTable};", cancellationToken);
-    }
+    ) => _CountAsync(fixture, $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobsTable};", cancellationToken);
 
     /// <summary>Counts CronJobOccurrence rows on an independent connection.</summary>
     public static Task<int> CountCronOccurrencesAsync(
         this IJobsCoordinationFixture fixture,
         CancellationToken cancellationToken
-    )
-    {
-        return _CountAsync(
-            fixture,
-            $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobOccurrencesTable};",
-            cancellationToken
-        );
-    }
+    ) => _CountAsync(fixture, $"SELECT COUNT(*) FROM {fixture.QualifiedCronJobOccurrencesTable};", cancellationToken);
 
     /// <summary>Counts published outbox rows on an independent connection (observes committed state only).</summary>
     public static Task<int> CountPublishedMessagesAsync(
@@ -641,14 +949,13 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText =
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = @schema AND table_name = @table;";
-        AddParameter(command, "@schema", schema);
-        AddParameter(command, "@table", fixture.JobsTable(table));
-        var scalar = await command.ExecuteScalarAsync(cancellationToken);
+        var scalar = await _ExecuteScalarRawAsync(
+            fixture,
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = @schema AND table_name = @table;",
+            cancellationToken,
+            ("@schema", schema),
+            ("@table", fixture.JobsTable(table))
+        );
 
         return Convert.ToInt32(scalar, CultureInfo.InvariantCulture) > 0;
     }
@@ -662,14 +969,12 @@ public static partial class JobsCoordinationFixtureExtensions
         string schema,
         string table,
         CancellationToken cancellationToken
-    )
-    {
-        return _CountAsync(
+    ) =>
+        _CountAsync(
             fixture,
             $"SELECT COUNT(*) FROM {fixture.QualifyTable(schema, fixture.JobsTable(table))};",
             cancellationToken
         );
-    }
 
     private static async Task<int> _CountAsync(
         IJobsCoordinationFixture fixture,
@@ -677,12 +982,7 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        var scalar = await command.ExecuteScalarAsync(cancellationToken);
-
+        var scalar = await _ExecuteScalarRawAsync(fixture, sql, cancellationToken);
         return Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
     }
 
@@ -690,10 +990,8 @@ public static partial class JobsCoordinationFixtureExtensions
     /// Creates the Jobs tables in the (already-existing) container database. <c>EnsureCreated</c> is a no-op
     /// against an existing database, so we drive the relational creator directly to emit the schema + tables.
     /// </summary>
-    public static async Task CreateJobsSchemaAsync(IHost host, CancellationToken cancellationToken)
-    {
-        await CreateJobsSchemaAsync<JobsDbContext>(host, cancellationToken);
-    }
+    public static Task CreateJobsSchemaAsync(IHost host, CancellationToken cancellationToken) =>
+        CreateJobsSchemaAsync<JobsDbContext>(host, cancellationToken);
 
     /// <summary>
     /// Waits until the started host's node holds a stamp owner. A claim returns nothing, without opening a transaction,
@@ -724,24 +1022,15 @@ public static partial class JobsCoordinationFixtureExtensions
     }
 
     /// <summary>Drops every Jobs and Coordination table so each test starts from an empty database.</summary>
-    public static async Task ResetDatabaseAsync(
-        this IJobsCoordinationFixture fixture,
-        CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.ResetSql;
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
+    public static Task ResetDatabaseAsync(this IJobsCoordinationFixture fixture, CancellationToken cancellationToken) =>
+        _ExecuteNonQueryRawAsync(fixture, fixture.ResetSql, cancellationToken);
 
     /// <summary>Inserts a TimeJob row with an exact status/owner — bypasses the entity's internal setters.</summary>
     /// <remarks>
     /// <paramref name="ownerId"/> and <paramref name="lockedUntil"/> map onto the lease as <see cref="SeedLease"/>
     /// describes; every held row is seeded at generation 1.
     /// </remarks>
-    public static async Task SeedTimeJobAsync(
+    public static Task SeedTimeJobAsync(
         this IJobsCoordinationFixture fixture,
         Guid id,
         string function,
@@ -753,25 +1042,23 @@ public static partial class JobsCoordinationFixtureExtensions
         DateTime? executionTime = null
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
+        // Status and OnNodeDeath persist as enum names (HasConversion<string>), so seed the names, not ordinals.
+        var lease = SeedLease((JobStatus)status, ownerId, lockedUntil);
+        return fixture.ExecuteSqlAsync(
             $"INSERT INTO {fixture.QualifiedTimeJobsTable} ({_InsertColumns}, \"ContractVersion\", \"ExecutionTime\") "
                 + "VALUES (@id, @function, @function, @status, "
                 + $"{fixture.UtcNowSqlExpression}, {fixture.UtcNowSqlExpression}, 0, 0, 0, @onNodeDeath, {_LeaseValues}, '1', "
-                + "@executionTime);"
+                + "@executionTime);",
+            cancellationToken,
+            [
+                ("@id", id),
+                ("@function", function),
+                ("@status", ((JobStatus)status).ToString()),
+                ("@onNodeDeath", onNodeDeath.ToString()),
+                .. _LeaseParameters(lease),
+                ("@executionTime", executionTime),
+            ]
         );
-
-        // Status and OnNodeDeath persist as enum names (HasConversion<string>), so seed the names, not ordinals.
-        AddParameter(command, "@id", id);
-        AddParameter(command, "@function", function);
-        AddParameter(command, "@status", ((JobStatus)status).ToString());
-        AddParameter(command, "@onNodeDeath", onNodeDeath.ToString());
-        _AddLeaseParameters(command, SeedLease((JobStatus)status, ownerId, lockedUntil));
-        AddParameter(command, "@executionTime", (object?)executionTime ?? DBNull.Value);
-
-        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Inserts a CronJob row with an explicit node-death policy (FK target for seeded occurrences).</summary>
@@ -800,7 +1087,7 @@ public static partial class JobsCoordinationFixtureExtensions
     /// <c>timestamptz</c> column. Read the resulting values back with <see cref="ReadCronSchedulePositionAsync"/>.
     /// </para>
     /// </remarks>
-    public static async Task SeedCronJobAsync(
+    public static Task SeedCronJobAsync(
         this IJobsCoordinationFixture fixture,
         Guid id,
         string function,
@@ -813,59 +1100,47 @@ public static partial class JobsCoordinationFixtureExtensions
         int nextDueOffsetSeconds = 60,
         CronOverlapPolicy onOverlap = CronOverlapPolicy.Allow,
         string? initIdentifier = null
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-
-        command.CommandText = fixture.Sql(
+    ) =>
+        fixture.ExecuteSqlAsync(
             $"INSERT INTO {fixture.QualifiedCronJobsTable} ({_CronInsertColumns}, \"ContractVersion\", \"OnOverlap\", \"InitIdentifier\") "
                 + "VALUES (@id, @function, @function, @expression, @timeZoneId, @isPaused, @scheduleRevision, 0, "
                 + $"{fixture.UtcNowSqlExpression}, {fixture.UtcNowSqlExpression}, @onNodeDeath, "
                 + $"{fixture.UtcNowOffsetSqlExpression(reconciledThroughOffsetSeconds)}, "
                 + $"{fixture.UtcNowOffsetSqlExpression(nextDueOffsetSeconds)}, "
-                + "@missedRunGraceSeconds, @onMissedRun, '1', @onOverlap, @initIdentifier);"
+                + "@missedRunGraceSeconds, @onMissedRun, '1', @onOverlap, @initIdentifier);",
+            cancellationToken,
+            ("@initIdentifier", initIdentifier),
+            ("@id", id),
+            ("@function", function),
+            ("@expression", expression),
+            ("@timeZoneId", null),
+            ("@isPaused", isPaused),
+            ("@scheduleRevision", scheduleRevision),
+            ("@onNodeDeath", onNodeDeath.ToString()),
+            ("@missedRunGraceSeconds", 0),
+            ("@onMissedRun", nameof(MissedRunPolicy.Coalesce)),
+            ("@onOverlap", onOverlap.ToString())
         );
-        AddParameter(command, "@initIdentifier", (object?)initIdentifier ?? DBNull.Value);
-
-        AddParameter(command, "@id", id);
-        AddParameter(command, "@function", function);
-        AddParameter(command, "@expression", expression);
-        AddParameter(command, "@timeZoneId", DBNull.Value);
-        AddParameter(command, "@isPaused", isPaused);
-        AddParameter(command, "@scheduleRevision", scheduleRevision);
-        AddParameter(command, "@onNodeDeath", onNodeDeath.ToString());
-        AddParameter(command, "@missedRunGraceSeconds", 0);
-        AddParameter(command, "@onMissedRun", nameof(MissedRunPolicy.Coalesce));
-        AddParameter(command, "@onOverlap", onOverlap.ToString());
-
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
 
     /// <summary>Reads back a definition's persisted schedule position, bypassing the entity's internal setters.</summary>
-    public static async Task<CronSchedulePosition> ReadCronSchedulePositionAsync(
+    public static Task<CronSchedulePosition> ReadCronSchedulePositionAsync(
         this IJobsCoordinationFixture fixture,
         Guid cronJobId,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"SELECT \"ReconciledThroughUtc\", \"NextDueUtc\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;"
+    ) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT \"ReconciledThroughUtc\", \"NextDueUtc\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;",
+            static (reader, _) =>
+                Task.FromResult(
+                    new CronSchedulePosition(
+                        DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                        DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)
+                    )
+                ),
+            "the seeded cron definition must exist",
+            cancellationToken,
+            ("@id", cronJobId)
         );
-        AddParameter(command, "@id", cronJobId);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        (await reader.ReadAsync(cancellationToken)).Should().BeTrue("the seeded cron definition must exist");
-
-        return new CronSchedulePosition(
-            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
-            DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)
-        );
-    }
 
     /// <summary>
     /// Inserts a CronJobOccurrence row with an exact status/owner/lease — bypasses the entity's internal setters.
@@ -1016,25 +1291,18 @@ public static partial class JobsCoordinationFixtureExtensions
     }
 
     /// <summary>Reads back a CronJobOccurrence's raw status string and typed disposition for assertions.</summary>
-    public static async Task<(string Status, string Disposition)> ReadCronOccurrenceDispositionAsync(
+    public static Task<(string Status, string Disposition)> ReadCronOccurrenceDispositionAsync(
         this IJobsCoordinationFixture fixture,
         Guid id,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"SELECT \"Status\", \"Disposition\" FROM {fixture.QualifiedCronJobOccurrencesTable} WHERE \"Id\" = @id;"
+    ) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT \"Status\", \"Disposition\" FROM {fixture.QualifiedCronJobOccurrencesTable} WHERE \"Id\" = @id;",
+            static (reader, _) => Task.FromResult((reader.GetString(0), reader.GetString(1))),
+            "the seeded cron occurrence must exist",
+            cancellationToken,
+            ("@id", id)
         );
-        AddParameter(command, "@id", id);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        (await reader.ReadAsync(cancellationToken)).Should().BeTrue("the seeded cron occurrence must exist");
-
-        return (reader.GetString(0), reader.GetString(1));
-    }
 
     /// <summary>
     /// Reads back a CronJobOccurrence's status and the holder of its lease while the lease is Active, for asserting
@@ -1073,10 +1341,7 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         Guid id,
         CancellationToken cancellationToken
-    )
-    {
-        return fixture._ReadClaimTimestampsAsync(fixture.QualifiedCronJobOccurrencesTable, id, cancellationToken);
-    }
+    ) => fixture._ReadClaimTimestampsAsync(fixture.QualifiedCronJobOccurrencesTable, id, cancellationToken);
 
     /// <summary>
     /// Reads back a TimeJob's status and the holder of its lease while the lease is Active (see
@@ -1097,37 +1362,28 @@ public static partial class JobsCoordinationFixtureExtensions
     /// rows end the lease but keep its holder; MarkFailed sets <c>ExceptionMessage</c>, Skip sets
     /// <c>SkippedReason</c>).
     /// </summary>
-    public static async Task<(
+    public static Task<(
         int Status,
         RowLeaseSnapshot Lease,
         string? ExceptionMessage,
         string? SkippedReason
-    )> ReadTimeJobDetailAsync(this IJobsCoordinationFixture fixture, Guid id, CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
+    )> ReadTimeJobDetailAsync(this IJobsCoordinationFixture fixture, Guid id, CancellationToken cancellationToken) =>
+        fixture.QuerySingleRowAsync(
             $"SELECT \"Status\", {LeaseColumnList}, \"ExceptionMessage\", \"SkippedReason\" "
-                + $"FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"
+                + $"FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;",
+            static async (reader, ct) =>
+            {
+                // Status persists as its enum name; parse back to the ordinal the callers assert against.
+                var status = (int)Enum.Parse<JobStatus>(reader.GetString(0));
+                var lease = await ReadLeaseAsync(reader, 1, ct);
+                var exceptionMessage = await reader.IsDBNullAsync(6, ct) ? null : reader.GetString(6);
+                var skippedReason = await reader.IsDBNullAsync(7, ct) ? null : reader.GetString(7);
+                return (status, lease, exceptionMessage, skippedReason);
+            },
+            $"TimeJob {id} not found.",
+            cancellationToken,
+            ("@id", id)
         );
-        AddParameter(command, "@id", id);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException($"TimeJob {id} not found.");
-        }
-
-        // Status persists as its enum name; parse back to the ordinal the callers assert against.
-        var status = (int)Enum.Parse<JobStatus>(reader.GetString(0));
-        var lease = await ReadLeaseAsync(reader, 1, cancellationToken);
-        var exceptionMessage = await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6);
-        var skippedReason = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7);
-
-        return (status, lease, exceptionMessage, skippedReason);
-    }
 
     /// <summary>Reads a TimeJob's persisted RetryCount — for asserting crash-durable budget consumption.</summary>
     public static async Task<int> ReadTimeJobRetryCountAsync(
@@ -1136,16 +1392,13 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"SELECT \"RetryCount\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"
-        );
-        AddParameter(command, "@id", id);
         var result =
-            await command.ExecuteScalarAsync(cancellationToken)
-            ?? throw new InvalidOperationException($"TimeJob {id} not found.");
+            await _ExecuteScalarRawAsync(
+                fixture,
+                fixture.Sql($"SELECT \"RetryCount\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"),
+                cancellationToken,
+                ("@id", id)
+            ) ?? throw new InvalidOperationException($"TimeJob {id} not found.");
         return Convert.ToInt32(result, CultureInfo.InvariantCulture);
     }
 
@@ -1154,16 +1407,11 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         Guid id,
         CancellationToken cancellationToken
-    )
-    {
-        return fixture._ReadClaimTimestampsAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
-    }
+    ) => fixture._ReadClaimTimestampsAsync(fixture.QualifiedTimeJobsTable, id, cancellationToken);
 
     /// <summary>The holder of <paramref name="lease"/> while it is Active, else <see langword="null"/>.</summary>
-    public static string? ActiveHolder(RowLeaseSnapshot lease)
-    {
-        return lease.State == RowLeaseState.Active ? lease.Holder : null;
-    }
+    public static string? ActiveHolder(RowLeaseSnapshot lease) =>
+        lease.State == RowLeaseState.Active ? lease.Holder : null;
 
     /// <summary>
     /// Overwrites a row's lease columns, so a scenario can stage a takeover (a peer at a later generation) or a lapsed
@@ -1177,18 +1425,14 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
+        var affected = await fixture.ExecuteSqlAsync(
             $"UPDATE {table} SET \"LeaseGeneration\" = @leaseGeneration, \"LeaseState\" = @leaseState, "
                 + "\"LeaseExpiresAt\" = @leaseExpiresAt, \"LeaseHolder\" = @leaseHolder, "
-                + "\"LeaseTakeoverCount\" = @leaseTakeoverCount WHERE \"Id\" = @id;"
+                + "\"LeaseTakeoverCount\" = @leaseTakeoverCount WHERE \"Id\" = @id;",
+            cancellationToken,
+            [.. _LeaseParameters(lease), ("@id", id)]
         );
-        _AddLeaseParameters(command, lease);
-        AddParameter(command, "@id", id);
-
-        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1, $"row {id} exists in {table}");
+        affected.Should().Be(1, $"row {id} exists in {table}");
     }
 
     /// <summary>
@@ -1218,61 +1462,43 @@ public static partial class JobsCoordinationFixtureExtensions
 
     private static readonly DateTimeOffset _LapsedLeaseExpiry = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    private static DateTimeOffset _AsUtcOffset(DateTime value)
-    {
-        return new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc));
-    }
+    private static DateTimeOffset _AsUtcOffset(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
-    private static async Task<(int Status, RowLeaseSnapshot Lease)> _ReadRowAsync(
+    private static Task<(int Status, RowLeaseSnapshot Lease)> _ReadRowAsync(
         this IJobsCoordinationFixture fixture,
         string table,
         Guid id,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql($"SELECT \"Status\", {LeaseColumnList} FROM {table} WHERE \"Id\" = @id;");
-        AddParameter(command, "@id", id);
+    ) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT \"Status\", {LeaseColumnList} FROM {table} WHERE \"Id\" = @id;",
+            static async (reader, ct) =>
+                ((int)Enum.Parse<JobStatus>(reader.GetString(0)), await ReadLeaseAsync(reader, 1, ct)),
+            $"Row {id} not found in {table}.",
+            cancellationToken,
+            ("@id", id)
+        );
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException($"Row {id} not found in {table}.");
-        }
-
-        var status = (int)Enum.Parse<JobStatus>(reader.GetString(0));
-
-        return (status, await ReadLeaseAsync(reader, 1, cancellationToken));
-    }
-
-    private static async Task<(DateTimeOffset? ExpiresAt, DateTimeOffset UpdatedAt)> _ReadClaimTimestampsAsync(
+    private static Task<(DateTimeOffset? ExpiresAt, DateTimeOffset UpdatedAt)> _ReadClaimTimestampsAsync(
         this IJobsCoordinationFixture fixture,
         string table,
         Guid id,
         CancellationToken cancellationToken
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql($"SELECT \"LeaseExpiresAt\", \"UpdatedAt\" FROM {table} WHERE \"Id\" = @id;");
-        AddParameter(command, "@id", id);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException($"Row {id} not found in {table}.");
-        }
-
-        var expiresAt = await reader.IsDBNullAsync(0, cancellationToken)
-            ? (DateTimeOffset?)null
-            : await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
-        var updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
-        return (expiresAt, updatedAt);
-    }
+    ) =>
+        fixture.QuerySingleRowAsync(
+            $"SELECT \"LeaseExpiresAt\", \"UpdatedAt\" FROM {table} WHERE \"Id\" = @id;",
+            static async (reader, ct) =>
+            {
+                var expiresAt = await reader.IsDBNullAsync(0, ct)
+                    ? (DateTimeOffset?)null
+                    : await reader.GetFieldValueAsync<DateTimeOffset>(0, ct);
+                var updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, ct);
+                return (expiresAt, updatedAt);
+            },
+            $"Row {id} not found in {table}.",
+            cancellationToken,
+            ("@id", id)
+        );
 
     /// <summary>Reads the five lease columns, in <see cref="LeaseColumnList"/> order, starting at <paramref name="ordinal"/>.</summary>
     internal static async Task<RowLeaseSnapshot> ReadLeaseAsync(
@@ -1292,13 +1518,21 @@ public static partial class JobsCoordinationFixtureExtensions
         return new RowLeaseSnapshot(generation, state, expiresAt, holder, takeovers);
     }
 
+    private static (string Name, object? Value)[] _LeaseParameters(RowLeaseSnapshot lease) =>
+        [
+            ("@leaseGeneration", lease.Generation),
+            ("@leaseState", (short)lease.State),
+            ("@leaseExpiresAt", lease.ExpiresAt),
+            ("@leaseHolder", lease.Holder),
+            ("@leaseTakeoverCount", lease.TakeoverCount),
+        ];
+
     private static void _AddLeaseParameters(DbCommand command, RowLeaseSnapshot lease)
     {
-        AddParameter(command, "@leaseGeneration", lease.Generation);
-        AddParameter(command, "@leaseState", (short)lease.State);
-        AddParameter(command, "@leaseExpiresAt", (object?)lease.ExpiresAt ?? DBNull.Value);
-        AddParameter(command, "@leaseHolder", (object?)lease.Holder ?? DBNull.Value);
-        AddParameter(command, "@leaseTakeoverCount", lease.TakeoverCount);
+        foreach (var (name, value) in _LeaseParameters(lease))
+        {
+            AddParameter(command, name, value);
+        }
     }
 
     /// <summary>Reads a TimeJob's persisted <c>TenantId</c> (system scope reads back as <see langword="null"/>).</summary>
@@ -1308,15 +1542,12 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(
-            $"SELECT \"TenantId\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"
+        var scalar = await _ExecuteScalarRawAsync(
+            fixture,
+            fixture.Sql($"SELECT \"TenantId\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"),
+            cancellationToken,
+            ("@id", id)
         );
-        AddParameter(command, "@id", id);
-
-        var scalar = await command.ExecuteScalarAsync(cancellationToken);
 
         return scalar is null or DBNull ? null : (string)scalar;
     }
@@ -1347,7 +1578,7 @@ public static partial class JobsCoordinationFixtureExtensions
         + LeaseColumnList;
 
     // Both Npgsql and SqlClient accept the "@name" parameter form. Internal so the chain-conformance tests reuse it.
-    internal static void AddParameter(DbCommand command, string name, object value)
+    internal static void AddParameter(DbCommand command, string name, object? value)
     {
         var parameter = command.CreateParameter();
         parameter.ParameterName = name;
@@ -1358,11 +1589,91 @@ public static partial class JobsCoordinationFixtureExtensions
         }
         else
         {
-            parameter.Value = value;
+            parameter.Value = value ?? DBNull.Value;
         }
 
         command.Parameters.Add(parameter);
     }
+}
+
+/// <summary>
+/// Wraps a built (and optionally started) test <see cref="IHost" />, stopping and disposing it automatically on
+/// <see cref="DisposeAsync" /> so scenarios never need manual <c>try / finally { await host.StopAsync(...); }</c>
+/// boilerplate.
+/// </summary>
+public sealed class StartedJobsHost(IHost host, bool started = true) : IAsyncDisposable
+{
+    private bool _stopped = !started;
+    private bool _disposed;
+
+    public IHost Host { get; } = host;
+
+    public IServiceProvider Services => Host.Services;
+
+    public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence =>
+        Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+    public ITimeJobManager<TimeJobEntity> TimeJobs => Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+
+    public ICronJobManager<CronJobEntity> CronJobs => Services.GetRequiredService<ICronJobManager<CronJobEntity>>();
+
+    public IJobScheduler Scheduler => Services.GetRequiredService<IJobScheduler>();
+
+    public INodeMembership Membership => Services.GetRequiredService<INodeMembership>();
+
+    public string OwnerTag => Membership.GetOwnerTag()!;
+
+    internal void MarkStarted() => _stopped = false;
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        if (_stopped)
+        {
+            return;
+        }
+
+        _stopped = true;
+        await Host.StopAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        try
+        {
+            if (!_stopped)
+            {
+                _stopped = true;
+                await Host.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Host.Dispose();
+        }
+    }
+}
+
+/// <summary>
+/// Stable owner with never-lost membership, so CAS-strategy scenarios can claim directly without relying on a
+/// coordination-backed live membership.
+/// </summary>
+internal sealed class HarnessFixedOwnerIdentity(string owner) : IJobsOwnerIdentity
+{
+    public string DisplayOwner => owner;
+
+    public bool TryGetStampOwner([NotNullWhen(true)] out string? stampOwner)
+    {
+        stampOwner = owner;
+        return true;
+    }
+
+    public CancellationToken MembershipLostToken => CancellationToken.None;
 }
 
 /// <summary>
@@ -1422,23 +1733,29 @@ public sealed class CoordinatedJobsModule : IJobsModule
                 return next(cancellationToken);
             }
         );
+        static JobFunctionRegistration registration(JobFunctionDelegate run, Type? jobType = null) =>
+            new()
+            {
+                CronExpression = string.Empty,
+                Priority = JobPriority.LongRunning,
+                Delegate = run,
+                MaxConcurrency = 1,
+                JobType = jobType,
+            };
+
+        static JobFunctionDescriptor descriptor(string name, Type? requestType = null) =>
+            new(name, requestType, string.Empty, JobPriority.LongRunning, 1);
+
         catalog.AddFunctions(
             new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
             {
-                [JobsCoordinationFixtureExtensions.CoordinatedFunctionName] = new JobFunctionRegistration
-                {
-                    CronExpression = string.Empty,
-                    Priority = JobPriority.LongRunning,
-                    Delegate = (_, context, cancellationToken) =>
+                [JobsCoordinationFixtureExtensions.CoordinatedFunctionName] = registration(
+                    static (_, context, cancellationToken) =>
                         CoordinatedEnqueueJobs.RunAsync(context, cancellationToken),
-                    MaxConcurrency = 1,
-                    JobType = typeof(CoordinatedJob),
-                },
-                [JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName] = new JobFunctionRegistration
-                {
-                    CronExpression = string.Empty,
-                    Priority = JobPriority.LongRunning,
-                    Delegate = async (_, context, cancellationToken) =>
+                    typeof(CoordinatedJob)
+                ),
+                [JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName] = registration(
+                    static async (_, context, cancellationToken) =>
                     {
                         // Far faster than the progress interval, so the throttle has to coalesce almost every report.
                         for (var report = 1; report <= JobsCoordinationFixtureExtensions.ProgressReports; report++)
@@ -1450,14 +1767,10 @@ public sealed class CoordinatedJobsModule : IJobsModule
                             // real-wait: the reports must arrive spread over real time, because the throttle under test is the progress writer's interval wait on the host's system clock; back to back, a writer with no throttle would also finish with one write and the test could not tell
                             await Task.Delay(1, cancellationToken).ConfigureAwait(false);
                         }
-                    },
-                    MaxConcurrency = 1,
-                },
-                [JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName] = new JobFunctionRegistration
-                {
-                    CronExpression = string.Empty,
-                    Priority = JobPriority.LongRunning,
-                    Delegate = async (_, context, cancellationToken) =>
+                    }
+                ),
+                [JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName] = registration(
+                    static async (_, context, cancellationToken) =>
                     {
                         var request = await JobsRequestProvider
                             .GetRequestAsync<CoordinatedFacadeRequest>(context, cancellationToken)
@@ -1465,9 +1778,8 @@ public sealed class CoordinatedJobsModule : IJobsModule
                         await CoordinatedEnqueueJobs
                             .RunAsync(new JobContext<CoordinatedFacadeRequest>(context, request), cancellationToken)
                             .ConfigureAwait(false);
-                    },
-                    MaxConcurrency = 1,
-                },
+                    }
+                ),
             }
         );
         catalog.AddRequestTypes(
@@ -1482,26 +1794,15 @@ public sealed class CoordinatedJobsModule : IJobsModule
         catalog.AddDescriptors(
             new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
             {
-                [JobsCoordinationFixtureExtensions.CoordinatedFunctionName] = new(
-                    JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                    null,
-                    string.Empty,
-                    JobPriority.LongRunning,
-                    1
+                [JobsCoordinationFixtureExtensions.CoordinatedFunctionName] = descriptor(
+                    JobsCoordinationFixtureExtensions.CoordinatedFunctionName
                 ),
-                [JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName] = new(
-                    JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName,
-                    null,
-                    string.Empty,
-                    JobPriority.LongRunning,
-                    1
+                [JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName] = descriptor(
+                    JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName
                 ),
-                [JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName] = new(
+                [JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName] = descriptor(
                     JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
-                    typeof(CoordinatedFacadeRequest),
-                    string.Empty,
-                    JobPriority.LongRunning,
-                    1
+                    typeof(CoordinatedFacadeRequest)
                 ),
             }
         );
@@ -1586,15 +1887,9 @@ internal sealed class JobsSideEffectsProbe : IJobsHostScheduler, IJobsNotificati
         }
     }
 
-    Task IJobsHostScheduler.StartAsync(CancellationToken cancellationToken)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsHostScheduler.StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    Task IJobsHostScheduler.StopAsync(CancellationToken cancellationToken)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsHostScheduler.StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     void IJobsHostScheduler.RestartIfNeeded(DateTime? dateTime)
     {
@@ -1626,35 +1921,17 @@ internal sealed class JobsSideEffectsProbe : IJobsHostScheduler, IJobsNotificati
             .TrySetResult();
     }
 
-    Task IJobsNotificationHubSender.AddCronJobNotifyAsync(object cronJob)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.AddCronJobNotifyAsync(object cronJob) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateCronJobNotifyAsync(object cronJob)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.UpdateCronJobNotifyAsync(object cronJob) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.RemoveCronJobNotifyAsync(Guid id)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.RemoveCronJobNotifyAsync(Guid id) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.AddTimeJobsBatchNotifyAsync()
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.AddTimeJobsBatchNotifyAsync() => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateTimeJobNotifyAsync(object timeJob)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.UpdateTimeJobNotifyAsync(object timeJob) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.RemoveTimeJobNotifyAsync(Guid id)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.RemoveTimeJobNotifyAsync(Guid id) => Task.CompletedTask;
 
     void IJobsNotificationHubSender.UpdateActiveThreads(object activeThreads) { }
 
@@ -1664,32 +1941,18 @@ internal sealed class JobsSideEffectsProbe : IJobsHostScheduler, IJobsNotificati
 
     void IJobsNotificationHubSender.UpdateHostException(object exceptionMessage) { }
 
-    Task IJobsNotificationHubSender.AddCronOccurrenceAsync(Guid groupId, object occurrence)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.AddCronOccurrenceAsync(Guid groupId, object occurrence) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateCronOccurrenceAsync(Guid groupId, object occurrence)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.UpdateCronOccurrenceAsync(Guid groupId, object occurrence) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState) =>
+        Task.CompletedTask;
 
     Task IJobsNotificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(
         JobExecutionState executionState
-    )
-    {
-        return Task.CompletedTask;
-    }
+    ) => Task.CompletedTask;
 
-    Task IJobsNotificationHubSender.CanceledJobNotifyAsync(Guid id)
-    {
-        return Task.CompletedTask;
-    }
+    Task IJobsNotificationHubSender.CanceledJobNotifyAsync(Guid id) => Task.CompletedTask;
 
     void IJobsNotificationHubSender.UpdateJobProgress(JobExecutionState executionState, JobProgress progress) { }
 }

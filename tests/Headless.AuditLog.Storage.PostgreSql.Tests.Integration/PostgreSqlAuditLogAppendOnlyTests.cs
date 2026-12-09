@@ -1,11 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
 using Headless.AuditLog;
-using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Tests;
@@ -15,6 +14,7 @@ public sealed class PostgreSqlAuditLogAppendOnlyTests(PostgreSqlAuditLogFixture 
 {
     private const string _Schema = "audit_log_pg_append_only";
     private static readonly DateTimeOffset _Expired = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _Now = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData("""UPDATE "{0}"."audit_log_entries" SET "action" = 'tampered';""")]
@@ -24,57 +24,52 @@ public sealed class PostgreSqlAuditLogAppendOnlyTests(PostgreSqlAuditLogFixture 
     {
         // given
         using var host = await _StartHostAsync(appendOnly: true);
-        await _SaveAsync(host, _Expired, "entity.created");
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired, "entity.created", AbortToken);
 
         // when
-        var act = () => _ExecuteAsync(string.Format(CultureInfo.InvariantCulture, statement, _Schema));
+        var act = () =>
+            PostgreSqlTestDatabase.ExecuteAsync(
+                fixture.ConnectionString,
+                string.Format(CultureInfo.InvariantCulture, statement, _Schema),
+                AbortToken
+            );
 
         // then
         (await act.Should().ThrowAsync<PostgresException>())
             .Which.SqlState.Should()
             .Be("42501");
-        (await _CountAsync()).Should().Be(1);
+        (await PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(1);
     }
 
     [Fact]
-    public async Task should_purge_only_expired_rows_oldest_first_up_to_the_limit_when_append_only()
+    public async Task should_purge_only_expired_rows_oldest_first_up_to_the_limit_and_keep_refusing_deletes_when_append_only()
     {
         // given
         using var host = await _StartHostAsync(appendOnly: true);
-        await _SaveAsync(host, _Expired, "expired.first");
-        await _SaveAsync(host, _Expired.AddMinutes(1), "expired.second");
-        await _SaveAsync(host, DateTimeOffset.UtcNow, "recent");
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired, "expired.first", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired.AddMinutes(1), "expired.second", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(host, _Now, "recent", AbortToken);
         var retention = host.Services.GetRequiredService<IAuditLogRetention<object>>();
 
         // when
         var first = await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 1, AbortToken);
         var second = await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
         var third = await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
+        var deleteAfterPurge = () =>
+            PostgreSqlTestDatabase.ExecuteAsync(
+                fixture.ConnectionString,
+                $"""DELETE FROM "{_Schema}"."audit_log_entries";""",
+                AbortToken
+            );
 
         // then
         first.Should().Be(1);
         second.Should().Be(1);
         third.Should().Be(0);
-        (await _ActionsAsync()).Should().Equal("recent");
-    }
-
-    [Fact]
-    public async Task should_keep_refusing_deletes_after_a_purge_on_the_same_pool()
-    {
-        // given
-        using var host = await _StartHostAsync(appendOnly: true);
-        await _SaveAsync(host, _Expired, "expired");
-        await _SaveAsync(host, DateTimeOffset.UtcNow, "recent");
-        await host
-            .Services.GetRequiredService<IAuditLogRetention<object>>()
-            .PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
-
-        // when
-        var act = () => _ExecuteAsync($"""DELETE FROM "{_Schema}"."audit_log_entries";""");
-
-        // then
-        await act.Should().ThrowAsync<PostgresException>();
-        (await _ActionsAsync()).Should().Equal("recent");
+        await deleteAfterPurge.Should().ThrowAsync<PostgresException>();
+        (await PostgreSqlTestDatabase.ActionsAsync(fixture.ConnectionString, _Schema, "audit_log_entries", AbortToken))
+            .Should()
+            .Equal("recent");
     }
 
     [Fact]
@@ -82,106 +77,50 @@ public sealed class PostgreSqlAuditLogAppendOnlyTests(PostgreSqlAuditLogFixture 
     {
         // given
         using var host = await _StartHostAsync(appendOnly: false);
-        await _SaveAsync(host, _Expired, "expired");
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired, "expired", AbortToken);
 
         // when
         var deleted = await host
             .Services.GetRequiredService<IAuditLogRetention<object>>()
             .PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
-        await _SaveAsync(host, _Expired, "deletable");
-        await _ExecuteAsync($"""DELETE FROM "{_Schema}"."audit_log_entries";""");
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired, "deletable", AbortToken);
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
+            $"""DELETE FROM "{_Schema}"."audit_log_entries";""",
+            AbortToken
+        );
 
         // then
         deleted.Should().Be(1);
-        (await _CountAsync()).Should().Be(0);
+        (await PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(0);
     }
 
     [Fact]
     public async Task should_reject_a_non_positive_retention_or_limit()
     {
         // given
-        using var host = await _StartHostAsync(appendOnly: false);
+        using var host = PostgreSqlTestDatabase.CreateHost(fixture.ConnectionString, _Schema);
         var retention = host.Services.GetRequiredService<IAuditLogRetention<object>>();
 
-        // when
-        var zeroAge = () => retention.PurgeAsync(TimeSpan.Zero, limit: 1, AbortToken);
-        var zeroLimit = () => retention.PurgeAsync(TimeSpan.FromDays(1), limit: 0, AbortToken);
-
-        // then
-        await zeroAge.Should().ThrowAsync<ArgumentOutOfRangeException>();
-        await zeroLimit.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        // when / then
+        await FluentActions
+            .Awaiting(() => retention.PurgeAsync(TimeSpan.Zero, limit: 1, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() => retention.PurgeAsync(TimeSpan.FromDays(1), limit: 0, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
     }
 
-    private async Task<IHost> _StartHostAsync(bool appendOnly)
+    private Task<IHost> _StartHostAsync(bool appendOnly)
     {
-        await _ExecuteAsync($"""DROP SCHEMA IF EXISTS "{_Schema}" CASCADE;""");
-
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options =>
-            {
-                options.Schema = _Schema;
-                options.AppendOnly = appendOnly;
-            });
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        var host = builder.Build();
-        await host.StartAsync(AbortToken);
-
-        return host;
-    }
-
-    private static async Task _SaveAsync(IHost host, DateTimeOffset createdAt, string action)
-    {
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        await store.SaveAsync(
-            [new AuditLogEntryData { Action = action, CreatedAt = createdAt }],
-            savingContext: new object(),
-            AbortToken
+        return PostgreSqlTestDatabase.StartHostAsync(
+            fixture.ConnectionString,
+            _Schema,
+            configureStorage: options => options.AppendOnly = appendOnly,
+            configureBuilder: builder => builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now)),
+            cancellationToken: AbortToken
         );
-    }
-
-    private async Task<long> _CountAsync()
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
-            $"""SELECT COUNT(*) FROM "{_Schema}"."audit_log_entries";""",
-            connection
-        );
-
-        return (long)(await command.ExecuteScalarAsync(AbortToken))!;
-    }
-
-    private async Task<List<string>> _ActionsAsync()
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
-            $"""SELECT "action" FROM "{_Schema}"."audit_log_entries" ORDER BY "created_at", "id";""",
-            connection
-        );
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-        var actions = new List<string>();
-
-        while (await reader.ReadAsync(AbortToken))
-        {
-            actions.Add(reader.GetString(0));
-        }
-
-        return actions;
-    }
-
-    private async Task _ExecuteAsync(string sql)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
     }
 }

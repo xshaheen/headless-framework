@@ -91,7 +91,7 @@ public sealed class ConformanceCoverageTests : TestBase
                 "CacheConformanceTestsBase",
                 "MessagingIntegrationTestsBase",
                 "IdempotencyConformanceTests",
-                "TusUploadLayerConformanceTestsBase",
+                "LeasesConformanceTests",
             ]);
         scan.CaseCountByBase.Should().HaveCountGreaterThanOrEqualTo(10);
         scan.CaseCountByBase.Values.Sum().Should().BeGreaterThan(60);

@@ -16,8 +16,11 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
 {
     #region PersistKeysToBlobStorage(storage, loggerFactory) Tests
 
-    [Fact]
-    public void should_configure_xml_repository_with_storage()
+    [Theory]
+    [InlineData("default")]
+    [InlineData("explicit")]
+    [InlineData("null")]
+    public void should_configure_xml_repository_with_storage_and_optional_logger_factory(string loggerFactoryMode)
     {
         // given
         var services = new ServiceCollection();
@@ -25,53 +28,23 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         var storage = Substitute.For<IBlobStorage>();
 
         // when
-        builder.PersistKeysToBlobStorage(storage);
+        switch (loggerFactoryMode)
+        {
+            case "default":
+                builder.PersistKeysToBlobStorage(storage);
+                break;
+            case "explicit":
+                builder.PersistKeysToBlobStorage(storage, Substitute.For<ILoggerFactory>());
+                break;
+            case "null":
+                builder.PersistKeysToBlobStorage(storage, loggerFactory: null);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(loggerFactoryMode));
+        }
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_pass_logger_factory_to_repository()
-    {
-        // given
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        var loggerFactory = Substitute.For<ILoggerFactory>();
-
-        // when
-        builder.PersistKeysToBlobStorage(storage, loggerFactory);
-
-        // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_work_without_logger_factory()
-    {
-        // given
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-
-        // when
-        builder.PersistKeysToBlobStorage(storage, loggerFactory: null);
-
-        // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
     [Fact]
@@ -80,10 +53,9 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // given
         var services = new ServiceCollection();
         var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
 
         // when
-        var result = builder.PersistKeysToBlobStorage(storage);
+        var result = builder.PersistKeysToBlobStorage(Substitute.For<IBlobStorage>());
 
         // then
         result.Should().BeSameAs(builder);
@@ -96,8 +68,7 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // because the storage-only overload has no manager to ensure it.
         var services = new ServiceCollection();
         var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
+        var storage = _StorageRequiringProvisioning();
 
         // when
         var act = () => builder.PersistKeysToBlobStorage(storage);
@@ -111,42 +82,31 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
             .WithMessage("*Cloudflare R2*");
     }
 
-    [Fact]
-    public void should_not_throw_when_pre_provisioned_is_acknowledged()
+    [Theory]
+    [InlineData(true, BlobContainerProvisioning.PreProvisioned)]
+    [InlineData(false, BlobContainerProvisioning.Managed)]
+    public void should_configure_without_manager_when_provisioning_is_satisfied(
+        bool requiresProvisioning,
+        BlobContainerProvisioning provisioning
+    )
     {
-        // given: the container was provisioned out-of-band (the Cloudflare R2 story), which the caller acknowledges.
+        // given: either pre-provisioned out-of-band (R2) or a lazy backend (Redis) that creates containers on write.
         var services = new ServiceCollection();
         var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
+        var storage = _StorageRequiringProvisioning(requiresProvisioning);
 
         // when
-        builder.PersistKeysToBlobStorage(storage, provisioning: BlobContainerProvisioning.PreProvisioned);
+        if (provisioning == BlobContainerProvisioning.Managed)
+        {
+            builder.PersistKeysToBlobStorage(storage);
+        }
+        else
+        {
+            builder.PersistKeysToBlobStorage(storage, provisioning: provisioning);
+        }
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_not_require_acknowledgment_for_lazy_backend()
-    {
-        // given: a Redis-shaped storage — containers materialize on first write, so no provisioning step exists.
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(false);
-
-        // when
-        builder.PersistKeysToBlobStorage(storage);
-
-        // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
     #endregion
@@ -158,60 +118,35 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
         var storage = Substitute.For<IBlobStorage>();
         var containerManager = Substitute.For<IBlobContainerManager>();
 
         // when
-        builder.PersistKeysToBlobStorage(storage, containerManager);
+        services.AddDataProtection().PersistKeysToBlobStorage(storage, containerManager);
 
-        // then
-        await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-
-        // A running host never creates shared resources: the manager is kept for 'resources provision' and the
+        // then: a running host never creates shared resources; the manager is kept for 'resources provision' and the
         // read-only checks, and a key write goes straight to the existing container.
-        ((BlobStorageDataProtectionXmlRepository)options.XmlRepository!)
-            .ContainerManager.Should()
-            .BeSameAs(containerManager);
-        options.XmlRepository!.StoreElement(new XElement("key"), "friendly");
+        var repository = _ResolveRepository(services);
+        repository.ContainerManager.Should().BeSameAs(containerManager);
+        repository.StoreElement(new XElement("key"), "friendly");
 
-        await containerManager.DidNotReceiveWithAnyArgs().EnsureContainerAsync(default!, CancellationToken.None);
-        await storage
-            .Received(1)
-            .UploadAsync(
-                new BlobLocation("DataProtection", "friendly.xml"),
-                Arg.Any<Stream>(),
-                contentType: null,
-                metadata: null,
-                Arg.Any<CancellationToken>()
-            );
+        await containerManager.DidNotReceiveWithAnyArgs().EnsureContainerAsync(default!, AbortToken);
+        await _AssertUploadedToAsync(storage, "DataProtection", "friendly.xml");
     }
 
     [Fact]
-    public async Task should_not_require_acknowledgment_when_manager_is_supplied()
+    public void should_not_require_acknowledgment_when_manager_is_supplied()
     {
         // given: a provisioning-requiring storage is fine without any acknowledgment when a manager covers the ensure.
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
+        var storage = _StorageRequiringProvisioning();
         var containerManager = Substitute.For<IBlobContainerManager>();
 
         // when
-        builder.PersistKeysToBlobStorage(storage, containerManager);
+        services.AddDataProtection().PersistKeysToBlobStorage(storage, containerManager);
 
         // then: configures without acknowledgment, with the manager wired for the provision step.
-        await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options
-            .XmlRepository.Should()
-            .BeOfType<BlobStorageDataProtectionXmlRepository>()
-            .Which.ContainerManager.Should()
-            .BeSameAs(containerManager);
+        _ResolveRepository(services).ContainerManager.Should().BeSameAs(containerManager);
     }
 
     #endregion
@@ -223,31 +158,20 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
         var storage = Substitute.For<IBlobStorage>();
-        var containerManager = Substitute.For<IBlobContainerManager>();
 
         // when
-        builder.PersistKeysToBlobStorage(
-            storage,
-            containerManager,
-            configure: options => options.ContainerName = "orders-api-keys"
-        );
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(
+                storage,
+                Substitute.For<IBlobContainerManager>(),
+                configure: options => options.ContainerName = "orders-api-keys"
+            );
 
         // then
-        await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-        options.XmlRepository!.StoreElement(new XElement("key"), "friendly");
-
-        await storage
-            .Received(1)
-            .UploadAsync(
-                new BlobLocation("orders-api-keys", "friendly.xml"),
-                Arg.Any<Stream>(),
-                contentType: null,
-                metadata: null,
-                Arg.Any<CancellationToken>()
-            );
+        _ResolveRepository(services).StoreElement(new XElement("key"), "friendly");
+        await _AssertUploadedToAsync(storage, "orders-api-keys", "friendly.xml");
     }
 
     [Fact]
@@ -264,23 +188,12 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         services.AddDataProtection().PersistKeysToBlobStorage();
 
         // then
-        await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-        options.XmlRepository!.StoreElement(new XElement("key"), "friendly");
-
-        await storage
-            .Received(1)
-            .UploadAsync(
-                new BlobLocation("billing-keys", "friendly.xml"),
-                Arg.Any<Stream>(),
-                contentType: null,
-                metadata: null,
-                Arg.Any<CancellationToken>()
-            );
+        _ResolveRepository(services).StoreElement(new XElement("key"), "friendly");
+        await _AssertUploadedToAsync(storage, "billing-keys", "friendly.xml");
     }
 
     [Fact]
-    public async Task should_reject_an_empty_container_name()
+    public void should_reject_an_empty_container_name()
     {
         // given
         var services = new ServiceCollection();
@@ -291,13 +204,9 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
                 Substitute.For<IBlobContainerManager>(),
                 configure: options => options.ContainerName = " "
             );
-        await using var provider = services.BuildServiceProvider();
 
-        // when
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        // then
-        act.Should().Throw<OptionsValidationException>();
+        // when / then
+        _ResolvingRepository(services).Should().Throw<OptionsValidationException>();
     }
 
     #endregion
@@ -309,24 +218,21 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
         var storage = Substitute.For<IBlobStorage>();
         var factoryInvoked = false;
 
         // when
-        builder.PersistKeysToBlobStorage(sp =>
-        {
-            factoryInvoked = true;
-            return storage;
-        });
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(_ =>
+            {
+                factoryInvoked = true;
+                return storage;
+            });
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
+        _ = _ResolveRepository(services);
         factoryInvoked.Should().BeTrue();
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
     }
 
     [Fact]
@@ -335,18 +241,13 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        var builder = services.AddDataProtection();
         var storage = Substitute.For<IBlobStorage>();
 
         // when
-        builder.PersistKeysToBlobStorage(_ => storage);
+        services.AddDataProtection().PersistKeysToBlobStorage(_ => storage);
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
     [Fact]
@@ -354,15 +255,16 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
         var storage = Substitute.For<IBlobStorage>();
         var invokeCount = 0;
 
-        builder.PersistKeysToBlobStorage(_ =>
-        {
-            invokeCount++;
-            return storage;
-        });
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(_ =>
+            {
+                invokeCount++;
+                return storage;
+            });
 
         // when
         using var provider = services.BuildServiceProvider();
@@ -376,122 +278,72 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
 
     #endregion
 
-    #region PersistKeysToBlobStorage() (parameterless) Tests
+    #region PersistKeysToBlobStorage() and (serviceKey) DI Tests
 
-    [Fact]
-    public void should_resolve_storage_from_di()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_resolve_storage_from_di(bool registerLogging)
     {
         // given
         var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        services.AddSingleton(storage);
-        var builder = services.AddDataProtection();
+        services.AddSingleton(Substitute.For<IBlobStorage>());
+
+        if (registerLogging)
+        {
+            services.AddLogging();
+        }
 
         // when
-        builder.PersistKeysToBlobStorage();
+        services.AddDataProtection().PersistKeysToBlobStorage();
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
-    [Fact]
-    public void should_throw_when_storage_not_registered()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_resolve_keyed_storage_with_or_without_keyed_container_manager(bool registerManager)
     {
-        // given
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-
-        // when
-        builder.PersistKeysToBlobStorage();
-
-        // then
-        using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        act.Should().Throw<InvalidOperationException>();
-    }
-
-    [Fact]
-    public void should_resolve_logger_factory_from_di()
-    {
-        // given
-        var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        services.AddSingleton(storage);
-        services.AddLogging();
-        var builder = services.AddDataProtection();
-
-        // when
-        builder.PersistKeysToBlobStorage();
-
-        // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().NotBeNull();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    #endregion
-
-    #region PersistKeysToBlobStorage(serviceKey) (keyed) Tests
-
-    [Fact]
-    public void should_resolve_keyed_storage_and_container_manager()
-    {
-        // given
+        // given: a keyed store with no matching keyed manager still configures (ensure becomes a no-op).
         const string key = "dpkeys";
         var services = new ServiceCollection();
         services.AddKeyedSingleton(key, Substitute.For<IBlobStorage>());
-        services.AddKeyedSingleton(key, Substitute.For<IBlobContainerManager>());
-        var builder = services.AddDataProtection();
+
+        if (registerManager)
+        {
+            services.AddKeyedSingleton(key, Substitute.For<IBlobContainerManager>());
+        }
 
         // when
-        builder.PersistKeysToBlobStorage(key);
+        services.AddDataProtection().PersistKeysToBlobStorage(key);
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
-    [Fact]
-    public void should_resolve_keyed_storage_even_without_a_keyed_container_manager()
-    {
-        // A keyed store with no matching keyed manager still configures (ensure becomes a no-op); it must not throw.
-        const string key = "dpkeys";
-        var services = new ServiceCollection();
-        services.AddKeyedSingleton(key, Substitute.For<IBlobStorage>());
-        var builder = services.AddDataProtection();
-
-        builder.PersistKeysToBlobStorage(key);
-
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_throw_when_keyed_storage_not_registered()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("missing-key")]
+    public void should_throw_when_di_storage_not_registered(string? serviceKey)
     {
         // given
         var services = new ServiceCollection();
         var builder = services.AddDataProtection();
 
         // when
-        builder.PersistKeysToBlobStorage("missing-key");
+        if (serviceKey is null)
+        {
+            builder.PersistKeysToBlobStorage();
+        }
+        else
+        {
+            builder.PersistKeysToBlobStorage(serviceKey);
+        }
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        act.Should().Throw<InvalidOperationException>();
+        _ResolvingRepository(services).Should().Throw<InvalidOperationException>();
     }
 
     #endregion
@@ -503,23 +355,22 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
         var managerFactoryInvoked = false;
 
         // when
-        builder.PersistKeysToBlobStorage(
-            _ => Substitute.For<IBlobStorage>(),
-            _ =>
-            {
-                managerFactoryInvoked = true;
-                return Substitute.For<IBlobContainerManager>();
-            }
-        );
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(
+                _ => Substitute.For<IBlobStorage>(),
+                _ =>
+                {
+                    managerFactoryInvoked = true;
+                    return Substitute.For<IBlobContainerManager>();
+                }
+            );
 
         // then
-        using var provider = services.BuildServiceProvider();
-        _ = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
+        _ = _ResolveRepository(services);
         managerFactoryInvoked.Should().BeTrue();
     }
 
@@ -531,25 +382,23 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         var services = new ServiceCollection();
         var unkeyedManager = Substitute.For<IBlobContainerManager>();
         services.AddSingleton(unkeyedManager);
-        var builder = services.AddDataProtection();
         var factoryReturnedNull = false;
 
         // when
-        builder.PersistKeysToBlobStorage(
-            _ => Substitute.For<IBlobStorage>(),
-            _ =>
-            {
-                factoryReturnedNull = true;
-                return null;
-            }
-        );
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(
+                _ => Substitute.For<IBlobStorage>(),
+                _ =>
+                {
+                    factoryReturnedNull = true;
+                    return null;
+                }
+            );
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
+        _ = _ResolveRepository(services);
         factoryReturnedNull.Should().BeTrue();
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
         // The unkeyed manager was registered but must not have been touched, proving no silent fallback.
         unkeyedManager.ReceivedCalls().Should().BeEmpty();
     }
@@ -558,153 +407,52 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
 
     #region Provisioning guardrail (DI paths)
 
-    [Fact]
-    public void should_throw_at_first_resolution_when_factory_path_manager_resolves_null_and_storage_requires_provisioning()
+    [Theory]
+    [InlineData("factory")]
+    [InlineData("keyed")]
+    [InlineData("parameterless")]
+    public void should_throw_at_first_resolution_when_di_path_has_no_manager_and_storage_requires_provisioning(
+        string registrationPath
+    )
     {
-        // given: the manager factory is authoritative and returns null (the CloudflareR2 shape — no manager exists),
-        // while the resolved storage demands a provisioned container.
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
+        // given: storage demands a provisioned container and no manager is available on the selected DI path.
+        var services = _ConfigureDiPathWithoutManager(registrationPath, BlobContainerProvisioning.Managed);
 
-        builder.PersistKeysToBlobStorage(_ => storage, _ => null);
-
-        // when / then: the misconfiguration surfaces at the first options resolution, not at the first key write.
-        using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        act.Should().Throw<InvalidOperationException>().WithMessage("*BlobContainerProvisioning.PreProvisioned*");
+        // when / then: misconfiguration surfaces at first options resolution, not at first key write.
+        _ResolvingRepository(services)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*BlobContainerProvisioning.PreProvisioned*");
     }
 
-    [Fact]
-    public void should_resolve_when_factory_path_pre_provisioned_is_acknowledged()
+    [Theory]
+    [InlineData("factory")]
+    [InlineData("keyed")]
+    [InlineData("parameterless")]
+    public void should_resolve_when_di_path_pre_provisioned_is_acknowledged(string registrationPath)
     {
         // given
-        var services = new ServiceCollection();
-        var builder = services.AddDataProtection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-
-        builder.PersistKeysToBlobStorage(
-            _ => storage,
-            _ => null,
-            provisioning: BlobContainerProvisioning.PreProvisioned
-        );
-
-        // when
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        // then
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_throw_at_first_resolution_when_keyed_path_no_keyed_manager_and_storage_requires_provisioning()
-    {
-        // given: a keyed store with no matching keyed manager cannot ensure its container.
-        const string key = "dpkeys";
-        var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-        services.AddKeyedSingleton(key, storage);
-        var builder = services.AddDataProtection();
-
-        builder.PersistKeysToBlobStorage(key);
+        var services = _ConfigureDiPathWithoutManager(registrationPath, BlobContainerProvisioning.PreProvisioned);
 
         // when / then
-        using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        act.Should().Throw<InvalidOperationException>().WithMessage("*BlobContainerProvisioning.PreProvisioned*");
+        _ = _ResolveRepository(services);
     }
 
     [Fact]
-    public void should_resolve_when_keyed_path_pre_provisioned_is_acknowledged()
-    {
-        // given
-        const string key = "dpkeys";
-        var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-        services.AddKeyedSingleton(key, storage);
-        var builder = services.AddDataProtection();
-
-        builder.PersistKeysToBlobStorage(key, provisioning: BlobContainerProvisioning.PreProvisioned);
-
-        // when
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        // then
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public void should_throw_at_first_resolution_when_parameterless_path_no_manager_registered_and_storage_requires_provisioning()
-    {
-        // given: an unkeyed store registered without any IBlobContainerManager.
-        var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-        services.AddSingleton(storage);
-        var builder = services.AddDataProtection();
-
-        builder.PersistKeysToBlobStorage();
-
-        // when / then
-        using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        act.Should().Throw<InvalidOperationException>().WithMessage("*BlobContainerProvisioning.PreProvisioned*");
-    }
-
-    [Fact]
-    public void should_resolve_when_parameterless_path_pre_provisioned_is_acknowledged()
-    {
-        // given
-        var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-        services.AddSingleton(storage);
-        var builder = services.AddDataProtection();
-
-        builder.PersistKeysToBlobStorage(provisioning: BlobContainerProvisioning.PreProvisioned);
-
-        // when
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        // then
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
-    }
-
-    [Fact]
-    public async Task should_still_use_manager_even_when_di_paths_pre_provisioned_is_acknowledged()
+    public void should_still_use_manager_even_when_di_paths_pre_provisioned_is_acknowledged()
     {
         // PreProvisioned only suppresses the guardrail; a manager that IS resolvable must still be wired so
         // 'resources provision' can create the container and the checks can read its existence.
         var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
+        var storage = _StorageRequiringProvisioning();
         var containerManager = Substitute.For<IBlobContainerManager>();
         services.AddSingleton(storage);
         services.AddSingleton(containerManager);
-        var builder = services.AddDataProtection();
 
-        builder.PersistKeysToBlobStorage(provisioning: BlobContainerProvisioning.PreProvisioned);
+        services.AddDataProtection().PersistKeysToBlobStorage(provisioning: BlobContainerProvisioning.PreProvisioned);
 
-        // when
-        await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        // then
-        options
-            .XmlRepository.Should()
-            .BeOfType<BlobStorageDataProtectionXmlRepository>()
-            .Which.ContainerManager.Should()
-            .BeSameAs(containerManager);
+        // when / then
+        _ResolveRepository(services).ContainerManager.Should().BeSameAs(containerManager);
     }
 
     #endregion
@@ -749,19 +497,14 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // (object serviceKey) — never to a provisioning acknowledgment — or a bool-keyed consumer silently
         // routes to the wrong (unkeyed) store. This is why the acknowledgment is an enum, not a bool.
         var services = new ServiceCollection();
-        var keyedStorage = Substitute.For<IBlobStorage>(); // Redis-shaped (RequiresContainerProvisioning=false)
-        services.AddKeyedSingleton(true, keyedStorage);
-        var builder = services.AddDataProtection();
+        services.AddKeyedSingleton(true, Substitute.For<IBlobStorage>());
 
         // when
-        builder.PersistKeysToBlobStorage(true);
+        services.AddDataProtection().PersistKeysToBlobStorage(true);
 
         // then: only the keyed registration exists, so successful resolution proves the keyed lookup ran under
         // key `true` (an unkeyed lookup would throw for the missing plain IBlobStorage).
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+        _ = _ResolveRepository(services);
     }
 
     [Fact]
@@ -771,19 +514,109 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // storage is registered, so successful resolution proves the enum overload ran (the keyed overload would
         // throw looking up a store keyed by the enum value).
         var services = new ServiceCollection();
-        var storage = Substitute.For<IBlobStorage>();
-        storage.RequiresContainerProvisioning.Returns(true);
-        services.AddSingleton(storage);
-        var builder = services.AddDataProtection();
+        services.AddSingleton(_StorageRequiringProvisioning());
 
         // when
-        builder.PersistKeysToBlobStorage(BlobContainerProvisioning.PreProvisioned);
+        services.AddDataProtection().PersistKeysToBlobStorage(BlobContainerProvisioning.PreProvisioned);
 
         // then
-        using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
+        _ = _ResolveRepository(services);
+    }
 
-        options.XmlRepository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>();
+    #endregion
+
+    #region Helper Methods
+
+    private static IBlobStorage _StorageRequiringProvisioning(bool requiresProvisioning = true)
+    {
+        var storage = Substitute.For<IBlobStorage>();
+        storage.RequiresContainerProvisioning.Returns(requiresProvisioning);
+
+        return storage;
+    }
+
+    private static ServiceCollection _ConfigureDiPathWithoutManager(
+        string registrationPath,
+        BlobContainerProvisioning provisioning
+    )
+    {
+        var services = new ServiceCollection();
+        var storage = _StorageRequiringProvisioning();
+        var builder = services.AddDataProtection();
+
+        switch (registrationPath)
+        {
+            case "factory":
+                if (provisioning == BlobContainerProvisioning.Managed)
+                {
+                    builder.PersistKeysToBlobStorage(_ => storage, _ => null);
+                }
+                else
+                {
+                    builder.PersistKeysToBlobStorage(_ => storage, _ => null, provisioning: provisioning);
+                }
+
+                break;
+            case "keyed":
+                const string key = "dpkeys";
+                services.AddKeyedSingleton(key, storage);
+                if (provisioning == BlobContainerProvisioning.Managed)
+                {
+                    builder.PersistKeysToBlobStorage(key);
+                }
+                else
+                {
+                    builder.PersistKeysToBlobStorage(key, provisioning: provisioning);
+                }
+
+                break;
+            case "parameterless":
+                services.AddSingleton(storage);
+                if (provisioning == BlobContainerProvisioning.Managed)
+                {
+                    builder.PersistKeysToBlobStorage();
+                }
+                else
+                {
+                    builder.PersistKeysToBlobStorage(provisioning: provisioning);
+                }
+
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(registrationPath));
+        }
+
+        return services;
+    }
+
+    private static BlobStorageDataProtectionXmlRepository _ResolveRepository(ServiceCollection services)
+    {
+        using var provider = services.BuildServiceProvider();
+        var repository = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value.XmlRepository;
+
+        return repository.Should().BeOfType<BlobStorageDataProtectionXmlRepository>().Which;
+    }
+
+    private static Action _ResolvingRepository(ServiceCollection services)
+    {
+        return () =>
+        {
+            using var provider = services.BuildServiceProvider();
+            _ = provider.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
+        };
+    }
+
+    private static async Task _AssertUploadedToAsync(IBlobStorage storage, string container, string path)
+    {
+        await storage
+            .Received(1)
+            .UploadAsync(
+                new BlobLocation(container, path),
+                Arg.Any<Stream>(),
+                contentType: null,
+                metadata: null,
+                Arg.Any<CancellationToken>()
+            );
     }
 
     #endregion

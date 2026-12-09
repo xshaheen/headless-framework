@@ -7,103 +7,56 @@ namespace Tests;
 public sealed class IsNotDefault
 {
     [Fact]
-    public void should_not_throw_if_argument_is_default_when_is_default()
+    public void should_return_or_pass_when_default_guards_succeed()
     {
-        // given
-        const int defaultValue = 0;
-
-        // when & then
-        Argument.IsDefault(defaultValue);
+        Argument.IsDefault(0);
+        Argument.IsNotDefault(10).Should().Be(10);
+        Argument.IsNotDefault((int?)15).Should().Be(15);
+        Argument.IsNotDefault((int?)null).Should().BeNull();
     }
 
     [Fact]
-    public void should_throw_if_argument_is_not_default_when_is_default()
+    public void should_throw_when_is_default_receives_non_default()
     {
-        // given
-        const int argument = 05;
+        const int argument = 5;
         var customMessage = $"Error {nameof(argument)} = {argument} is not default for int.";
-        // when
-        var action = () => Argument.IsDefault(argument);
-        var actionWithCustomMessage = () => Argument.IsDefault(argument, customMessage);
 
-        // then
-        action
+        ((Action)(() => Argument.IsDefault(argument)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage("The argument \"argument\" must be default. (Parameter 'argument')");
 
-        actionWithCustomMessage
+        ((Action)(() => Argument.IsDefault(argument, customMessage)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage($"{customMessage} (Parameter 'argument')");
     }
 
     [Fact]
-    public void should_return_argument_if_not_default_when_is_not_default()
+    public void should_throw_when_is_not_default_receives_default()
     {
-        // given
-        const int nonDefaultValue = 10;
-
-        // when & then
-        Argument.IsNotDefault(nonDefaultValue).Should().Be(nonDefaultValue);
-    }
-
-    [Fact]
-    public void should_throw_if_argument_is_default_when_is_not_default()
-    {
-        // given
         const int argument = 0;
         var customMessage = $"Error {nameof(argument)} = {argument} is default for int.";
 
-        // when
-        Action action = () => Argument.IsNotDefault(argument);
-        Action actionWithCustomMessage = () => Argument.IsNotDefault(argument, customMessage);
-
-        // then
-        action
+        ((Action)(() => Argument.IsNotDefault(argument)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage(
                 "The argument \"argument\" can NOT be the default value of <System.Int32>. (Parameter 'argument')"
             );
 
-        actionWithCustomMessage
+        ((Action)(() => Argument.IsNotDefault(argument, customMessage)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage($"{customMessage} (Parameter 'argument')");
     }
 
     [Fact]
-    public void should_return_nullable_argument_if_not_default_when_is_not_default()
-    {
-        // given
-        int? nonDefaultValue = 15;
-
-        // when & then
-        Argument.IsNotDefault(nonDefaultValue).Should().Be(nonDefaultValue);
-    }
-
-    [Fact]
-    public void should_return_null_when_is_not_default_nullable_argument_is_null()
-    {
-        // given - the nullable overload accepts null and returns it as-is
-        int? argument = null;
-
-        // when & then
-        Argument.IsNotDefault(argument).Should().BeNull();
-    }
-
-    [Fact]
     public void should_throw_when_is_not_default_nullable_value_is_default()
     {
-        // given
         int? argument = 0;
 
-        // when
-        Action action = () => Argument.IsNotDefault(argument);
-
-        // then
-        action
+        ((Action)(() => Argument.IsNotDefault(argument)))
             .Should()
             .ThrowExactly<ArgumentException>()
             .WithMessage(

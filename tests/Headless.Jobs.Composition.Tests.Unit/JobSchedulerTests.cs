@@ -12,151 +12,6 @@ namespace Tests;
 
 public sealed class JobSchedulerTests : TestBase
 {
-    [Theory]
-    [InlineData(false, null)]
-    [InlineData(true, "business-root")]
-    [InlineData(true, null)]
-    public async Task persisted_lineage_uses_business_parent_or_new_row_and_never_trace(
-        bool hasParent,
-        string? parentCorrelation
-    )
-    {
-        await using var provider = _LineageProvider();
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var parent = new JobContext
-        {
-            Id = Guid.NewGuid(),
-            FunctionName = "parent",
-            CorrelationId = parentCorrelation,
-        };
-        using var trace = new Activity("unrelated-diagnostic-trace");
-        trace.Start();
-        using var causalScope = hasParent ? JobCausalContext.Enter(parent) : null;
-
-        var id = await scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
-        var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
-
-        stored.Should().NotBeNull();
-        stored.ContractVersion.Should().Be("v2");
-        stored.CorrelationId.Should().Be(hasParent ? parentCorrelation ?? parent.Id.ToString("D") : id.ToString("D"));
-        stored.CausationId.Should().Be(hasParent ? parent.Id.ToString("D") : null);
-        stored.CorrelationId.Should().NotBe(trace.TraceId.ToString());
-    }
-
-    [Fact]
-    public async Task should_take_lineage_from_the_causal_scope_of_a_consumed_message()
-    {
-        // given a schedule inside a consumer, where only the shared causal scope is open
-        await using var provider = _LineageProvider();
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        using var scope = CausalScope.Begin("order-7", "received-row");
-
-        // when
-        var id = await scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
-
-        // then
-        var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
-        stored!.CorrelationId.Should().Be("order-7");
-        stored.CausationId.Should().Be("received-row");
-    }
-
-    [Fact]
-    public async Task should_prefer_the_running_job_over_the_causal_scope()
-    {
-        // given
-        await using var provider = _LineageProvider();
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var parent = new JobContext
-        {
-            Id = Guid.NewGuid(),
-            FunctionName = "parent",
-            CorrelationId = "job-root",
-        };
-        using var scope = CausalScope.Begin("order-7", "received-row");
-        using var jobScope = JobCausalContext.Enter(parent);
-
-        // when
-        var id = await scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
-
-        // then
-        var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
-        stored!.CorrelationId.Should().Be("job-root");
-        stored.CausationId.Should().Be(parent.Id.ToString("D"));
-    }
-
-    [Fact]
-    public async Task should_save_a_job_with_its_own_correlation_when_the_consumed_correlation_is_too_long()
-    {
-        // given a consumer of a foreign message whose correlation id is past the limit, so no scope opened
-        await using var provider = _LineageProvider();
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        using var scope = CausalScope.Begin(new string('c', 250), "received-row");
-
-        // when
-        var id = await scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
-
-        // then
-        var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
-        stored!.CorrelationId.Should().Be(id.ToString("D"));
-        stored.CausationId.Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task should_refuse_an_explicit_lineage_id_longer_than_the_limit(bool correlation)
-    {
-        // given
-        await using var provider = _LineageProvider();
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var tooLong = new string('c', CausalScope.IdMaxLength + 1);
-        var options = correlation
-            ? new JobOptions { CorrelationId = tooLong }
-            : new JobOptions { CausationId = tooLong };
-
-        // when
-        var act = () => scheduler.EnqueueAsync(new SampleRequest("invoice"), options, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
-    }
-
-    private static ServiceProvider _LineageProvider()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
-        var descriptor = new JobFunctionDescriptor("lineage", typeof(SampleRequest), "", JobPriority.Normal, 0, "v2");
-        services.AddSingleton(
-            JobFunctionRegistryBuilder.Build(
-                [
-                    new KeyValuePair<string, JobFunctionRegistration>(
-                        "lineage",
-                        new()
-                        {
-                            CronExpression = "",
-                            Priority = JobPriority.Normal,
-                            MaxConcurrency = 0,
-                            Delegate = (_, _, _) => Task.CompletedTask,
-                        }
-                    ),
-                ],
-                [
-                    new KeyValuePair<string, (string, Type)>(
-                        "lineage",
-                        (typeof(SampleRequest).FullName!, typeof(SampleRequest))
-                    ),
-                ],
-                [new KeyValuePair<string, JobFunctionDescriptor>("lineage", descriptor)]
-            )
-        );
-        return services.BuildServiceProvider();
-    }
-
     private static readonly JobFunctionDescriptor _TypedDescriptor = new(
         "typed",
         typeof(SampleRequest),
@@ -173,23 +28,101 @@ public sealed class JobSchedulerTests : TestBase
         0
     );
 
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "business-root")]
+    [InlineData(true, null)]
+    public async Task persisted_lineage_uses_business_parent_or_new_row_and_never_trace(
+        bool hasParent,
+        string? parentCorrelation
+    )
+    {
+        await using var host = _CreateLineageHost();
+        var parent = new JobContext
+        {
+            Id = Guid.NewGuid(),
+            FunctionName = "parent",
+            CorrelationId = parentCorrelation,
+        };
+        using var trace = new Activity("unrelated-diagnostic-trace");
+        trace.Start();
+        using var causalScope = hasParent ? JobCausalContext.Enter(parent) : null;
+
+        var (id, stored) = await host.EnqueueAndLoadAsync();
+
+        stored.ContractVersion.Should().Be("v2");
+        stored.CorrelationId.Should().Be(hasParent ? parentCorrelation ?? parent.Id.ToString("D") : id.ToString("D"));
+        stored.CausationId.Should().Be(hasParent ? parent.Id.ToString("D") : null);
+        stored.CorrelationId.Should().NotBe(trace.TraceId.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_resolve_lineage_from_consumed_causal_scope_or_fall_back_when_correlation_is_too_long(
+        bool tooLong
+    )
+    {
+        // given: a schedule inside a consumer, where either a valid or over-limit shared causal scope is open
+        await using var host = _CreateLineageHost();
+        using var scope = CausalScope.Begin(tooLong ? new string('c', 250) : "order-7", "received-row");
+
+        // when
+        var (id, stored) = await host.EnqueueAndLoadAsync();
+
+        // then
+        stored.CorrelationId.Should().Be(tooLong ? id.ToString("D") : "order-7");
+        stored.CausationId.Should().Be(tooLong ? null : "received-row");
+    }
+
+    [Fact]
+    public async Task should_prefer_the_running_job_over_the_causal_scope()
+    {
+        // given
+        await using var host = _CreateLineageHost();
+        var parent = new JobContext
+        {
+            Id = Guid.NewGuid(),
+            FunctionName = "parent",
+            CorrelationId = "job-root",
+        };
+        using var scope = CausalScope.Begin("order-7", "received-row");
+        using var jobScope = JobCausalContext.Enter(parent);
+
+        // when
+        var (_, stored) = await host.EnqueueAndLoadAsync();
+
+        // then
+        stored.CorrelationId.Should().Be("job-root");
+        stored.CausationId.Should().Be(parent.Id.ToString("D"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_an_explicit_lineage_id_longer_than_the_limit(bool correlation)
+    {
+        // given
+        await using var host = _CreateLineageHost();
+        var tooLong = new string('c', CausalScope.IdMaxLength + 1);
+        var options = correlation
+            ? new JobOptions { CorrelationId = tooLong }
+            : new JobOptions { CausationId = tooLong };
+
+        // when
+        var act = () => host.Scheduler.EnqueueAsync(new SampleRequest("invoice"), options, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
     [Fact]
     public async Task should_enqueue_typed_request_with_supported_options()
     {
-        var (scheduler, timeManager, _) = _CreateScheduler();
+        var harness = new SchedulerHarness();
         var request = new SampleRequest("invoice-42");
-        var persistedId = Guid.NewGuid();
-        TimeJobEntity? captured = null;
-        timeManager
-            .AddAsync(Arg.Any<TimeJobEntity>(), AbortToken)
-            .Returns(call =>
-            {
-                captured = call.Arg<TimeJobEntity>();
-                captured.Id = persistedId;
-                return Task.FromResult(captured);
-            });
 
-        var id = await scheduler.EnqueueAsync(
+        var id = await harness.Scheduler.EnqueueAsync(
             request,
             new JobOptions
             {
@@ -201,7 +134,8 @@ public sealed class JobSchedulerTests : TestBase
             AbortToken
         );
 
-        id.Should().Be(persistedId);
+        id.Should().Be(harness.PersistedId);
+        var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("typed");
         captured.ExecutionTime.Should().BeNull();
@@ -213,43 +147,27 @@ public sealed class JobSchedulerTests : TestBase
             .ReadJobRequest<SampleRequest>(captured.Request!, JobsRequestSerializationOptions.Default)
             .Should()
             .Be(request);
-        await timeManager.Received(1).AddAsync(Arg.Any<TimeJobEntity>(), AbortToken);
+        await harness.TimeManager.Received(1).AddAsync(Arg.Any<TimeJobEntity>(), AbortToken);
     }
 
     [Fact]
     public async Task should_resolve_descriptors_from_the_injected_host_registry()
     {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        var persistedId = Guid.NewGuid();
-        timeManager
-            .AddAsync(Arg.Any<TimeJobEntity>(), AbortToken)
-            .Returns(call =>
-            {
-                var entity = call.Arg<TimeJobEntity>();
-                entity.Id = persistedId;
-                return entity;
-            });
         var registry = JobFunctionRegistryBuilder.Build(
             [],
             [],
             [new KeyValuePair<string, JobFunctionDescriptor>(_TypedDescriptor.FunctionName, _TypedDescriptor)]
         );
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            registry,
-            Substitute.For<IInternalJobManager>(),
-            Substitute.For<IJobsHostScheduler>(),
-            JobsRequestSerializationOptions.Default,
-            JobSchedulingPolicies.Empty
+        var harness = new SchedulerHarness(registry: registry);
+
+        var id = await harness.Scheduler.EnqueueAsync(
+            new SampleRequest("host-registry"),
+            cancellationToken: AbortToken
         );
 
-        var id = await scheduler.EnqueueAsync(new SampleRequest("host-registry"), cancellationToken: AbortToken);
-
-        id.Should().Be(persistedId);
-        await timeManager
-            .Received(1)
+        id.Should().Be(harness.PersistedId);
+        await harness
+            .TimeManager.Received(1)
             .AddAsync(Arg.Is<TimeJobEntity>(job => job.Function == _TypedDescriptor.FunctionName), AbortToken);
     }
 
@@ -277,7 +195,7 @@ public sealed class JobSchedulerTests : TestBase
                         CronExpression = canonicalDescriptor.CronExpression,
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 0,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.CompletedTask,
                         JobType = typeof(ConfiguredJob),
                     }
                 ),
@@ -286,46 +204,26 @@ public sealed class JobSchedulerTests : TestBase
             [new KeyValuePair<string, JobFunctionDescriptor>(canonicalDescriptor.FunctionName, canonicalDescriptor)],
             configuration
         );
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        timeManager.AddAsync(Arg.Any<TimeJobEntity>(), AbortToken).Returns(call => call.Arg<TimeJobEntity>());
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            registry,
-            Substitute.For<IInternalJobManager>(),
-            Substitute.For<IJobsHostScheduler>(),
-            JobsRequestSerializationOptions.Default,
-            JobSchedulingPolicies.Empty
-        );
+        var harness = new SchedulerHarness(registry: registry);
 
-        await scheduler.EnqueueAsync<ConfiguredJob>(AbortToken);
+        await harness.Scheduler.EnqueueAsync<ConfiguredJob>(AbortToken);
 
         registry.DescriptorsByJobType[typeof(ConfiguredJob)].CronExpression.Should().Be("0 */5 * * * *");
-        await timeManager
-            .Received(1)
+        await harness
+            .TimeManager.Received(1)
             .AddAsync(Arg.Is<TimeJobEntity>(job => job.Function == canonicalDescriptor.FunctionName), AbortToken);
     }
 
     [Fact]
     public async Task should_schedule_requestless_delayed_job_without_payload()
     {
-        var (scheduler, timeManager, _) = _CreateScheduler();
+        var harness = new SchedulerHarness();
         var executionTime = new DateTimeOffset(2026, 7, 14, 3, 0, 0, TimeSpan.Zero);
-        var persistedId = Guid.NewGuid();
-        TimeJobEntity? captured = null;
-        timeManager
-            .AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                captured = call.Arg<TimeJobEntity>();
-                captured.Id = persistedId;
-                return Task.FromResult(captured);
-            });
 
-        var id = await scheduler.ScheduleAsync<CleanupJob>(executionTime, cancellationToken: AbortToken);
+        var id = await harness.Scheduler.ScheduleAsync<CleanupJob>(executionTime, cancellationToken: AbortToken);
 
-        id.Should().Be(persistedId);
+        id.Should().Be(harness.PersistedId);
+        var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("requestless");
         captured.Request.Should().BeNull();
@@ -335,21 +233,18 @@ public sealed class JobSchedulerTests : TestBase
     [Fact]
     public async Task should_schedule_typed_delayed_job_with_default_options()
     {
-        var (scheduler, timeManager, _) = _CreateScheduler();
+        var harness = new SchedulerHarness();
         var executionTime = new DateTimeOffset(2026, 7, 15, 3, 0, 0, TimeSpan.Zero);
-        TimeJobEntity? captured = null;
-        timeManager
-            .AddAsync(Arg.Any<TimeJobEntity>(), AbortToken)
-            .Returns(call =>
-            {
-                captured = call.Arg<TimeJobEntity>();
-                return Task.FromResult(captured);
-            });
 
-        await scheduler.ScheduleAsync(new SampleRequest("delayed"), executionTime, cancellationToken: AbortToken);
+        await harness.Scheduler.ScheduleAsync(
+            new SampleRequest("delayed"),
+            executionTime,
+            cancellationToken: AbortToken
+        );
 
+        var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
-        captured!.ExecutionTime.Should().Be(executionTime.UtcDateTime);
+        captured.ExecutionTime.Should().Be(executionTime.UtcDateTime);
         captured.Description.Should().BeNull();
         captured.Retries.Should().Be(0);
         captured.RetryIntervals.Should().BeNull();
@@ -359,20 +254,10 @@ public sealed class JobSchedulerTests : TestBase
     [Fact]
     public async Task should_schedule_typed_recurring_definition_and_return_definition_id()
     {
-        var (scheduler, _, cronManager) = _CreateScheduler();
+        var harness = new SchedulerHarness();
         var request = new SampleRequest("daily");
-        var persistedId = Guid.NewGuid();
-        CronJobEntity? captured = null;
-        cronManager
-            .AddAsync(Arg.Any<CronJobEntity>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                captured = call.Arg<CronJobEntity>();
-                captured.Id = persistedId;
-                return Task.FromResult(captured);
-            });
 
-        var id = await scheduler.ScheduleRecurringAsync(
+        var id = await harness.Scheduler.ScheduleRecurringAsync(
             request,
             "0 0 2 * * *",
             new RecurringJobOptions
@@ -386,7 +271,8 @@ public sealed class JobSchedulerTests : TestBase
             AbortToken
         );
 
-        id.Should().Be(persistedId);
+        id.Should().Be(harness.PersistedId);
+        var captured = harness.CapturedCronJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("typed");
         captured.Expression.Should().Be("0 0 2 * * *");
@@ -403,22 +289,15 @@ public sealed class JobSchedulerTests : TestBase
     [Fact]
     public async Task should_schedule_requestless_recurring_definition_without_payload()
     {
-        var (scheduler, _, cronManager) = _CreateScheduler();
-        CronJobEntity? captured = null;
-        cronManager
-            .AddAsync(Arg.Any<CronJobEntity>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                captured = call.Arg<CronJobEntity>();
-                return Task.FromResult(captured);
-            });
+        var harness = new SchedulerHarness();
 
-        await scheduler.ScheduleRecurringAsync<CleanupJob>(
+        await harness.Scheduler.ScheduleRecurringAsync<CleanupJob>(
             "0 */5 * * * *",
             new RecurringJobOptions { TimeZoneId = "Etc/UTC" },
             AbortToken
         );
 
+        var captured = harness.CapturedCronJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("requestless");
         captured.Request.Should().BeNull();
@@ -428,11 +307,11 @@ public sealed class JobSchedulerTests : TestBase
     [Fact]
     public async Task should_fail_lookup_before_serialization_or_persistence()
     {
-        var (scheduler, timeManager, cronManager) = _CreateScheduler();
+        var harness = new SchedulerHarness();
 
-        var typed = async () => await scheduler.EnqueueAsync(new UnknownRequest(), cancellationToken: AbortToken);
-        var unknownJob = async () => await scheduler.EnqueueAsync<UnregisteredJob>(AbortToken);
-        var jobWithArguments = async () => await scheduler.EnqueueAsync<MisregisteredTypedJob>(AbortToken);
+        var typed = () => harness.Scheduler.EnqueueAsync(new UnknownRequest(), cancellationToken: AbortToken);
+        var unknownJob = () => harness.Scheduler.EnqueueAsync<UnregisteredJob>(AbortToken);
+        var jobWithArguments = () => harness.Scheduler.EnqueueAsync<MisregisteredTypedJob>(AbortToken);
 
         (await typed.Should().ThrowAsync<JobFunctionNotFoundException>())
             .Which.RequestType.Should()
@@ -441,15 +320,13 @@ public sealed class JobSchedulerTests : TestBase
             .Which.RequestType.Should()
             .Be<UnregisteredJob>();
         await jobWithArguments.Should().ThrowAsync<ArgumentException>();
-        await timeManager.DidNotReceiveWithAnyArgs().AddAsync(default!, TestContext.Current.CancellationToken);
-        await cronManager.DidNotReceiveWithAnyArgs().AddAsync(default!, TestContext.Current.CancellationToken);
+        await harness.TimeManager.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
+        await harness.CronManager.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task should_not_persist_when_request_serialization_fails()
     {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
         var descriptor = new JobFunctionDescriptor(
             "unsupported",
             typeof(UnsupportedRequest),
@@ -457,21 +334,16 @@ public sealed class JobSchedulerTests : TestBase
             JobPriority.Normal,
             0
         );
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            requestType => requestType == typeof(UnsupportedRequest) ? descriptor : null,
-            _ => null,
-            Substitute.For<IInternalJobManager>(),
-            Substitute.For<IJobsHostScheduler>()
+        var harness = new SchedulerHarness(byRequestType: requestType =>
+            requestType == typeof(UnsupportedRequest) ? descriptor : null
         );
 
-        var act = async () =>
-            await scheduler.EnqueueAsync(new UnsupportedRequest(typeof(string)), cancellationToken: AbortToken);
+        var act = () =>
+            harness.Scheduler.EnqueueAsync(new UnsupportedRequest(typeof(string)), cancellationToken: AbortToken);
 
         await act.Should().ThrowAsync<NotSupportedException>();
-        await timeManager.DidNotReceiveWithAnyArgs().AddAsync(default!, TestContext.Current.CancellationToken);
-        await cronManager.DidNotReceiveWithAnyArgs().AddAsync(default!, TestContext.Current.CancellationToken);
+        await harness.TimeManager.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
+        await harness.CronManager.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
     }
 
     [Fact]
@@ -482,21 +354,14 @@ public sealed class JobSchedulerTests : TestBase
             SerializerOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase },
             UseGZipCompression = true,
         };
-        var (scheduler, timeManager, _) = _CreateScheduler(serializationOptions);
-        TimeJobEntity? captured = null;
-        timeManager
-            .AddAsync(Arg.Any<TimeJobEntity>(), AbortToken)
-            .Returns(call =>
-            {
-                captured = call.Arg<TimeJobEntity>();
-                return Task.FromResult(captured);
-            });
-
+        var harness = new SchedulerHarness(serializationOptions);
         var request = new SampleRequest("compressed");
-        await scheduler.EnqueueAsync(request, cancellationToken: AbortToken);
 
+        await harness.Scheduler.EnqueueAsync(request, cancellationToken: AbortToken);
+
+        var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
-        JobsHelper.ReadJobRequestAsString(captured!.Request!, serializationOptions).Should().Contain("\"value\"");
+        JobsHelper.ReadJobRequestAsString(captured.Request!, serializationOptions).Should().Contain("\"value\"");
         JobsHelper.ReadJobRequest<SampleRequest>(captured.Request!, serializationOptions).Should().Be(request);
     }
 
@@ -518,53 +383,19 @@ public sealed class JobSchedulerTests : TestBase
         act.Should().Throw<InvalidDataException>().WithMessage("*100 byte limit*");
     }
 
-    [Fact]
-    public async Task cancel_async_delegates_to_the_internal_durable_cancellation_operation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task cancel_async_delegates_and_restarts_host_only_when_transition_is_accepted(bool accepted)
     {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var hostScheduler = Substitute.For<IJobsHostScheduler>();
+        var harness = new SchedulerHarness(registry: JobFunctionRegistryBuilder.Build([], [], []));
         var jobId = Guid.NewGuid();
-        internalManager.RequestTimeJobCancellationAsync(jobId, AbortToken).Returns(true);
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            internalManager,
-            hostScheduler,
-            JobsRequestSerializationOptions.Default,
-            JobSchedulingPolicies.Empty
-        );
+        harness.InternalManager.RequestTimeJobCancellationAsync(jobId, AbortToken).Returns(accepted);
 
-        (await scheduler.CancelAsync(jobId, AbortToken)).Should().BeTrue();
+        (await harness.Scheduler.CancelAsync(jobId, AbortToken)).Should().Be(accepted);
 
-        await internalManager.Received(1).RequestTimeJobCancellationAsync(jobId, AbortToken);
-        hostScheduler.Received(1).Restart();
-    }
-
-    [Fact]
-    public async Task cancel_async_does_not_restart_the_host_when_the_transition_is_rejected()
-    {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var hostScheduler = Substitute.For<IJobsHostScheduler>();
-        var jobId = Guid.NewGuid();
-        internalManager.RequestTimeJobCancellationAsync(jobId, AbortToken).Returns(false);
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            internalManager,
-            hostScheduler,
-            JobsRequestSerializationOptions.Default,
-            JobSchedulingPolicies.Empty
-        );
-
-        (await scheduler.CancelAsync(jobId, AbortToken)).Should().BeFalse();
-
-        hostScheduler.DidNotReceive().Restart();
+        await harness.InternalManager.Received(1).RequestTimeJobCancellationAsync(jobId, AbortToken);
+        harness.HostScheduler.Received(accepted ? 1 : 0).Restart();
     }
 
     [Theory]
@@ -572,27 +403,17 @@ public sealed class JobSchedulerTests : TestBase
     [InlineData(false)]
     public async Task should_restart_cron_control_only_when_transition_is_accepted(bool accepted)
     {
-        var internalManager = Substitute.For<IInternalJobManager>();
-        var hostScheduler = Substitute.For<IJobsHostScheduler>();
+        var harness = new SchedulerHarness(registry: JobFunctionRegistryBuilder.Build([], [], []));
         var cronJobId = Guid.NewGuid();
-        internalManager.PauseCronJobAsync(cronJobId, AbortToken).Returns(accepted);
-        internalManager.ResumeCronJobAsync(cronJobId, AbortToken).Returns(accepted);
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            Substitute.For<ITimeJobManager<TimeJobEntity>>(),
-            Substitute.For<ICronJobManager<CronJobEntity>>(),
-            JobFunctionRegistryBuilder.Build([], [], []),
-            internalManager,
-            hostScheduler,
-            JobsRequestSerializationOptions.Default,
-            JobSchedulingPolicies.Empty
-        );
+        harness.InternalManager.PauseCronJobAsync(cronJobId, AbortToken).Returns(accepted);
+        harness.InternalManager.ResumeCronJobAsync(cronJobId, AbortToken).Returns(accepted);
 
-        (await scheduler.PauseCronAsync(cronJobId, AbortToken)).Should().Be(accepted);
-        (await scheduler.ResumeCronAsync(cronJobId, AbortToken)).Should().Be(accepted);
+        (await harness.Scheduler.PauseCronAsync(cronJobId, AbortToken)).Should().Be(accepted);
+        (await harness.Scheduler.ResumeCronAsync(cronJobId, AbortToken)).Should().Be(accepted);
 
-        await internalManager.Received(1).PauseCronJobAsync(cronJobId, AbortToken);
-        await internalManager.Received(1).ResumeCronJobAsync(cronJobId, AbortToken);
-        hostScheduler.Received(accepted ? 2 : 0).Restart();
+        await harness.InternalManager.Received(1).PauseCronJobAsync(cronJobId, AbortToken);
+        await harness.InternalManager.Received(1).ResumeCronJobAsync(cronJobId, AbortToken);
+        harness.HostScheduler.Received(accepted ? 2 : 0).Restart();
     }
 
     [Fact]
@@ -600,102 +421,78 @@ public sealed class JobSchedulerTests : TestBase
     {
         var methods = typeof(IJobScheduler)
             .GetMethods(BindingFlags.Instance | BindingFlags.Public)
-            .Where(method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
+            .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
         methods.Should().HaveCount(31);
-        methods.Count(method => method.ReturnType == typeof(Task<JobScheduleResult>)).Should().Be(9);
+        methods.Count(static method => method.ReturnType == typeof(Task<JobScheduleResult>)).Should().Be(9);
         methods
-            .Single(method =>
+            .Single(static method =>
                 string.Equals(method.Name, nameof(IJobScheduler.CancelKeyedAsync), StringComparison.Ordinal)
             )
             .GetParameters()
-            .Select(parameter => parameter.ParameterType)
+            .Select(static parameter => parameter.ParameterType)
             .Should()
             .Equal(typeof(JobKeyScope), typeof(JobKey), typeof(long), typeof(CancellationToken));
-        var keyedSchedules = methods.Where(method =>
+        var keyedSchedules = methods.Where(static method =>
             method.Name is nameof(IJobScheduler.ScheduleKeyedAsync) or nameof(IJobScheduler.ReplaceKeyedAsync)
         );
         keyedSchedules.Should().HaveCount(8);
         keyedSchedules
             .Should()
             .OnlyContain(method =>
-                method.GetParameters().Any(parameter => parameter.ParameterType == typeof(DateTimeOffset))
+                method.GetParameters().Any(static parameter => parameter.ParameterType == typeof(DateTimeOffset))
             );
-        methods.Count(method => method.ReturnType == typeof(Task<Guid>)).Should().Be(17);
-        var cancellation = methods.Single(method =>
-            string.Equals(method.Name, nameof(IJobScheduler.CancelAsync), StringComparison.Ordinal)
-        );
-        cancellation.ReturnType.Should().Be<Task<bool>>();
-        cancellation
-            .GetParameters()
-            .Select(parameter => parameter.ParameterType)
-            .Should()
-            .Equal(typeof(Guid), typeof(CancellationToken));
-        cancellation.GetParameters()[^1].HasDefaultValue.Should().BeTrue();
-        foreach (var name in new[] { nameof(IJobScheduler.PauseCronAsync), nameof(IJobScheduler.ResumeCronAsync) })
+        methods.Count(static method => method.ReturnType == typeof(Task<Guid>)).Should().Be(17);
+
+        void AssertSingleArgMethod<TReturn>(string name, Type argType, bool nonGenericOnly = false)
         {
-            var control = methods.Single(method => string.Equals(method.Name, name, StringComparison.Ordinal));
-            control.ReturnType.Should().Be<Task<bool>>();
-            control
+            var method = methods.Single(candidate =>
+                string.Equals(candidate.Name, name, StringComparison.Ordinal)
+                && (
+                    !nonGenericOnly
+                    || (!candidate.IsGenericMethodDefinition && candidate.GetParameters()[0].ParameterType == argType)
+                )
+            );
+            method.ReturnType.Should().Be<TReturn>();
+            method
                 .GetParameters()
-                .Select(parameter => parameter.ParameterType)
+                .Select(static parameter => parameter.ParameterType)
                 .Should()
-                .Equal(typeof(Guid), typeof(CancellationToken));
-            control.GetParameters()[^1].HasDefaultValue.Should().BeTrue();
+                .Equal(argType, typeof(CancellationToken));
+            method.GetParameters()[^1].HasDefaultValue.Should().BeTrue();
         }
 
-        foreach (var name in new[] { nameof(IJobScheduler.RequeueAsync), nameof(IJobScheduler.RequeueOccurrenceAsync) })
+        AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.CancelAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.PauseCronAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.ResumeCronAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<JobRequeueOutcome>>(nameof(IJobScheduler.RequeueAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<JobRequeueOutcome>>(nameof(IJobScheduler.RequeueOccurrenceAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<Guid>>(nameof(IJobScheduler.EnqueueAsync), typeof(JobChain), nonGenericOnly: true);
+
+        bool[] modes = [true, false];
+        foreach (var argumentTyped in modes)
         {
-            var requeue = methods.Single(method => string.Equals(method.Name, name, StringComparison.Ordinal));
-            requeue.ReturnType.Should().Be<Task<JobRequeueOutcome>>();
-            requeue
-                .GetParameters()
-                .Select(parameter => parameter.ParameterType)
-                .Should()
-                .Equal(typeof(Guid), typeof(CancellationToken));
-            requeue.GetParameters()[^1].HasDefaultValue.Should().BeTrue();
+            _AssertOverload(methods, nameof(IJobScheduler.EnqueueAsync), argumentTyped, typeof(JobOptions));
+            _AssertOverload(
+                methods,
+                nameof(IJobScheduler.ScheduleAsync),
+                argumentTyped,
+                typeof(DateTimeOffset),
+                typeof(JobOptions)
+            );
+            _AssertOverload(
+                methods,
+                nameof(IJobScheduler.ScheduleRecurringAsync),
+                argumentTyped,
+                typeof(string),
+                typeof(RecurringJobOptions)
+            );
         }
 
-        _AssertOverload(methods, nameof(IJobScheduler.EnqueueAsync), true, typeof(JobOptions));
-        _AssertOverload(methods, nameof(IJobScheduler.EnqueueAsync), false, typeof(JobOptions));
-        var chainEnqueue = methods.Single(method =>
-            string.Equals(method.Name, nameof(IJobScheduler.EnqueueAsync), StringComparison.Ordinal)
-            && !method.IsGenericMethodDefinition
-            && method.GetParameters()[0].ParameterType == typeof(JobChain)
-        );
-        chainEnqueue.ReturnType.Should().Be<Task<Guid>>();
-        chainEnqueue
-            .GetParameters()
-            .Select(parameter => parameter.ParameterType)
-            .Should()
-            .Equal(typeof(JobChain), typeof(CancellationToken));
-        chainEnqueue.GetParameters()[^1].HasDefaultValue.Should().BeTrue();
-        _AssertOverload(methods, nameof(IJobScheduler.ScheduleAsync), true, typeof(DateTimeOffset), typeof(JobOptions));
-        _AssertOverload(
-            methods,
-            nameof(IJobScheduler.ScheduleAsync),
-            false,
-            typeof(DateTimeOffset),
-            typeof(JobOptions)
-        );
-        _AssertOverload(
-            methods,
-            nameof(IJobScheduler.ScheduleRecurringAsync),
-            true,
-            typeof(string),
-            typeof(RecurringJobOptions)
-        );
-        _AssertOverload(
-            methods,
-            nameof(IJobScheduler.ScheduleRecurringAsync),
-            false,
-            typeof(string),
-            typeof(RecurringJobOptions)
-        );
         typeof(JobOptions)
             .GetProperties(BindingFlags.Instance | BindingFlags.Public)
-            .Select(property => property.Name)
+            .Select(static property => property.Name)
             .Should()
             .BeEquivalentTo(
                 nameof(JobOptions.CorrelationId),
@@ -711,7 +508,7 @@ public sealed class JobSchedulerTests : TestBase
             );
         typeof(RecurringJobOptions)
             .GetProperties(BindingFlags.Instance | BindingFlags.Public)
-            .Select(property => property.Name)
+            .Select(static property => property.Name)
             .Should()
             .BeEquivalentTo(
                 nameof(RecurringJobOptions.CorrelationId),
@@ -729,60 +526,139 @@ public sealed class JobSchedulerTests : TestBase
     {
         // IJobScheduler (and the ITimeJobManager<>/ICronJobManager<> facades) are scoped — resolve them from a
         // scope, on a ValidateScopes host, so a captive-dependency regression fails loud here.
-        var defaultServices = new ServiceCollection();
-        defaultServices.AddLogging();
-        defaultServices.AddHeadlessJobs(options => options.DisableBackgroundServices());
-
-        using var defaultProvider = defaultServices.BuildServiceProvider(
-            new ServiceProviderOptions { ValidateScopes = true }
-        );
-        using (var scope = defaultProvider.CreateScope())
+        static void AssertScopedScheduler<TExpected>(Action<IServiceCollection> register)
         {
-            scope
-                .ServiceProvider.GetRequiredService<IJobScheduler>()
-                .Should()
-                .BeOfType<JobScheduler<TimeJobEntity, CronJobEntity>>();
+            var services = new ServiceCollection();
+            services.AddLogging();
+            register(services);
+            using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+            using var scope = provider.CreateScope();
+            scope.ServiceProvider.GetRequiredService<IJobScheduler>().Should().BeOfType<TExpected>();
         }
 
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        services.AddHeadlessJobs<CustomTimeJob, CustomCronJob>(options => options.DisableBackgroundServices());
-
-        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        using var customScope = provider.CreateScope();
-        customScope
-            .ServiceProvider.GetRequiredService<IJobScheduler>()
-            .Should()
-            .BeOfType<JobScheduler<CustomTimeJob, CustomCronJob>>();
+        AssertScopedScheduler<JobScheduler<TimeJobEntity, CronJobEntity>>(static services =>
+            services.AddHeadlessJobs(static options => options.DisableBackgroundServices())
+        );
+        AssertScopedScheduler<JobScheduler<CustomTimeJob, CustomCronJob>>(static services =>
+            services.AddHeadlessJobs<CustomTimeJob, CustomCronJob>(static options =>
+                options.DisableBackgroundServices()
+            )
+        );
     }
 
-    private static (
-        IJobScheduler Scheduler,
-        ITimeJobManager<TimeJobEntity> TimeManager,
-        ICronJobManager<CronJobEntity> CronManager
-    ) _CreateScheduler(JobsRequestSerializationOptions? serializationOptions = null)
+    private static LineageHost _CreateLineageHost()
     {
-        var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        var cronManager = Substitute.For<ICronJobManager<CronJobEntity>>();
-        var scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
-            timeManager,
-            cronManager,
-            requestType => requestType == typeof(SampleRequest) ? _TypedDescriptor : null,
-            functionName =>
-                string.Equals(functionName, _RequestlessDescriptor.FunctionName, StringComparison.Ordinal)
-                    ? _RequestlessDescriptor
-                    : null,
-            Substitute.For<IInternalJobManager>(),
-            Substitute.For<IJobsHostScheduler>(),
-            descriptorByJobType: jobType =>
-                jobType == typeof(CleanupJob) ? _RequestlessDescriptor
-                : jobType == typeof(MisregisteredTypedJob) ? _TypedDescriptor
-                : null,
-            serializationOptions: serializationOptions
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(static options => options.DisableBackgroundServices());
+        var descriptor = new JobFunctionDescriptor("lineage", typeof(SampleRequest), "", JobPriority.Normal, 0, "v2");
+        services.AddSingleton(
+            JobFunctionRegistryBuilder.Build(
+                [
+                    new KeyValuePair<string, JobFunctionRegistration>(
+                        "lineage",
+                        new()
+                        {
+                            CronExpression = "",
+                            Priority = JobPriority.Normal,
+                            MaxConcurrency = 0,
+                            Delegate = static (_, _, _) => Task.CompletedTask,
+                        }
+                    ),
+                ],
+                [
+                    new KeyValuePair<string, (string, Type)>(
+                        "lineage",
+                        (typeof(SampleRequest).FullName!, typeof(SampleRequest))
+                    ),
+                ],
+                [new KeyValuePair<string, JobFunctionDescriptor>("lineage", descriptor)]
+            )
         );
+        var provider = services.BuildServiceProvider();
 
-        return (scheduler, timeManager, cronManager);
+        return new LineageHost(provider);
+    }
+
+    private sealed class LineageHost(ServiceProvider provider) : IAsyncDisposable
+    {
+        public IJobScheduler Scheduler => provider.GetRequiredService<IJobScheduler>();
+
+        public async Task<(Guid Id, TimeJobEntity Stored)> EnqueueAndLoadAsync()
+        {
+            var id = await Scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
+            var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
+            stored.Should().NotBeNull();
+
+            return (id, stored);
+        }
+
+        public ValueTask DisposeAsync() => provider.DisposeAsync();
+    }
+
+    private sealed class SchedulerHarness
+    {
+        public ITimeJobManager<TimeJobEntity> TimeManager { get; } = Substitute.For<ITimeJobManager<TimeJobEntity>>();
+        public ICronJobManager<CronJobEntity> CronManager { get; } = Substitute.For<ICronJobManager<CronJobEntity>>();
+        public IInternalJobManager InternalManager { get; } = Substitute.For<IInternalJobManager>();
+        public IJobsHostScheduler HostScheduler { get; } = Substitute.For<IJobsHostScheduler>();
+        public Guid PersistedId { get; } = Guid.NewGuid();
+        public TimeJobEntity? CapturedTimeJob { get; private set; }
+        public CronJobEntity? CapturedCronJob { get; private set; }
+        public IJobScheduler Scheduler { get; }
+
+        public SchedulerHarness(
+            JobsRequestSerializationOptions? serializationOptions = null,
+            Func<Type, JobFunctionDescriptor?>? byRequestType = null,
+            JobFunctionRegistry? registry = null
+        )
+        {
+            TimeManager
+                .AddAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                {
+                    CapturedTimeJob = call.Arg<TimeJobEntity>();
+                    CapturedTimeJob.Id = PersistedId;
+                    return Task.FromResult(CapturedTimeJob);
+                });
+            CronManager
+                .AddAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                {
+                    CapturedCronJob = call.Arg<CronJobEntity>();
+                    CapturedCronJob.Id = PersistedId;
+                    return Task.FromResult(CapturedCronJob);
+                });
+
+            Scheduler = registry is not null
+                ? new JobScheduler<TimeJobEntity, CronJobEntity>(
+                    TimeManager,
+                    CronManager,
+                    registry,
+                    InternalManager,
+                    HostScheduler,
+                    serializationOptions ?? JobsRequestSerializationOptions.Default,
+                    JobSchedulingPolicies.Empty
+                )
+                : new JobScheduler<TimeJobEntity, CronJobEntity>(
+                    TimeManager,
+                    CronManager,
+                    byRequestType
+                        ?? (static requestType => requestType == typeof(SampleRequest) ? _TypedDescriptor : null),
+                    static functionName =>
+                        string.Equals(functionName, _RequestlessDescriptor.FunctionName, StringComparison.Ordinal)
+                            ? _RequestlessDescriptor
+                            : null,
+                    InternalManager,
+                    HostScheduler,
+                    descriptorByJobType: static jobType =>
+                        jobType == typeof(CleanupJob) ? _RequestlessDescriptor
+                        : jobType == typeof(MisregisteredTypedJob) ? _TypedDescriptor
+                        : null,
+                    serializationOptions: serializationOptions
+                );
+        }
     }
 
     /// <summary>

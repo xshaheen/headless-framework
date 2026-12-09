@@ -61,70 +61,41 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         act.Should().NotThrow();
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-2)]
-    public async Task should_throw_when_factory_soft_timeout_is_non_positive_finite(int milliseconds)
-    {
-        // given
-        var options = _CreateOptions(factorySoftTimeout: TimeSpan.FromMilliseconds(milliseconds));
-
-        // when
-        var act = async () =>
-            await _CreateCoordinator()
-                .GetOrAddAsync(_store, "soft-timeout-validation", _FactoryReturns("fresh"), options, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
-    }
+    public static readonly TheoryData<string, TimeSpan?, TimeSpan?, TimeSpan?, TimeSpan?> InvalidTimeoutOptionsData =
+        new()
+        {
+            { "soft-timeout-zero", TimeSpan.Zero, null, null, null },
+            { "soft-timeout-negative", TimeSpan.FromMilliseconds(-2), null, null, null },
+            { "hard-timeout-zero", null, TimeSpan.Zero, null, null },
+            { "hard-timeout-negative", null, TimeSpan.FromMilliseconds(-2), null, null },
+            { "background-ceiling-zero", null, null, TimeSpan.Zero, null },
+            { "background-ceiling-negative", null, null, TimeSpan.FromMilliseconds(-2), null },
+            { "hard-not-greater-than-soft", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), null, null },
+            { "lock-timeout-zero", null, null, null, TimeSpan.Zero },
+            { "lock-timeout-negative", null, null, null, TimeSpan.FromMilliseconds(-2) },
+        };
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(-2)]
-    public async Task should_throw_when_factory_hard_timeout_is_non_positive_finite(int milliseconds)
-    {
-        // given
-        var options = _CreateOptions(factoryHardTimeout: TimeSpan.FromMilliseconds(milliseconds));
-
-        // when
-        var act = async () =>
-            await _CreateCoordinator()
-                .GetOrAddAsync(_store, "hard-timeout-validation", _FactoryReturns("fresh"), options, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-2)]
-    public async Task should_throw_when_background_factory_ceiling_is_non_positive_finite(int milliseconds)
-    {
-        // given
-        var options = _CreateOptions(backgroundFactoryCeiling: TimeSpan.FromMilliseconds(milliseconds));
-
-        // when
-        var act = async () =>
-            await _CreateCoordinator()
-                .GetOrAddAsync(_store, "background-ceiling-validation", _FactoryReturns("fresh"), options, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public async Task should_throw_when_factory_hard_timeout_is_not_greater_than_soft_timeout()
+    [MemberData(nameof(InvalidTimeoutOptionsData))]
+    public async Task should_throw_when_timeout_option_is_invalid(
+        string key,
+        TimeSpan? factorySoftTimeout,
+        TimeSpan? factoryHardTimeout,
+        TimeSpan? backgroundFactoryCeiling,
+        TimeSpan? lockTimeout
+    )
     {
         // given
         var options = _CreateOptions(
-            factorySoftTimeout: TimeSpan.FromSeconds(2),
-            factoryHardTimeout: TimeSpan.FromSeconds(2)
+            factorySoftTimeout: factorySoftTimeout,
+            factoryHardTimeout: factoryHardTimeout,
+            backgroundFactoryCeiling: backgroundFactoryCeiling,
+            lockTimeout: lockTimeout
         );
 
         // when
         var act = async () =>
-            await _CreateCoordinator()
-                .GetOrAddAsync(_store, "timeout-order-validation", _FactoryReturns("fresh"), options, AbortToken);
+            await _CreateCoordinator().GetOrAddAsync(_store, key, _FactoryReturns("fresh"), options, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
@@ -962,7 +933,23 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // store at the same time rather than draining the per-key lock one read at a time.
         const int waiters = 4;
         var key = Faker.Random.AlphaNumeric(8);
-        var store = new GatedReadStore(_store);
+        var expectedReads = 0;
+        var enteredReads = 0;
+        var allReadsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store.OnBeforeRead = async (_, ct) =>
+        {
+            var expected = Volatile.Read(ref expectedReads);
+
+            if (expected > 0)
+            {
+                if (Interlocked.Increment(ref enteredReads) >= expected)
+                {
+                    allReadsEntered.TrySetResult();
+                }
+
+                await allReadsEntered.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+        };
         var factoryCalls = 0;
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -976,17 +963,17 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
             return "fresh";
         }
 
-        var first = coordinator.GetOrAddAsync(store, key, factory, _CreateOptions(), AbortToken).AsTask();
+        var first = coordinator.GetOrAddAsync(_store, key, factory, _CreateOptions(), AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
         var others = Enumerable
             .Range(0, waiters)
-            .Select(_ => coordinator.GetOrAddAsync(store, key, factory, _CreateOptions(), AbortToken).AsTask())
+            .Select(_ => coordinator.GetOrAddAsync(_store, key, factory, _CreateOptions(), AbortToken).AsTask())
             .ToArray();
 
         // when
-        store.HoldReadsUntil(waiters);
+        Volatile.Write(ref expectedReads, waiters);
         factoryGate.SetResult();
-        await store.AllReadsEntered.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        await allReadsEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
         var results = await Task.WhenAll([first, .. others]);
 
         // then
@@ -1136,14 +1123,24 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // releases the lock, so the lock is free again when the first caller takes it
         var key = Faker.Random.AlphaNumeric(8);
         var coordinator = _CreateCoordinator();
-        var store = new AfterFirstReadStore(_store);
-        store.AfterFirstRead = async () =>
-            _ = await coordinator.GetOrAddAsync(store, key, _FactoryReturns("winner"), _CreateOptions(), AbortToken);
+        _store.OnAfterRead = async (_, callNumber, _) =>
+        {
+            if (callNumber == 1)
+            {
+                _ = await coordinator.GetOrAddAsync(
+                    _store,
+                    key,
+                    _FactoryReturns("winner"),
+                    _CreateOptions(),
+                    AbortToken
+                );
+            }
+        };
         var factoryCalls = 0;
 
         // when
         var result = await coordinator.GetOrAddAsync<string>(
-            store,
+            _store,
             key,
             _ =>
             {
@@ -1249,10 +1246,8 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
         var coordinator = _CreateCoordinator();
-        var backgroundFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.BackgroundOperationFinished = () => backgroundFinished.TrySetResult();
-        var timeoutRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.FactoryTimeoutTimerRegistered = () => timeoutRegistered.TrySetResult();
+        var backgroundFinished = _WaitForBackgroundFinished(coordinator);
+        var timeoutRegistered = _WaitForFactoryTimeoutRegistered(coordinator);
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = _CreateOptions(
@@ -1272,11 +1267,11 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // when
         var resultTask = coordinator.GetOrAddAsync(_store, key, factory, options, AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
-        await timeoutRegistered.Task.Bounded();
+        await timeoutRegistered.Bounded();
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         var result = await resultTask;
         factoryGate.SetResult("fresh");
-        await backgroundFinished.Task.Bounded();
+        await backgroundFinished.Bounded();
 
         // then
         result.Value.Should().Be("stale");
@@ -1292,10 +1287,8 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
         var coordinator = _CreateCoordinator();
-        var backgroundFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.BackgroundOperationFinished = () => backgroundFinished.TrySetResult();
-        var timeoutRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.FactoryTimeoutTimerRegistered = () => timeoutRegistered.TrySetResult();
+        var backgroundFinished = _WaitForBackgroundFinished(coordinator);
+        var timeoutRegistered = _WaitForFactoryTimeoutRegistered(coordinator);
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryCalls = 0;
@@ -1317,13 +1310,13 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // when
         var first = coordinator.GetOrAddAsync(_store, key, factory, options, AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
-        await timeoutRegistered.Task.Bounded();
+        await timeoutRegistered.Bounded();
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         (await first).IsStale.Should().BeTrue();
 
         var second = coordinator.GetOrAddAsync(_store, key, factory, options, AbortToken).AsTask();
         factoryGate.SetResult("fresh");
-        await backgroundFinished.Task.Bounded();
+        await backgroundFinished.Bounded();
         var secondResult = await second;
 
         // then
@@ -1340,10 +1333,8 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
         var coordinator = _CreateCoordinator();
-        var backgroundFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.BackgroundOperationFinished = () => backgroundFinished.TrySetResult();
-        var timeoutRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.FactoryTimeoutTimerRegistered = () => timeoutRegistered.TrySetResult();
+        var backgroundFinished = _WaitForBackgroundFinished(coordinator);
+        var timeoutRegistered = _WaitForFactoryTimeoutRegistered(coordinator);
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryCalls = 0;
@@ -1367,11 +1358,11 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // when
         var first = coordinator.GetOrAddAsync(_store, key, factory, options, AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
-        await timeoutRegistered.Task.Bounded();
+        await timeoutRegistered.Bounded();
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         (await first).IsStale.Should().BeTrue();
         factoryGate.SetResult();
-        await backgroundFinished.Task.Bounded();
+        await backgroundFinished.Bounded();
 
         var throttled = await coordinator.GetOrAddAsync(_store, key, factory, options, AbortToken);
 
@@ -1515,10 +1506,10 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
         var coordinator = _CreateCoordinator();
-        var backgroundFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.BackgroundOperationFinished = () => backgroundFinished.TrySetResult();
-        var timeoutRegistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        coordinator.FactoryTimeoutTimerRegistered = () => timeoutRegistered.TrySetResult();
+#pragma warning disable CA2025 // Awaited via .Bounded() before disposal
+        var backgroundFinished = _WaitForBackgroundFinished(coordinator);
+        var timeoutRegistered = _WaitForFactoryTimeoutRegistered(coordinator);
+#pragma warning restore CA2025
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = _CreateOptions(
@@ -1539,12 +1530,12 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         // when
         var resultTask = coordinator.GetOrAddAsync(_store, key, factory, options, cts.Token).AsTask();
         await factoryStarted.Task.Bounded();
-        await timeoutRegistered.Task.Bounded();
+        await timeoutRegistered.Bounded();
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         (await resultTask).IsStale.Should().BeTrue();
         await cts.CancelAsync();
         factoryGate.SetResult("fresh");
-        await backgroundFinished.Task.Bounded();
+        await backgroundFinished.Bounded();
 
         // then
         _store.GetEntry(key)!.Value.Should().Be("fresh");
@@ -1772,23 +1763,6 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
             );
 
         inertWarnings.Should().Be(1);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-2)]
-    public async Task should_throw_when_lock_timeout_is_non_positive_finite(int milliseconds)
-    {
-        // given
-        var options = _CreateOptions(lockTimeout: TimeSpan.FromMilliseconds(milliseconds));
-
-        // when
-        var act = async () =>
-            await _CreateCoordinator()
-                .GetOrAddAsync(_store, "lock-timeout-validation", _FactoryReturns("fresh"), options, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -3366,7 +3340,12 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
 
         // restampGate blocks the store write indefinitely so the ceiling can win the race
         var restampGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var gatedStore = new GatedRestampStore(realStore, restampGate.Task);
+        var restampAttempts = 0;
+        realStore.OnRestamp = async (_, ct) =>
+        {
+            Interlocked.Increment(ref restampAttempts);
+            await restampGate.Task.WaitAsync(ct).ConfigureAwait(false);
+        };
         realStore.SetEntry(key, "stale", now.AddSeconds(-1), stalePhysicalExpiry);
 
         // Use TimeProvider.System so Task.Delay fires by wall time (avoids FakeTimeProvider advance races).
@@ -3402,7 +3381,7 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         }
 
         // when — soft timeout → stale returned, background completion starts
-        var first = coordinator.GetOrAddAsync(gatedStore, key, failingFactory, options, AbortToken).AsTask();
+        var first = coordinator.GetOrAddAsync(realStore, key, failingFactory, options, AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
         // Wait for soft timeout to fire by real time (50ms ceiling)
         var staleResult = await first;
@@ -3418,208 +3397,13 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         coordinator.Dispose(); // dispose after background task completes to avoid CA2025
 
         // then — restamp was attempted but the ceiling cancelled it before the gate opened
-        gatedStore.RestampAttempts.Should().Be(1, "restamp was attempted once");
+        restampAttempts.Should().Be(1, "restamp was attempted once");
         var storeEntry = realStore.GetEntry(key);
         storeEntry.Should().NotBeNull();
         // The restamp write was cancelled before mutating the store; physical TTL must be unchanged
         storeEntry!
             .PhysicalExpiresAt.Should()
             .Be(stalePhysicalExpiry, "ceiling must cancel the restamp before it can mutate the store's physical TTL");
-    }
-
-    // Wraps FakeFactoryCacheStore and delays SetEntryAsync (restamp writes) behind a Task gate so the
-    // ceiling-fires-before-restamp branch in _TryRestampStaleWithCeilingAsync can be exercised.
-    // RestampStarted fires when the restamp write begins (before the gate blocks), so the test can advance
-    // the fake clock AFTER the restamp task is in-flight but BEFORE the ceiling Task.Delay is created.
-    // Note: Task.Delay for the second ceiling is created by _TryRestampStaleWithCeilingAsync AFTER
-    // restampTask starts, so we yield after RestampStarted to let that registration happen.
-    private sealed class GatedRestampStore(FakeFactoryCacheStore inner, Task gate) : IFactoryCacheStore
-    {
-        private readonly TaskCompletionSource _restampStartedTcs = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-
-        public int RestampAttempts { get; private set; }
-
-        /// <summary>Completes when a restamp write has started (entered the gate-wait).</summary>
-        public Task RestampStarted => _restampStartedTcs.Task;
-
-        public ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
-            string key,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return inner.TryGetEntryAsync<T>(key, readOptions, cancellationToken);
-        }
-
-        public ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
-            IReadOnlyList<string> keys,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return inner.TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
-        }
-
-        public ValueTask<bool> SetEntryAsync<T>(
-            string key,
-            in CacheStoreEntryWrite<T> entry,
-            CancellationToken cancellationToken
-        )
-        {
-            // Copy the 'in' struct before entering the async state machine (async methods cannot have 'in' params).
-            var entryCopy = entry;
-            return _SetEntryAsyncCore(key, entryCopy, cancellationToken);
-        }
-
-        private async ValueTask<bool> _SetEntryAsyncCore<T>(
-            string key,
-            CacheStoreEntryWrite<T> entry,
-            CancellationToken cancellationToken
-        )
-        {
-            if (entry.IsRestamp)
-            {
-                RestampAttempts++;
-                _restampStartedTcs.TrySetResult(); // signal that the restamp is in-flight
-                // Block until the ceiling cancels us via cancellationToken (or gate is released)
-                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            return await inner.SetEntryAsync(key, in entry, cancellationToken).ConfigureAwait(false);
-        }
-
-        public ValueTask TryRearmSlidingAsync(
-            string key,
-            TimeSpan slidingExpiration,
-            DateTime physicalExpiresAt,
-            DateTime now,
-            CancellationToken cancellationToken
-        )
-        {
-            return inner.TryRearmSlidingAsync(key, slidingExpiration, physicalExpiresAt, now, cancellationToken);
-        }
-    }
-
-    // Wraps FakeFactoryCacheStore and, once armed, holds every read until the expected number of reads is in flight
-    // at the same time. A coordinator that serialized those reads behind the per-key lock never gets there.
-    private sealed class GatedReadStore(FakeFactoryCacheStore inner) : IFactoryCacheStore
-    {
-        private readonly TaskCompletionSource _allReadsEntered = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-
-        private int _expectedReads;
-        private int _enteredReads;
-
-        public Task AllReadsEntered => _allReadsEntered.Task;
-
-        public void HoldReadsUntil(int expectedReads) => Volatile.Write(ref _expectedReads, expectedReads);
-
-        public async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
-            string key,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var expected = Volatile.Read(ref _expectedReads);
-
-            if (expected > 0)
-            {
-                if (Interlocked.Increment(ref _enteredReads) >= expected)
-                {
-                    _allReadsEntered.TrySetResult();
-                }
-
-                await _allReadsEntered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            return await inner.TryGetEntryAsync<T>(key, readOptions, cancellationToken).ConfigureAwait(false);
-        }
-
-        public ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
-            IReadOnlyList<string> keys,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return inner.TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
-        }
-
-        public ValueTask<bool> SetEntryAsync<T>(
-            string key,
-            in CacheStoreEntryWrite<T> entry,
-            CancellationToken cancellationToken
-        )
-        {
-            return inner.SetEntryAsync(key, in entry, cancellationToken);
-        }
-
-        public ValueTask TryRearmSlidingAsync(
-            string key,
-            TimeSpan slidingExpiration,
-            DateTime physicalExpiresAt,
-            DateTime now,
-            CancellationToken cancellationToken
-        )
-        {
-            return inner.TryRearmSlidingAsync(key, slidingExpiration, physicalExpiresAt, now, cancellationToken);
-        }
-    }
-
-    // Wraps FakeFactoryCacheStore and, on its first read only, runs AfterFirstRead after the inner read and before
-    // returning that read's result, so the caller acts on a snapshot taken before whatever AfterFirstRead did.
-    private sealed class AfterFirstReadStore(FakeFactoryCacheStore inner) : IFactoryCacheStore
-    {
-        private int _reads;
-
-        public Func<Task>? AfterFirstRead { get; set; }
-
-        public async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
-            string key,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var entry = await inner.TryGetEntryAsync<T>(key, readOptions, cancellationToken).ConfigureAwait(false);
-
-            if (Interlocked.Increment(ref _reads) == 1 && AfterFirstRead is { } afterFirstRead)
-            {
-                await afterFirstRead().ConfigureAwait(false);
-            }
-
-            return entry;
-        }
-
-        public ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
-            IReadOnlyList<string> keys,
-            FactoryCacheReadOptions readOptions = default,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return inner.TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
-        }
-
-        public ValueTask<bool> SetEntryAsync<T>(
-            string key,
-            in CacheStoreEntryWrite<T> entry,
-            CancellationToken cancellationToken
-        )
-        {
-            return inner.SetEntryAsync(key, in entry, cancellationToken);
-        }
-
-        public ValueTask TryRearmSlidingAsync(
-            string key,
-            TimeSpan slidingExpiration,
-            DateTime physicalExpiresAt,
-            DateTime now,
-            CancellationToken cancellationToken
-        )
-        {
-            return inner.TryRearmSlidingAsync(key, slidingExpiration, physicalExpiresAt, now, cancellationToken);
-        }
     }
 
     // Models an actor that bypasses the coordinator (e.g. a direct RemoveAsync on the provider) while a factory

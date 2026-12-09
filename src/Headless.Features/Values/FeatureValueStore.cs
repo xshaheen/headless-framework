@@ -129,7 +129,7 @@ public sealed class FeatureValueStore(
         }
 
         await FeatureValueCacheInvalidation
-            .SyncAsync(cache, _repository, [name], providerName, providerKey, CancellationToken.None)
+            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, logger)
             .ConfigureAwait(false);
     }
 
@@ -190,7 +190,7 @@ public sealed class FeatureValueStore(
             }
 
             await FeatureValueCacheInvalidation
-                .SyncAsync(cache, _repository, names, providerName, providerKey, CancellationToken.None)
+                .SyncOrRemoveThenThrowAsync(cache, _repository, names, providerName, providerKey, logger)
                 .ConfigureAwait(false);
 
             return;
@@ -278,25 +278,27 @@ public sealed class FeatureValueStore(
 
         foreach (var scope in scopes)
         {
-            try
+            if (scope == requestedScope)
             {
                 await FeatureValueCacheInvalidation
-                    .SyncAsync(
+                    .SyncOrRemoveThenThrowAsync(
                         cache,
                         _repository,
                         [name],
                         scope.ProviderName,
                         scope.ProviderKey,
-                        CancellationToken.None
+                        logger
                     )
                     .ConfigureAwait(false);
+
+                continue;
             }
-#pragma warning disable CA1031 // A fault in one additional scope must leave the other scopes a chance to refresh.
-            catch (Exception exception) when (scope != requestedScope)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateFeatureCache(exception, 1);
-            }
+
+            // A fault in one additional scope must leave the other scopes a chance to refresh, so it is logged, not
+            // thrown, and its entry goes rather than serve the deleted value.
+            await FeatureValueCacheInvalidation
+                .SyncOrRemoveAsync(cache, _repository, [name], scope.ProviderName, scope.ProviderKey, logger)
+                .ConfigureAwait(false);
         }
     }
 
@@ -372,18 +374,10 @@ public sealed class FeatureValueStore(
             )
             .ConfigureAwait(false);
 
-        try
-        {
-            await FeatureValueCacheInvalidation
-                .SyncAsync(cache, _repository, names, providerName, providerKey, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The write committed; cache maintenance must not report a rejected save.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateFeatureCache(exception, names.Count);
-        }
+        // The write committed, so cache maintenance must not report a rejected save.
+        await FeatureValueCacheInvalidation
+            .SyncOrRemoveAsync(cache, _repository, names, providerName, providerKey, logger)
+            .ConfigureAwait(false);
 
         return committedVersion;
 

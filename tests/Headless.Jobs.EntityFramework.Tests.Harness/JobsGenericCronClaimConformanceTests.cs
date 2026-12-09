@@ -21,7 +21,10 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("generic-cron-claim", useNativeClaims: false, fastMembership: true);
+        // Steady membership: the expired owner is a row stamp, not a node, so nothing here waits for a node to die, and
+        // the second-scale profile would let one heartbeat stalled by a loaded database fence this node, after which
+        // the claim has no owner identity and returns nothing.
+        using var host = fixture.BuildHost("generic-cron-claim", useNativeClaims: false);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);
 

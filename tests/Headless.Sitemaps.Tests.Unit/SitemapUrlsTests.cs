@@ -10,16 +10,21 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     // List<SitemapUrl>; each label maps to its urls + expected XML via _GetCase.
     public static readonly TheoryData<string> TestData =
     [
+        "empty",
         "basic",
         "with-priority-last-modified-change-frequency",
         "rfc-3986",
         "xml-entity-escape",
+        "alternates",
+        "images",
+        "filtered-alternates",
     ];
 
     private static (List<SitemapUrl> Urls, string Expected) _GetCase(string name)
     {
         return name switch
         {
+            "empty" => ([], "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" />"),
             "basic" => (
                 [
                     new(location: new Uri("https://www.example.com")),
@@ -27,12 +32,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
                 ],
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
                     + "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-                    + "  <url>"
-                    + "    <loc>https://www.example.com/</loc>"
-                    + "  </url>"
-                    + "  <url>"
-                    + "    <loc>https://www.example.com/contact-us</loc>"
-                    + "  </url>"
+                    + "  <url><loc>https://www.example.com/</loc></url>"
+                    + "  <url><loc>https://www.example.com/contact-us</loc></url>"
                     + "</urlset>"
             ),
             "with-priority-last-modified-change-frequency" => (
@@ -63,20 +64,96 @@ public sealed class SitemapUrlsTests : SitemapTestBase
                 ],
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
                     + "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-                    + "  <url>"
-                    + "    <loc>https://www.example.com/%C3%BCmlaT.html</loc>"
-                    + "  </url>"
-                    + "  <url>"
-                    + "    <loc>https://www.example.com/%D8%A7%D8%AF%D8%A7%D8%B1%D9%87-%D8%A7%D8%B9%D9%84%D8%A7%D9%86%D8%A7%D8%AA</loc>"
-                    + "  </url>"
+                    + "  <url><loc>https://www.example.com/%C3%BCmlaT.html</loc></url>"
+                    + "  <url><loc>https://www.example.com/%D8%A7%D8%AF%D8%A7%D8%B1%D9%87-%D8%A7%D8%B9%D9%84%D8%A7%D9%86%D8%A7%D8%AA</loc></url>"
                     + "</urlset>"
             ),
             "xml-entity-escape" => (
                 [new(location: new Uri("https://www.example.com/ümlat.html&q=name"))],
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
                     + "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+                    + "  <url><loc>https://www.example.com/%C3%BCmlat.html&amp;q=name</loc></url>"
+                    + "</urlset>"
+            ),
+            "alternates" => (
+                [
+                    new(
+                        alternateLocations:
+                        [
+                            _Alt("https://www.example.com/english/page.html", "en"),
+                            _Alt("https://www.example.com/deutsch/page.html", "de"),
+                            _Alt("https://www.example.com/schweiz-deutsch/page.html", "de-ch"),
+                        ]
+                    ),
+                ],
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<urlset xmlns:xhtml=\"http://www.w3.org/1999/xhtml\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
                     + "  <url>"
-                    + "    <loc>https://www.example.com/%C3%BCmlat.html&amp;q=name</loc>"
+                    + "    <loc>https://www.example.com/english/page.html</loc>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
+                    + "  </url>"
+                    + "  <url>"
+                    + "    <loc>https://www.example.com/deutsch/page.html</loc>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
+                    + "  </url>"
+                    + "  <url>"
+                    + "    <loc>https://www.example.com/schweiz-deutsch/page.html</loc>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
+                    + "  </url>"
+                    + "</urlset>"
+            ),
+            "images" => (
+                [
+                    new(
+                        new Uri("https://www.example.com/page"),
+                        new()
+                        {
+                            Images =
+                            [
+                                new SitemapImage(new Uri("https://www.example.com/image1.jpg")),
+                                new SitemapImage(new Uri("https://www.example.com/image2.png")),
+                            ],
+                        }
+                    ),
+                ],
+                "<urlset xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+                    + "  <url>"
+                    + "    <loc>https://www.example.com/page</loc>"
+                    + "    <image:image><image:loc>https://www.example.com/image1.jpg</image:loc></image:image>"
+                    + "    <image:image><image:loc>https://www.example.com/image2.png</image:loc></image:image>"
+                    + "  </url>"
+                    + "</urlset>"
+            ),
+            "filtered-alternates" => (
+                [
+                    new(
+                        alternateLocations:
+                        [
+                            _Alt("https://www.example.com/en/page", "en"),
+                            _Alt("https://www.example.com/de/page", "de"),
+                            _Alt("https://www.example.com/fr/page", "fr"),
+                        ],
+                        options: new() { WriteAlternateLanguageCodes = ["en", "de"] }
+                    ),
+                ],
+                "<urlset xmlns:xhtml=\"http://www.w3.org/1999/xhtml\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+                    + "  <url>"
+                    + "    <loc>https://www.example.com/en/page</loc>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/en/page\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/de/page\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://www.example.com/fr/page\"/>"
+                    + "  </url>"
+                    + "  <url>"
+                    + "    <loc>https://www.example.com/de/page</loc>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/en/page\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/de/page\"/>"
+                    + "    <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://www.example.com/fr/page\"/>"
                     + "  </url>"
                     + "</urlset>"
             ),
@@ -90,157 +167,7 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     {
         var (urls, expected) = _GetCase(caseName);
 
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        AssertEquivalentXml(result, expected);
-    }
-
-    [Fact]
-    public async Task should_add_xhtml_namespace_when_write_define_alternatives()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(
-                alternateLocations:
-                [
-                    new() { Location = new Uri("https://www.example.com/ar/page.html"), LanguageCode = "ar" },
-                    new() { Location = new Uri("https://www.example.com/en/page.html"), LanguageCode = "en" },
-                ]
-            ),
-        };
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        result.Should().Contain("xmlns:xhtml=\"http://www.w3.org/1999/xhtml\"");
-    }
-
-    [Fact]
-    public async Task should_write_alternative_urls_when_write_provide_any()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(
-                alternateLocations:
-                [
-                    new() { Location = new Uri("https://www.example.com/english/page.html"), LanguageCode = "en" },
-                    new() { Location = new Uri("https://www.example.com/deutsch/page.html"), LanguageCode = "de" },
-                    new()
-                    {
-                        Location = new Uri("https://www.example.com/schweiz-deutsch/page.html"),
-                        LanguageCode = "de-ch",
-                    },
-                ]
-            ),
-        };
-
-        const string expected =
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-            + "<urlset xmlns:xhtml=\"http://www.w3.org/1999/xhtml\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-            + "  <url>"
-            + "    <loc>https://www.example.com/english/page.html</loc>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
-            + "  </url>"
-            + "  <url>"
-            + "    <loc>https://www.example.com/deutsch/page.html</loc>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
-            + "  </url>"
-            + "  <url>"
-            + "    <loc>https://www.example.com/schweiz-deutsch/page.html</loc>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/english/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/deutsch/page.html\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de-ch\" href=\"https://www.example.com/schweiz-deutsch/page.html\"/>"
-            + "  </url>"
-            + "</urlset>";
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        AssertEquivalentXml(result, expected);
-    }
-
-    #region Image Support Tests (P1)
-
-    [Fact]
-    public async Task should_add_image_namespace_when_images_present()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(
-                new Uri("https://www.example.com/page"),
-                new() { Images = [new SitemapImage(new Uri("https://www.example.com/image.jpg"))] }
-            ),
-        };
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        result.Should().Contain("xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\"");
-    }
-
-    [Fact]
-    public async Task should_write_image_elements_within_url()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(
-                new Uri("https://www.example.com/page"),
-                new()
-                {
-                    Images =
-                    [
-                        new SitemapImage(new Uri("https://www.example.com/image1.jpg")),
-                        new SitemapImage(new Uri("https://www.example.com/image2.png")),
-                    ],
-                }
-            ),
-        };
-
-        const string expected =
-            "<urlset xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-            + "  <url>"
-            + "    <loc>https://www.example.com/page</loc>"
-            + "    <image:image>"
-            + "      <image:loc>https://www.example.com/image1.jpg</image:loc>"
-            + "    </image:image>"
-            + "    <image:image>"
-            + "      <image:loc>https://www.example.com/image2.png</image:loc>"
-            + "    </image:image>"
-            + "  </url>"
-            + "</urlset>";
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
+        var result = await _WriteToXmlAsync(urls);
 
         AssertEquivalentXml(result, expected);
     }
@@ -248,113 +175,41 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     [Fact]
     public async Task should_write_images_in_alternate_url_entries()
     {
-        var urls = new List<SitemapUrl>
-        {
+        List<SitemapUrl> urls =
+        [
             new(
                 alternateLocations:
                 [
-                    new() { Location = new Uri("https://www.example.com/en/page"), LanguageCode = "en" },
-                    new() { Location = new Uri("https://www.example.com/de/page"), LanguageCode = "de" },
+                    _Alt("https://www.example.com/en/page", "en"),
+                    _Alt("https://www.example.com/de/page", "de"),
                 ],
                 options: new() { Images = [new SitemapImage(new Uri("https://www.example.com/shared-image.jpg"))] }
             ),
-        };
+        ];
 
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
+        var result = await _WriteToXmlAsync(urls);
 
         // Both alternate URLs should contain the image
         result.Should().Contain("xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\"");
-
-        // Count occurrences of image:loc - should be 2 (one for each alternate URL)
-        var imageLocCount = result.Split("<image:loc>").Length - 1;
-        imageLocCount.Should().Be(2);
+        _CountOccurrences(result, "<image:loc>").Should().Be(2);
     }
-
-    #endregion
-
-    #region WriteAlternateLanguageCodes Filter (P1)
-
-    [Fact]
-    public async Task should_filter_alternates_by_write_alternate_language_codes()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(
-                alternateLocations:
-                [
-                    new() { Location = new Uri("https://www.example.com/en/page"), LanguageCode = "en" },
-                    new() { Location = new Uri("https://www.example.com/de/page"), LanguageCode = "de" },
-                    new() { Location = new Uri("https://www.example.com/fr/page"), LanguageCode = "fr" },
-                ],
-                options: new() { WriteAlternateLanguageCodes = ["en", "de"] } // Only write en and de
-            ),
-        };
-
-        const string expected =
-            "<urlset xmlns:xhtml=\"http://www.w3.org/1999/xhtml\" xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-            + "  <url>"
-            + "    <loc>https://www.example.com/en/page</loc>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/en/page\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/de/page\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://www.example.com/fr/page\"/>"
-            + "  </url>"
-            + "  <url>"
-            + "    <loc>https://www.example.com/de/page</loc>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://www.example.com/en/page\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://www.example.com/de/page\"/>"
-            + "    <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://www.example.com/fr/page\"/>"
-            + "  </url>"
-            + "</urlset>";
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        AssertEquivalentXml(result, expected);
-
-        // Should NOT contain fr as main <loc> (only en and de should have url entries)
-        var locCount = result.Split("<loc>").Length - 1;
-        locCount.Should().Be(2); // Only en and de main URLs
-    }
-
-    #endregion
 
     #region Sharded WriteAsync (P1)
 
-    [Fact]
-    public async Task should_write_one_shard_when_urls_fit_in_one_sitemap()
+    [Theory]
+    [InlineData(100)]
+    [InlineData(SitemapConstants.MaxSitemapUrls)]
+    public async Task should_write_one_shard_when_url_count_does_not_exceed_max(int urlCount)
     {
-        var urls = _CreateUrls(100);
+        var urls = _CreateUrls(urlCount);
 
         var (count, shards) = await _CollectShardsAsync(urls);
 
         count.Should().Be(1);
         shards.Should().ContainSingle();
         shards[0].Index.Should().Be(0);
-        shards[0].Count.Should().Be(100);
+        shards[0].Count.Should().Be(urlCount);
         Encoding.UTF8.GetString(shards[0].Bytes).Should().Contain("<loc>https://example.com/page0</loc>");
-    }
-
-    [Fact]
-    public async Task should_write_one_shard_when_url_count_equals_max()
-    {
-        var urls = _CreateUrls(SitemapConstants.MaxSitemapUrls);
-
-        var (count, shards) = await _CollectShardsAsync(urls);
-
-        count.Should().Be(1);
-        shards.Should().ContainSingle();
-        shards[0].Count.Should().Be(SitemapConstants.MaxSitemapUrls);
     }
 
     [Fact]
@@ -365,52 +220,42 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         var (count, shards) = await _CollectShardsAsync(urls);
 
         count.Should().Be(2);
-        shards.Select(s => s.Index).Should().Equal(0, 1);
-        shards.Select(s => s.Count).Should().Equal(SitemapConstants.MaxSitemapUrls, 1);
+        shards.Select(static s => s.Index).Should().Equal(0, 1);
+        shards.Select(static s => s.Count).Should().Equal(SitemapConstants.MaxSitemapUrls, 1);
 
         var last = Encoding.UTF8.GetString(shards[1].Bytes);
         last.Should().Contain($"<loc>https://example.com/page{SitemapConstants.MaxSitemapUrls}</loc>");
         last.Should().NotContain("<loc>https://example.com/page0</loc>");
     }
 
-    [Fact]
-    public async Task should_count_each_emitted_alternate_url_toward_the_shard_limit()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task should_count_emitted_alternate_urls_toward_shard_limit_without_splitting_entries(
+        int alternatesPerEntry
+    )
     {
-        // Each entry writes one <url> per alternate, so 25,001 two-language entries emit 50,002 <url> elements:
-        // one more than a sitemap file may hold.
-        var urls = Enumerable.Range(0, (SitemapConstants.MaxSitemapUrls / 2) + 1).Select(_CreateRichUrl).ToList();
-
-        var (count, shards) = await _CollectShardsAsync(urls);
-
-        count.Should().Be(2);
-        shards.Select(s => s.Count).Should().Equal(SitemapConstants.MaxSitemapUrls / 2, 1);
-        _CountUrlElements(shards[0].Bytes).Should().Be(SitemapConstants.MaxSitemapUrls);
-        _CountUrlElements(shards[1].Bytes).Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_close_a_shard_before_an_entry_that_would_overflow_it()
-    {
-        // Three alternates per entry: 16,666 entries write 49,998 <url>, and the next entry's three would pass
-        // 50,000, so it opens the second shard instead of splitting.
+        // 2 alternates/entry: 25,000 fit (50,000 <url>) and the 25,001st opens shard 2 (2 <url>).
+        // 3 alternates/entry: 16,666 fit (49,998 <url>) and the 16,667th would overflow 50,000, so it opens shard 2 (3 <url>).
+        var perShard = SitemapConstants.MaxSitemapUrls / alternatesPerEntry;
         string[] languages = ["en", "ar", "fr"];
         var urls = Enumerable
-            .Range(0, (SitemapConstants.MaxSitemapUrls / 3) + 1)
-            .Select(i => new SitemapUrl(
-                languages.Select(language => new SitemapAlternateUrl
-                {
-                    Location = new Uri($"https://example.com/{language}/page{i}"),
-                    LanguageCode = language,
-                })
-            ))
+            .Range(0, perShard + 1)
+            .Select(i =>
+                alternatesPerEntry == 2
+                    ? _CreateRichUrl(i)
+                    : new SitemapUrl(
+                        languages.Select(language => _Alt($"https://example.com/{language}/page{i}", language))
+                    )
+            )
             .ToList();
 
         var (count, shards) = await _CollectShardsAsync(urls);
 
         count.Should().Be(2);
-        shards.Select(s => s.Count).Should().Equal(SitemapConstants.MaxSitemapUrls / 3, 1);
-        _CountUrlElements(shards[0].Bytes).Should().Be(SitemapConstants.MaxSitemapUrls / 3 * 3);
-        _CountUrlElements(shards[1].Bytes).Should().Be(3);
+        shards.Select(static s => s.Count).Should().Equal(perShard, 1);
+        _CountUrlElements(shards[0].Bytes).Should().Be(perShard * alternatesPerEntry);
+        _CountUrlElements(shards[1].Bytes).Should().Be(alternatesPerEntry);
     }
 
     [Fact]
@@ -422,8 +267,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
             .Select(i => new SitemapUrl(
                 alternateLocations:
                 [
-                    new() { Location = new Uri($"https://example.com/en/page{i}"), LanguageCode = "en" },
-                    new() { Location = new Uri($"https://example.com/ar/page{i}"), LanguageCode = "ar" },
+                    _Alt($"https://example.com/en/page{i}", "en"),
+                    _Alt($"https://example.com/ar/page{i}", "ar"),
                 ],
                 options: new SitemapUrlOptions { WriteAlternateLanguageCodes = ["EN"] }
             ))
@@ -495,25 +340,14 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     public async Task should_not_call_on_shard_when_input_is_empty()
     {
         var calls = 0;
+        Func<SitemapShard, CancellationToken, ValueTask> onShard = (_, _) =>
+        {
+            calls++;
+            return ValueTask.CompletedTask;
+        };
 
-        var count = await new List<SitemapUrl>().WriteAsync(
-            (_, _) =>
-            {
-                calls++;
-                return ValueTask.CompletedTask;
-            },
-            AbortToken
-        );
-
-        var asyncCount = await _ToAsyncEnumerable([])
-            .WriteAsync(
-                (_, _) =>
-                {
-                    calls++;
-                    return ValueTask.CompletedTask;
-                },
-                AbortToken
-            );
+        var count = await new List<SitemapUrl>().WriteAsync(onShard, AbortToken);
+        var asyncCount = await _ToAsyncEnumerable([]).WriteAsync(onShard, AbortToken);
 
         count.Should().Be(0);
         asyncCount.Should().Be(0);
@@ -555,8 +389,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
                 return url;
             });
 
-        var act = async () =>
-            await urls.WriteAsync(
+        Func<Task> act = async () =>
+            _ = await urls.WriteAsync(
                 (_, _) =>
                 {
                     calls++;
@@ -576,8 +410,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         using var cts = new CancellationTokenSource();
         var calls = 0;
 
-        var act = async () =>
-            await _CreateUrls(SitemapConstants.MaxSitemapUrls + 1)
+        Func<Task> act = async () =>
+            _ = await _CreateUrls(SitemapConstants.MaxSitemapUrls + 1)
                 .WriteAsync(
                     async (_, _) =>
                     {
@@ -598,8 +432,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         await cts.CancelAsync();
         var calls = 0;
 
-        var act = async () =>
-            await _ToAsyncEnumerable(_CreateUrls(10))
+        Func<Task> act = async () =>
+            _ = await _ToAsyncEnumerable(_CreateUrls(10))
                 .WriteAsync(
                     (_, _) =>
                     {
@@ -616,14 +450,37 @@ public sealed class SitemapUrlsTests : SitemapTestBase
     [Fact]
     public async Task should_throw_when_on_shard_is_null()
     {
-        var act = async () => await _CreateUrls(1).WriteAsync(onShard: null!, AbortToken);
+        Func<Task> act = async () => _ = await _CreateUrls(1).WriteAsync(onShard: null!, AbortToken);
 
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
+    public async Task should_respect_cancellation_token()
+    {
+        var urls = _CreateUrls(1000);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await using var stream = new MemoryStream();
+        var act = async () => await urls.WriteToAsync(stream, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    #endregion
+
+    private static SitemapAlternateUrl _Alt(string uri, string languageCode)
+    {
+        return new SitemapAlternateUrl { Location = new Uri(uri), LanguageCode = languageCode };
+    }
+
     private static List<SitemapUrl> _CreateUrls(int count)
     {
-        return [.. Enumerable.Range(0, count).Select(i => new SitemapUrl(new Uri($"https://example.com/page{i}")))];
+        return
+        [
+            .. Enumerable.Range(0, count).Select(static i => new SitemapUrl(new Uri($"https://example.com/page{i}"))),
+        ];
     }
 
     private static SitemapUrl _CreateRichUrl(int i)
@@ -631,8 +488,8 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         return new SitemapUrl(
             alternateLocations:
             [
-                new() { Location = new Uri($"https://example.com/en/page{i}"), LanguageCode = "en" },
-                new() { Location = new Uri($"https://example.com/ar/page{i}"), LanguageCode = "ar" },
+                _Alt($"https://example.com/en/page{i}", "en"),
+                _Alt($"https://example.com/ar/page{i}", "ar"),
             ],
             options: new SitemapUrlOptions
             {
@@ -652,7 +509,7 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         [
             .. Enumerable
                 .Range(0, SitemapConstants.MaxSitemapUrls + 3)
-                .Select(i =>
+                .Select(static i =>
                     i < SitemapConstants.MaxSitemapUrls && i % 10_000 == 0
                         ? _CreateRichUrl(i)
                         : new SitemapUrl(new Uri($"https://example.com/page{i}"))
@@ -690,14 +547,23 @@ public sealed class SitemapUrlsTests : SitemapTestBase
         return stream.ToArray();
     }
 
+    private static async Task<string> _WriteToXmlAsync(List<SitemapUrl> urls)
+    {
+        return Encoding.UTF8.GetString(await _WriteToBytesAsync(urls));
+    }
+
     private static int _CountUrlElements(byte[] bytes)
     {
-        var xml = Encoding.UTF8.GetString(bytes);
+        return _CountOccurrences(Encoding.UTF8.GetString(bytes), "<url>");
+    }
+
+    private static int _CountOccurrences(string text, string token)
+    {
         var count = 0;
 
-        for (var index = xml.IndexOf("<url>", StringComparison.Ordinal); index >= 0; count++)
+        for (var index = text.IndexOf(token, StringComparison.Ordinal); index >= 0; count++)
         {
-            index = xml.IndexOf("<url>", index + 1, StringComparison.Ordinal);
+            index = text.IndexOf(token, index + 1, StringComparison.Ordinal);
         }
 
         return count;
@@ -718,103 +584,4 @@ public sealed class SitemapUrlsTests : SitemapTestBase
             yield return url;
         }
     }
-
-    #endregion
-
-    #region Edge Cases (P2)
-
-    [Fact]
-    public async Task should_handle_empty_url_collection()
-    {
-        var urls = new List<SitemapUrl>();
-
-        // Empty urlset produces self-closing tag
-        const string expected = "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" />";
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        AssertEquivalentXml(result, expected);
-    }
-
-    [Fact]
-    public async Task should_respect_cancellation_token()
-    {
-        var urls = Enumerable
-            .Range(0, 1000)
-            .Select(i => new SitemapUrl(new Uri($"https://example.com/page{i}")))
-            .ToList();
-
-        using var cts = new CancellationTokenSource();
-        await cts.CancelAsync();
-
-        await using var stream = new MemoryStream();
-
-        var act = async () => await urls.WriteToAsync(stream, cts.Token);
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_format_priority_with_one_decimal()
-    {
-        var urls = new List<SitemapUrl> { new(new Uri("https://www.example.com"), new() { Priority = 0.8f }) };
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        result.Should().Contain("<priority>0.8</priority>");
-        result.Should().NotContain("0.80");
-    }
-
-    [Fact]
-    public async Task should_format_changefreq_lowercase()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(new Uri("https://www.example.com"), new() { ChangeFrequency = ChangeFrequency.Daily }),
-        };
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        result.Should().Contain("<changefreq>daily</changefreq>");
-        result.Should().NotContain("Daily");
-    }
-
-    [Fact]
-    public async Task should_format_lastmod_as_yyyy_mm_dd()
-    {
-        var urls = new List<SitemapUrl>
-        {
-            new(new Uri("https://www.example.com"), new() { LastModified = new DateTime(2021, 3, 15) }),
-        };
-
-        string result;
-
-        await using (var stream = new MemoryStream())
-        {
-            await urls.WriteToAsync(stream, AbortToken);
-            result = Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        result.Should().Contain("<lastmod>2021-03-15</lastmod>");
-    }
-
-    #endregion
 }

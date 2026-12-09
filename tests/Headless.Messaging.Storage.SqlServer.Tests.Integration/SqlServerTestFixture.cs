@@ -43,10 +43,12 @@ public sealed class SqlServerEntityFrameworkStorageCollection : ICollectionFixtu
 public sealed class SqlServerInboxCollection : ICollectionFixture<SqlServerTestFixture>;
 
 /// <summary>
-/// The suites that read state the whole server or the whole test process shares. It runs alone, after the others:
-/// these suites read the instance-wide plan cache (<c>sys.dm_exec_cached_plans</c>, <c>sys.dm_exec_query_stats</c>)
-/// and hold one pooled session by its id, while the other collections flush that cache (<c>ALTER DATABASE</c> offline
-/// and online, <c>DROP DATABASE</c>) and call <c>SqlConnection.ClearAllPools</c>.
+/// The suites that read state the whole server or the whole test process shares. It runs alone, after the others: these
+/// suites read the instance-wide plan cache (<c>sys.dm_exec_query_stats</c>) or switch this database's Query Store on
+/// and off, and hold one pooled session by its id, while the other collections flush that cache (<c>ALTER DATABASE</c>
+/// offline and online, <c>DROP DATABASE</c>) and call <c>SqlConnection.ClearAllPools</c>. The lost-reply suite runs
+/// here too: its publish must reuse the connection its schema apply left in the pool, because a new connection's login
+/// replies are dropped with the publish's.
 /// </summary>
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerServerWideStateCollection : ICollectionFixture<SqlServerTestFixture>;

@@ -25,27 +25,43 @@ public sealed class MessagingModuleSourcesTests : TestBase
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
     private readonly MessagingMetricsEventListener _metrics = new();
+    private readonly ServiceProvider _emptyServices = new ServiceCollection().BuildServiceProvider();
+    private readonly List<ServiceProvider> _providers = [];
 
-    protected override ValueTask DisposeAsyncCore()
+    protected override async ValueTask DisposeAsyncCore()
     {
-        _metrics.Dispose();
+        foreach (var provider in _providers)
+        {
+            await provider.DisposeAsync();
+        }
 
-        return base.DisposeAsyncCore();
+        _metrics.Dispose();
+        await _emptyServices.DisposeAsync();
+        await base.DisposeAsyncCore();
     }
 
-    [Fact]
-    public async Task should_report_a_failing_outbox_unavailable_and_keep_the_main_store_counts_current()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_report_an_unavailable_outbox_and_keep_the_main_store_counts_current(bool slowTimeout)
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         await MessagingRows.PublishedAsync(primary, "p-1", StatusName.Succeeded, AbortToken);
         await MessagingRows.ReceivedFailureAsync(primary, "r-1", cancellationToken: AbortToken);
-        var module = _Module(primary, _FailingOutbox());
+        var outbox = slowTimeout
+            ? _StorageStub(m =>
+                m.CountMessagesAsync(default!, default, AbortToken)
+                    .ReturnsForAnyArgs(call => new ValueTask<MessageCount>(
+                        HangingReads.NeverAnswerAsync<MessageCount>(call.Arg<CancellationToken>())
+                    ))
+            )
+            : _FailingOutbox();
+        var module = _Module(primary, outbox, slowTimeout ? TimeSpan.FromMilliseconds(200) : null);
 
-        // when
-        var counts = await module.GetCountsAsync(_CountsRequest(), AbortToken);
+        var counts = await module
+            .GetCountsAsync(new DashboardCountsRequest { User = new() }, AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        // then
         counts[MessagingCounts.PublishedAll].Count.Should().Be(1);
         counts[MessagingCounts.PublishedAll].UnavailableSources.Should().Equal(_Outbox);
         counts[MessagingCounts.PublishedSucceeded].Count.Should().Be(1);
@@ -56,48 +72,19 @@ public sealed class MessagingModuleSourcesTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_a_slow_outbox_unavailable_after_the_store_timeout()
-    {
-        // given
-        await using var services = _MainStore(out var primary);
-        await MessagingRows.PublishedAsync(primary, "p-1", StatusName.Succeeded, AbortToken);
-        var hanging = Substitute.For<IDataStorage>();
-        var monitoring = Substitute.For<IMonitoringApi>();
-        monitoring
-            .CountMessagesAsync(Arg.Any<MessageListQuery>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ValueTask<MessageCount>(
-                HangingReads.NeverAnswerAsync<MessageCount>(call.Arg<CancellationToken>())
-            ));
-        hanging.GetMonitoringApi().Returns(monitoring);
-        var module = _Module(primary, hanging, storeTimeout: TimeSpan.FromMilliseconds(200));
-
-        // when
-        var counts = await module
-            .GetCountsAsync(_CountsRequest(), AbortToken)
-            .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-
-        // then
-        counts[MessagingCounts.PublishedAll].Count.Should().Be(1);
-        counts[MessagingCounts.PublishedAll].UnavailableSources.Should().Equal(_Outbox);
-    }
-
-    [Fact]
     public async Task should_list_one_needs_you_item_per_fingerprint_and_consumer_and_name_a_failing_outbox()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         await MessagingRows.ReceivedFailureAsync(primary, "r-1", "v1:declined", cancellationToken: AbortToken);
         await MessagingRows.ReceivedFailureAsync(primary, "r-2", "v1:declined", cancellationToken: AbortToken);
         await MessagingRows.ReceivedFailureAsync(primary, "r-3", "v1:timeout", cancellationToken: AbortToken);
         var module = _Module(primary, _FailingOutbox());
 
-        // when
         var answer = await ((IDashboardAttentionSource)module).GetAttentionAnswerAsync(
             new DashboardAttentionRequest { User = new() },
             AbortToken
         );
 
-        // then
         answer.UnavailableSources.Should().Equal(_Outbox);
         answer.Items.Should().HaveCount(2);
         var declined = answer
@@ -114,27 +101,19 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_resolve_an_outbox_row_with_its_store_name_in_the_id()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var storageId = Guid.NewGuid();
-        var outbox = Substitute.For<IDataStorage>();
-        var monitoring = Substitute.For<IMonitoringApi>();
         var row = MessagingRows.Medium("invoice-1");
         row.StorageId = storageId;
         row.StatusName = StatusName.Succeeded;
-        monitoring.GetPublishedMessageAsync(storageId, Arg.Any<CancellationToken>()).Returns(row);
-        monitoring
-            .ListMessagesAsync(
-                Arg.Any<MessageListQuery>(),
-                Arg.Any<MessageListPosition?>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(new MessageListPage { Items = [] });
-        outbox.GetMonitoringApi().Returns(monitoring);
+        var outbox = _StorageStub(m =>
+        {
+            m.GetPublishedMessageAsync(storageId, Arg.Any<CancellationToken>()).Returns(row);
+            m.ListMessagesAsync(default!, default, default, AbortToken)
+                .ReturnsForAnyArgs(new MessageListPage { Items = [] });
+        });
         var module = _Module(primary, outbox);
 
-        // when
         var bare = await module.ResolveAsync(
             new DashboardResolveRequest { Query = storageId.ToString(), User = new() },
             AbortToken
@@ -144,7 +123,6 @@ public sealed class MessagingModuleSourcesTests : TestBase
             AbortToken
         );
 
-        // then
         var found = bare.Should().ContainSingle().Subject;
         found.Target.Kind.Should().Be("published");
         found.Target.Id.Should().Be($"node-a~billing~{storageId:D}");
@@ -155,21 +133,20 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_stream_main_store_changes_while_an_outbox_fails_and_keep_the_outbox_position()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var module = _Module(primary, _FailingOutbox());
         var cursor = await module.GetStartCursorAsync(AbortToken);
         _time.Advance(TimeSpan.FromSeconds(1));
         var failed = await MessagingRows.ReceivedFailureAsync(primary, "r-1", cancellationToken: AbortToken);
 
-        // when
         var batch = await module.ReadChangesAsync(cursor, AbortToken);
 
-        // then
         batch.UnavailableSources.Should().Equal(_Outbox);
         var change = batch
             .Changes.Should()
-            .ContainSingle(c => c.Target.Id == $"node-a~primary~{failed.StorageId:D}")
+            .ContainSingle(c =>
+                string.Equals(c.Target.Id, $"node-a~primary~{failed.StorageId:D}", StringComparison.Ordinal)
+            )
             .Subject;
         change.Target.Kind.Should().Be("received");
         change.Target.Node.Should().BeNull("every node reads the shared store, so the change goes to the plain topic");
@@ -181,42 +158,23 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_stream_outbox_changes_under_the_outbox_name_with_one_projection_read()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var storageId = Guid.NewGuid();
         var otherId = Guid.NewGuid();
         var markedAt = _time.GetUtcNow();
         var outbox = Substitute.For<IDataStorage>();
         var monitoring = Substitute.For<IMonitoringApi, IStorageIdMonitoringApi>();
         var exact = (IStorageIdMonitoringApi)monitoring;
+        outbox.GetMonitoringApi().Returns(monitoring);
+        outbox.GetMessageChangeStartCursorAsync(AbortToken).ReturnsForAnyArgs(MessageChangeCursor.StartAt(null));
         outbox
-            .GetMessageChangeStartCursorAsync(Arg.Any<CancellationToken>())
-            .Returns(MessageChangeCursor.StartAt(null));
-        outbox
-            .GetMessageChangesAsync(
-                Arg.Any<MessageChangeCursor>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call => new MessageChangePage
+            .GetMessageChangesAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(call => new MessageChangePage
             {
                 Changes =
                 [
-                    new MessageChange
-                    {
-                        Kind = MessageChangeKind.Published,
-                        Id = storageId,
-                        ChangedAt = markedAt,
-                        Status = StatusName.Failed,
-                    },
-                    new MessageChange
-                    {
-                        Kind = MessageChangeKind.Published,
-                        Id = otherId,
-                        ChangedAt = markedAt.AddTicks(1),
-                        Status = StatusName.Succeeded,
-                    },
+                    _PublishedChange(storageId, markedAt, StatusName.Failed),
+                    _PublishedChange(otherId, markedAt.AddTicks(1), StatusName.Succeeded),
                 ],
                 Cursor = call.Arg<MessageChangeCursor>(),
             });
@@ -224,36 +182,16 @@ public sealed class MessagingModuleSourcesTests : TestBase
             .GetMessageViewsAsync(MessageType.Publish, Arg.Any<IReadOnlyList<Guid>>(), Arg.Any<CancellationToken>())
             .Returns([
                 new StoredMessageView(
-                    new MessageView
-                    {
-                        StorageId = storageId,
-                        MessageId = "invoice-2",
-                        Version = "v1",
-                        Name = "invoice.sent",
-                        StatusName = StatusName.Failed,
-                    },
+                    _View(storageId, "invoice-2", StatusName.Failed),
                     "InvalidOperationException: broker refused"
                 ),
-                new StoredMessageView(
-                    new MessageView
-                    {
-                        StorageId = otherId,
-                        MessageId = "invoice-3",
-                        Version = "v1",
-                        Name = "invoice.sent",
-                        StatusName = StatusName.Succeeded,
-                    },
-                    null
-                ),
+                new StoredMessageView(_View(otherId, "invoice-3", StatusName.Succeeded), null),
             ]);
-        outbox.GetMonitoringApi().Returns(monitoring);
         var module = _Module(primary, outbox, storeTimeout: Timeout.InfiniteTimeSpan);
         var cursor = await module.GetStartCursorAsync(AbortToken);
 
-        // when
         var batch = await module.ReadChangesAsync(cursor, AbortToken);
 
-        // then
         batch.UnavailableSources.Should().BeEmpty();
         batch
             .Changes.Select(static item => item.Target.Id)
@@ -272,17 +210,8 @@ public sealed class MessagingModuleSourcesTests : TestBase
                 Arg.Is<IReadOnlyList<Guid>>(ids => ids.Count == 2 && ids[0] == storageId && ids[1] == otherId),
                 Arg.Any<CancellationToken>()
             );
-        await monitoring
-            .DidNotReceive()
-            .GetPublishedMessagesAsync(Arg.Any<IReadOnlyList<Guid>>(), Arg.Any<CancellationToken>());
-        await monitoring
-            .DidNotReceive()
-            .ListMessagesAsync(
-                Arg.Any<MessageListQuery>(),
-                Arg.Any<MessageListPosition?>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await monitoring.DidNotReceiveWithAnyArgs().GetPublishedMessagesAsync(default!, AbortToken);
+        await monitoring.DidNotReceiveWithAnyArgs().ListMessagesAsync(default!, default, default, AbortToken);
     }
 
     [Theory]
@@ -294,36 +223,19 @@ public sealed class MessagingModuleSourcesTests : TestBase
         bool hasMessageId
     )
     {
-        var storage = Substitute.For<IDataStorage>();
-        var monitoring = Substitute.For<IMonitoringApi>();
-        storage.GetMonitoringApi().Returns(monitoring);
-        var store = new MessagingStore("primary", storage, HoldsReceived: true);
-        var newer = new MessageView
-        {
-            StorageId = Guid.NewGuid(),
-            MessageId = "invoice-2",
-            Name = "invoice.sent",
-            Version = "v1",
-            StatusName = StatusName.Succeeded,
-        };
-        var older = new MessageView
-        {
-            StorageId = Guid.NewGuid(),
-            MessageId = newer.MessageId,
-            Name = newer.Name,
-            Version = newer.Version,
-            StatusName = StatusName.Failed,
-            IsHeld = true,
-        };
+        var newer = _View(Guid.NewGuid(), "invoice-2", StatusName.Succeeded);
+        var older = _View(Guid.NewGuid(), newer.MessageId, StatusName.Failed, isHeld: true);
         var continuation = MessageListPosition.Of(newer);
         var messageId = hasMessageId ? older.MessageId : null;
         var query = new MessageListQuery { MessageType = MessageType.Subscribe, MessageId = messageId };
-        monitoring
-            .ListMessagesAsync(query, after: null, Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(new MessageListPage { Items = [newer], Next = continuation });
-        monitoring
-            .ListMessagesAsync(query, continuation, Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(new MessageListPage { Items = exists ? [older] : [] });
+        var storage = _StorageStub(m =>
+        {
+            m.ListMessagesAsync(query, after: null, Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(new MessageListPage { Items = [newer], Next = continuation });
+            m.ListMessagesAsync(query, continuation, Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(new MessageListPage { Items = exists ? [older] : [] });
+        });
+        var store = new MessagingStore("primary", storage, HoldsReceived: true);
 
         var found = await MessagingViews.ReadViewAsync(
             store,
@@ -339,20 +251,13 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_publish_a_row_a_pipeline_wrote_on_this_node_with_its_change_marker_as_version()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var failed = await MessagingRows.ReceivedFailureAsync(primary, "r-7", cancellationToken: AbortToken);
         var events = new NotifyingEventPublisher();
-        await using var publisher = new MessagingChangePublisher(
-            _Stores(primary),
-            events,
-            NullLogger<MessagingChangePublisher>.Instance
-        );
+        await using var publisher = _CreatePublisher(primary, events);
 
-        // when: the consumer pipeline reports the write it made
         publisher.OnStateWritten(MessageType.Subscribe, failed);
 
-        // then
         var change = await events.WaitForAsync(failed.StorageId).Bounded();
         change.Target.Kind.Should().Be("received");
         change.Projection!.Value.GetProperty("status").GetString().Should().Be("Failed");
@@ -375,7 +280,6 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_dispose_the_host_without_throwing_after_a_pipeline_reported_a_state_write()
     {
-        // given: a host whose pipelines reach the publisher through the observer registration
         var events = new NotifyingEventPublisher();
         var app = await MessagingModuleTestHost.StartAsync(
             _time,
@@ -388,33 +292,24 @@ public sealed class MessagingModuleSourcesTests : TestBase
         observer.OnStateWritten(MessageType.Subscribe, failed);
         await events.WaitForAsync(failed.StorageId).Bounded();
 
-        // when: the container disposes the publisher once per registration that returned it
         var dispose = async () => await app.DisposeAsync();
 
-        // then
         await dispose.Should().NotThrowAsync();
     }
 
     [Fact]
     public async Task should_dispose_the_change_publisher_twice_without_throwing_after_its_reader_started()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var failed = await MessagingRows.ReceivedFailureAsync(primary, "r-9", cancellationToken: AbortToken);
         var events = new NotifyingEventPublisher();
-        await using var publisher = new MessagingChangePublisher(
-            _Stores(primary),
-            events,
-            NullLogger<MessagingChangePublisher>.Instance
-        );
+        await using var publisher = _CreatePublisher(primary, events);
         publisher.OnStateWritten(MessageType.Subscribe, failed);
         await events.WaitForAsync(failed.StorageId).Bounded();
         await publisher.DisposeAsync();
 
-        // when
         var again = async () => await publisher.DisposeAsync();
 
-        // then
         await again.Should().NotThrowAsync();
     }
 
@@ -422,32 +317,29 @@ public sealed class MessagingModuleSourcesTests : TestBase
     public async Task should_map_a_published_message_and_its_two_generations_to_three_items_with_their_causation_keys()
     {
         // given: a message a job run published, delivered to two consumers
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var runId = Guid.NewGuid().ToString("D");
         var published = await primary.StoreMessageAsync(
             MessagingRows.Name,
-            _Correlated("m-1", causationId: runId),
+            _Correlated("m-1", runId),
             cancellationToken: AbortToken
         );
         await primary.ChangePublishStateAsync(published, StatusName.Succeeded, cancellationToken: AbortToken);
         var first = await primary.StoreReceivedMessageAsync(
             MessagingRows.Name,
             "billing.charge",
-            _Correlated("m-1", causationId: runId),
+            _Correlated("m-1", runId),
             AbortToken
         );
         var second = await primary.StoreReceivedMessageAsync(
             MessagingRows.Name,
             "billing.audit",
-            _Correlated("m-1", causationId: runId),
+            _Correlated("m-1", runId),
             AbortToken
         );
-        var module = _Module(primary);
 
-        // when
-        var answer = await module.GetTraceAsync(_TraceRequest(), AbortToken);
+        var answer = await _Module(primary).GetTraceAsync(_TraceRequest(), AbortToken);
 
-        // then
         answer.Items.Should().HaveCount(3);
         answer.Limited.Should().BeFalse();
         answer.UnavailableSources.Should().BeEmpty();
@@ -456,8 +348,8 @@ public sealed class MessagingModuleSourcesTests : TestBase
             .ContainSingle(item => string.Equals(item.Target.Kind, "published", StringComparison.Ordinal))
             .Subject;
         message.Target.Id.Should().Be($"node-a~primary~{published.StorageId:D}");
-        message.Key.Should().Be(new DashboardTraceKey { Kind = DashboardTraceKeyKind.Message, Value = "m-1" });
-        message.Causation.Should().Be(new DashboardTraceKey { Kind = DashboardTraceKeyKind.Run, Value = runId });
+        message.Key.Should().Be(_Key(DashboardTraceKeyKind.Message, "m-1"));
+        message.Causation.Should().Be(_Key(DashboardTraceKeyKind.Run, runId));
         message.DeliversMessageId.Should().BeNull();
         message.Status.Should().Be("Succeeded");
         message.StatusRole.Should().Be("ok");
@@ -470,15 +362,13 @@ public sealed class MessagingModuleSourcesTests : TestBase
             .Select(item => item.Key)
             .Should()
             .BeEquivalentTo([
-                new DashboardTraceKey { Kind = DashboardTraceKeyKind.Delivery, Value = first.StorageId.ToString("D") },
-                new DashboardTraceKey { Kind = DashboardTraceKeyKind.Delivery, Value = second.StorageId.ToString("D") },
+                _Key(DashboardTraceKeyKind.Delivery, first.StorageId.ToString("D")),
+                _Key(DashboardTraceKeyKind.Delivery, second.StorageId.ToString("D")),
             ]);
-        generations.Should().OnlyContain(item => item.DeliversMessageId == "m-1");
         generations
             .Should()
-            .OnlyContain(item =>
-                item.Causation == new DashboardTraceKey { Kind = DashboardTraceKeyKind.Run, Value = runId }
-            );
+            .OnlyContain(item => string.Equals(item.DeliversMessageId, "m-1", StringComparison.Ordinal));
+        generations.Should().OnlyContain(item => item.Causation == _Key(DashboardTraceKeyKind.Run, runId));
         answer.ListLink!.Path.Should().Be("published");
         answer.ListLink.State!.Value.GetProperty("correlationId").GetString().Should().Be(_TraceId);
     }
@@ -486,49 +376,37 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_key_a_message_published_inside_a_consumer_to_the_message_it_consumed()
     {
-        // given: m-2 was published by a consumer of m-1, which this store holds only as a received generation
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         await primary.StoreReceivedMessageAsync(
             MessagingRows.Name,
             MessagingRows.Consumer,
-            _Correlated("m-1", causationId: null),
+            _Correlated("m-1"),
             AbortToken
         );
-        await primary.StoreMessageAsync(
-            MessagingRows.Name,
-            _Correlated("m-2", causationId: "m-1"),
-            cancellationToken: AbortToken
-        );
-        var module = _Module(primary);
+        await primary.StoreMessageAsync(MessagingRows.Name, _Correlated("m-2", "m-1"), cancellationToken: AbortToken);
 
-        // when
-        var answer = await module.GetTraceAsync(_TraceRequest(), AbortToken);
+        var answer = await _Module(primary).GetTraceAsync(_TraceRequest(), AbortToken);
 
-        // then
         answer
             .Items.Single(item => string.Equals(item.Target.Kind, "published", StringComparison.Ordinal))
             .Causation.Should()
-            .Be(new DashboardTraceKey { Kind = DashboardTraceKeyKind.Message, Value = "m-1" });
+            .Be(_Key(DashboardTraceKeyKind.Message, "m-1"));
     }
 
     [Fact]
     public async Task should_show_a_pending_scheduled_delivery_with_its_due_time()
     {
-        // given
-        await using var services = _MainStore(out var primary);
+        var primary = _MainStore();
         var dueAt = _time.GetUtcNow().AddHours(3);
         var scheduled = await primary.StoreScheduledMessageAsync(
             MessagingRows.Name,
-            _Correlated("m-later", causationId: null),
+            _Correlated("m-later"),
             dueAt,
             cancellationToken: AbortToken
         );
-        var module = _Module(primary);
 
-        // when
-        var answer = await module.GetTraceAsync(_TraceRequest(), AbortToken);
+        var answer = await _Module(primary).GetTraceAsync(_TraceRequest(), AbortToken);
 
-        // then
         var item = answer.Items.Should().ContainSingle().Subject;
         item.Target.Id.Should().Be($"node-a~primary~{scheduled.StorageId:D}");
         item.Status.Should().Be("Delayed");
@@ -544,12 +422,9 @@ public sealed class MessagingModuleSourcesTests : TestBase
         var start = _time.GetUtcNow();
         var primary = _TraceStore(Enumerable.Range(0, 400).Select(i => _Row(start.AddMinutes(i * 2))));
         var outbox = _TraceStore(Enumerable.Range(0, 400).Select(i => _Row(start.AddMinutes((i * 2) + 1))));
-        var module = _Module(primary, outbox);
 
-        // when
-        var answer = await module.GetTraceAsync(_TraceRequest(), AbortToken);
+        var answer = await _Module(primary, outbox).GetTraceAsync(_TraceRequest(), AbortToken);
 
-        // then
         answer.Items.Should().HaveCount(500);
         answer.Limited.Should().BeTrue();
         answer
@@ -560,81 +435,30 @@ public sealed class MessagingModuleSourcesTests : TestBase
     [Fact]
     public async Task should_name_a_custom_store_without_the_lookup_unavailable_as_not_supported()
     {
-        // given: the outbox's monitoring API keeps the lookup's default, which throws NotSupportedException
-        await using var services = _MainStore(out var primary);
-        await primary.StoreMessageAsync(
-            MessagingRows.Name,
-            _Correlated("m-1", causationId: null),
-            cancellationToken: AbortToken
-        );
-        var outbox = Substitute.For<IDataStorage>();
-        var monitoring = Substitute.For<IMonitoringApi>();
-        monitoring
-            .GetCorrelatedMessagesAsync(Arg.Any<MessageTraceQuery>(), Arg.Any<CancellationToken>())
-            .Throws(
-                new NotSupportedException(
-                    "The monitoring API does not support reading the messages of a correlation id."
+        var primary = _MainStore();
+        await primary.StoreMessageAsync(MessagingRows.Name, _Correlated("m-1"), cancellationToken: AbortToken);
+        var outbox = _StorageStub(m =>
+            m.GetCorrelatedMessagesAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(_ =>
+                    ValueTask.FromException<MessageTraceResult>(
+                        new NotSupportedException(
+                            "The monitoring API does not support reading the messages of a correlation id."
+                        )
+                    )
                 )
-            );
-        outbox.GetMonitoringApi().Returns(monitoring);
-        var module = _Module(primary, outbox);
+        );
 
-        // when
-        var answer = await module.GetTraceAsync(_TraceRequest(), AbortToken);
+        var answer = await _Module(primary, outbox).GetTraceAsync(_TraceRequest(), AbortToken);
 
-        // then
         answer.UnavailableSources.Should().Equal($"{_Outbox} (correlation lookup not supported)");
         answer.Items.Should().ContainSingle().Which.Key.Value.Should().Be("m-1");
     }
 
-    // Completes a wait when the matching change is published, instead of polling the list of what was published.
-    private sealed class NotifyingEventPublisher : IDashboardEventPublisher
-    {
-        private readonly Lock _lock = new();
-        private readonly List<DashboardChange> _changes = [];
-        private readonly List<(string Suffix, TaskCompletionSource<DashboardChange> Signal)> _waiters = [];
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
 
-        public void Publish(DashboardChange change)
-        {
-            lock (_lock)
-            {
-                _changes.Add(change);
-
-                foreach (var (suffix, signal) in _waiters)
-                {
-                    if (change.Target.Id.EndsWith(suffix, StringComparison.Ordinal))
-                    {
-                        signal.TrySetResult(change);
-                    }
-                }
-            }
-        }
-
-        /// <summary>Completes with the change published for the row, including one published before this call.</summary>
-        public Task<DashboardChange> WaitForAsync(Guid storageId)
-        {
-            var suffix = storageId.ToString("D");
-
-            lock (_lock)
-            {
-                var published = _changes.FirstOrDefault(c => c.Target.Id.EndsWith(suffix, StringComparison.Ordinal));
-
-                if (published is not null)
-                {
-                    return Task.FromResult(published);
-                }
-
-                var signal = new TaskCompletionSource<DashboardChange>(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
-                _waiters.Add((suffix, signal));
-
-                return signal.Task;
-            }
-        }
-    }
-
-    private ServiceProvider _MainStore(out IDataStorage storage)
+    private IDataStorage _MainStore()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -645,72 +469,103 @@ public sealed class MessagingModuleSourcesTests : TestBase
             setup.UseInMemoryStorage();
         });
         var provider = services.BuildServiceProvider();
-        storage = provider.GetRequiredService<IDataStorage>();
+        _providers.Add(provider);
+        return provider.GetRequiredService<IDataStorage>();
+    }
 
-        return provider;
+    private MessagingModule _Module(IDataStorage primary, IDataStorage? outbox = null, TimeSpan? storeTimeout = null) =>
+        new(
+            _Stores(primary, outbox, storeTimeout),
+            _metrics,
+            new MessagingDashboardOptions { NodeName = "node-a" },
+            _emptyServices
+        );
+
+    private static IDataStorage _StorageStub(Action<IMonitoringApi> configure)
+    {
+        var storage = Substitute.For<IDataStorage>();
+        var monitoring = Substitute.For<IMonitoringApi>();
+        configure(monitoring);
+        storage.GetMonitoringApi().Returns(monitoring);
+        return storage;
     }
 
     private static IDataStorage _FailingOutbox()
     {
+        var failure = new InvalidOperationException("billing is down");
         var outbox = Substitute.For<IDataStorage>();
-        outbox.GetMonitoringApi().Throws(new InvalidOperationException("billing is down"));
+        outbox.GetMonitoringApi().Throws(failure);
         outbox
-            .GetMessageChangeStartCursorAsync(Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException("billing is down"));
+            .GetMessageChangeStartCursorAsync(AbortToken)
+            .ReturnsForAnyArgs(_ => ValueTask.FromException<MessageChangeCursor>(failure));
         outbox
-            .GetMessageChangesAsync(
-                Arg.Any<MessageChangeCursor>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .ThrowsAsync(new InvalidOperationException("billing is down"));
-
+            .GetMessageChangesAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(_ => ValueTask.FromException<MessageChangePage>(failure));
         return outbox;
+    }
+
+    private static IDataStorage _TraceStore(IEnumerable<MessageTraceRow> published)
+    {
+        var rows = published.ToList();
+        return _StorageStub(m =>
+            m.GetCorrelatedMessagesAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                    ValueTask.FromResult(
+                        new MessageTraceResult
+                        {
+                            Published = [.. rows.Take(call.Arg<MessageTraceQuery>().Limit + 1)],
+                            Received = [],
+                        }
+                    )
+                )
+        );
     }
 
     private static MessagingStores _Stores(
         IDataStorage primary,
         IDataStorage? outbox = null,
         TimeSpan? storeTimeout = null
-    )
-    {
-        MessagingStore[] stores = outbox is null
-            ? [new("primary", primary, HoldsReceived: true)]
-            : [new("primary", primary, HoldsReceived: true), new(_Outbox, outbox, HoldsReceived: false)];
-
-        return new MessagingStores("node-a", stores, storeTimeout ?? TimeSpan.FromSeconds(5));
-    }
-
-    private MessagingModule _Module(IDataStorage primary, IDataStorage outbox, TimeSpan? storeTimeout = null)
-    {
-        return new MessagingModule(
-            _Stores(primary, outbox, storeTimeout),
-            _metrics,
-            new MessagingDashboardOptions { NodeName = "node-a" },
-            new ServiceCollection().BuildServiceProvider()
+    ) =>
+        new(
+            "node-a",
+            outbox is null
+                ? [new("primary", primary, HoldsReceived: true)]
+                : [new("primary", primary, HoldsReceived: true), new(_Outbox, outbox, HoldsReceived: false)],
+            storeTimeout ?? TimeSpan.FromSeconds(5)
         );
-    }
 
-    private static DashboardCountsRequest _CountsRequest() => new() { User = new() };
+    private static MessagingChangePublisher _CreatePublisher(IDataStorage primary, IDashboardEventPublisher events) =>
+        new(_Stores(primary), events, NullLogger<MessagingChangePublisher>.Instance);
 
     private static DashboardTraceRequest _TraceRequest() => new() { CorrelationId = _TraceId, User = new() };
 
-    private MessagingModule _Module(IDataStorage primary)
-    {
-        return new MessagingModule(
-            _Stores(primary),
-            _metrics,
-            new MessagingDashboardOptions { NodeName = "node-a" },
-            new ServiceCollection().BuildServiceProvider()
-        );
-    }
+    private static DashboardTraceKey _Key(DashboardTraceKeyKind kind, string value) =>
+        new() { Kind = kind, Value = value };
 
-    private static MediumMessage _Correlated(string messageId, string? causationId)
+    private static MessageView _View(Guid storageId, string messageId, StatusName status, bool isHeld = false) =>
+        new()
+        {
+            StorageId = storageId,
+            MessageId = messageId,
+            Version = "v1",
+            Name = "invoice.sent",
+            StatusName = status,
+            IsHeld = isHeld,
+        };
+
+    private static MessageChange _PublishedChange(Guid id, DateTimeOffset changedAt, StatusName status) =>
+        new()
+        {
+            Kind = MessageChangeKind.Published,
+            Id = id,
+            ChangedAt = changedAt,
+            Status = status,
+        };
+
+    private static MediumMessage _Correlated(string messageId, string? causationId = null)
     {
         var message = MessagingRows.Medium(messageId);
         message.Origin.Headers[Headers.CorrelationId] = _TraceId;
-
         if (causationId is not null)
         {
             message.Origin.Headers[Headers.CausationId] = causationId;
@@ -729,23 +584,44 @@ public sealed class MessagingModuleSourcesTests : TestBase
             Status = StatusName.Succeeded,
         };
 
-    // A store that answers the trace lookup as a real one does: its oldest limit + 1 rows.
-    private static IDataStorage _TraceStore(IEnumerable<MessageTraceRow> published)
+    // Completes a wait when the matching change is published, instead of polling the list of what was published.
+    private sealed class NotifyingEventPublisher : IDashboardEventPublisher
     {
-        var rows = published.ToList();
-        var storage = Substitute.For<IDataStorage>();
-        var monitoring = Substitute.For<IMonitoringApi>();
-        monitoring
-            .GetCorrelatedMessagesAsync(Arg.Any<MessageTraceQuery>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ValueTask<MessageTraceResult>(
-                new MessageTraceResult
-                {
-                    Published = [.. rows.Take(call.Arg<MessageTraceQuery>().Limit + 1)],
-                    Received = [],
-                }
-            ));
-        storage.GetMonitoringApi().Returns(monitoring);
+        private readonly Lock _lock = new();
+        private readonly List<DashboardChange> _changes = [];
+        private readonly List<(string Suffix, TaskCompletionSource<DashboardChange> Signal)> _waiters = [];
 
-        return storage;
+        public void Publish(DashboardChange change)
+        {
+            lock (_lock)
+            {
+                _changes.Add(change);
+                foreach (var (suffix, signal) in _waiters)
+                {
+                    if (change.Target.Id.EndsWith(suffix, StringComparison.Ordinal))
+                    {
+                        signal.TrySetResult(change);
+                    }
+                }
+            }
+        }
+
+        public Task<DashboardChange> WaitForAsync(Guid storageId)
+        {
+            var suffix = storageId.ToString("D");
+            lock (_lock)
+            {
+                if (_changes.FirstOrDefault(c => c.Target.Id.EndsWith(suffix, StringComparison.Ordinal)) is { } hit)
+                {
+                    return Task.FromResult(hit);
+                }
+
+                var signal = new TaskCompletionSource<DashboardChange>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _waiters.Add((suffix, signal));
+                return signal.Task;
+            }
+        }
     }
 }

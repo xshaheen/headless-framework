@@ -23,28 +23,38 @@ namespace Tests;
 /// </summary>
 public sealed class InMemoryDataStorageCoordinationTests : TestBase
 {
-    [Fact]
-    public async Task should_report_resource_less_unit_of_work_compatible_without_transaction()
+    private readonly FakeTimeProvider _timeProvider = new(new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
+    private readonly InMemoryDataStorage _storage;
+    private readonly RecordingCommittedDispatcher _dispatcher;
+
+    public InMemoryDataStorageCoordinationTests()
     {
-        var storage = _CreateStorage();
-        await using var unitOfWork = await _BeginUnitOfWorkAsync();
-
-        var coordination = _Resolver(storage).Resolve(unitOfWork);
-
-        coordination.Status.Should().Be(DeliveryCoordinationStatus.Compatible);
-        coordination.UnitOfWork.Should().BeSameAs(unitOfWork);
-        coordination.Transaction.Should().BeNull();
+        var options = Options.Create(new MessagingOptions { Version = "v1" });
+        _storage = new InMemoryDataStorage(
+            options,
+            new JsonUtf8Serializer(options),
+            new SequentialGuidGenerator(SequentialGuidType.SqlServer),
+            _timeProvider,
+            new NullNodeMembership()
+        );
+        _dispatcher = new RecordingCommittedDispatcher(_storage);
     }
 
-    [Fact]
-    public void should_report_relational_unit_of_work_compatible_without_transaction()
+    protected override async ValueTask DisposeAsyncCore()
     {
-        // The rows wait on the unit and are promoted when it completes, which follows the database commit, so a unit
-        // over a database transaction (an EF save) hosts the publish instead of refusing it.
-        var storage = _CreateStorage();
-        var unitOfWork = _FakeRelationalUnitOfWork();
+        await _dispatcher.DisposeAsync();
+        await base.DisposeAsyncCore();
+    }
 
-        var coordination = _Resolver(storage).Resolve(unitOfWork);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_report_unit_of_work_compatible_without_transaction(bool relational)
+    {
+        // Rows wait on the unit and are promoted on completion, so both resource-less and relational units host publishes.
+        await using var unitOfWork = relational ? _FakeRelationalUnitOfWork() : await _BeginUnitOfWorkAsync();
+
+        var coordination = _Resolver(_storage).Resolve(unitOfWork);
 
         coordination.Status.Should().Be(DeliveryCoordinationStatus.Compatible);
         coordination.UnitOfWork.Should().BeSameAs(unitOfWork);
@@ -54,18 +64,16 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     [Fact]
     public async Task should_hide_coordinated_row_until_commit_then_expose_it()
     {
-        var storage = _CreateStorage();
-        var monitoring = new InMemoryMonitoringApi(storage, TimeProvider.System);
-        await using var dispatcher = new RecordingCommittedDispatcher(storage);
+        var monitoring = new InMemoryMonitoringApi(_storage, _timeProvider);
 
         Guid storageId;
         await using (var unitOfWork = await _BeginUnitOfWorkAsync())
         {
-            storageId = await _PublishCoordinatedAsync(storage, dispatcher, unitOfWork);
+            storageId = await _PublishCoordinatedAsync(unitOfWork);
 
             (await monitoring.GetPublishedMessageAsync(storageId, AbortToken)).Should().BeNull();
-            storage.PublishedMessages.Should().BeEmpty();
-            dispatcher.CommittedMessages.Should().BeEmpty();
+            _storage.PublishedMessages.Should().BeEmpty();
+            _dispatcher.CommittedMessages.Should().BeEmpty();
 
             await unitOfWork.CompleteAsync(AbortToken);
         }
@@ -73,47 +81,41 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
         var published = await monitoring.GetPublishedMessageAsync(storageId, AbortToken);
         published.Should().NotBeNull();
         published.StorageId.Should().Be(storageId);
-        storage.PublishedMessages.Should().ContainSingle().Which.Value.StatusName.Should().Be(StatusName.Scheduled);
-        dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(storageId);
+        _storage.PublishedMessages.Should().ContainSingle().Which.Value.StatusName.Should().Be(StatusName.Scheduled);
+        _dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(storageId);
     }
 
     [Fact]
     public async Task should_discard_coordinated_row_on_rollback()
     {
-        var storage = _CreateStorage();
-        await using var dispatcher = new RecordingCommittedDispatcher(storage);
-
         await using (var unitOfWork = await _BeginUnitOfWorkAsync())
         {
-            await _PublishCoordinatedAsync(storage, dispatcher, unitOfWork);
+            await _PublishCoordinatedAsync(unitOfWork);
             await unitOfWork.RollbackAsync();
         }
 
-        storage.PublishedMessages.Should().BeEmpty();
-        dispatcher.CommittedMessages.Should().BeEmpty();
+        _storage.PublishedMessages.Should().BeEmpty();
+        _dispatcher.CommittedMessages.Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_not_leak_rows_between_sequential_units_of_work()
     {
-        var storage = _CreateStorage();
-        await using var dispatcher = new RecordingCommittedDispatcher(storage);
-
         await using (var rolledBack = await _BeginUnitOfWorkAsync())
         {
-            await _PublishCoordinatedAsync(storage, dispatcher, rolledBack);
+            await _PublishCoordinatedAsync(rolledBack);
             await rolledBack.RollbackAsync();
         }
 
         Guid committedId;
         await using (var committed = await _BeginUnitOfWorkAsync())
         {
-            committedId = await _PublishCoordinatedAsync(storage, dispatcher, committed);
+            committedId = await _PublishCoordinatedAsync(committed);
             await committed.CompleteAsync(AbortToken);
         }
 
-        storage.PublishedMessages.Keys.Should().Equal(committedId);
-        dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(committedId);
+        _storage.PublishedMessages.Keys.Should().Equal(committedId);
+        _dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(committedId);
     }
 
     [Fact]
@@ -122,61 +124,45 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
         // The storage buffer registers its completion callback when the row is captured, before the writer
         // obtains the outbox buffer; callbacks drain in registration order, so the dispatcher must already
         // see the row.
-        var storage = _CreateStorage();
-        await using var dispatcher = new RecordingCommittedDispatcher(storage);
-
         await using (var unitOfWork = await _BeginUnitOfWorkAsync())
         {
-            await _PublishCoordinatedAsync(storage, dispatcher, unitOfWork);
-            await _PublishCoordinatedAsync(storage, dispatcher, unitOfWork);
+            await _PublishCoordinatedAsync(unitOfWork);
+            await _PublishCoordinatedAsync(unitOfWork);
             await unitOfWork.CompleteAsync(AbortToken);
         }
 
-        dispatcher.CommittedMessages.Should().HaveCount(2);
-        dispatcher.VisibleAtHandOff.Should().Equal(true, true);
+        _dispatcher.CommittedMessages.Should().HaveCount(2);
+        _dispatcher.VisibleAtHandOff.Should().Equal(true, true);
     }
 
     [Fact]
     public async Task should_capture_delayed_coordinated_row_and_signal_scheduler_after_commit()
     {
-        var storage = _CreateStorage();
-        await using var dispatcher = new RecordingCommittedDispatcher(storage);
-
         Guid storageId;
         await using (var unitOfWork = await _BeginUnitOfWorkAsync())
         {
-            storageId = await _PublishCoordinatedAsync(
-                storage,
-                dispatcher,
-                unitOfWork,
-                delay: TimeSpan.FromMinutes(30)
-            );
+            storageId = await _PublishCoordinatedAsync(unitOfWork, delay: TimeSpan.FromMinutes(30));
 
-            storage.PublishedMessages.Should().BeEmpty();
-            dispatcher.CommittedDelayedMessages.Should().BeEmpty();
+            _storage.PublishedMessages.Should().BeEmpty();
+            _dispatcher.CommittedDelayedMessages.Should().BeEmpty();
 
             await unitOfWork.CompleteAsync(AbortToken);
         }
 
-        var row = storage.PublishedMessages.Should().ContainKey(storageId).WhoseValue;
+        var row = _storage.PublishedMessages.Should().ContainKey(storageId).WhoseValue;
         row.StatusName.Should().Be(StatusName.Delayed);
         row.ExpiresAt.Should().NotBeNull();
-        dispatcher.CommittedDelayedMessages.Should().ContainSingle().Which.StorageId.Should().Be(storageId);
-        dispatcher.VisibleAtHandOff.Should().Equal(true);
+        _dispatcher.CommittedDelayedMessages.Should().ContainSingle().Which.StorageId.Should().Be(storageId);
+        _dispatcher.VisibleAtHandOff.Should().Equal(true);
     }
 
-    private static async Task<Guid> _PublishCoordinatedAsync(
-        InMemoryDataStorage storage,
-        IDispatcher dispatcher,
-        IUnitOfWork unitOfWork,
-        TimeSpan? delay = null
-    )
+    private async Task<Guid> _PublishCoordinatedAsync(IUnitOfWork unitOfWork, TimeSpan? delay = null)
     {
         var writer = new OutboxMessageWriter(
-            storage,
-            dispatcher,
+            _storage,
+            _dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _timeProvider
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatedMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -184,8 +170,8 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
             DeliveryMode.Durable,
             requireCoordination: true,
             delay,
-            _Resolver(storage).Resolve(unitOfWork),
-            TimeProvider.System.GetUtcNow()
+            _Resolver(_storage).Resolve(unitOfWork),
+            _timeProvider.GetUtcNow()
         );
 
         return await writer.WriteAsync(request, decision, AbortToken);
@@ -208,35 +194,17 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     {
         var unitOfWork = Substitute.For<IUnitOfWork>();
         unitOfWork.Resource.Returns(Substitute.For<IRelationalUnitOfWorkResource>());
-
         return unitOfWork;
     }
 
-    private static InMemoryDataStorage _CreateStorage()
-    {
-        var services = new ServiceCollection();
-        services.AddOptions();
-        services.Configure<MessagingOptions>(x => x.Version = "v1");
-        services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
-        var provider = services.BuildServiceProvider();
-
-        return new InMemoryDataStorage(
-            provider.GetRequiredService<IOptions<MessagingOptions>>(),
-            provider.GetRequiredService<IMessageSerializer>(),
-            new SequentialGuidGenerator(SequentialGuidType.SqlServer),
-            new FakeTimeProvider(DateTimeOffset.UtcNow),
-            new NullNodeMembership()
-        );
-    }
-
-    private static MessagePublishRequestFactory _CreatePublishRequestFactory()
+    private MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
         var registry = new ConsumerRegistry();
         registry.RegisterMessageName(typeof(CoordinatedMessage), "coordinated.message");
 
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
-            TimeProvider.System,
+            _timeProvider,
             Options.Create(new MessagingOptions()),
             registry,
             new NullCurrentTenant()
@@ -257,14 +225,14 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
         /// <summary>Whether the row was already in the published set when the dispatcher received it.</summary>
         public List<bool> VisibleAtHandOff { get; } = [];
 
+        public bool IsSchedulerFull => false;
+
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {
             VisibleAtHandOff.Add(storage.PublishedMessages.ContainsKey(message.StorageId));
             CommittedMessages.Add(message);
             return ValueTask.CompletedTask;
         }
-
-        public bool IsSchedulerFull => false;
 
         public bool EnqueueCommittedDelayedMessage(MediumMessage message)
         {
@@ -273,43 +241,26 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
             return true;
         }
 
-        public bool HandOffCommittedDelayedMessage(MediumMessage message)
-        {
-            return EnqueueCommittedDelayedMessage(message);
-        }
+        public bool HandOffCommittedDelayedMessage(MediumMessage message) => EnqueueCommittedDelayedMessage(message);
 
-        public ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default)
-        {
+        public ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Coordinated capture must not dispatch through the transport path.");
-        }
 
         public ValueTask EnqueueToExecute(
             MediumMessage message,
             ConsumerExecutorDescriptor? descriptor = null,
             CancellationToken cancellationToken = default
-        )
-        {
-            return ValueTask.CompletedTask;
-        }
+        ) => ValueTask.CompletedTask;
 
         public Task EnqueueToScheduler(
             MediumMessage message,
             DateTimeOffset publishTime,
             DbTransaction? transaction = null,
             CancellationToken cancellationToken = default
-        )
-        {
-            throw new InvalidOperationException("Coordinated capture must not schedule through the transport path.");
-        }
+        ) => throw new InvalidOperationException("Coordinated capture must not schedule through the transport path.");
 
-        public ValueTask StartAsync(CancellationToken stoppingToken)
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask StartAsync(CancellationToken stoppingToken) => ValueTask.CompletedTask;
 
-        public ValueTask DisposeAsync()
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

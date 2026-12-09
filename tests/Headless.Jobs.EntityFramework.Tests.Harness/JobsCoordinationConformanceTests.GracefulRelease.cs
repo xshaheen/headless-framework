@@ -3,8 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -20,11 +19,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_release_returns_a_running_job_to_idle_uncharged_at_its_stored_instant()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
         await Fixture.SeedTimeJobAsync(
@@ -55,13 +51,15 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_settlement_applies_the_node_death_policy_without_charging(int policy)
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
         // The node lags the database by two minutes, so a due time it computed itself would miss the tolerance below:
         // the settle runs as a fenced raw command, so the stored due time is the evidence that the database set it.
-        using var host = Fixture.BuildHost("node-a", timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync(
+            "node-a",
+            start: false,
+            timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)),
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
         var nodeDeathPolicy = (NodeDeathPolicy)policy;
         var id = Guid.NewGuid();
@@ -77,11 +75,11 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
         var remaining = TimeSpan.FromSeconds(20);
 
-        var storeBefore = await _StoreUtcNowAsync(ct);
+        var storeBefore = await Fixture.ReadStoreUtcNowAsync(ct);
         (await persistence.SettleInterruptedTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), _StopReason, remaining, ct))
             .Should()
             .Be(1);
-        var storeAfter = await _StoreUtcNowAsync(ct);
+        var storeAfter = await Fixture.ReadStoreUtcNowAsync(ct);
 
         var (status, lease, exceptionMessage, skippedReason) = await Fixture.ReadTimeJobDetailAsync(id, ct);
         var stored = (await persistence.GetTimeJobByIdAsync(id, ct))!;
@@ -116,30 +114,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_release_and_settlement_leave_a_row_a_peer_reclaimed_untouched()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         var reclaimed = Guid.NewGuid();
         var notStarted = Guid.NewGuid();
         var lockedUntil = DateTime.UtcNow.AddMinutes(5);
-        await Fixture.SeedTimeJobAsync(
-            reclaimed,
-            "GracefulFence",
-            (int)JobStatus.InProgress,
-            _StopPeer,
-            ct,
-            lockedUntil: lockedUntil
-        );
-        // The peer's takeover drew the next generation, so this node's attempt still holds the earlier one.
-        await Fixture.OverwriteLeaseAsync(
-            Fixture.QualifiedTimeJobsTable,
-            reclaimed,
-            new RowLeaseSnapshot(2, RowLeaseState.Active, new DateTimeOffset(lockedUntil, TimeSpan.Zero), _StopPeer, 1),
-            ct
-        );
+        await _SeedPeerTakenOverTimeJobAsync(reclaimed, "GracefulFence", lockedUntil, ct);
         await Fixture.SeedTimeJobAsync(
             notStarted,
             "GracefulFence",
@@ -170,16 +151,19 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     )
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
         // The node lags the database by two minutes, so a due time it computed itself would miss the tolerance below:
         // the reschedule runs as a fenced raw command, so the stored due time is the evidence that the database set it.
-        using var host = Fixture.BuildHost("node-a", timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync(
+            "node-a",
+            start: false,
+            timeProvider: new SkewedTimeProvider(TimeSpan.FromMinutes(-2)),
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
         var id = Guid.NewGuid();
         var peerId = Guid.NewGuid();
+        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
         await Fixture.SeedTimeJobAsync(
             id,
             "RetryReschedule",
@@ -187,35 +171,14 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopOwner,
             ct,
             (NodeDeathPolicy)policy,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: lockedUntil
         );
-        var peerLockedUntil = DateTime.UtcNow.AddMinutes(5);
-        await Fixture.SeedTimeJobAsync(
-            peerId,
-            "RetryReschedule",
-            (int)JobStatus.InProgress,
-            _StopPeer,
-            ct,
-            lockedUntil: peerLockedUntil
-        );
-        // The peer's takeover drew the next generation, so this node's attempt still holds the earlier one.
-        await Fixture.OverwriteLeaseAsync(
-            Fixture.QualifiedTimeJobsTable,
-            peerId,
-            new RowLeaseSnapshot(
-                2,
-                RowLeaseState.Active,
-                new DateTimeOffset(peerLockedUntil, TimeSpan.Zero),
-                _StopPeer,
-                1
-            ),
-            ct
-        );
+        await _SeedPeerTakenOverTimeJobAsync(peerId, "RetryReschedule", lockedUntil, ct);
         var delay = TimeSpan.FromSeconds(60);
 
-        var storeBefore = await _StoreUtcNowAsync(ct);
+        var storeBefore = await Fixture.ReadStoreUtcNowAsync(ct);
         (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(id, 1), 2, delay, ct)).Should().Be(1);
-        var storeAfter = await _StoreUtcNowAsync(ct);
+        var storeAfter = await Fixture.ReadStoreUtcNowAsync(ct);
 
         // The node-death policy plays no part: the run failed with budget left, it was not interrupted.
         var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(id, ct);
@@ -243,17 +206,15 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_settlement_of_a_cron_occurrence_applies_its_policy_without_charging(int policy)
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         var nodeDeathPolicy = (NodeDeathPolicy)policy;
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
         var peerOccurrenceId = Guid.NewGuid();
         var executionTime = DateTime.UtcNow.AddMinutes(-1);
+        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
         await Fixture.SeedCronJobAsync(cronId, "GracefulCron", "* * * * *", nodeDeathPolicy, ct);
         await Fixture.SeedCronOccurrenceAsync(
             occurrenceId,
@@ -261,7 +222,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _StopOwner,
             nodeDeathPolicy,
-            DateTime.UtcNow.AddMinutes(5),
+            lockedUntil,
             executionTime,
             ct,
             disposition: CronOccurrenceDisposition.ReplacementOwed
@@ -272,7 +233,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _StopPeer,
             nodeDeathPolicy,
-            DateTime.UtcNow.AddMinutes(5),
+            lockedUntil,
             executionTime.AddMinutes(-1),
             ct
         );
@@ -280,7 +241,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await Fixture.OverwriteLeaseAsync(
             Fixture.QualifiedCronJobOccurrencesTable,
             peerOccurrenceId,
-            new RowLeaseSnapshot(2, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), _StopPeer, 1),
+            new RowLeaseSnapshot(2, RowLeaseState.Active, new DateTimeOffset(lockedUntil, TimeSpan.Zero), _StopPeer, 1),
             ct
         );
 
@@ -333,11 +294,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_release_returns_a_running_cron_occurrence_to_idle_uncharged()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
-
-        using var host = Fixture.BuildHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await Fixture.StartHostAsync("node-a", start: false, cancellationToken: ct);
+        var persistence = host.Persistence;
 
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
@@ -369,15 +327,11 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     public virtual async Task graceful_stop_hands_a_zero_retry_job_to_the_next_node_which_runs_it_once()
     {
         var ct = AbortToken;
-        await Fixture.ResetDatabaseAsync(ct);
         var id = Guid.NewGuid();
 
-        using (var first = _BuildGracefulStopHost("node-a"))
+        await using (var first = await _StartGracefulStopHostAsync("node-a", resetDatabase: true, ct))
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(first, ct);
-            await first.StartAsync(ct);
-            var store = first.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            await store.AddTimeJobsAsync(
+            await first.Persistence.AddTimeJobsAsync(
                 [
                     new TimeJobEntity
                     {
@@ -402,66 +356,67 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         releasedOwnerId.Should().BeNull();
         (await Fixture.ReadTimeJobRetryCountAsync(id, ct)).Should().Be(0, "a graceful stop is not a used-up attempt");
 
-        using var second = _BuildGracefulStopHost("node-b");
-        await second.StartAsync(ct);
-        try
-        {
-            var store = second.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var deadline = DateTime.UtcNow.AddSeconds(60);
-            TimeJobEntity? done = null;
-            while (DateTime.UtcNow < deadline)
-            {
-                done = await store.GetTimeJobByIdAsync(id, ct);
-                if (done?.Status is JobStatus.Succeeded or JobStatus.DueDone or JobStatus.Failed)
-                {
-                    break;
-                }
+        await using var second = await _StartGracefulStopHostAsync("node-b", resetDatabase: false, ct);
+        var done = await Eventually.UntilAsync(
+            probeCt => second.Persistence.GetTimeJobByIdAsync(id, probeCt),
+            job => job?.Status is JobStatus.Succeeded or JobStatus.DueDone or JobStatus.Failed,
+            timeout: TimeSpan.FromSeconds(60),
+            interval: TimeSpan.FromMilliseconds(100),
+            cancellationToken: ct
+        );
 
-                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
-            }
-
-            done!.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
-            done.RetryCount.Should().Be(0);
-            GracefulStopJobsModule
-                .Invocations(id)
-                .Should()
-                .Be(2, "the first node was interrupted once, the next ran it once");
-        }
-        finally
-        {
-            await second.StopAsync(ct);
-        }
+        done!.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
+        done.RetryCount.Should().Be(0);
+        GracefulStopJobsModule
+            .Invocations(id)
+            .Should()
+            .Be(2, "the first node was interrupted once, the next ran it once");
     }
 
-    // Read on its own connection, so the bound around a store-stamped instant absorbs only round-trip latency.
-    private async Task<DateTime> _StoreUtcNowAsync(CancellationToken cancellationToken)
+    private async Task _SeedPeerTakenOverTimeJobAsync(
+        Guid id,
+        string function,
+        DateTime lockedUntil,
+        CancellationToken ct
+    )
     {
-        await using var connection = Fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {Fixture.UtcNowSqlExpression}";
-
-        return await command.ExecuteScalarAsync(cancellationToken) switch
-        {
-            DateTimeOffset instant => instant.UtcDateTime,
-            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
-            _ => throw new InvalidOperationException("The store did not return an instant."),
-        };
+        await Fixture.SeedTimeJobAsync(
+            id,
+            function,
+            (int)JobStatus.InProgress,
+            _StopPeer,
+            ct,
+            lockedUntil: lockedUntil
+        );
+        // The peer's takeover drew the next generation, so this node's attempt still holds the earlier one.
+        await Fixture.OverwriteLeaseAsync(
+            Fixture.QualifiedTimeJobsTable,
+            id,
+            new RowLeaseSnapshot(2, RowLeaseState.Active, new DateTimeOffset(lockedUntil, TimeSpan.Zero), _StopPeer, 1),
+            ct
+        );
     }
 
     // The job is written straight to the store, which wakes no scheduler: a first poll that ran before the write leaves
     // the job to the fallback sweep, so a short sweep period keeps the wait for its first run short either way.
-    private IHost _BuildGracefulStopHost(string nodeId) =>
-        Fixture.BuildHost(
+    private Task<StartedJobsHost> _StartGracefulStopHostAsync(
+        string nodeId,
+        bool resetDatabase,
+        CancellationToken ct
+    ) =>
+        Fixture.StartHostAsync(
             nodeId,
-            configureJobs: jobs =>
+            resetDatabase: resetDatabase,
+            createSchema: resetDatabase,
+            configureJobs: static jobs =>
                 jobs.AddModule<GracefulStopJobsModule>()
-                    .ConfigureScheduler(scheduler =>
+                    .ConfigureScheduler(static scheduler =>
                     {
                         scheduler.ShutdownTimeout = TimeSpan.FromSeconds(2);
                         scheduler.FallbackIntervalChecker = TimeSpan.FromSeconds(1);
                     }),
-            runBackgroundServices: true
+            runBackgroundServices: true,
+            cancellationToken: ct
         );
 }
 

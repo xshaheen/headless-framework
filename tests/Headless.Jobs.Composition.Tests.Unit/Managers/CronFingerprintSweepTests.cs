@@ -33,24 +33,33 @@ public sealed class CronFingerprintSweepTests : TestBase
     public sealed class FakeCronJob : CronJobEntity;
 
     private const string _NodeA = "node-a";
+    private const string _LocalDigest = "digest-local";
     private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
 
-    [Fact]
-    public async Task should_rebase_a_definition_whose_interpretation_rules_changed()
+    [Theory]
+    [InlineData("stale-from-an-older-tzdata")]
+    [InlineData(null)]
+    public async Task should_rebase_a_stale_or_unfingerprinted_definition_and_keep_its_watermark(
+        string? staleFingerprint
+    )
     {
-        var (manager, provider) = _Create();
-        // Projection far in the future, so a due-ness-gated sweep would never look at it — the case AE14 is about.
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale-from-an-older-tzdata");
+        var (manager, provider, _) = _Create();
+        // Projection far in the future, so a due-ness-gated sweep would never look at it — yet current rules put
+        // the real next occurrence within the minute.
+        var definition = _Definition(fingerprint: staleFingerprint);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1);
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var after = await _GetAsync(provider, definition.Id);
         after
             .NextDueUtc.Should()
-            .NotBe(definition.NextDueUtc, "the projection is re-derived under the rules now in force");
-        after.EvaluationFingerprint.Should().NotBe("stale-from-an-older-tzdata");
+            .BeBefore(
+                definition.NextDueUtc,
+                "an occurrence the new rules moved earlier must not stay suppressed behind the stale later projection"
+            );
+        after.EvaluationFingerprint.Should().NotBeNull().And.NotBe(staleFingerprint);
         after
             .ReconciledThroughUtc.Should()
             .Be(
@@ -59,40 +68,19 @@ public sealed class CronFingerprintSweepTests : TestBase
             );
     }
 
-    [Fact]
-    public async Task should_rebase_even_when_the_new_instant_is_earlier_than_the_stale_projection()
+    [Theory]
+    [InlineData(-30 * 24)]
+    [InlineData(1)]
+    public async Task should_keep_the_watermark_and_project_the_first_occurrence_after_it(int watermarkOffsetHours)
     {
-        var (manager, provider) = _Create();
-        // The pathological case: the stale projection sits 20 days out, so nothing due-based would ever surface it,
-        // yet current rules put the real next occurrence within the minute.
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
+        var (manager, provider, _) = _Create();
+        var watermark = _Now.AddHours(watermarkOffsetHours);
+        var definition = _Definition(reconciledThrough: watermark);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        await _SweepAsync(manager);
 
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        after
-            .NextDueUtc.Should()
-            .BeBefore(
-                _Now.AddDays(20),
-                "an occurrence the new rules moved earlier must not stay suppressed behind the stale later projection"
-            );
-    }
-
-    [Fact]
-    public async Task should_project_from_the_kept_watermark_even_when_the_next_occurrence_is_in_the_past()
-    {
-        var (manager, provider) = _Create();
-        // Watermark far behind: the first occurrence after it is long past, and that is the point — it is owed, and
-        // the next dispatch hands it to the missed-run policy instead of the rebase silently discarding it.
-        var watermark = _Now.AddDays(-30);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        definition.ReconciledThroughUtc = watermark;
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
-
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var after = await _GetAsync(provider, definition.Id);
         after.ReconciledThroughUtc.Should().Be(watermark);
         after
             .NextDueUtc.Should()
@@ -102,18 +90,16 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_leave_runs_the_new_rules_owe_behind_the_watermark_to_the_missed_run_policy()
     {
-        var (manager, provider) = _Create();
+        var (manager, provider, _) = _Create();
         // Hourly at :30. The watermark is 11:00 and the sweep runs at 12:00, so the new rules owe the 11:30 run.
         var watermark = _Now.AddHours(-1);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        definition.Expression = "0 30 * * * *";
-        definition.ReconciledThroughUtc = watermark;
+        var definition = _Definition(expression: "0 30 * * * *", reconciledThrough: watermark);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1);
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var after = await _GetAsync(provider, definition.Id);
         after.ReconciledThroughUtc.Should().Be(watermark);
         after.NextDueUtc.Should().Be(_Now.AddMinutes(-30));
 
@@ -129,53 +115,39 @@ public sealed class CronFingerprintSweepTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_a_watermark_that_is_ahead_of_the_store_and_project_after_it()
-    {
-        var (manager, provider) = _Create();
-        var watermark = _Now.AddHours(1);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        definition.ReconciledThroughUtc = watermark;
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
-
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(watermark);
-        after.NextDueUtc.Should().Be(watermark.AddMinutes(1));
-    }
-
-    [Fact]
     public async Task should_park_the_projection_when_the_rules_place_no_further_occurrence()
     {
-        var (manager, provider) = _Create();
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        definition.Expression = "0 0 0 30 2 *";
+        var (manager, provider, _) = _Create();
+        var definition = _Definition(expression: "0 0 0 30 2 *");
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1);
-        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.NextDueUtc.Should().Be(DateTime.MaxValue);
+        (await _GetAsync(provider, definition.Id)).NextDueUtc.Should().Be(DateTime.MaxValue);
     }
 
     [Fact]
     public async Task should_leave_a_positionless_definition_to_dispatch_which_positions_it_at_the_store_instant()
     {
-        var (manager, provider) = _Create();
-        var definition = _Definition(nextDue: default, fingerprint: "another-nodes-rules");
-        definition.ReconciledThroughUtc = default;
+        var (manager, provider, _) = _Create();
+        var definition = _Definition(
+            nextDue: DateTime.MinValue,
+            fingerprint: "another-nodes-rules",
+            reconciledThrough: DateTime.MinValue
+        );
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(0, "rebasing from an unset watermark would replay the definition's whole history");
-        var swept = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var swept = await _GetAsync(provider, definition.Id);
         swept.ReconciledThroughUtc.Should().Be(default);
         swept.NextDueUtc.Should().Be(default);
 
         await manager.GetNextJobs(AbortToken);
 
-        var positioned = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var positioned = await _GetAsync(provider, definition.Id);
         positioned.ReconciledThroughUtc.Should().Be(_Now, "the creation rule positions it at the store instant");
         positioned.NextDueUtc.Should().Be(_Now.AddMinutes(1));
         positioned
@@ -189,51 +161,37 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_not_touch_a_definition_whose_fingerprint_is_current()
     {
-        var (manager, provider) = _Create();
-        var cache = new CronScheduleCache(TimeZoneInfo.Utc);
-        var definition = _Definition(
-            nextDue: _Now.AddDays(20),
-            fingerprint: cache.ComputeEvaluationFingerprint(timeZoneId: null)
-        );
+        var (manager, provider, _) = _Create();
+        var current = new CronScheduleCache(TimeZoneInfo.Utc).ComputeEvaluationFingerprint(timeZoneId: null);
+        var definition = _Definition(fingerprint: current);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(0);
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        after.NextDueUtc.Should().Be(definition.NextDueUtc, "matching rules means there is nothing to re-derive");
+        (await _GetAsync(provider, definition.Id))
+            .NextDueUtc.Should()
+            .Be(definition.NextDueUtc, "matching rules means there is nothing to re-derive");
     }
 
     [Fact]
     public async Task should_lose_the_fence_to_a_concurrent_definition_transition()
     {
-        var (manager, provider) = _Create();
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
+        var (manager, provider, _) = _Create();
+        var definition = _Definition();
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         // A pause commits between the sweep's read and its write: the revision moves, so the rebase must lose.
         await provider.PauseCronJobAsync(definition.Id, new DateTimeOffset(_Now, TimeSpan.Zero), AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result
             .Rebased.Should()
             .Be(0, "a paused definition is not selectable, and a newer transition always wins the fence");
-        var after = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        after.IsPaused.Should().BeTrue("the sweep must not resurrect or clobber a newer transition");
-    }
-
-    [Fact]
-    public async Task should_rebase_a_definition_that_was_positioned_before_fingerprinting_existed()
-    {
-        var (manager, provider) = _Create();
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: null);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
-
-        result.Rebased.Should().Be(1, "a null fingerprint records nothing about how the position was derived");
-        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.EvaluationFingerprint.Should().NotBeNull();
+        (await _GetAsync(provider, definition.Id))
+            .IsPaused.Should()
+            .BeTrue("the sweep must not resurrect or clobber a newer transition");
     }
 
     /// <summary>
@@ -244,27 +202,20 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_not_let_definitions_in_other_time_zones_crowd_out_a_stale_one()
     {
-        var (manager, provider) = _Create();
-        var cache = new CronScheduleCache(TimeZoneInfo.Utc);
-
-        // Two definitions in a zone that is NOT the scheduler fallback, each already carrying the correct fingerprint
-        // for its own zone, ordered ahead of the stale one by id.
-        var current = cache.ComputeEvaluationFingerprint("America/New_York");
-        var a = _Zoned(new Guid("00000001-0000-0000-0000-000000000000"), "America/New_York", current);
-        var b = _Zoned(new Guid("00000002-0000-0000-0000-000000000000"), "America/New_York", current);
-        var stale = _Zoned(new Guid("00000003-0000-0000-0000-000000000000"), timeZoneId: null, "stale-older-tzdata");
-
+        var (manager, provider, _) = _Create();
+        var current = new CronScheduleCache(TimeZoneInfo.Utc).ComputeEvaluationFingerprint("America/New_York");
+        var a = _Definition(fingerprint: current, id: _Id(1), timeZoneId: "America/New_York");
+        var b = _Definition(fingerprint: current, id: _Id(2), timeZoneId: "America/New_York");
+        var stale = _Definition(fingerprint: "stale-older-tzdata", id: _Id(3));
         await provider.InsertCronJobsAsync([a, b, stale], AbortToken);
 
         // A limit of 2 stands in for the default batch size with more zoned definitions than fit in one batch.
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 2, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager, limit: 2);
 
         result
             .Rebased.Should()
             .Be(1, "the genuinely stale definition must be reached, not crowded out by current ones");
-        (await provider.GetCronJobByIdAsync(stale.Id, AbortToken))!
-            .EvaluationFingerprint.Should()
-            .NotBe("stale-older-tzdata");
+        (await _GetAsync(provider, stale.Id)).EvaluationFingerprint.Should().NotBe("stale-older-tzdata");
     }
 
     /// <summary>
@@ -275,17 +226,16 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_skip_an_unresolvable_time_zone_without_abandoning_the_sweep()
     {
-        var (manager, provider) = _Create();
-        var unresolvable = _Zoned(new Guid("00000001-0000-0000-0000-000000000000"), "Mars/Olympus", "stale");
-        var healthy = _Zoned(new Guid("00000002-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
-
+        var (manager, provider, _) = _Create();
+        var unresolvable = _Definition(id: _Id(1), timeZoneId: "Mars/Olympus");
+        var healthy = _Definition(id: _Id(2));
         await provider.InsertCronJobsAsync([unresolvable, healthy], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(1, "the healthy definition is still rebased");
-        (await provider.GetCronJobByIdAsync(healthy.Id, AbortToken))!.EvaluationFingerprint.Should().NotBe("stale");
-        (await provider.GetCronJobByIdAsync(unresolvable.Id, AbortToken))!
+        (await _GetAsync(provider, healthy.Id)).EvaluationFingerprint.Should().NotBe("stale");
+        (await _GetAsync(provider, unresolvable.Id))
             .EvaluationFingerprint.Should()
             .Be("stale", "a definition whose zone cannot be resolved here cannot be repositioned here either");
     }
@@ -298,15 +248,15 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_not_durably_defer_a_definition_whose_time_zone_only_this_host_cannot_resolve()
     {
-        var (manager, provider) = _Create();
-        var unresolvable = _Zoned(Guid.NewGuid(), "Mars/Olympus", "stale");
+        var (manager, provider, _) = _Create();
+        var unresolvable = _Definition(timeZoneId: "Mars/Olympus");
         await provider.InsertCronJobsAsync([unresolvable], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Deferred.Should().Be(0, "a per-host condition must never be recorded as a definitional one");
         result.SkippedNodeLocal.Should().Be(1, "the node reports what it could not evaluate without acting on it");
-        var stored = (await provider.GetCronJobByIdAsync(unresolvable.Id, AbortToken))!;
+        var stored = await _GetAsync(provider, unresolvable.Id);
         stored
             .FingerprintRetryAfterUtc.Should()
             .BeNull("a durable retry boundary quarantines the definition on every node, not just this one");
@@ -325,9 +275,8 @@ public sealed class CronFingerprintSweepTests : TestBase
     [InlineData("negative-grace")]
     public async Task should_still_durably_defer_a_definition_that_is_invalid_on_every_host(string defect)
     {
-        var (manager, provider) = _Create();
-        var invalid = _Zoned(Guid.NewGuid(), timeZoneId: null, "stale");
-
+        var (manager, provider, _) = _Create();
+        var invalid = _Definition();
         switch (defect)
         {
             case "blank-time-zone":
@@ -346,11 +295,11 @@ public sealed class CronFingerprintSweepTests : TestBase
 
         await provider.InsertCronJobsAsync([invalid], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Deferred.Should().Be(1);
         result.SkippedNodeLocal.Should().Be(0, "the defect is in the definition, not in this host");
-        var stored = (await provider.GetCronJobByIdAsync(invalid.Id, AbortToken))!;
+        var stored = await _GetAsync(provider, invalid.Id);
         stored.FingerprintRetryAfterUtc.Should().NotBeNull();
         stored.FingerprintFailureCount.Should().Be(1);
     }
@@ -358,76 +307,70 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_durably_defer_invalid_rows_without_starving_the_next_page()
     {
-        var (manager, provider) = _Create();
-        var invalidA = _Zoned(new Guid("00000001-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
-        invalidA.Expression = "not-a-cron-expression";
-        var invalidB = _Zoned(new Guid("00000002-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
+        var (manager, provider, _) = _Create();
+        var invalidA = _Definition(id: _Id(1), expression: "not-a-cron-expression");
+        var invalidB = _Definition(id: _Id(2));
         invalidB.OnMissedRun = (MissedRunPolicy)97;
-        var healthy = _Zoned(new Guid("00000003-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
+        var healthy = _Definition(id: _Id(3));
         await provider.InsertCronJobsAsync([invalidA, invalidB, healthy], AbortToken);
 
-        var first = await manager.RebaseStaleFingerprintsAsync(limit: 2, cancellationToken: AbortToken);
-        var second = await manager.RebaseStaleFingerprintsAsync(
+        var first = await _SweepAsync(manager, limit: 2);
+        var second = await _SweepAsync(
+            manager,
             limit: 2,
             afterId: first.NextCursorId,
-            throughId: first.SnapshotHighWatermarkId,
-            cancellationToken: AbortToken
+            throughId: first.SnapshotHighWatermarkId
         );
 
         first.Deferred.Should().Be(2);
         first.HasMore.Should().BeTrue();
         second.Rebased.Should().Be(1);
-        (await provider.GetCronJobByIdAsync(invalidA.Id, AbortToken))!.FingerprintFailureCount.Should().Be(1);
-        (await provider.GetCronJobByIdAsync(invalidA.Id, AbortToken))!.FingerprintRetryAfterUtc.Should().NotBeNull();
-        (await provider.GetCronJobByIdAsync(healthy.Id, AbortToken))!.EvaluationFingerprint.Should().NotBe("stale");
+        var storedInvalid = await _GetAsync(provider, invalidA.Id);
+        storedInvalid.FingerprintFailureCount.Should().Be(1);
+        storedInvalid.FingerprintRetryAfterUtc.Should().NotBeNull();
+        (await _GetAsync(provider, healthy.Id)).EvaluationFingerprint.Should().NotBe("stale");
     }
 
     [Fact]
     public async Task should_wrap_one_bounded_page_to_a_new_stale_low_id()
     {
-        var (manager, provider) = _Create();
-        var middle = _Zoned(new Guid("00000002-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
-        var high = _Zoned(new Guid("00000003-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
+        var (manager, provider, _) = _Create();
+        var middle = _Definition(id: _Id(2));
+        var high = _Definition(id: _Id(3));
         await provider.InsertCronJobsAsync([middle, high], AbortToken);
-        var first = await manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
+        var first = await _SweepAsync(manager, limit: 1);
 
-        var low = _Zoned(new Guid("00000001-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
+        var low = _Definition(id: _Id(1));
         await provider.InsertCronJobsAsync([low], AbortToken);
-        var wrapped = await manager.RebaseStaleFingerprintsAsync(
+        var wrapped = await _SweepAsync(
+            manager,
             limit: 2,
             afterId: first.NextCursorId,
             throughId: first.SnapshotHighWatermarkId,
-            allowWrap: true,
-            cancellationToken: AbortToken
+            allowWrap: true
         );
 
         wrapped.Rebased.Should().Be(2);
-        (await provider.GetCronJobByIdAsync(low.Id, AbortToken))!.EvaluationFingerprint.Should().NotBe("stale");
-        (await provider.GetCronJobByIdAsync(high.Id, AbortToken))!.EvaluationFingerprint.Should().NotBe("stale");
+        (await _GetAsync(provider, low.Id)).EvaluationFingerprint.Should().NotBe("stale");
+        (await _GetAsync(provider, high.Id)).EvaluationFingerprint.Should().NotBe("stale");
     }
 
     [Fact]
     public async Task should_return_a_wrapped_lookahead_after_an_exactly_full_forward_page()
     {
-        var (manager, provider) = _Create();
-        var low = _Zoned(new Guid("00000001-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
-        var middle = _Zoned(new Guid("00000003-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
-        var high = _Zoned(new Guid("00000004-0000-0000-0000-000000000000"), timeZoneId: null, "stale");
+        var (manager, provider, _) = _Create();
+        var low = _Definition(id: _Id(1));
+        var middle = _Definition(id: _Id(3));
+        var high = _Definition(id: _Id(4));
         await provider.InsertCronJobsAsync([low, middle, high], AbortToken);
 
-        var forward = await manager.RebaseStaleFingerprintsAsync(
-            limit: 2,
-            afterId: new Guid("00000002-0000-0000-0000-000000000000"),
-            throughId: high.Id,
-            allowWrap: true,
-            cancellationToken: AbortToken
-        );
-        var wrapped = await manager.RebaseStaleFingerprintsAsync(
+        var forward = await _SweepAsync(manager, limit: 2, afterId: _Id(2), throughId: high.Id, allowWrap: true);
+        var wrapped = await _SweepAsync(
+            manager,
             limit: 2,
             afterId: forward.NextCursorId,
             throughId: forward.SnapshotHighWatermarkId,
-            allowWrap: !forward.Wrapped,
-            cancellationToken: AbortToken
+            allowWrap: !forward.Wrapped
         );
 
         forward.Rebased.Should().Be(2);
@@ -435,13 +378,13 @@ public sealed class CronFingerprintSweepTests : TestBase
         forward.Wrapped.Should().BeFalse("the full forward page only probed the wrapped range");
         wrapped.Rebased.Should().Be(1);
         wrapped.Wrapped.Should().BeTrue();
-        (await provider.GetCronJobByIdAsync(low.Id, AbortToken))!.EvaluationFingerprint.Should().NotBe("stale");
+        (await _GetAsync(provider, low.Id)).EvaluationFingerprint.Should().NotBe("stale");
     }
 
     [Fact]
     public async Task should_reject_a_non_positive_page_limit()
     {
-        var (manager, _) = _Create();
+        var (manager, _, _) = _Create();
 
         var act = () => manager.RebaseStaleFingerprintsAsync(0, cancellationToken: AbortToken);
 
@@ -451,29 +394,18 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_back_off_deterministic_failures_exponentially_and_cap_at_24_hours()
     {
-        var (_, provider, time) = _CreateWithTime();
-        var definition = _Zoned(Guid.NewGuid(), "Mars/Olympus", "stale");
+        var (_, provider, time) = _Create();
+        var definition = _Definition(timeZoneId: "Mars/Olympus");
         await provider.InsertCronJobsAsync([definition], AbortToken);
-        var expectedHours = new[] { 1, 2, 4, 8, 16, 24, 24 };
+        int[] expectedHours = [1, 2, 4, 8, 16, 24, 24];
 
         for (var index = 0; index < expectedHours.Length; index++)
         {
             var before = time.GetUtcNow().UtcDateTime;
-            var accepted = await provider.DeferStaleFingerprintDefinitionAsync(
-                new CronFingerprintDeferRequest
-                {
-                    CronJobId = definition.Id,
-                    ExpectedScheduleRevision = definition.ScheduleRevision,
-                    ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                    ObservedEvaluationFingerprint = definition.EvaluationFingerprint,
-                    InitialDelay = TimeSpan.FromHours(1),
-                    MaximumDelay = TimeSpan.FromHours(24),
-                },
-                AbortToken
-            );
+            var accepted = await provider.DeferStaleFingerprintDefinitionAsync(_DeferRequest(definition), AbortToken);
 
             accepted.Should().BeTrue();
-            var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+            var stored = await _GetAsync(provider, definition.Id);
             stored.FingerprintFailureCount.Should().Be(index + 1);
             stored.FingerprintRetryAfterUtc.Should().Be(before.AddHours(expectedHours[index]));
             time.Advance(TimeSpan.FromHours(expectedHours[index]) + TimeSpan.FromSeconds(1));
@@ -483,27 +415,19 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_leave_defer_state_unchanged_when_the_defer_fence_is_lost()
     {
-        var (_, provider, _) = _CreateWithTime();
-        var definition = _Definition(_Now.AddDays(1), "stale");
+        var (_, provider, _) = _Create();
+        var definition = _Definition(nextDue: _Now.AddDays(1));
         definition.FingerprintFailureCount = 2;
         definition.FingerprintRetryAfterUtc = _Now.AddHours(1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         var accepted = await provider.DeferStaleFingerprintDefinitionAsync(
-            new CronFingerprintDeferRequest
-            {
-                CronJobId = definition.Id,
-                ExpectedScheduleRevision = definition.ScheduleRevision + 1,
-                ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                ObservedEvaluationFingerprint = definition.EvaluationFingerprint,
-                InitialDelay = TimeSpan.FromHours(1),
-                MaximumDelay = TimeSpan.FromHours(24),
-            },
+            _DeferRequest(definition, expectedRevision: definition.ScheduleRevision + 1),
             AbortToken
         );
 
         accepted.Should().BeFalse();
-        var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var stored = await _GetAsync(provider, definition.Id);
         stored.FingerprintFailureCount.Should().Be(2);
         stored.FingerprintRetryAfterUtc.Should().Be(_Now.AddHours(1));
     }
@@ -511,16 +435,16 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_clear_defer_state_after_a_successful_rebase()
     {
-        var (manager, provider, _) = _CreateWithTime();
-        var definition = _Definition(_Now.AddDays(1), "stale");
+        var (manager, provider, _) = _Create();
+        var definition = _Definition(nextDue: _Now.AddDays(1));
         definition.FingerprintFailureCount = 3;
         definition.FingerprintRetryAfterUtc = _Now.AddMinutes(-1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager, limit: 1);
 
         result.Rebased.Should().Be(1);
-        var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        var stored = await _GetAsync(provider, definition.Id);
         stored.FingerprintFailureCount.Should().Be(0);
         stored.FingerprintRetryAfterUtc.Should().BeNull();
     }
@@ -528,74 +452,44 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_propagate_provider_argument_failures_without_deferring_the_definition()
     {
-        var definition = _Definition(_Now.AddDays(1), "stale");
-        var candidate = _Candidate(definition);
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
-        provider.GetAllCronJobExpressionsAsync(AbortToken).Returns([definition]);
+        var definition = _Definition(nextDue: _Now.AddDays(1));
+        var provider = _MockProvider([definition], _Page([definition], definition.Id, hasMore: false));
         provider
-            .GetStaleFingerprintDefinitionsAsync(Arg.Any<CronFingerprintSweepRequest>(), AbortToken)
-            .Returns(
-                new CronFingerprintSweepPage
-                {
-                    Candidates = [candidate],
-                    StoreUtcNow = _Now,
-                    SnapshotHighWatermarkId = definition.Id,
-                    HasMore = false,
-                }
+            .AdvanceCronScheduleAsync(default!, AbortToken)
+            .ReturnsForAnyArgs<Task<CronScheduleAdvanceResult?>>(_ =>
+                throw new ArgumentException("provider translation failed")
             );
-        provider
-            .AdvanceCronScheduleAsync(Arg.Any<CronScheduleAdvance>(), AbortToken)
-            .Returns<Task<CronScheduleAdvanceResult?>>(_ => throw new ArgumentException("provider translation failed"));
-        var manager = _CreateManager(provider, new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
+        var manager = _CreateManager(provider);
 
-        var act = () => manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
+        var act = () => _SweepAsync(manager, limit: 1);
 
         await act.Should().ThrowAsync<ArgumentException>().WithMessage("provider translation failed");
-        await provider
-            .DidNotReceive()
-            .DeferStaleFingerprintDefinitionAsync(Arg.Any<CronFingerprintDeferRequest>(), Arg.Any<CancellationToken>());
+        await provider.DidNotReceiveWithAnyArgs().DeferStaleFingerprintDefinitionAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task should_load_current_fingerprints_once_per_multi_page_snapshot()
     {
-        var first = _Definition(_Now.AddDays(1), "stale");
-        first.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
-        var second = _Definition(_Now.AddDays(1), "stale");
-        second.Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
-        provider.GetAllCronJobExpressionsAsync(AbortToken).Returns([first, second]);
-        provider
-            .GetStaleFingerprintDefinitionsAsync(Arg.Any<CronFingerprintSweepRequest>(), AbortToken)
-            .Returns(
-                new CronFingerprintSweepPage
-                {
-                    Candidates = [_Candidate(first)],
-                    StoreUtcNow = _Now,
-                    SnapshotHighWatermarkId = second.Id,
-                    HasMore = true,
-                },
-                new CronFingerprintSweepPage
-                {
-                    Candidates = [_Candidate(second)],
-                    StoreUtcNow = _Now,
-                    SnapshotHighWatermarkId = second.Id,
-                    HasMore = false,
-                }
-            );
-        var manager = _CreateManager(provider, new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
+        var first = _Definition(nextDue: _Now.AddDays(1), id: _Id(1));
+        var second = _Definition(nextDue: _Now.AddDays(1), id: _Id(2));
+        var provider = _MockProvider(
+            [first, second],
+            _Page([first], second.Id, hasMore: true),
+            _Page([second], second.Id, hasMore: false)
+        );
+        var manager = _CreateManager(provider);
 
-        var firstPage = await manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
-        await manager.RebaseStaleFingerprintsAsync(
+        var firstPage = await _SweepAsync(manager, limit: 1);
+        await _SweepAsync(
+            manager,
             limit: 1,
             afterId: firstPage.NextCursorId,
-            throughId: firstPage.SnapshotHighWatermarkId,
-            cancellationToken: AbortToken
+            throughId: firstPage.SnapshotHighWatermarkId
         );
 
         await provider.Received(1).GetAllCronJobExpressionsAsync(AbortToken);
 
-        await manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
+        await _SweepAsync(manager, limit: 1);
         await provider.Received(2).GetAllCronJobExpressionsAsync(AbortToken);
     }
 
@@ -603,21 +497,21 @@ public sealed class CronFingerprintSweepTests : TestBase
     public async Task should_rebase_nothing_while_a_sweeping_peer_runs_other_rules_and_rebase_once_after_it_converges()
     {
         var membership = new SwitchableMembership(_Peer("digest-other"));
-        var (manager, provider) = _CreateGated(membership);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
+        var (manager, provider, _) = _Create(configure: _Gated(membership));
+        var definition = _Definition();
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var held = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var held = await _SweepAsync(manager);
 
         held.DeferralReason.Should().Be(CronFingerprintSweepDeferralReason.FleetDisagreement);
         held.Rebased.Should().Be(0);
         held.HasMore.Should().BeFalse("a deferred pass ends the drain instead of holding it open");
-        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.EvaluationFingerprint.Should().Be("stale");
+        (await _GetAsync(provider, definition.Id)).EvaluationFingerprint.Should().Be("stale");
 
         // The peer restarts on this node's rules.
         membership.Snapshot = [_Peer(_LocalDigest)];
-        var agreed = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
-        var again = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var agreed = await _SweepAsync(manager);
+        var again = await _SweepAsync(manager);
 
         agreed.DeferralReason.Should().Be(CronFingerprintSweepDeferralReason.None);
         agreed.Rebased.Should().Be(1);
@@ -628,11 +522,10 @@ public sealed class CronFingerprintSweepTests : TestBase
     public async Task should_rebase_nothing_when_the_membership_snapshot_cannot_be_read()
     {
         var membership = new SwitchableMembership { Failure = new InvalidOperationException("store down") };
-        var (manager, provider) = _CreateGated(membership);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (manager, provider, _) = _Create(configure: _Gated(membership));
+        await provider.InsertCronJobsAsync([_Definition()], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.DeferralReason.Should().Be(CronFingerprintSweepDeferralReason.MembershipUnavailable);
         result.Rebased.Should().Be(0);
@@ -642,20 +535,12 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_rebase_on_the_in_memory_store_even_when_messaging_registered_a_membership()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
-        var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(time);
-        services.AddHeadlessGuidGenerator();
-        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
-        services.AddSingleton(Substitute.For<IJobsHostScheduler>());
-        services.AddSingleton<INodeMembership>(new NullNodeMembership());
-        var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = _CreateManager(provider, time, sp);
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (manager, provider, _) = _Create(configure: static services =>
+            services.AddSingleton<INodeMembership>(new NullNodeMembership())
+        );
+        await provider.InsertCronJobsAsync([_Definition()], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result
             .DeferralReason.Should()
@@ -666,44 +551,27 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_drop_the_cached_known_fingerprints_when_a_pass_defers_mid_snapshot()
     {
-        var first = _Definition(_Now.AddDays(1), "stale");
-        first.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
-        var second = _Definition(_Now.AddDays(1), "stale");
-        second.Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
-        provider.GetAllCronJobExpressionsAsync(AbortToken).Returns([first, second]);
-        provider
-            .GetStaleFingerprintDefinitionsAsync(Arg.Any<CronFingerprintSweepRequest>(), AbortToken)
-            .Returns(
-                new CronFingerprintSweepPage
-                {
-                    Candidates = [_Candidate(first)],
-                    StoreUtcNow = _Now,
-                    SnapshotHighWatermarkId = second.Id,
-                    HasMore = true,
-                }
-            );
+        var first = _Definition(nextDue: _Now.AddDays(1), id: _Id(1));
+        var second = _Definition(nextDue: _Now.AddDays(1), id: _Id(2));
+        var provider = _MockProvider([first, second], _Page([first], second.Id, hasMore: true));
         var membership = new SwitchableMembership();
-        var manager = _CreateManager(
-            provider,
-            new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)),
-            _GatedServices(membership)
-        );
+        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var manager = _CreateManager(provider, time, _BuildServices(time, configure: _Gated(membership)));
 
-        var firstPage = await manager.RebaseStaleFingerprintsAsync(limit: 1, cancellationToken: AbortToken);
+        var firstPage = await _SweepAsync(manager, limit: 1);
         membership.Snapshot = [_Peer("digest-other")];
-        var deferred = await manager.RebaseStaleFingerprintsAsync(
+        var deferred = await _SweepAsync(
+            manager,
             limit: 1,
             afterId: firstPage.NextCursorId,
-            throughId: firstPage.SnapshotHighWatermarkId,
-            cancellationToken: AbortToken
+            throughId: firstPage.SnapshotHighWatermarkId
         );
         membership.Snapshot = [];
-        await manager.RebaseStaleFingerprintsAsync(
+        await _SweepAsync(
+            manager,
             limit: 1,
             afterId: firstPage.NextCursorId,
-            throughId: firstPage.SnapshotHighWatermarkId,
-            cancellationToken: AbortToken
+            throughId: firstPage.SnapshotHighWatermarkId
         );
 
         deferred.DeferralReason.Should().Be(CronFingerprintSweepDeferralReason.FleetDisagreement);
@@ -713,32 +581,74 @@ public sealed class CronFingerprintSweepTests : TestBase
     [Fact]
     public async Task should_wake_the_scheduler_for_the_earliest_rebased_projection()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
         var scheduler = Substitute.For<IJobsHostScheduler>();
-        var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(time);
-        services.AddHeadlessGuidGenerator();
-        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
-        services.AddSingleton(scheduler);
-        var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = _CreateManager(provider, time, sp);
+        var (manager, provider, _) = _Create(scheduler: scheduler);
         // The scheduler sleeps toward the stale projections 20 days out; the new rules put one due now and one at
         // 12:30, and a definition with no further occurrence must not be what the scheduler is woken for.
-        var everyMinute = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        var hourly = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        hourly.Expression = "0 30 * * * *";
-        var never = _Definition(nextDue: _Now.AddDays(20), fingerprint: "stale");
-        never.Expression = "0 0 0 30 2 *";
+        var everyMinute = _Definition();
+        var hourly = _Definition(expression: "0 30 * * * *");
+        var never = _Definition(expression: "0 0 0 30 2 *");
         await provider.InsertCronJobsAsync([hourly, never, everyMinute], AbortToken);
 
-        var result = await manager.RebaseStaleFingerprintsAsync(limit: 50, cancellationToken: AbortToken);
+        var result = await _SweepAsync(manager);
 
         result.Rebased.Should().Be(3);
         scheduler.Received(1).RestartIfNeeded(_Now);
     }
 
-    private const string _LocalDigest = "digest-local";
+    private static Guid _Id(int n) => new(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    private static Task<CronFingerprintSweepResult> _SweepAsync(
+        InternalJobsManager<FakeTimeJob, FakeCronJob> manager,
+        int limit = 50,
+        Guid? afterId = null,
+        Guid? throughId = null,
+        bool allowWrap = false
+    ) =>
+        manager.RebaseStaleFingerprintsAsync(
+            limit: limit,
+            afterId: afterId,
+            throughId: throughId,
+            allowWrap: allowWrap,
+            cancellationToken: AbortToken
+        );
+
+    private static async Task<FakeCronJob> _GetAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        Guid id
+    ) => (await provider.GetCronJobByIdAsync(id, AbortToken))!;
+
+    private static CronFingerprintDeferRequest _DeferRequest(FakeCronJob definition, long? expectedRevision = null) =>
+        new()
+        {
+            CronJobId = definition.Id,
+            ExpectedScheduleRevision = expectedRevision ?? definition.ScheduleRevision,
+            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
+            ObservedEvaluationFingerprint = definition.EvaluationFingerprint,
+            InitialDelay = TimeSpan.FromHours(1),
+            MaximumDelay = TimeSpan.FromHours(24),
+        };
+
+    private static CronFingerprintSweepPage _Page(FakeCronJob[] candidates, Guid highWatermark, bool hasMore) =>
+        new()
+        {
+            Candidates = [.. candidates.Select(_Candidate)],
+            StoreUtcNow = _Now,
+            SnapshotHighWatermarkId = highWatermark,
+            HasMore = hasMore,
+        };
+
+    private static IJobPersistenceProvider<FakeTimeJob, FakeCronJob> _MockProvider(
+        FakeCronJob[] allDefinitions,
+        params CronFingerprintSweepPage[] pages
+    )
+    {
+        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        provider.GetAllCronJobExpressionsAsync(AbortToken).Returns(allDefinitions);
+        provider.GetStaleFingerprintDefinitionsAsync(default!, AbortToken).ReturnsForAnyArgs(pages[0], pages[1..]);
+
+        return provider;
+    }
 
     private static NodeLivenessSnapshot _Peer(string digest) =>
         new(
@@ -761,8 +671,8 @@ public sealed class CronFingerprintSweepTests : TestBase
             Snapshot = snapshot;
             Membership = Substitute.For<INodeMembership>();
             Membership
-                .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
-                .Returns(_ =>
+                .GetLivenessSnapshotAsync(AbortToken)
+                .ReturnsForAnyArgs(_ =>
                     Failure is null
                         ? new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>(Snapshot)
                         : ValueTask.FromException<IReadOnlyList<NodeLivenessSnapshot>>(Failure)
@@ -776,36 +686,69 @@ public sealed class CronFingerprintSweepTests : TestBase
         public INodeMembership Membership { get; }
     }
 
-    private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
-    ) _CreateGated(SwitchableMembership membership)
-    {
-        var sp = _GatedServices(membership);
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-
-        return (_CreateManager(provider, sp.GetRequiredService<FakeTimeProvider>(), sp), provider);
-    }
-
     // The registrations the durable path adds: the gate, this node's published digest, and its owner identity.
-    private static ServiceProvider _GatedServices(SwitchableMembership membership)
+    private static Action<IServiceCollection> _Gated(SwitchableMembership membership) =>
+        services =>
+        {
+            services.AddSingleton(membership.Membership);
+            services.AddSingleton(Substitute.For<IJobsOwnerIdentity>());
+            services.Configure<CoordinationOptions>(options =>
+                options.Metadata[CronRulesDigest.DigestMetadataKey] = _LocalDigest
+            );
+            services.AddSingleton<CronFleetAgreement>();
+        };
+
+    private static ServiceProvider _BuildServices(
+        FakeTimeProvider time,
+        IJobsHostScheduler? scheduler = null,
+        Action<IServiceCollection>? configure = null
+    )
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(time);
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
-        services.AddSingleton(Substitute.For<IJobsHostScheduler>());
-        services.AddSingleton(membership.Membership);
-        services.AddSingleton(Substitute.For<IJobsOwnerIdentity>());
-        services.Configure<CoordinationOptions>(options =>
-            options.Metadata[CronRulesDigest.DigestMetadataKey] = _LocalDigest
-        );
-        services.AddSingleton<CronFleetAgreement>();
+        services.AddSingleton(scheduler ?? Substitute.For<IJobsHostScheduler>());
+        configure?.Invoke(services);
 
         return services.BuildServiceProvider();
+    }
+
+    private static (
+        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        FakeTimeProvider Time
+    ) _Create(IJobsHostScheduler? scheduler = null, Action<IServiceCollection>? configure = null)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var sp = _BuildServices(time, scheduler, configure);
+        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
+
+        return (_CreateManager(provider, time, sp), provider, time);
+    }
+
+    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _CreateManager(
+        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        FakeTimeProvider? time = null,
+        IServiceProvider? sp = null
+    )
+    {
+        time ??= new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        sp ??= _BuildServices(time);
+
+        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+            provider,
+            time,
+            Substitute.For<IJobsNotificationHubSender>(),
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            JobsRequestSerializationOptions.Default,
+            sp.GetRequiredService<IGuidGenerator>(),
+            sp,
+            sp.GetRequiredService<SchedulerOptionsBuilder>()
+        );
     }
 
     private static CronDispatchCandidate _Candidate(FakeCronJob definition) =>
@@ -826,96 +769,23 @@ public sealed class CronFingerprintSweepTests : TestBase
             EvaluationFingerprint = definition.EvaluationFingerprint,
         };
 
-    private static FakeCronJob _Zoned(Guid id, string? timeZoneId, string? fingerprint)
-    {
-        var definition = _Definition(nextDue: _Now.AddDays(20), fingerprint);
-        definition.Id = id;
-        definition.TimeZoneId = timeZoneId;
-
-        return definition;
-    }
-
-    private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
-    ) _Create()
-    {
-        var created = _CreateWithTime();
-        return (created.Manager, created.Provider);
-    }
-
-    private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeTimeProvider Time
-    ) _CreateWithTime()
-    {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
-        var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(time);
-        services.AddHeadlessGuidGenerator();
-        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
-        services.AddSingleton(Substitute.For<IJobsHostScheduler>());
-        var sp = services.BuildServiceProvider();
-
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
-            provider,
-            time,
-            Substitute.For<IJobsNotificationHubSender>(),
-            new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
-            JobsRequestSerializationOptions.Default,
-            sp.GetRequiredService<IGuidGenerator>(),
-            sp,
-            sp.GetRequiredService<SchedulerOptionsBuilder>()
-        );
-
-        return (manager, provider, time);
-    }
-
-    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _CreateManager(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        FakeTimeProvider time
-    )
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(time);
-        services.AddHeadlessGuidGenerator();
-        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
-        services.AddSingleton(Substitute.For<IJobsHostScheduler>());
-
-        return _CreateManager(provider, time, services.BuildServiceProvider());
-    }
-
-    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _CreateManager(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        FakeTimeProvider time,
-        IServiceProvider sp
-    )
-    {
-        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
-            provider,
-            time,
-            Substitute.For<IJobsNotificationHubSender>(),
-            new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
-            JobsRequestSerializationOptions.Default,
-            sp.GetRequiredService<IGuidGenerator>(),
-            sp,
-            sp.GetRequiredService<SchedulerOptionsBuilder>()
-        );
-    }
-
-    private static FakeCronJob _Definition(DateTime nextDue, string? fingerprint) =>
+    private static FakeCronJob _Definition(
+        DateTime? nextDue = null,
+        string? fingerprint = "stale",
+        Guid? id = null,
+        string? timeZoneId = null,
+        string expression = "0 * * * * *",
+        DateTime? reconciledThrough = null
+    ) =>
         new()
         {
-            Id = Guid.NewGuid(),
+            Id = id ?? Guid.NewGuid(),
             Function = "cron-sweep",
-            Expression = "0 * * * * *",
+            Expression = expression,
+            TimeZoneId = timeZoneId,
             ScheduleRevision = 2,
-            ReconciledThroughUtc = _Now.AddMinutes(-1),
-            NextDueUtc = nextDue,
+            ReconciledThroughUtc = reconciledThrough ?? _Now.AddMinutes(-1),
+            NextDueUtc = nextDue ?? _Now.AddDays(20),
             EvaluationFingerprint = fingerprint,
             CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),

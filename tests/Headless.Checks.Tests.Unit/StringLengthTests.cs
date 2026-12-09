@@ -7,58 +7,34 @@ namespace Tests;
 public sealed class StringLengthTests
 {
     [Fact]
-    public void should_return_value_when_has_length_exact()
-    {
-        Argument.HasLength("abc", 3).Should().Be("abc");
-    }
-
-    [Fact]
-    public void should_throw_when_has_length_not_exact()
+    public void should_validate_exact_length_when_has_length()
     {
         const string value = "abc";
-        var action = () => Argument.HasLength(value, 4);
+        Argument.HasLength(value, 3).Should().Be(value);
 
-        action
+        ((Action)(() => Argument.HasLength(value, 4)))
             .Should()
             .ThrowExactly<ArgumentOutOfRangeException>()
             .WithMessage("The argument \"value\" must have a length of 4 (Actual length 3). (Parameter 'value')");
+        ((Action)(() => Argument.HasLength(null, 3))).Should().ThrowExactly<ArgumentNullException>();
     }
 
     [Fact]
-    public void should_throw_argument_null_when_has_length_null()
-    {
-        var action = () => Argument.HasLength(null, 3);
-        action.Should().ThrowExactly<ArgumentNullException>();
-    }
-
-    [Fact]
-    public void should_return_value_when_has_min_length_long_enough()
+    public void should_validate_min_and_max_length()
     {
         Argument.HasMinLength("abc", 2).Should().Be("abc");
         Argument.HasMinLength("abc", 3).Should().Be("abc");
-    }
+        ((Action)(() => Argument.HasMinLength("a", 2)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>()
+            .WithMessage("*at least 2*Actual length 1*");
 
-    [Fact]
-    public void should_throw_when_has_min_length_too_short()
-    {
-        const string value = "a";
-        var action = () => Argument.HasMinLength(value, 2);
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage("*at least 2*Actual length 1*");
-    }
-
-    [Fact]
-    public void should_return_value_when_has_max_length_short_enough()
-    {
         Argument.HasMaxLength("abc", 3).Should().Be("abc");
         Argument.HasMaxLength("abc", 5).Should().Be("abc");
-    }
-
-    [Fact]
-    public void should_throw_when_has_max_length_too_long()
-    {
-        const string value = "abcd";
-        var action = () => Argument.HasMaxLength(value, 3);
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage("*at most 3*Actual length 4*");
+        ((Action)(() => Argument.HasMaxLength("abcd", 3)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>()
+            .WithMessage("*at most 3*Actual length 4*");
     }
 
     [Theory]
@@ -75,45 +51,34 @@ public sealed class StringLengthTests
     [InlineData("abcde")]
     public void should_throw_when_has_length_between_out_of_range(string value)
     {
-        var action = () => Argument.HasLengthBetween(value, 2, 4);
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.HasLengthBetween(value, 2, 4))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
     public void should_throw_when_has_length_between_bounds_inverted()
     {
-        var action = () => Argument.HasLengthBetween("abc", 5, 2);
-        action.Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.HasLengthBetween("abc", 5, 2))).Should().ThrowExactly<ArgumentException>();
     }
 
     [Fact]
-    public void should_validate_exclusive_lower_bound_when_has_length_greater_than()
+    public void should_validate_exclusive_lower_and_upper_bounds()
     {
         Argument.HasLengthGreaterThan("abcd", 3).Should().Be("abcd");
-
         const string value = "abc";
-        var equalAction = () => Argument.HasLengthGreaterThan(value, 3);
-        equalAction
+        ((Action)(() => Argument.HasLengthGreaterThan(value, 3)))
             .Should()
             .ThrowExactly<ArgumentOutOfRangeException>()
             .WithMessage(
                 "The argument \"value\" must have a length greater than 3 (Actual length 3). (Parameter 'value')"
             );
+        ((Action)(() => Argument.HasLengthGreaterThan("ab", 3))).Should().ThrowExactly<ArgumentOutOfRangeException>();
 
-        var shorterAction = () => Argument.HasLengthGreaterThan("ab", 3);
-        shorterAction.Should().ThrowExactly<ArgumentOutOfRangeException>();
-    }
-
-    [Fact]
-    public void should_validate_exclusive_upper_bound_when_has_length_less_than()
-    {
         Argument.HasLengthLessThan("ab", 3).Should().Be("ab");
-
-        var equalAction = () => Argument.HasLengthLessThan("abc", 3);
-        equalAction.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage("*less than 3*Actual length 3*");
-
-        var longerAction = () => Argument.HasLengthLessThan("abcd", 3);
-        longerAction.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.HasLengthLessThan("abc", 3)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>()
+            .WithMessage("*less than 3*Actual length 3*");
+        ((Action)(() => Argument.HasLengthLessThan("abcd", 3))).Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -122,8 +87,10 @@ public sealed class StringLengthTests
         Argument.HasLengthNotEqualTo("abcd", 3).Should().Be("abcd");
         Argument.HasLengthNotEqualTo("ab", 3).Should().Be("ab");
 
-        var action = () => Argument.HasLengthNotEqualTo("abc", 3);
-        action.Should().ThrowExactly<ArgumentOutOfRangeException>().WithMessage("*must not have a length of 3*");
+        ((Action)(() => Argument.HasLengthNotEqualTo("abc", 3)))
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>()
+            .WithMessage("*must not have a length of 3*");
     }
 
     [Fact]

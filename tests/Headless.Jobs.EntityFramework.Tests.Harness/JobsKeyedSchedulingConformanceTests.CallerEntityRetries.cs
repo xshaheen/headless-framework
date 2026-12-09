@@ -2,8 +2,6 @@
 
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -16,28 +14,26 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Fact]
     public virtual async Task seeded_cron_insert_replays_whole_after_a_transient_fault()
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var saves = new ArmedSaves();
-        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        await using var host = await _CreateRetryHostAsync(_FailFirstArmedSave(saves));
         var definitions = new[] { _ReplayDefinition("replay-insert-a"), _ReplayDefinition("replay-insert-b") };
-        var anchors = new List<DateTime>();
+        List<DateTime> anchors = [];
         saves.Armed = true;
 
-        var result = await store.InsertCronJobsAsync(
-            definitions,
-            (_, storeUtcNow) =>
-            {
-                anchors.Add(storeUtcNow);
-                return new CronSchedulePositionSeed
+        var result = await _RetryStore(host)
+            .InsertCronJobsAsync(
+                definitions,
+                (_, storeUtcNow) =>
                 {
-                    ReconciledThroughUtc = storeUtcNow,
-                    NextDueUtc = storeUtcNow.AddMinutes(1),
-                };
-            },
-            AbortToken
-        );
+                    anchors.Add(storeUtcNow);
+                    return new CronSchedulePositionSeed
+                    {
+                        ReconciledThroughUtc = storeUtcNow,
+                        NextDueUtc = storeUtcNow.AddMinutes(1),
+                    };
+                },
+                AbortToken
+            );
 
         saves.Contexts.Should().HaveCount(2);
         anchors.Should().HaveCount(4, "each attempt seeds both definitions from its own store anchor");
@@ -62,25 +58,23 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Fact]
     public virtual async Task cron_resume_replays_whole_after_a_transient_fault()
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var saves = new ArmedSaves();
-        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        await using var host = await _CreateRetryHostAsync(_FailFirstArmedSave(saves));
         var definition = _ReplayDefinition("replay-resume");
         definition.IsPaused = true;
         definition.ScheduleRevision = 3;
-        await _SeedReplayRowsAsync(host, definition);
-        var built = new List<CronJobOccurrenceEntity<CronJobEntity>>();
+        await _SeedRetryRowsAsync(host, definition);
+        List<CronJobOccurrenceEntity<CronJobEntity>> built = [];
         saves.Armed = true;
 
-        var resumed = await store.ResumeCronJobAsync(
-            definition.Id,
-            expectedScheduleRevision: 3,
-            anchor => _BuildReplayOccurrence(definition, anchor.AddMinutes(1), built),
-            DateTimeOffset.UtcNow,
-            AbortToken
-        );
+        var resumed = await _RetryStore(host)
+            .ResumeCronJobAsync(
+                definition.Id,
+                expectedScheduleRevision: 3,
+                anchor => _BuildReplayOccurrence(definition, anchor.AddMinutes(1), built),
+                DateTimeOffset.UtcNow,
+                AbortToken
+            );
 
         saves.Contexts.Should().HaveCount(2);
         built.Should().HaveCount(2, "each attempt builds its occurrence from its own anchor");
@@ -101,37 +95,35 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Fact]
     public virtual async Task cron_schedule_edit_replays_whole_after_a_transient_fault()
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var saves = new ArmedSaves();
-        using var host = _BuildRetryHost(_FailFirstArmedSave(saves));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        await using var host = await _CreateRetryHostAsync(_FailFirstArmedSave(saves));
         var stored = _ReplayDefinition("replay-edit");
         stored.ScheduleRevision = 5;
         var pending = _BuildReplayOccurrence(stored, new DateTime(2030, 1, 1, 0, 1, 0, DateTimeKind.Utc), []);
         pending.SnapshotContract(stored);
         pending.CronJob = null!;
-        await _SeedReplayRowsAsync(host, stored, pending);
+        await _SeedRetryRowsAsync(host, stored, pending);
 
         // The caller edits its own copy, as the manager does, and the provider writes the result back onto it.
         var edited = _ReplayDefinition("replay-edit");
         edited.Id = stored.Id;
         edited.Expression = "0 */10 * * * *";
         edited.ScheduleRevision = 5;
-        var built = new List<CronJobOccurrenceEntity<CronJobEntity>>();
+        List<CronJobOccurrenceEntity<CronJobEntity>> built = [];
         saves.Armed = true;
 
-        var result = await store.UpdateCronJobsAtomicallyAsync(
-            [
-                new CronJobAtomicUpdate<CronJobEntity>(
-                    edited,
-                    ExpectedScheduleRevision: 5,
-                    anchor => _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
-                ),
-            ],
-            DateTimeOffset.UtcNow,
-            AbortToken
-        );
+        var result = await _RetryStore(host)
+            .UpdateCronJobsAtomicallyAsync(
+                [
+                    new CronJobAtomicUpdate<CronJobEntity>(
+                        edited,
+                        ExpectedScheduleRevision: 5,
+                        anchor => _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
+                    ),
+                ],
+                DateTimeOffset.UtcNow,
+                AbortToken
+            );
 
         saves.Contexts.Should().HaveCount(2);
         built.Should().HaveCount(2);
@@ -157,16 +149,19 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         _ShouldAttachUnchanged(context, [edited]);
     }
 
-    private static CronJobEntity _ReplayDefinition(string function) =>
-        new()
+    private static CronJobEntity _ReplayDefinition(string function)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new()
         {
             Id = Guid.NewGuid(),
             Function = function,
             Expression = "0 * * * * *",
             Request = [6, 7],
-            CreatedAt = DateTimeOffset.UtcNow.AddHours(-1),
-            UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            CreatedAt = now.AddHours(-1),
+            UpdatedAt = now.AddMinutes(-1),
         };
+    }
 
     private static CronJobOccurrenceEntity<CronJobEntity> _BuildReplayOccurrence(
         CronJobEntity definition,
@@ -175,6 +170,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     )
     {
         // A fresh instance per call, carrying the caller's definition, as the manager's occurrence factory builds it.
+        var now = DateTimeOffset.UtcNow;
         var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
         {
             Id = Guid.NewGuid(),
@@ -182,22 +178,12 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             CronJob = definition,
             Status = JobStatus.Idle,
             ExecutionTime = executionTime,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = now,
+            UpdatedAt = now,
         };
         built.Add(occurrence);
         return occurrence;
     }
-
-    private static async Task _SeedReplayRowsAsync(IHost host, params object[] rows)
-    {
-        await using var context = await _CreateRetryContextAsync(host);
-        context.AddRange(rows);
-        await context.SaveChangesAsync(AbortToken);
-    }
-
-    private static Task<RetryJobsDbContext> _CreateRetryContextAsync(IHost host) =>
-        host.Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>().CreateDbContextAsync(AbortToken);
 
     // No live context still tracks the caller's entities: a fresh context attaches them as unchanged.
     private static void _ShouldAttachUnchanged(DbContext context, IEnumerable<CronJobEntity> definitions)

@@ -794,48 +794,25 @@ public sealed class PermissionGrantStore(
     }
 
     /// <summary>
-    /// Brings the cache entries of <paramref name="names" /> to the statuses the repository holds after this write.
-    /// Storing what the repository holds, rather than the status this call wrote, keeps the last committed status
-    /// cached when another writer's cache write lands after this one; storing a status rather than removing the entry
-    /// keeps out a reader that loaded the rows before the write, because readers fill only an absent entry.
+    /// Brings the cache entries of <paramref name="names" /> to the statuses the repository holds after this write,
+    /// removing the entries when that fails. Storing what the repository holds, rather than the status this call wrote,
+    /// keeps the last committed status cached when another writer's cache write lands after this one; storing a status
+    /// rather than removing the entry keeps out a reader that loaded the rows before the write, because readers fill
+    /// only an absent entry. The repository already holds the requested status, so a cache fault cannot reverse it and
+    /// is logged, not thrown.
     /// </summary>
-    private ValueTask _SyncCacheAsync(
-        IReadOnlyCollection<string> names,
-        string providerName,
-        string providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        return PermissionGrantCacheInvalidation.SyncAsync(
-            cache,
-            _repository,
-            names,
-            providerName,
-            providerKey,
-            _cacheExpiration,
-            cancellationToken
-        );
-    }
-
     private async Task _SyncCacheAfterWriteAsync(
         IReadOnlyCollection<string> names,
         string providerName,
         string providerKey
     )
     {
-        try
-        {
-            await _SyncCacheAsync(names, providerName, providerKey, CancellationToken.None).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The repository already holds the requested status. A cache fault cannot reverse it.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateGrantCache(exception, names.Count);
-        }
+        await PermissionGrantCacheInvalidation
+            .SyncOrRemoveAsync(cache, _repository, names, providerName, providerKey, _cacheExpiration, logger)
+            .ConfigureAwait(false);
     }
 
-    /// <summary>Runs <see cref="_SyncCacheAsync" /> once the unit commits.</summary>
+    /// <summary>Runs the same sync, removing the entries when it fails, once the unit commits.</summary>
     private void _SyncCacheAfterCommit(
         IUnitOfWork unitOfWork,
         IReadOnlyCollection<string> names,
@@ -1022,8 +999,19 @@ public sealed class PermissionGrantStore(
             .ConfigureAwait(false);
 
         // Swapped in like a write's cache update, not overwritten: a refresh that loaded the rows before a concurrent
-        // write would otherwise put the old status back over the write's.
-        await _SyncCacheAsync(definitions.Select(x => x.Name).ToList(), providerName, providerKey, cancellationToken)
+        // write would otherwise put the old status back over the write's. A failed refresh drops the entries before it
+        // throws, so the caller that asked for fresh statuses is not left reading the stale ones.
+        await PermissionGrantCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(
+                cache,
+                _repository,
+                definitions.Select(x => x.Name).ToList(),
+                providerName,
+                providerKey,
+                _cacheExpiration,
+                logger,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

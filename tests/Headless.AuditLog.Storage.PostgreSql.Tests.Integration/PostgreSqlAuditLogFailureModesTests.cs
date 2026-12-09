@@ -5,7 +5,6 @@ using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
@@ -18,69 +17,47 @@ public sealed class PostgreSqlAuditLogFailureModesTests(PostgreSqlAuditLogFixtur
     public async Task should_fail_the_start_with_the_driver_error_when_database_unreachable()
     {
         // given — port 1 is reserved and won't accept connections; short timeout to fail fast.
-        // Credentials are placeholders; we never reach the auth handshake because the TCP connect fails first.
         const string unreachable =
             "Host=127.0.0.1;Port=1;Database=missing;Username=postgres;Password=placeholder-never-used;Timeout=2";
-        using var host = _CreateHost(unreachable, setupResources: false);
 
-        // The startup check fails the start; the schema runner names the features whose connection failed and keeps
-        // the driver error as the cause.
-        (
-            await FluentActions
-                .Awaiting(() => host.StartAsync(AbortToken))
-                .Should()
-                .ThrowAsync<ResourceProvisioningException>()
-        )
-            .WithInnerException<SchemaRunnerException>()
-            .WithInnerException<NpgsqlException>();
+        // when / then
+        await _AssertStartFailsAsync<NpgsqlException>(unreachable);
     }
 
     [Fact]
     public async Task should_fail_the_start_with_the_driver_error_when_authentication_fails()
     {
-        // given — point at the real fixture but with a wrong password
+        // given — point at the real fixture with a wrong password
         var badAuth = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
         {
             Password = "wrong-password",
         }.ToString();
-        using var host = _CreateHost(badAuth, setupResources: false);
 
-        // when & then
-        (
-            await FluentActions
-                .Awaiting(() => host.StartAsync(AbortToken))
-                .Should()
-                .ThrowAsync<ResourceProvisioningException>()
-        )
-            .WithInnerException<SchemaRunnerException>()
-            .WithInnerException<PostgresException>();
+        // when / then
+        await _AssertStartFailsAsync<PostgresException>(badAuth);
     }
 
     [Fact]
     public async Task should_succeed_when_multiple_hosts_initialize_concurrently_against_same_schema()
     {
-        // given — 5 hosts racing to create the same schema/table; the initializer is
-        // designed to be idempotent via CREATE IF NOT EXISTS + duplicate-error suppression.
-        await _DropSchemaAsync("audit_log_pg_concurrent");
-        const int hostCount = 5;
+        // given — 5 hosts racing to create the same schema/table via idempotent DDL
+        const string schema = "audit_log_pg_concurrent";
+        await PostgreSqlTestDatabase.DropSchemaAsync(fixture.ConnectionString, schema, AbortToken);
         var hosts = Enumerable
-            .Range(0, hostCount)
-            .Select(_ => _CreateHost(fixture.ConnectionString, "audit_log_pg_concurrent"))
+            .Range(0, 5)
+            .Select(_ => PostgreSqlTestDatabase.CreateHost(fixture.ConnectionString, schema))
             .ToArray();
 
         try
         {
-            // when — start all hosts in parallel
-            var startTasks = hosts.Select(h => h.StartAsync(AbortToken)).ToArray();
-            await Task.WhenAll(startTasks);
+            // when
+            await Task.WhenAll(hosts.Select(h => h.StartAsync(AbortToken)));
 
-            // then — every host started, so each verified its schema; exactly one audit_log_entries table exists, and the
-            // full 6-index complement is present (regression guard: a swallowed CREATE INDEX
-            // failure would otherwise pass the table-count assertion silently).
-            (await _CountTablesAsync("audit_log_pg_concurrent", "audit_log_entries"))
+            // then — exactly one table and the full 6-index complement exist
+            (await _CountTablesAsync(schema, "audit_log_entries"))
                 .Should()
                 .Be(1);
-            (await _CountIndexesAsync("audit_log_pg_concurrent", "audit_log_entries")).Should().Be(6);
+            (await _CountIndexesAsync(schema, "audit_log_entries")).Should().Be(6);
         }
         finally
         {
@@ -94,12 +71,15 @@ public sealed class PostgreSqlAuditLogFailureModesTests(PostgreSqlAuditLogFixtur
     [Fact]
     public async Task should_create_a_full_index_set_for_each_table_sharing_a_schema()
     {
-        // given — PostgreSQL index names are unique per schema, so two audit tables in one schema only
-        // both get their indexes when the index names are derived from the table name.
+        // given — PostgreSQL index names are unique per schema, so two tables share a schema only when derived from table name
         const string schema = "audit_log_pg_two_tables";
-        await _DropSchemaAsync(schema);
-        using var primary = _CreateHost(fixture.ConnectionString, schema);
-        using var archive = _CreateHost(fixture.ConnectionString, schema, "audit_log_archive");
+        await PostgreSqlTestDatabase.DropSchemaAsync(fixture.ConnectionString, schema, AbortToken);
+        using var primary = PostgreSqlTestDatabase.CreateHost(fixture.ConnectionString, schema);
+        using var archive = PostgreSqlTestDatabase.CreateHost(
+            fixture.ConnectionString,
+            schema,
+            configureStorage: options => options.TableName = "audit_log_archive"
+        );
 
         // when
         await primary.StartAsync(AbortToken);
@@ -114,104 +94,84 @@ public sealed class PostgreSqlAuditLogFailureModesTests(PostgreSqlAuditLogFixtur
         (await _CountIndexesAsync(schema, "audit_log_archive")).Should().Be(6);
     }
 
-    [Fact]
-    public void should_reject_a_table_name_whose_derived_index_names_exceed_the_identifier_limit()
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(41, false)]
+    public void should_validate_table_name_against_derived_index_identifier_limit(int length, bool valid)
     {
-        // given — "ix_<table>_tenant_account_time" is the longest derived name; 41 characters push it to 64.
-        using var host = _CreateHost(fixture.ConnectionString, tableName: new string('a', 41));
+        // given — "ix_<table>_tenant_account_time" is the longest derived name: 40 chars = 63 bytes, 41 chars = 64 bytes
+        using var host = PostgreSqlTestDatabase.CreateHost(
+            fixture.ConnectionString,
+            "audit_log_pg_failure",
+            configureStorage: options => options.TableName = new string('a', length)
+        );
         var options = host.Services.GetRequiredService<IOptions<AuditLogStorageOptions>>();
 
-        // when & then
-        options
-            .Invoking(x => x.Value)
-            .Should()
-            .Throw<OptionsValidationException>()
-            .Which.Failures.Should()
-            .Contain(failure => failure.Contains("63", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void should_accept_a_table_name_at_the_derived_index_name_limit()
-    {
-        // given
-        using var host = _CreateHost(fixture.ConnectionString, tableName: new string('a', 40));
-
-        // when
-        var options = host.Services.GetRequiredService<IOptions<AuditLogStorageOptions>>().Value;
-
-        // then
-        options.TableName.Should().HaveLength(40);
-    }
-
-    private static IHost _CreateHost(
-        string connectionString,
-        string schema = "audit_log_pg_failure",
-        string? tableName = null,
-        bool setupResources = true
-    )
-    {
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessAuditLog(setup =>
+        // when / then
+        if (valid)
         {
-            setup.ConfigureStorage(options =>
-            {
-                options.Schema = schema;
-                options.TableName = tableName;
-            });
-            setup.UsePostgreSql(connectionString);
-        });
-
-        if (setupResources)
-        {
-            builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
+            options.Value.TableName.Should().HaveLength(length);
         }
-
-        return builder.Build();
+        else
+        {
+            options
+                .Invoking(x => x.Value)
+                .Should()
+                .Throw<OptionsValidationException>()
+                .Which.Failures.Should()
+                .Contain(failure => failure.Contains("63", StringComparison.Ordinal));
+        }
     }
 
-    private async Task _DropSchemaAsync(string schema)
+    private static async Task _AssertStartFailsAsync<TDriverException>(string connectionString)
+        where TDriverException : Exception
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand($"""DROP SCHEMA IF EXISTS "{schema}" CASCADE;""", connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
+        using var host = PostgreSqlTestDatabase.CreateHost(
+            connectionString,
+            "audit_log_pg_failure",
+            setupResources: false
+        );
+
+        (
+            await FluentActions
+                .Awaiting(() => host.StartAsync(AbortToken))
+                .Should()
+                .ThrowAsync<ResourceProvisioningException>()
+        )
+            .WithInnerException<SchemaRunnerException>()
+            .WithInnerException<TDriverException>();
     }
 
     private async Task<int> _CountTablesAsync(string schema, string table)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
+        var count = await PostgreSqlTestDatabase.ScalarAsync<long>(
+            fixture.ConnectionString,
             """
             SELECT COUNT(*)
             FROM information_schema.tables
             WHERE table_schema = @schema AND table_name = @table
             """,
-            connection
+            [(nameof(schema), schema), (nameof(table), table)],
+            AbortToken
         );
-        command.Parameters.AddWithValue(nameof(schema), schema);
-        command.Parameters.AddWithValue(nameof(table), table);
 
-        return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+        return Convert.ToInt32(count, CultureInfo.InvariantCulture);
     }
 
     private async Task<int> _CountIndexesAsync(string schema, string table)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        // Matches the 6 `CREATE INDEX IF NOT EXISTS ix_<table>_*` statements in the PG
-        // initializer; the LIKE filter excludes the PK index (named `pk_<table>`).
-        await using var command = new NpgsqlCommand(
+        // Matches the 6 `CREATE INDEX IF NOT EXISTS ix_<table>_*` statements; excludes PK index (`pk_<table>`).
+        var count = await PostgreSqlTestDatabase.ScalarAsync<long>(
+            fixture.ConnectionString,
             """
             SELECT COUNT(*)
             FROM pg_indexes
             WHERE schemaname = @schema AND tablename = @table AND indexname LIKE 'ix_' || @table || '_%'
             """,
-            connection
+            [(nameof(schema), schema), (nameof(table), table)],
+            AbortToken
         );
-        command.Parameters.AddWithValue(nameof(schema), schema);
-        command.Parameters.AddWithValue(nameof(table), table);
 
-        return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+        return Convert.ToInt32(count, CultureInfo.InvariantCulture);
     }
 }

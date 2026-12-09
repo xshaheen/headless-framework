@@ -85,10 +85,9 @@ public sealed class OutboxStoreBatchTests : TestBase
     }
 
     [Fact]
-    public async Task should_store_every_row_on_its_own_when_the_builder_registered_publish_middleware_on_the_lane()
+    public async Task should_hold_rows_a_builder_registered_typed_middleware_does_not_target()
     {
-        // given — the builder registers middleware for another message type; the pipeline then treats every publish
-        // on the lane as one middleware may wrap, so none is held
+        // given — the builder registers middleware for one message type only, so it wraps only that type's publish
         var harness = _CreateHarness(services =>
             new MessagingBuilder(services).AddPublishMiddlewareFor<RecordingMiddleware, WrappedMessage>(MessageLane.Bus)
         );
@@ -98,10 +97,107 @@ public sealed class OutboxStoreBatchTests : TestBase
         // when
         await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
         await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("c"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("d"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then — the targeted publish is stored on its own inside its middleware; the others are held
+        harness.Log.Should().Equal("batch:2", "middleware:before", "single", "middleware:after", "batch:1");
+    }
+
+    [Fact]
+    public async Task should_store_every_row_on_its_own_when_the_app_registered_bus_publish_middleware()
+    {
+        // given — an app's bus-scope middleware wraps every publish on the lane, and nothing says it only writes
+        // headers, so it may need to see its own row stored
+        var harness = _CreateHarness(services =>
+            new MessagingBuilder(services).AddBusPublishMiddleware<AppBusPublishMiddleware>()
+        );
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
         await batch.FlushAsync(AbortToken);
 
         // then
-        harness.Log.Should().Equal("single", "single");
+        harness.Log.Should().Equal("app:before", "single", "app:after", "app:before", "single", "app:after");
+    }
+
+    [Fact]
+    public async Task should_hold_rows_and_stamp_the_tenant_when_tenant_propagation_is_on()
+    {
+        // given — tenant propagation registers its publish middleware on both lanes
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then — both rows go in one store, and each carries the ambient tenant
+        harness.Log.Should().Equal("batch:2");
+        harness
+            .BatchedRows.Select(row => row.Message.Origin.Headers[Headers.TenantId])
+            .Should()
+            .Equal("tenant-a", "tenant-a");
+    }
+
+    [Fact]
+    public async Task should_store_every_row_on_its_own_when_the_app_added_publish_middleware_straight_into_di_beside_tenant_propagation()
+    {
+        // given — tenant propagation is batch-safe, but the app's own middleware shares its service type and is not
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+            services.AddScoped<IPublishMiddleware<PublishContext>, AppBusPublishMiddleware>();
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then
+        harness.Log.Should().Equal("app:before", "single", "app:after");
+    }
+
+    [Fact]
+    public async Task should_store_only_the_targeted_row_on_its_own_when_the_app_added_typed_middleware_straight_into_di_beside_tenant_propagation()
+    {
+        // given — the app's typed middleware wraps one message type only, so the other type stays batch-safe
+        var currentTenant = Substitute.For<ICurrentTenant>();
+        currentTenant.Id.Returns("tenant-a");
+        var harness = _CreateHarness(services =>
+        {
+            new MessagingBuilder(services).AddTenantPropagationServices();
+            services.AddSingleton(currentTenant);
+            services.AddScoped<IPublishMiddleware<PublishContext<WrappedMessage>>, RecordingMiddleware>();
+        });
+        await using var unitOfWork = harness.CreateUnit();
+        await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
+
+        // when
+        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        await batch.PublishAsync(new WrappedMessage("b"), options: null, AbortToken);
+        await batch.PublishAsync(new BatchMessage("c"), options: null, AbortToken);
+        await batch.FlushAsync(AbortToken);
+
+        // then
+        harness.Log.Should().Equal("batch:1", "middleware:before", "single", "middleware:after", "batch:1");
     }
 
     [Fact]
@@ -357,6 +453,16 @@ public sealed class OutboxStoreBatchTests : TestBase
             log.Add("middleware:before");
             await next();
             log.Add("middleware:after");
+        }
+    }
+
+    private sealed class AppBusPublishMiddleware(List<string> log) : IPublishMiddleware<PublishContext>
+    {
+        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        {
+            log.Add("app:before");
+            await next();
+            log.Add("app:after");
         }
     }
 

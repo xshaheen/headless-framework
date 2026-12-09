@@ -7,6 +7,7 @@ using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,13 +49,7 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
 
         // Other classes in this collection share the `headless` schema and not all reset on teardown,
         // so start each monitoring test from an empty table to keep the counts exact.
-        await using (var resetConnection = new SqlConnection(fixture.ConnectionString))
-        {
-            await resetConnection.OpenAsync();
-            await resetConnection.ExecuteAsync(
-                "TRUNCATE TABLE headless.MessagingPublished; TRUNCATE TABLE headless.MessagingReceived;"
-            );
-        }
+        await _TruncateTablesAsync();
 
         _storage = new RelationalDataStorage(
             provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
@@ -74,127 +69,104 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
 
     protected override async ValueTask DisposeAsyncCore()
     {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync();
-        await connection.ExecuteAsync(
-            "TRUNCATE TABLE headless.MessagingPublished; TRUNCATE TABLE headless.MessagingReceived;"
-        );
+        await _TruncateTablesAsync();
         await base.DisposeAsyncCore();
     }
 
-    #region Statistics Tests
-
-    [Fact]
-    public async Task should_return_statistics_with_counts_by_status()
+    [Theory]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(2, 1, 1, 2)]
+    public async Task should_return_statistics_with_counts_by_status(
+        int publishedSucceeded,
+        int publishedFailed,
+        int receivedSucceeded,
+        int receivedFailed
+    )
     {
-        // given - create messages with different statuses
-        await _CreatePublishedMessage(StatusName.Succeeded);
-        await _CreatePublishedMessage(StatusName.Succeeded);
-        await _CreatePublishedMessage(StatusName.Failed);
-        await _CreateReceivedMessage(StatusName.Succeeded);
-        await _CreateReceivedMessage(StatusName.Failed);
-        await _CreateReceivedMessage(StatusName.Failed);
+        for (var i = 0; i < publishedSucceeded; i++)
+        {
+            await _CreatePublishedMessageAsync(StatusName.Succeeded);
+        }
 
-        // when
+        for (var i = 0; i < publishedFailed; i++)
+        {
+            await _CreatePublishedMessageAsync(StatusName.Failed);
+        }
+
+        for (var i = 0; i < receivedSucceeded; i++)
+        {
+            await _CreateReceivedMessageAsync(StatusName.Succeeded);
+        }
+
+        for (var i = 0; i < receivedFailed; i++)
+        {
+            await _CreateReceivedMessageAsync(StatusName.Failed);
+        }
+
         var stats = await _monitoringApi.GetStatisticsAsync(AbortToken);
 
-        // then
-        stats.PublishedSucceeded.Should().Be(2);
-        stats.PublishedFailed.Should().Be(1);
-        stats.ReceivedSucceeded.Should().Be(1);
-        stats.ReceivedFailed.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_return_zero_counts_when_no_messages()
-    {
-        // when
-        var stats = await _monitoringApi.GetStatisticsAsync(AbortToken);
-
-        // then
-        stats.PublishedSucceeded.Should().Be(0);
-        stats.PublishedFailed.Should().Be(0);
-        stats.ReceivedSucceeded.Should().Be(0);
-        stats.ReceivedFailed.Should().Be(0);
+        stats.PublishedSucceeded.Should().Be(publishedSucceeded);
+        stats.PublishedFailed.Should().Be(publishedFailed);
+        stats.ReceivedSucceeded.Should().Be(receivedSucceeded);
+        stats.ReceivedFailed.Should().Be(receivedFailed);
         stats.PublishedDelayed.Should().Be(0);
     }
 
-    #endregion
-
-    #region Count Tests
-
-    [Fact]
-    public async Task should_return_published_failed_count()
+    [Theory]
+    [InlineData(MessageType.Publish, StatusName.Failed, 2, 1)]
+    [InlineData(MessageType.Publish, StatusName.Succeeded, 1, 1)]
+    [InlineData(MessageType.Subscribe, StatusName.Failed, 3, 0)]
+    [InlineData(MessageType.Subscribe, StatusName.Succeeded, 1, 0)]
+    public async Task should_return_status_counts(MessageType messageType, StatusName status, int matching, int other)
     {
-        // given
-        await _CreatePublishedMessage(StatusName.Failed);
-        await _CreatePublishedMessage(StatusName.Failed);
-        await _CreatePublishedMessage(StatusName.Succeeded);
+        var opposite = status == StatusName.Failed ? StatusName.Succeeded : StatusName.Failed;
+        for (var i = 0; i < matching; i++)
+        {
+            _ =
+                messageType == MessageType.Publish
+                    ? await _CreatePublishedMessageAsync(status)
+                    : await _CreateReceivedMessageAsync(status);
+        }
 
-        // when
-        var count = await _monitoringApi.GetPublishedFailedCountAsync(AbortToken);
+        for (var i = 0; i < other; i++)
+        {
+            _ =
+                messageType == MessageType.Publish
+                    ? await _CreatePublishedMessageAsync(opposite)
+                    : await _CreateReceivedMessageAsync(opposite);
+        }
 
-        // then
-        count.Should().Be(2);
+        var count = (messageType, status) switch
+        {
+            (MessageType.Publish, StatusName.Failed) => await _monitoringApi.GetPublishedFailedCountAsync(AbortToken),
+            (MessageType.Publish, StatusName.Succeeded) => await _monitoringApi.GetPublishedSucceededCountAsync(
+                AbortToken
+            ),
+            (MessageType.Subscribe, StatusName.Failed) => await _monitoringApi.GetReceivedFailedCountAsync(AbortToken),
+            (MessageType.Subscribe, StatusName.Succeeded) => await _monitoringApi.GetReceivedSucceededCountAsync(
+                AbortToken
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(status), status, null),
+        };
+
+        count.Should().Be(matching);
     }
 
-    [Fact]
-    public async Task should_return_published_succeeded_count()
+    [Theory]
+    [InlineData(MessageType.Publish)]
+    [InlineData(MessageType.Subscribe)]
+    public async Task should_get_message_by_id(MessageType messageType)
     {
-        // given
-        await _CreatePublishedMessage(StatusName.Succeeded);
-        await _CreatePublishedMessage(StatusName.Failed);
+        var stored =
+            messageType == MessageType.Publish
+                ? await _CreatePublishedMessageAsync(StatusName.Scheduled)
+                : await _CreateReceivedMessageAsync(StatusName.Scheduled);
 
-        // when
-        var count = await _monitoringApi.GetPublishedSucceededCountAsync(AbortToken);
+        var retrieved =
+            messageType == MessageType.Publish
+                ? await _monitoringApi.GetPublishedMessageAsync(stored.StorageId, AbortToken)
+                : await _monitoringApi.GetReceivedMessageAsync(stored.StorageId, AbortToken);
 
-        // then
-        count.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_return_received_failed_count()
-    {
-        // given
-        await _CreateReceivedMessage(StatusName.Failed);
-        await _CreateReceivedMessage(StatusName.Failed);
-        await _CreateReceivedMessage(StatusName.Failed);
-
-        // when
-        var count = await _monitoringApi.GetReceivedFailedCountAsync(AbortToken);
-
-        // then
-        count.Should().Be(3);
-    }
-
-    [Fact]
-    public async Task should_return_received_succeeded_count()
-    {
-        // given
-        await _CreateReceivedMessage(StatusName.Succeeded);
-
-        // when
-        var count = await _monitoringApi.GetReceivedSucceededCountAsync(AbortToken);
-
-        // then
-        count.Should().Be(1);
-    }
-
-    #endregion
-
-    #region Get Message By Id Tests
-
-    [Fact]
-    public async Task should_get_published_message_by_id()
-    {
-        // given
-        var stored = await _CreatePublishedMessage(StatusName.Scheduled);
-        var id = stored.StorageId;
-
-        // when
-        var retrieved = await _monitoringApi.GetPublishedMessageAsync(id, AbortToken);
-
-        // then
         retrieved.Should().NotBeNull();
         retrieved!.StorageId.Should().Be(stored.StorageId);
     }
@@ -202,29 +174,8 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
     [Fact]
     public async Task should_return_null_for_nonexistent_published_message()
     {
-        // when
-        var retrieved = await _monitoringApi.GetPublishedMessageAsync(Guid.NewGuid(), AbortToken);
-
-        // then
-        retrieved.Should().BeNull();
+        (await _monitoringApi.GetPublishedMessageAsync(Guid.NewGuid(), AbortToken)).Should().BeNull();
     }
-
-    [Fact]
-    public async Task should_get_received_message_by_id()
-    {
-        // given
-        var stored = await _CreateReceivedMessage(StatusName.Scheduled);
-        var id = stored.StorageId;
-
-        // when
-        var retrieved = await _monitoringApi.GetReceivedMessageAsync(id, AbortToken);
-
-        // then
-        retrieved.Should().NotBeNull();
-        retrieved!.StorageId.Should().Be(stored.StorageId);
-    }
-
-    #endregion
 
     [Theory]
     [InlineData(false, false)]
@@ -234,8 +185,8 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
     public async Task should_read_message_details_under_serializable_isolation(bool received, bool batch)
     {
         var stored = received
-            ? await _CreateReceivedMessage(StatusName.Scheduled)
-            : await _CreatePublishedMessage(StatusName.Scheduled);
+            ? await _CreateReceivedMessageAsync(StatusName.Scheduled)
+            : await _CreatePublishedMessageAsync(StatusName.Scheduled);
         using var transaction = new TransactionScope(
             TransactionScopeOption.Required,
             new TransactionOptions { IsolationLevel = IsolationLevel.Serializable },
@@ -261,136 +212,80 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         transaction.Complete();
     }
 
-    #region Get Messages By Ids Tests
-
-    [Fact]
-    public async Task should_get_published_messages_by_ids()
+    [Theory]
+    [InlineData(MessageType.Publish)]
+    [InlineData(MessageType.Subscribe)]
+    public async Task should_get_messages_by_ids(MessageType messageType)
     {
-        // given
-        var first = await _CreatePublishedMessage(StatusName.Succeeded);
-        var second = await _CreatePublishedMessage(StatusName.Succeeded);
-        await _CreatePublishedMessage(StatusName.Succeeded); // stored but not requested
+        var first =
+            messageType == MessageType.Publish
+                ? await _CreatePublishedMessageAsync(StatusName.Succeeded)
+                : await _CreateReceivedMessageAsync(StatusName.Failed);
+        var second =
+            messageType == MessageType.Publish
+                ? await _CreatePublishedMessageAsync(StatusName.Succeeded)
+                : await _CreateReceivedMessageAsync(StatusName.Succeeded);
+        if (messageType == MessageType.Publish)
+        {
+            await _CreatePublishedMessageAsync(StatusName.Succeeded); // stored but not requested
+        }
 
-        // when - multiple ids resolved through the IN-list query
-        var result = await _monitoringApi.GetPublishedMessagesAsync([first.StorageId, second.StorageId], AbortToken);
+        var result =
+            messageType == MessageType.Publish
+                ? await _monitoringApi.GetPublishedMessagesAsync([first.StorageId, second.StorageId], AbortToken)
+                : await _monitoringApi.GetReceivedMessagesAsync([first.StorageId, second.StorageId], AbortToken);
 
-        // then
-        result.Select(m => m.StorageId).Should().BeEquivalentTo([first.StorageId, second.StorageId]);
-    }
-
-    [Fact]
-    public async Task should_get_received_messages_by_ids()
-    {
-        // given
-        var first = await _CreateReceivedMessage(StatusName.Failed);
-        var second = await _CreateReceivedMessage(StatusName.Succeeded);
-
-        // when
-        var result = await _monitoringApi.GetReceivedMessagesAsync([first.StorageId, second.StorageId], AbortToken);
-
-        // then
         result.Select(m => m.StorageId).Should().BeEquivalentTo([first.StorageId, second.StorageId]);
     }
 
     [Fact]
     public async Task should_return_only_existing_messages_when_some_ids_missing()
     {
-        // given
-        var existing = await _CreatePublishedMessage(StatusName.Succeeded);
+        var existing = await _CreatePublishedMessageAsync(StatusName.Succeeded);
 
-        // when - mix a stored id with one that was never persisted
         var result = await _monitoringApi.GetPublishedMessagesAsync([existing.StorageId, Guid.NewGuid()], AbortToken);
 
-        // then
         result.Should().ContainSingle().Which.StorageId.Should().Be(existing.StorageId);
     }
 
     [Fact]
     public async Task should_return_empty_when_ids_empty()
     {
-        // when
-        var result = await _monitoringApi.GetPublishedMessagesAsync([], AbortToken);
-
-        // then
-        result.Should().BeEmpty();
+        (await _monitoringApi.GetPublishedMessagesAsync([], AbortToken)).Should().BeEmpty();
     }
 
-    #endregion
-
-    #region Pagination Tests
-
-    [Fact]
-    public async Task should_support_pagination_for_published_messages()
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(3, 0)]
+    public async Task should_paginate_published_messages(int currentPage, int expectedItems)
     {
-        // given - create 5 messages
         for (var i = 0; i < 5; i++)
         {
-            await _CreatePublishedMessage(StatusName.Succeeded);
+            await _CreatePublishedMessageAsync(StatusName.Succeeded);
         }
 
-        var query = new MessageQuery
-        {
-            MessageType = MessageType.Publish,
-            StatusName = StatusName.Succeeded,
-            CurrentPage = 0,
-            PageSize = 2,
-        };
+        var page = await _QueryMessagesAsync(
+            MessageType.Publish,
+            currentPage: currentPage,
+            pageSize: 2,
+            status: StatusName.Succeeded
+        );
 
-        // when
-        var page1 = await _monitoringApi.GetMessagesAsync(query, AbortToken);
-
-        // then
-        page1.Items.Should().HaveCount(2);
-        page1.TotalItems.Should().Be(5);
-        page1.Index.Should().Be(0);
-        page1.Size.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task should_preserve_total_items_for_empty_later_pages()
-    {
-        // given
-        for (var i = 0; i < 5; i++)
-        {
-            await _CreatePublishedMessage(StatusName.Succeeded);
-        }
-
-        var query = new MessageQuery
-        {
-            MessageType = MessageType.Publish,
-            StatusName = StatusName.Succeeded,
-            CurrentPage = 3,
-            PageSize = 2,
-        };
-
-        // when
-        var page = await _monitoringApi.GetMessagesAsync(query, AbortToken);
-
-        // then
-        page.Items.Should().BeEmpty();
+        page.Items.Should().HaveCount(expectedItems);
         page.TotalItems.Should().Be(5);
+        page.Index.Should().Be(currentPage);
+        page.Size.Should().Be(2);
     }
 
     [Fact]
     public async Task should_filter_messages_by_status()
     {
-        // given
-        await _CreatePublishedMessage(StatusName.Succeeded);
-        await _CreatePublishedMessage(StatusName.Failed);
-        await _CreatePublishedMessage(StatusName.Failed);
+        await _CreatePublishedMessageAsync(StatusName.Succeeded);
+        await _CreatePublishedMessageAsync(StatusName.Failed);
+        await _CreatePublishedMessageAsync(StatusName.Failed);
 
-        var query = new MessageQuery
-        {
-            MessageType = MessageType.Publish,
-            StatusName = StatusName.Failed,
-            CurrentPage = 0,
-            PageSize = 10,
-        };
+        var result = await _QueryMessagesAsync(MessageType.Publish, status: StatusName.Failed);
 
-        // when
-        var result = await _monitoringApi.GetMessagesAsync(query, AbortToken);
-
-        // then
         result.Items.Should().HaveCount(2);
         result.Items.Should().AllSatisfy(m => m.StatusName.Should().Be(StatusName.Failed));
     }
@@ -398,24 +293,12 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
     [Fact]
     public async Task should_filter_messages_by_name()
     {
-        // given
-        await _CreatePublishedMessageWithName("orders.created", StatusName.Succeeded);
-        await _CreatePublishedMessageWithName("users.updated", StatusName.Succeeded);
+        await _CreatePublishedMessageAsync(StatusName.Succeeded, "orders.created");
+        await _CreatePublishedMessageAsync(StatusName.Succeeded, "users.updated");
 
-        var query = new MessageQuery
-        {
-            MessageType = MessageType.Publish,
-            Name = "orders.created",
-            CurrentPage = 0,
-            PageSize = 10,
-        };
+        var result = await _QueryMessagesAsync(MessageType.Publish, name: "orders.created");
 
-        // when
-        var result = await _monitoringApi.GetMessagesAsync(query, AbortToken);
-
-        // then
-        result.Items.Should().ContainSingle();
-        result.Items.Single().Name.Should().Be("orders.created");
+        result.Items.Should().ContainSingle().Which.Name.Should().Be("orders.created");
     }
 
     [Theory]
@@ -426,59 +309,35 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
     {
         // given — the decoy matches the term only when its wildcard characters are left unescaped
         var decoy = term.Replace('%', 'X').Replace('_', 'X').Replace("[draft]", "d", StringComparison.Ordinal);
-        await _CreatePublishedMessageWithPayload(new { Data = $"before {term} after" });
-        await _CreatePublishedMessageWithPayload(new { Data = $"before {decoy} after" });
+        await _CreatePublishedMessageAsync(payload: new { Data = $"before {term} after" });
+        await _CreatePublishedMessageAsync(payload: new { Data = $"before {decoy} after" });
 
-        var query = new MessageQuery
-        {
-            MessageType = MessageType.Publish,
-            Content = term,
-            CurrentPage = 0,
-            PageSize = 10,
-        };
+        var result = await _QueryMessagesAsync(MessageType.Publish, content: term);
 
-        // when
-        var result = await _monitoringApi.GetMessagesAsync(query, AbortToken);
-
-        // then
         result.Items.Should().ContainSingle().Which.Content.Should().Contain(term);
     }
 
     [Fact]
     public async Task should_project_delivery_metadata_without_failing_on_malformed_envelopes()
     {
-        var explicitHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [Headers.MessageId] = Guid.NewGuid().ToString("D"),
-            [Headers.RequestedDeliveryMode] = nameof(DeliveryMode.Direct),
-            [Headers.ResolvedDeliveryMode] = nameof(DeliveryMode.Durable),
-        };
+        var explicitMessage = _CreateMessage();
+        explicitMessage.Headers[Headers.RequestedDeliveryMode] = nameof(DeliveryMode.Direct);
+        explicitMessage.Headers[Headers.ResolvedDeliveryMode] = nameof(DeliveryMode.Durable);
+
         var explicitPublished = await _storage.StoreMessageAsync(
             "delivery-metadata-explicit",
-            new Message(explicitHeaders, null),
+            explicitMessage,
             cancellationToken: AbortToken
         );
         var malformedPublished = await _storage.StoreMessageAsync(
             "delivery-metadata-malformed",
-            new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString("D"),
-                },
-                null
-            ),
+            _CreateMessage(),
             cancellationToken: AbortToken
         );
         var legacyReceived = await _storage.StoreReceivedMessageAsync(
             "delivery-metadata-legacy",
             "delivery-metadata-group",
-            new Message(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = Guid.NewGuid().ToString("D"),
-                },
-                null
-            ),
+            _CreateMessage(),
             AbortToken
         );
 
@@ -490,24 +349,8 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
             );
         }
 
-        var publishedPage = await _monitoringApi.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Publish,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
-        var receivedPage = await _monitoringApi.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = MessageType.Subscribe,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
+        var publishedPage = await _QueryMessagesAsync(MessageType.Publish);
+        var receivedPage = await _QueryMessagesAsync(MessageType.Subscribe);
 
         var explicitView = publishedPage.Items.Single(x => x.StorageId == explicitPublished.StorageId);
         explicitView.RequestedDeliveryMode.Should().Be(DeliveryMode.Direct);
@@ -540,39 +383,17 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         await _InsertDiagnosticRowAsync(connection, tableName, oldestId, rawLane: 70, now.AddMinutes(-3));
         await _InsertDiagnosticRowAsync(connection, tableName, recognizedId, rawLane: 0, now.AddMinutes(-2));
         await _InsertDiagnosticRowAsync(connection, tableName, newestId, rawLane: 71, now.AddMinutes(-1));
+        var snapshotSql =
+            $"SELECT Id, IntentType, Name, StatusName, Content FROM headless.{tableName} ORDER BY Added, Id";
         var before = (
             await connection.QueryAsync<(Guid Id, short RawLane, string Name, string StatusName, string Content)>(
-                $"SELECT Id, IntentType, Name, StatusName, Content FROM headless.{tableName} ORDER BY Added, Id"
+                snapshotSql
             )
         ).ToList();
 
-        var firstPage = await _monitoringApi.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = messageType,
-                CurrentPage = 1,
-                PageSize = 1,
-            },
-            AbortToken
-        );
-        var secondPage = await _monitoringApi.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = messageType,
-                CurrentPage = 2,
-                PageSize = 1,
-            },
-            AbortToken
-        );
-        var cappedPage = await _monitoringApi.GetUnknownLaneMessagesAsync(
-            new UnknownLaneMessageQuery
-            {
-                MessageType = messageType,
-                CurrentPage = 0,
-                PageSize = 500,
-            },
-            AbortToken
-        );
+        var firstPage = await _QueryUnknownLaneAsync(messageType, currentPage: 1, pageSize: 1);
+        var secondPage = await _QueryUnknownLaneAsync(messageType, currentPage: 2, pageSize: 1);
+        var cappedPage = await _QueryUnknownLaneAsync(messageType, currentPage: 0, pageSize: 500);
 
         firstPage.Items.Should().ContainSingle().Which.StorageId.Should().Be(oldestId);
         firstPage.Items[0].RawLane.Should().Be(70);
@@ -586,7 +407,7 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
 
         var after = (
             await connection.QueryAsync<(Guid Id, short RawLane, string Name, string StatusName, string Content)>(
-                $"SELECT Id, IntentType, Name, StatusName, Content FROM headless.{tableName} ORDER BY Added, Id"
+                snapshotSql
             )
         ).ToList();
         after.Should().BeEquivalentTo(before, options => options.WithStrictOrdering());
@@ -617,120 +438,121 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
             messageType == MessageType.Publish
                 ? await _monitoringApi.GetPublishedFailedCountAsync(AbortToken)
                 : await _monitoringApi.GetReceivedFailedCountAsync(AbortToken);
-        var page = await _monitoringApi.GetMessagesAsync(
-            new MessageQuery
-            {
-                MessageType = messageType,
-                CurrentPage = 0,
-                PageSize = 10,
-            },
-            AbortToken
-        );
+        var page = await _QueryMessagesAsync(messageType);
 
         single.Should().BeNull();
         multiple.Should().BeEmpty();
         count.Should().Be(0);
         page.Items.Should().BeEmpty();
-        (
-            await _monitoringApi.GetUnknownLaneMessagesAsync(
-                new UnknownLaneMessageQuery
-                {
-                    MessageType = messageType,
-                    CurrentPage = 1,
-                    PageSize = 10,
-                },
-                AbortToken
-            )
-        ).Items.Should().ContainSingle().Which.StorageId.Should().Be(id);
+        (await _QueryUnknownLaneAsync(messageType, currentPage: 1, pageSize: 10))
+            .Items.Should()
+            .ContainSingle()
+            .Which.StorageId.Should()
+            .Be(id);
     }
 
     [Fact]
     public async Task should_reject_unknown_message_type_for_unknown_lane_diagnostics()
     {
-        var act = async () =>
-            await _monitoringApi.GetUnknownLaneMessagesAsync(
-                new UnknownLaneMessageQuery { MessageType = (MessageType)42 },
-                AbortToken
-            );
+        Func<Task> act = async () => _ = await _QueryUnknownLaneAsync((MessageType)42);
 
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
-    #endregion
-
-    #region Hourly Timeline Tests
-
-    [Fact]
-    public async Task should_return_hourly_failed_jobs_timeline()
+    [Theory]
+    [InlineData(MessageType.Publish, StatusName.Failed)]
+    [InlineData(MessageType.Subscribe, StatusName.Succeeded)]
+    public async Task should_return_hourly_jobs_timeline(MessageType messageType, StatusName status)
     {
-        // given
-        await _CreatePublishedMessage(StatusName.Failed);
+        _ =
+            messageType == MessageType.Publish
+                ? await _CreatePublishedMessageAsync(status)
+                : await _CreateReceivedMessageAsync(status);
 
-        // when
-        var timeline = await _monitoringApi.GetHourlyFailedJobsAsync(MessageType.Publish, AbortToken);
+        var timeline =
+            status == StatusName.Failed
+                ? await _monitoringApi.GetHourlyFailedJobsAsync(messageType, AbortToken)
+                : await _monitoringApi.GetHourlySucceededJobsAsync(messageType, AbortToken);
 
-        // then
-        timeline.Should().NotBeEmpty();
-        timeline.Should().HaveCount(24); // 24 hours
-    }
-
-    [Fact]
-    public async Task should_return_hourly_succeeded_jobs_timeline()
-    {
-        // given
-        await _CreateReceivedMessage(StatusName.Succeeded);
-
-        // when
-        var timeline = await _monitoringApi.GetHourlySucceededJobsAsync(MessageType.Subscribe, AbortToken);
-
-        // then
-        timeline.Should().NotBeEmpty();
         timeline.Should().HaveCount(24);
     }
 
-    #endregion
-
-    private async Task<MediumMessage> _CreatePublishedMessage(StatusName status)
+    private async Task _TruncateTablesAsync()
     {
-        return await _CreatePublishedMessageWithName("test.name", status);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                "TRUNCATE TABLE headless.MessagingPublished; TRUNCATE TABLE headless.MessagingReceived;",
+                cancellationToken: AbortToken
+            )
+        );
     }
 
-    private async Task<MediumMessage> _CreatePublishedMessageWithName(string name, StatusName status)
-    {
-        var msgId = Guid.NewGuid().ToString("D");
-        var header = new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageId] = msgId };
-        var message = new Message(header, null);
+    private static Message _CreateMessage(object? payload = null) =>
+        new(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = Guid.NewGuid().ToString("D"),
+            },
+            payload
+        );
 
-        var stored = await _storage.StoreMessageAsync(name, message, null, AbortToken);
+    private async Task<MediumMessage> _CreatePublishedMessageAsync(
+        StatusName status = StatusName.Succeeded,
+        string name = "test.name",
+        object? payload = null
+    )
+    {
+        var stored = await _storage.StoreMessageAsync(name, _CreateMessage(payload), null, AbortToken);
         stored.ExpiresAt = _timeProvider.GetUtcNow().AddHours(1);
         await _storage.ChangePublishStateAsync(stored, status, cancellationToken: AbortToken);
-
         return stored;
     }
 
-    private async Task _CreatePublishedMessageWithPayload(object payload)
+    private async Task<MediumMessage> _CreateReceivedMessageAsync(StatusName status)
     {
-        var header = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [Headers.MessageId] = Guid.NewGuid().ToString("D"),
-        };
-        var stored = await _storage.StoreMessageAsync("test.name", new Message(header, payload), null, AbortToken);
-        stored.ExpiresAt = _timeProvider.GetUtcNow().AddHours(1);
-        await _storage.ChangePublishStateAsync(stored, StatusName.Succeeded, cancellationToken: AbortToken);
-    }
-
-    private async Task<MediumMessage> _CreateReceivedMessage(StatusName status)
-    {
-        var msgId = Guid.NewGuid().ToString("D");
-        var header = new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageId] = msgId };
-        var message = new Message(header, null);
-
-        var stored = await _storage.StoreReceivedMessageAsync("test.name", "test.group", message, AbortToken);
+        var stored = await _storage.StoreReceivedMessageAsync("test.name", "test.group", _CreateMessage(), AbortToken);
         stored.ExpiresAt = _timeProvider.GetUtcNow().AddHours(1);
         await _storage.ChangeReceiveStateAsync(stored, status, cancellationToken: AbortToken);
-
         return stored;
     }
+
+    private ValueTask<IndexPage<MessageView>> _QueryMessagesAsync(
+        MessageType messageType,
+        int currentPage = 0,
+        int pageSize = 10,
+        StatusName? status = null,
+        string? name = null,
+        string? content = null
+    ) =>
+        _monitoringApi.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = messageType,
+                CurrentPage = currentPage,
+                PageSize = pageSize,
+                StatusName = status,
+                Name = name,
+                Content = content,
+            },
+            AbortToken
+        );
+
+    private ValueTask<IndexPage<UnknownLaneMessageView>> _QueryUnknownLaneAsync(
+        MessageType messageType,
+        int currentPage = 1,
+        int pageSize = 10
+    ) =>
+        _monitoringApi.GetUnknownLaneMessagesAsync(
+            new UnknownLaneMessageQuery
+            {
+                MessageType = messageType,
+                CurrentPage = currentPage,
+                PageSize = pageSize,
+            },
+            AbortToken
+        );
 
     private static Task _InsertDiagnosticRowAsync(
         SqlConnection connection,

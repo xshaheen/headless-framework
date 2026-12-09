@@ -34,7 +34,9 @@ public sealed class SqlServerAdditionalOutboxTests(SqlServerTestFixture fixture)
         // ALTER killed retries at once and can take the one single-user connection before the DROP, which fails the
         // drop as in use and every later ALTER as single-user and occupied; each attempt therefore kills the
         // database's sessions first. A session can end between the SELECT that lists it and its KILL, which fails the
-        // batch as not an active process; the next attempt lists the sessions again.
+        // batch as not an active process; the next attempt lists the sessions again. Only user sessions are listed:
+        // the server runs background tasks of its own in a database it just created, and KILL refuses those with
+        // "Only user processes can be killed"; the ROLLBACK IMMEDIATE that follows deals with them.
         const int deadlockVictim = 1205;
         const int databaseInUse = 3702;
         const int singleUserOccupied = 5064;
@@ -52,7 +54,7 @@ public sealed class SqlServerAdditionalOutboxTests(SqlServerTestFixture fixture)
                         DECLARE @kill nvarchar(max) = N'';
                         SELECT @kill += N'KILL ' + CONVERT(nvarchar(11), session_id) + N';'
                         FROM sys.dm_exec_sessions
-                        WHERE database_id = DB_ID(N'{name}') AND session_id <> @@SPID;
+                        WHERE database_id = DB_ID(N'{name}') AND session_id <> @@SPID AND is_user_process = 1;
                         EXEC (@kill);
                         ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
                         DROP DATABASE [{name}];

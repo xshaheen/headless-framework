@@ -5,19 +5,18 @@ using Headless.Caching;
 namespace Tests;
 
 /// <summary>
-/// An L2 remote cache whose write operations (entry sets, scalar upserts, removes) can be toggled to fail,
-/// simulating a transient outage for auto-recovery tests. Reads always work. Counts write attempts so tests
-/// can assert barrier/retry behavior.
+/// An L2 remote cache whose read, write, refresh, and marker-bump operations can be toggled to fail,
+/// simulating transient outages for auto-recovery and resilience tests. Counts attempts so tests can assert
+/// barrier/retry/replay behavior. Supports either owning a private <see cref="InMemoryCache"/> or wrapping a
+/// shared backend so multiple hybrid nodes can fault independently against one store.
 /// </summary>
-internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
-    : IRemoteCache,
-        IFactoryCacheStore,
-        ISeedableTagMarkerCache,
-        IDisposable
+internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
 {
-    private readonly InMemoryCache _cache = new(timeProvider, new InMemoryCacheOptions { CloneValues = true });
+    public TogglableRemoteCache(InMemoryCache backend, bool ownsCache = false)
+        : base(backend, ownsCache) { }
 
-    public CacheEntryOptions? DefaultEntryOptions => null;
+    public TogglableRemoteCache(TimeProvider timeProvider)
+        : base(timeProvider, new InMemoryCacheOptions { CloneValues = true }) { }
 
     /// <summary>When true, entry sets, scalar upserts, and removes throw.</summary>
     public bool FailWrites { get; set; }
@@ -39,7 +38,7 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
 
     public int RemoveAttempts { get; private set; }
 
-    public async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
+    public override async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
         string key,
         FactoryCacheReadOptions readOptions = default,
         CancellationToken cancellationToken = default
@@ -47,10 +46,10 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await ((IFactoryCacheStore)_cache).TryGetEntryAsync<T>(key, readOptions, cancellationToken);
+        return await base.TryGetEntryAsync<T>(key, readOptions, cancellationToken);
     }
 
-    public async ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
+    public override async ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
         IReadOnlyList<string> keys,
         FactoryCacheReadOptions readOptions = default,
         CancellationToken cancellationToken = default
@@ -58,7 +57,7 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await ((IFactoryCacheStore)_cache).TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
+        return await base.TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
     }
 
     private ValueTask _WaitReadGateAsync(CancellationToken cancellationToken)
@@ -86,7 +85,7 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
         return FailMarkerBumps ? throw new InvalidOperationException("L2 marker bump failed") : operation();
     }
 
-    public ValueTask<bool> SetEntryAsync<T>(
+    public override ValueTask<bool> SetEntryAsync<T>(
         string key,
         in CacheStoreEntryWrite<T> entry,
         CancellationToken cancellationToken
@@ -97,273 +96,171 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
         // Stays a ternary: the `in` entry parameter cannot be captured by the _GuardWrite lambda.
         return FailWrites
             ? throw new InvalidOperationException("L2 write failed")
-            : ((IFactoryCacheStore)_cache).SetEntryAsync(key, in entry, cancellationToken);
+            : base.SetEntryAsync(key, in entry, cancellationToken);
     }
 
-    public ValueTask TryRearmSlidingAsync(
-        string key,
-        TimeSpan slidingExpiration,
-        DateTime physicalExpiresAt,
-        DateTime now,
-        CancellationToken cancellationToken
-    )
-    {
-        return ((IFactoryCacheStore)_cache).TryRearmSlidingAsync(
-            key,
-            slidingExpiration,
-            physicalExpiresAt,
-            now,
-            cancellationToken
-        );
-    }
-
-    public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
-        string key,
-        Func<CancellationToken, ValueTask<T?>> factory,
-        CacheEntryOptions options,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _cache.GetOrAddAsync(key, factory, options, cancellationToken);
-    }
-
-    public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
-        string key,
-        Func<CacheFactoryContext<T>, CancellationToken, ValueTask<CacheFactoryResult<T>>> factory,
-        CacheEntryOptions options,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _cache.GetOrAddAsync(key, factory, options, cancellationToken);
-    }
-
-    public ValueTask<bool> UpsertAsync<T>(
+    public override ValueTask<bool> UpsertAsync<T>(
         string key,
         T? value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
+        where T : default
     {
         UpsertAttempts++;
 
-        return _GuardWrite(() => _cache.UpsertAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.UpsertAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask<bool> UpsertEntryAsync<T>(
-        string key,
-        T? value,
-        CacheEntryOptions options,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _cache.UpsertEntryAsync(key, value, options, cancellationToken);
-    }
-
-    public ValueTask<int> UpsertAllAsync<T>(
+    public override ValueTask<int> UpsertAllAsync<T>(
         IDictionary<string, T> value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.UpsertAllAsync(value, expiration, cancellationToken));
+        return _GuardWrite(() => base.UpsertAllAsync(value, expiration, cancellationToken));
     }
 
-    public ValueTask<bool> TryInsertAsync<T>(
-        string key,
-        T? value,
-        TimeSpan? expiration,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _cache.TryInsertAsync(key, value, expiration, cancellationToken);
-    }
-
-    public ValueTask<bool> TryReplaceAsync<T>(
-        string key,
-        T? value,
-        TimeSpan? expiration,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _cache.TryReplaceAsync(key, value, expiration, cancellationToken);
-    }
-
-    public ValueTask<bool> TryReplaceIfEqualAsync<T>(
+    public override ValueTask<bool> TryReplaceIfEqualAsync<T>(
         string key,
         T? expected,
         T? value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
+        where T : default
     {
-        return _GuardWrite(() => _cache.TryReplaceIfEqualAsync(key, expected, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.TryReplaceIfEqualAsync(key, expected, value, expiration, cancellationToken));
     }
 
-    public ValueTask<double> IncrementAsync(
+    public override ValueTask<double> IncrementAsync(
         string key,
         double amount,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.IncrementAsync(key, amount, expiration, cancellationToken));
+        return _GuardWrite(() => base.IncrementAsync(key, amount, expiration, cancellationToken));
     }
 
-    public ValueTask<long> IncrementAsync(
+    public override ValueTask<long> IncrementAsync(
         string key,
         long amount,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.IncrementAsync(key, amount, expiration, cancellationToken));
+        return _GuardWrite(() => base.IncrementAsync(key, amount, expiration, cancellationToken));
     }
 
-    public ValueTask<double> SetIfHigherAsync(
+    public override ValueTask<double> SetIfHigherAsync(
         string key,
         double value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetIfHigherAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetIfHigherAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask<long> SetIfHigherAsync(
+    public override ValueTask<long> SetIfHigherAsync(
         string key,
         long value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetIfHigherAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetIfHigherAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask<double> SetIfLowerAsync(
+    public override ValueTask<double> SetIfLowerAsync(
         string key,
         double value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetIfLowerAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetIfLowerAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask<long> SetIfLowerAsync(
+    public override ValueTask<long> SetIfLowerAsync(
         string key,
         long value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetIfLowerAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetIfLowerAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask<long> SetAddAsync<T>(
+    public override ValueTask<long> SetAddAsync<T>(
         string key,
         IEnumerable<T> value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetAddAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetAddAsync(key, value, expiration, cancellationToken));
     }
 
-    public async ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
+    public override async ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
         IEnumerable<string> cacheKeys,
         CancellationToken cancellationToken = default
     )
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await _cache.GetAllAsync<T>(cacheKeys, cancellationToken);
+        return await base.GetAllAsync<T>(cacheKeys, cancellationToken);
     }
 
-    public async ValueTask<CacheValueWithExpiration<T>> GetWithExpirationAsync<T>(
+    public override async ValueTask<CacheValueWithExpiration<T>> GetWithExpirationAsync<T>(
         string key,
         CancellationToken cancellationToken = default
     )
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        var value = await _cache.GetAsync<T>(key, cancellationToken).ConfigureAwait(false);
-
-        if (!value.HasValue)
-        {
-            return new CacheValueWithExpiration<T>(CacheValue<T>.NoValue, null);
-        }
-
-        var expiration = await _cache.GetExpirationAsync(key, cancellationToken).ConfigureAwait(false);
-        return new CacheValueWithExpiration<T>(value, expiration);
+        return await base.GetWithExpirationAsync<T>(key, cancellationToken);
     }
 
-    public async ValueTask<IDictionary<string, CacheValueWithExpiration<T>>> GetAllWithExpirationAsync<T>(
+    public override async ValueTask<IDictionary<string, CacheValueWithExpiration<T>>> GetAllWithExpirationAsync<T>(
         IEnumerable<string> cacheKeys,
         CancellationToken cancellationToken = default
     )
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        var values = await _cache.GetAllAsync<T>(cacheKeys, cancellationToken).ConfigureAwait(false);
-        var result = new Dictionary<string, CacheValueWithExpiration<T>>(values.Count, StringComparer.Ordinal);
-
-        foreach (var (key, value) in values)
-        {
-            if (!value.HasValue)
-            {
-                continue;
-            }
-
-            var expiration = await _cache.GetExpirationAsync(key, cancellationToken).ConfigureAwait(false);
-            result[key] = new CacheValueWithExpiration<T>(value, expiration);
-        }
-
-        return result;
+        return await base.GetAllWithExpirationAsync<T>(cacheKeys, cancellationToken);
     }
 
-    public ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
-        string prefix,
+    public override async ValueTask<CacheValue<T>> GetAsync<T>(
+        string key,
         CancellationToken cancellationToken = default
     )
     {
-        return _cache.GetByPrefixAsync<T>(prefix, cancellationToken);
+        await _WaitReadGateAsync(cancellationToken);
+
+        return await base.GetAsync<T>(key, cancellationToken);
     }
 
-    public ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
-        string prefix,
+    public override async ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default)
+    {
+        await _WaitReadGateAsync(cancellationToken);
+
+        return await base.ExistsAsync(key, cancellationToken);
+    }
+
+    public override async ValueTask<TimeSpan?> GetExpirationAsync(
+        string key,
         CancellationToken cancellationToken = default
     )
     {
-        return _cache.GetAllKeysByPrefixAsync(prefix, cancellationToken);
-    }
-
-    public async ValueTask<CacheValue<T>> GetAsync<T>(string key, CancellationToken cancellationToken = default)
-    {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await _cache.GetAsync<T>(key, cancellationToken);
+        return await base.GetExpirationAsync(key, cancellationToken);
     }
 
-    public ValueTask<long> GetCountAsync(string prefix = "", CancellationToken cancellationToken = default)
-    {
-        return _cache.GetCountAsync(prefix, cancellationToken);
-    }
-
-    public async ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default)
-    {
-        await _WaitReadGateAsync(cancellationToken);
-
-        return await _cache.ExistsAsync(key, cancellationToken);
-    }
-
-    public async ValueTask<TimeSpan?> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
-    {
-        await _WaitReadGateAsync(cancellationToken);
-
-        return await _cache.GetExpirationAsync(key, cancellationToken);
-    }
-
-    public async ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
+    public override async ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
         string key,
         int pageIndex = 1,
         int pageSize = 100,
@@ -372,20 +269,20 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await _cache.GetSetAsync<T>(key, pageIndex, pageSize, cancellationToken);
+        return await base.GetSetAsync<T>(key, pageIndex, pageSize, cancellationToken);
     }
 
-    public async ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
+    public override async ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
         string key,
         CancellationToken cancellationToken = default
     )
     {
         await _WaitReadGateAsync(cancellationToken);
 
-        return await _cache.GetAllSetMembersAsync<T>(key, cancellationToken);
+        return await base.GetAllSetMembersAsync<T>(key, cancellationToken);
     }
 
-    public async ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default)
+    public override async ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default)
     {
         await _WaitReadGateAsync(cancellationToken);
 
@@ -394,103 +291,99 @@ internal sealed class TogglableRemoteCache(TimeProvider timeProvider)
             throw new InvalidOperationException("L2 refresh failed");
         }
 
-        await _cache.RefreshAsync(key, cancellationToken);
+        await base.RefreshAsync(key, cancellationToken);
     }
 
-    public ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
+    public override ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         RemoveAttempts++;
 
-        return _GuardWrite(() => _cache.RemoveAsync(key, cancellationToken));
+        return _GuardWrite(() => base.RemoveAsync(key, cancellationToken));
     }
 
-    public ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default)
+    public override ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default)
     {
         RemoveAttempts++;
 
-        return _GuardWrite(() => _cache.ExpireAsync(key, cancellationToken));
+        return _GuardWrite(() => base.ExpireAsync(key, cancellationToken));
     }
 
-    public ValueTask<bool> RemoveIfEqualAsync<T>(string key, T? expected, CancellationToken cancellationToken = default)
+    public override ValueTask<int> RemoveAllAsync(
+        IEnumerable<string> cacheKeys,
+        CancellationToken cancellationToken = default
+    )
     {
-        return _cache.RemoveIfEqualAsync(key, expected, cancellationToken);
+        return _GuardWrite(() => base.RemoveAllAsync(cacheKeys, cancellationToken));
     }
 
-    public ValueTask<int> RemoveAllAsync(IEnumerable<string> cacheKeys, CancellationToken cancellationToken = default)
+    public override ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
-        return _GuardWrite(() => _cache.RemoveAllAsync(cacheKeys, cancellationToken));
+        return _GuardWrite(() => base.RemoveByPrefixAsync(prefix, cancellationToken));
     }
 
-    public ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
+    public override ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default)
     {
-        return _GuardWrite(() => _cache.RemoveByPrefixAsync(prefix, cancellationToken));
+        return _GuardMarkerBump(() => base.RemoveByTagAsync(tag, cancellationToken));
     }
 
-    public ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default)
+    public override ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
-        return _GuardMarkerBump(() => _cache.RemoveByTagAsync(tag, cancellationToken));
+        return _GuardMarkerBump(() => base.ClearAsync(cancellationToken));
     }
 
-    public ValueTask ClearAsync(CancellationToken cancellationToken = default)
-    {
-        return _GuardMarkerBump(() => _cache.ClearAsync(cancellationToken));
-    }
-
-    public ValueTask<long> SetRemoveAsync<T>(
+    public override ValueTask<long> SetRemoveAsync<T>(
         string key,
         IEnumerable<T> value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardWrite(() => _cache.SetRemoveAsync(key, value, expiration, cancellationToken));
+        return _GuardWrite(() => base.SetRemoveAsync(key, value, expiration, cancellationToken));
     }
 
-    public ValueTask FlushAsync(CancellationToken cancellationToken = default)
+    public override ValueTask FlushAsync(CancellationToken cancellationToken = default)
     {
-        return _GuardMarkerBump(() => _cache.FlushAsync(cancellationToken));
+        return _GuardMarkerBump(() => base.FlushAsync(cancellationToken));
     }
 
-    // ISeedableTagMarkerCache: a seedable L2 so the Hybrid uses the timestamped marker-write path. Seed* delegate
-    // to the inner cache's local marker state; Write* are the durable writes and honor FailMarkerBumps.
-    public void SeedTagMarker(string tag, DateTimeOffset invalidatedAt)
+    // ISeedableTagMarkerCache: Seed* delegate to the inner cache's local marker state; Write* honor FailMarkerBumps.
+    public override void SeedTagMarker(string tag, DateTimeOffset invalidatedAt)
     {
-        _cache.SeedTagMarker(tag, invalidatedAt);
+        Inner.SeedTagMarker(tag, invalidatedAt);
     }
 
-    public void SeedClearMarker(DateTimeOffset invalidatedAt)
+    public override void SeedClearMarker(DateTimeOffset invalidatedAt)
     {
-        _cache.SeedClearMarker(invalidatedAt);
+        Inner.SeedClearMarker(invalidatedAt);
     }
 
-    public void SeedRemoveMarker(DateTimeOffset invalidatedAt)
+    public override void SeedRemoveMarker(DateTimeOffset invalidatedAt)
     {
-        _cache.SeedRemoveMarker(invalidatedAt);
+        Inner.SeedRemoveMarker(invalidatedAt);
     }
 
-    public ValueTask WriteTagMarkerAsync(
+    public override ValueTask WriteTagMarkerAsync(
         string tag,
         DateTimeOffset invalidatedAt,
         CancellationToken cancellationToken = default
     )
     {
-        return _GuardMarkerBump(() => _cache.WriteTagMarkerAsync(tag, invalidatedAt, cancellationToken));
+        return _GuardMarkerBump(() => base.WriteTagMarkerAsync(tag, invalidatedAt, cancellationToken));
     }
 
-    public ValueTask WriteClearMarkerAsync(DateTimeOffset invalidatedAt, CancellationToken cancellationToken = default)
+    public override ValueTask WriteClearMarkerAsync(
+        DateTimeOffset invalidatedAt,
+        CancellationToken cancellationToken = default
+    )
     {
-        return _GuardMarkerBump(() => _cache.WriteClearMarkerAsync(invalidatedAt, cancellationToken));
+        return _GuardMarkerBump(() => base.WriteClearMarkerAsync(invalidatedAt, cancellationToken));
     }
 
-    // Inner InMemoryCache has no logical remove marker (FlushAsync wipes physically), so model a durable remove on
-    // this InMemory-backed L2 stand-in as a physical flush of the inner cache.
-    public ValueTask WriteRemoveMarkerAsync(DateTimeOffset invalidatedAt, CancellationToken cancellationToken = default)
+    public override ValueTask WriteRemoveMarkerAsync(
+        DateTimeOffset invalidatedAt,
+        CancellationToken cancellationToken = default
+    )
     {
-        return _GuardMarkerBump(() => _cache.FlushAsync(cancellationToken));
-    }
-
-    public void Dispose()
-    {
-        _cache.Dispose();
+        return _GuardMarkerBump(() => base.WriteRemoveMarkerAsync(invalidatedAt, cancellationToken));
     }
 }

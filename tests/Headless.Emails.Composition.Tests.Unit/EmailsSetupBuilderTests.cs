@@ -11,14 +11,8 @@ public sealed class EmailsSetupBuilderTests
     [Fact]
     public void should_allow_setup_with_no_default_and_register_provider()
     {
-        // given - the default slot is optional (at most one); an empty setup still registers the factory.
-        var services = new ServiceCollection();
+        using var provider = _BuildProvider(static _ => { });
 
-        // when
-        services.AddHeadlessEmails(static _ => { });
-        using var provider = services.BuildServiceProvider();
-
-        // then
         provider.GetService<IEmailSender>().Should().BeNull();
         provider.GetRequiredService<IEmailSenderProvider>().RegisteredNames.Should().BeEmpty();
     }
@@ -26,113 +20,50 @@ public sealed class EmailsSetupBuilderTests
     [Fact]
     public void should_not_register_default_email_sender_when_named_only_setup()
     {
-        // given
-        var services = new ServiceCollection();
-
-        // when
-        services.AddHeadlessEmails(static setup =>
+        using var provider = _BuildProvider(static setup =>
             setup.AddNamed("sink", static instance => instance.UseDevelopment("out.txt"))
         );
-        using var provider = services.BuildServiceProvider();
 
-        // then - the named instance resolves while the unkeyed default stays unregistered.
         provider.GetService<IEmailSender>().Should().BeNull();
         provider.GetRequiredService<IEmailSenderProvider>().GetSender("sink").Should().BeOfType<DevEmailSender>();
     }
 
     [Fact]
-    public void should_reject_setup_when_multiple_default_providers_are_configured()
+    public void should_register_single_default_sender_and_singleton_provider()
     {
-        // given
-        var services = new ServiceCollection();
+        using var provider = _BuildProvider(static setup => setup.UseNoop());
 
-        // when
-        var action = () =>
-            services.AddHeadlessEmails(static setup =>
-            {
-                setup.UseNoop();
-                setup.UseDevelopment("emails.txt");
-            });
-
-        // then
-        action
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*at most one default*")
-            .WithMessage("*AddNamed*");
-    }
-
-    [Fact]
-    public void should_resolve_single_default_email_sender_when_one_provider_is_configured()
-    {
-        // given
-        var services = new ServiceCollection();
-
-        // when
-        services.AddHeadlessEmails(static setup => setup.UseNoop());
-        using var provider = services.BuildServiceProvider();
-
-        // then
         provider.GetServices<IEmailSender>().Should().ContainSingle().Which.Should().BeOfType<NoopEmailSender>();
-    }
-
-    [Fact]
-    public void should_reject_repeated_registration_on_same_service_collection()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddHeadlessEmails(static setup => setup.UseNoop());
-
-        // when
-        var action = () => services.AddHeadlessEmails(static setup => setup.UseNoop());
-
-        // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*already called on this service collection*");
-    }
-
-    [Fact]
-    public void should_reject_repeated_registration_even_when_first_call_registered_named_instances()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddHeadlessEmails(static setup =>
-        {
-            setup.UseNoop();
-            setup.AddNamed("sink", static instance => instance.UseDevelopment("out.txt"));
-        });
-
-        // when
-        var action = () => services.AddHeadlessEmails(static setup => setup.UseNoop());
-
-        // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*already called on this service collection*");
-    }
-
-    [Fact]
-    public void should_register_email_sender_provider_as_singleton_when_default_is_configured()
-    {
-        // given
-        var services = new ServiceCollection();
-
-        // when
-        services.AddHeadlessEmails(static setup => setup.UseNoop());
-        using var provider = services.BuildServiceProvider();
-
-        // then
         var first = provider.GetRequiredService<IEmailSenderProvider>();
-        var second = provider.GetRequiredService<IEmailSenderProvider>();
-        first.Should().BeSameAs(second);
+        first.Should().BeSameAs(provider.GetRequiredService<IEmailSenderProvider>());
         first.GetSenderOrNull("anything").Should().BeNull();
     }
 
-    [Fact]
-    public async Task should_be_reachable_via_email_sender_provider_when_named_keyed_registration()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_reject_repeated_registration_on_same_service_collection(bool withNamed)
     {
-        // given - the instance-scoped Use* overloads land per provider; this exercises the
-        // provider-agnostic slot mechanics directly through RegisterProvider, mirroring Caching.
-        var namedSender = Substitute.For<IEmailSender>();
         var services = new ServiceCollection();
         services.AddHeadlessEmails(setup =>
+        {
+            setup.UseNoop();
+            if (withNamed)
+            {
+                setup.AddNamed("sink", static instance => instance.UseDevelopment("out.txt"));
+            }
+        });
+
+        var action = () => services.AddHeadlessEmails(static setup => setup.UseNoop());
+
+        action.Should().Throw<InvalidOperationException>().WithMessage("*already called on this service collection*");
+    }
+
+    [Fact]
+    public void should_be_reachable_via_email_sender_provider_when_named_keyed_registration()
+    {
+        var namedSender = Substitute.For<IEmailSender>();
+        using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
             setup.AddNamed(
@@ -144,88 +75,83 @@ public sealed class EmailsSetupBuilderTests
                 }
             );
         });
-        await using var provider = services.BuildServiceProvider();
 
-        // when
         var senderProvider = provider.GetRequiredService<IEmailSenderProvider>();
-
-        // then
         senderProvider.GetSender("marketing").Should().BeSameAs(namedSender);
         provider.GetRequiredKeyedService<IEmailSender>("marketing").Should().BeSameAs(namedSender);
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<NoopEmailSender>();
     }
 
-    [Fact]
-    public void should_reject_zero_providers_when_add_named()
+    [Theory]
+    [InlineData("multiple-defaults", "*at most one default*", "*AddNamed*")]
+    [InlineData("named-zero", "*'marketing' requires exactly one provider*UseAzure*", null)]
+    [InlineData("named-multiple", "*Multiple providers*'marketing'*", null)]
+    [InlineData("named-duplicate", "*'marketing'*already configured*", null)]
+    public void should_reject_invalid_builder_configuration(
+        string scenario,
+        string expectedMessage,
+        string? extraMessage
+    )
     {
-        // given
         var services = new ServiceCollection();
 
-        // when
-        var action = () => services.AddHeadlessEmails(static setup => setup.AddNamed("marketing", static _ => { }));
-
-        // then
-        action
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*'marketing' requires exactly one provider*UseAzure*");
-    }
-
-    [Fact]
-    public void should_reject_multiple_providers_when_add_named()
-    {
-        // given
-        var services = new ServiceCollection();
-
-        // when
         var action = () =>
-            services.AddHeadlessEmails(static setup =>
-                setup.AddNamed(
-                    "marketing",
-                    static instance =>
-                    {
-                        instance.RegisterProvider(static _ => { });
-                        instance.RegisterProvider(static _ => { });
-                    }
-                )
-            );
+            services.AddHeadlessEmails(setup =>
+            {
+                switch (scenario)
+                {
+                    case "multiple-defaults":
+                        setup.UseNoop();
+                        setup.UseDevelopment("emails.txt");
+                        break;
+                    case "named-zero":
+                        setup.AddNamed("marketing", static _ => { });
+                        break;
+                    case "named-multiple":
+                        setup.AddNamed(
+                            "marketing",
+                            static instance =>
+                            {
+                                instance.RegisterProvider(static _ => { });
+                                instance.RegisterProvider(static _ => { });
+                            }
+                        );
+                        break;
+                    case "named-duplicate":
+                        setup.UseNoop();
+                        setup.AddNamed("marketing", static instance => instance.RegisterProvider(static _ => { }));
+                        setup.AddNamed("marketing", static instance => instance.RegisterProvider(static _ => { }));
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(scenario));
+                }
+            });
 
-        // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*Multiple providers*'marketing'*");
+        var assertion = action.Should().Throw<InvalidOperationException>().WithMessage(expectedMessage);
+        if (extraMessage is not null)
+        {
+            assertion.WithMessage(extraMessage);
+        }
     }
 
     [Fact]
     public void should_reject_whitespace_name_when_add_named()
     {
-        // given
         var services = new ServiceCollection();
 
-        // when
         var action = () =>
             services.AddHeadlessEmails(static setup =>
                 setup.AddNamed(" ", static instance => instance.RegisterProvider(static _ => { }))
             );
 
-        // then
         action.Should().Throw<ArgumentException>();
     }
 
-    [Fact]
-    public void should_reject_duplicate_names_when_add_named()
+    private static ServiceProvider _BuildProvider(Action<HeadlessEmailsSetupBuilder> configure)
     {
-        // given
         var services = new ServiceCollection();
+        services.AddHeadlessEmails(configure);
 
-        // when
-        var action = () =>
-            services.AddHeadlessEmails(static setup =>
-            {
-                setup.UseNoop();
-                setup.AddNamed("marketing", static instance => instance.RegisterProvider(static _ => { }));
-                setup.AddNamed("marketing", static instance => instance.RegisterProvider(static _ => { }));
-            });
-
-        // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*'marketing'*already configured*");
+        return services.BuildServiceProvider();
     }
 }

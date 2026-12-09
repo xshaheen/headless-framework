@@ -351,46 +351,14 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
     }
 }
 
-/// <summary>
-/// Base class for full pub-sub cycle integration tests with DI setup.
-/// Provides complete messaging infrastructure including transport and storage.
-/// </summary>
-/// <remarks>
-/// <para>
-/// This base class sets up a complete messaging system for integration tests:
-/// <list type="bullet">
-/// <item><description>ServiceCollection with logging and messaging services</description></item>
-/// <item><description>Abstract methods for transport and storage configuration</description></item>
-/// <item><description>Full pub-sub lifecycle test scenarios</description></item>
-/// </list>
-/// </para>
-/// <para>
-/// <strong>Usage:</strong>
-/// <code>
-/// public class RabbitMqIntegrationTests : MessagingIntegrationTestsBase
-/// {
-///     protected override void ConfigureTransport(MessagingSetupBuilder setup)
-///     {
-///         setup.UseRabbitMq(r => r.HostName = "localhost");
-///     }
-///
-///     protected override void ConfigureStorage(MessagingSetupBuilder setup)
-///     {
-///         setup.UsePostgreSql("connection-string");
-///     }
-/// }
-/// </code>
-/// </para>
-/// </remarks>
+/// <summary>Base class for full pub-sub cycle integration tests with DI setup (transport + storage).</summary>
 [PublicAPI]
 public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrationHostTestsBase
 {
     public virtual async Task should_publish_and_consume_message_end_to_end()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage
         {
             Id = Guid.NewGuid().ToString(),
@@ -399,13 +367,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         };
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "test-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
-
-        // Allow time for message processing
+        await _PublishDurableAsync(message, "test-message");
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
@@ -427,17 +389,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_invoke_consumer_handler_on_message()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "HandlerInvocationTest" };
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "test-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "test-message");
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
@@ -454,23 +410,16 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_store_received_message_in_storage()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "StorageTest" };
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "test-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "test-message");
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
         received.Should().BeTrue("message should be received before checking storage");
-        var monitoringApi = DataStorage.GetMonitoringApi();
-        monitoringApi.Should().NotBeNull("data storage should provide monitoring API");
+        DataStorage.GetMonitoringApi().Should().NotBeNull("data storage should provide monitoring API");
     }
 
     public virtual async Task should_handle_consumer_exception()
@@ -478,15 +427,10 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         // given
         var failingSubscriber = ServiceProvider.GetRequiredService<FailingTestSubscriber>();
         failingSubscriber.Reset();
-
         var message = new FailingTestMessage { Id = Guid.NewGuid().ToString(), Name = "FailingTest" };
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "failing-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "failing-message");
         var attempted = await failingSubscriber.WaitForAttemptAsync(
             TimeSpan.FromSeconds(10),
             cancellationToken: AbortToken
@@ -500,9 +444,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_process_multiple_messages_concurrently()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         const int messageCount = 10;
         var messages = Enumerable
             .Range(0, messageCount)
@@ -510,15 +452,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
             .ToList();
 
         // when
-        var publishTasks = messages.Select(m =>
-            Publisher.PublishAsync(
-                m,
-                new PublishOptions { MessageName = "test-message", DeliveryMode = DeliveryMode.Durable },
-                AbortToken
-            )
-        );
-        await Task.WhenAll(publishTasks);
-
+        await Task.WhenAll(messages.Select(m => _PublishDurableAsync(m, "test-message")));
         var allReceived = await subscriber.WaitForCountAsync(messageCount, TimeSpan.FromSeconds(30), AbortToken);
 
         // then
@@ -531,15 +465,10 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         // given
         var failingSubscriber = ServiceProvider.GetRequiredService<FailingTestSubscriber>();
         failingSubscriber.Reset();
-
         var message = new FailingTestMessage { Id = Guid.NewGuid().ToString(), Name = "RetryTest" };
 
         // when — wait for at least 2 attempts to prove the message was actually retried
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "failing-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "failing-message");
         var retried = await failingSubscriber.WaitForAttemptAsync(
             TimeSpan.FromSeconds(30),
             minAttempts: 2,
@@ -554,38 +483,24 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_complete_message_lifecycle()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "LifecycleTest" };
 
         // when - publish -> consume -> store -> ack
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions { MessageName = "test-message", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
-        );
-
-        // Wait for message to complete lifecycle
+        await _PublishDurableAsync(message, "test-message");
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
         received.Should().BeTrue("message should complete full lifecycle");
         subscriber.ReceivedMessages.Should().ContainSingle(m => m.Id == message.Id);
-
-        // Verify message was stored
-        var monitoringApi = DataStorage.GetMonitoringApi();
-        monitoringApi.Should().NotBeNull();
+        DataStorage.GetMonitoringApi().Should().NotBeNull();
     }
 
     public virtual async Task should_publish_message_with_headers()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "HeadersTest" };
-
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             { "CustomHeader", "CustomValue" },
@@ -593,16 +508,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         };
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions
-            {
-                MessageName = "test-message",
-                Headers = headers,
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "test-message", headers: headers);
         var received = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
@@ -617,68 +523,44 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_publish_delayed_message()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
-
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "DelayedTest" };
-
         var startTime = DateTimeOffset.UtcNow;
 
         // when
-        await Publisher.PublishAsync(
-            message,
-            new PublishOptions
-            {
-                MessageName = "test-message",
-                Delay = TimeSpan.FromSeconds(2),
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
+        await _PublishDurableAsync(message, "test-message", delay: TimeSpan.FromSeconds(2));
 
         // Message should not be received immediately
-        var immediateCheck = await subscriber.WaitForMessageAsync(TimeSpan.FromMilliseconds(500), AbortToken);
-        immediateCheck.Should().BeFalse("delayed message should not arrive immediately");
+        (await subscriber.WaitForMessageAsync(TimeSpan.FromMilliseconds(500), AbortToken))
+            .Should()
+            .BeFalse("delayed message should not arrive immediately");
 
         // Wait for the delayed message
         var delayedCheck = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
         delayedCheck.Should().BeTrue("delayed message should eventually arrive");
-        var elapsed = DateTimeOffset.UtcNow - startTime;
-        elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(1), "message should be delayed");
+        (DateTimeOffset.UtcNow - startTime)
+            .Should()
+            .BeGreaterThan(TimeSpan.FromSeconds(1), "message should be delayed");
     }
 
     [Fact]
     public virtual Task should_bootstrap_messaging_system()
     {
-        // given, when
-        var isStarted = Bootstrapper.IsStarted;
-
-        // then
-        isStarted.Should().BeTrue("bootstrapper should be started after initialization");
+        // given, when, then
+        Bootstrapper.IsStarted.Should().BeTrue("bootstrapper should be started after initialization");
         return Task.CompletedTask;
     }
 
     public virtual async Task should_publish_callback_response_for_bus_request()
     {
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
-        collector.Clear();
+        var collector = _GetFreshCollector<CallbackResponse>();
         var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.Normal);
 
         // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "callback-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _PublishDurableAsync(request, "callback-request", callbackName: "callback-response");
         var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(15), AbortToken);
 
         // then
@@ -694,24 +576,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_publish_callback_response_for_queue_request()
     {
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
-        collector.Clear();
+        var collector = _GetFreshCollector<CallbackResponse>();
         var requestMessageId = $"queue-callback-{Guid.NewGuid():N}";
         var request = new CallbackQueueRequestMessage(Guid.NewGuid().ToString("N"));
 
         // when
-        await QueuePublisher.EnqueueAsync(
-            request,
-            new QueueOptions
-            {
-                MessageId = requestMessageId,
-                MessageName = "callback-queue-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _EnqueueDurableCallbackAsync(request, requestMessageId, "callback-queue-request", "callback-response");
         var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(15), AbortToken);
 
         // then
@@ -725,11 +595,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         context.Headers[Headers.Intent].Should().Be(nameof(MessageLane.Bus));
         context.Headers[Headers.Type].Should().Be(nameof(CallbackResponse));
 
-        await ServiceProvider.GetRequiredService<TimeProvider>().Delay(TimeSpan.FromMilliseconds(250), AbortToken);
-        var busCallbacks = await _FindStoredCallbacksAsync(requestMessageId, "callback-response", MessageLane.Bus);
-        var queueCallbacks = await _FindStoredCallbacksAsync(requestMessageId, "callback-response", MessageLane.Queue);
-        busCallbacks.Should().ContainSingle("the Queue request must emit exactly one Bus callback");
-        queueCallbacks.Should().BeEmpty("callback delivery remains on Bus even when the request originated on Queue");
+        await _AssertOnlyBusStoredCallbackAsync(
+            requestMessageId,
+            "callback-response",
+            "the Queue request must emit exactly one Bus callback",
+            "callback delivery remains on Bus even when the request originated on Queue"
+        );
     }
 
     [Fact]
@@ -741,26 +612,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         );
 
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<ConcreteCallbackResponse>>();
+        var collector = _GetFreshCollector<ConcreteCallbackResponse>();
         var recorder = ServiceProvider.GetRequiredService<CallbackPublishRecorder<ICallbackResponseContract>>();
-        collector.Clear();
         recorder.Clear();
         var requestMessageId = $"declared-contract-{Guid.NewGuid():N}";
         var request = new CallbackQueueRequestMessage(Guid.NewGuid().ToString("N"), ReturnDeclaredContract: true);
 
         // when
-        await QueuePublisher.EnqueueAsync(
+        await _EnqueueDurableCallbackAsync(
             request,
-            new QueueOptions
-            {
-                MessageId = requestMessageId,
-                MessageName = "callback-queue-request",
-                CallbackName = "callback-contract-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
+            requestMessageId,
+            "callback-queue-request",
+            "callback-contract-response"
         );
-
         var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(15), AbortToken);
 
         // then
@@ -779,19 +643,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         snapshot.Content.Should().BeOfType<ConcreteCallbackResponse>();
         snapshot.Lane.Should().Be(MessageLane.Bus);
 
-        await ServiceProvider.GetRequiredService<TimeProvider>().Delay(TimeSpan.FromMilliseconds(250), AbortToken);
-        var busCallbacks = await _FindStoredCallbacksAsync(
-            requestMessageId,
-            "callback-contract-response",
-            MessageLane.Bus
-        );
-        var queueCallbacks = await _FindStoredCallbacksAsync(
-            requestMessageId,
-            "callback-contract-response",
-            MessageLane.Queue
-        );
-        busCallbacks.Should().ContainSingle();
-        queueCallbacks.Should().BeEmpty();
+        await _AssertOnlyBusStoredCallbackAsync(requestMessageId, "callback-contract-response");
     }
 
     public virtual async Task should_publish_typed_null_callback_response()
@@ -803,18 +655,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.TypedNull);
 
         // when
-        await Publisher.PublishAsync(
+        await _PublishDurableAsync(
             request,
-            new PublishOptions
-            {
-                MessageId = requestMessageId,
-                MessageName = "callback-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
+            "callback-request",
+            callbackName: "callback-response",
+            messageId: requestMessageId
         );
-
         var callback = await _WaitForStoredCallbackAsync(requestMessageId, TimeSpan.FromSeconds(20));
 
         // then
@@ -840,18 +686,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.HeadersOnly);
 
         // when
-        await Publisher.PublishAsync(
+        await _PublishDurableAsync(
             request,
-            new PublishOptions
-            {
-                MessageId = requestMessageId,
-                MessageName = "callback-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
+            "callback-request",
+            callbackName: "callback-response",
+            messageId: requestMessageId
         );
-
         var callback = await _WaitForStoredCallbackAsync(requestMessageId, TimeSpan.FromSeconds(20));
 
         // then
@@ -865,24 +705,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_rewrite_callback_when_response_is_set()
     {
         // given
-        var originalCollector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
-        var rewrittenCollector = ServiceProvider.GetRequiredService<MessageCollector<RewrittenCallbackResponse>>();
-        originalCollector.Clear();
-        rewrittenCollector.Clear();
+        var originalCollector = _GetFreshCollector<CallbackResponse>();
+        var rewrittenCollector = _GetFreshCollector<RewrittenCallbackResponse>();
         var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.Rewrite);
 
         // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "callback-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _PublishDurableAsync(request, "callback-request", callbackName: "callback-response");
         var rewrittenReceived = await rewrittenCollector.WaitForCountAsync(1, TimeSpan.FromSeconds(15), AbortToken);
         var originalReceived = await originalCollector.WaitForCountAsync(1, TimeSpan.FromSeconds(1), AbortToken);
 
@@ -892,84 +720,28 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         rewrittenCollector.ReceivedMessages.Should().ContainSingle(message => message.RequestId == request.Id);
     }
 
-    public virtual async Task should_remove_callback_even_when_response_is_set()
-    {
-        // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
-        var requestConsumer = ServiceProvider.GetRequiredService<CallbackRequestConsumer>();
-        collector.Clear();
-        requestConsumer.Reset();
-        var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.Remove);
-
-        // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "callback-request",
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
+    public virtual Task should_remove_callback_even_when_response_is_set() =>
+        _AssertCallbackSuppressedAsync(
+            CallbackRequestMode.Remove,
+            callbackName: "callback-response",
+            "SuppressResponse should suppress response publication"
         );
 
-        // Gate the absence poll on the request consumer actually running, so the negative assertion below
-        // only runs after the consumer body has executed RemoveCallback.
-        var consumerRan = await requestConsumer.WaitForAttemptAsync(TimeSpan.FromSeconds(20), AbortToken);
-        consumerRan.Should().BeTrue("the request consumer should run before asserting the callback is absent");
-
-        var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(2), AbortToken);
-
-        // then
-        received.Should().BeFalse("SuppressResponse should suppress response publication");
-    }
-
-    public virtual async Task should_drop_set_response_when_callback_name_is_absent()
-    {
-        // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
-        var requestConsumer = ServiceProvider.GetRequiredService<CallbackRequestConsumer>();
-        collector.Clear();
-        requestConsumer.Reset();
-        var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), CallbackRequestMode.Normal);
-
-        // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions { MessageName = "callback-request", DeliveryMode = DeliveryMode.Durable },
-            AbortToken
+    public virtual Task should_drop_set_response_when_callback_name_is_absent() =>
+        _AssertCallbackSuppressedAsync(
+            CallbackRequestMode.Normal,
+            callbackName: null,
+            "responses without callback names are captured but not published"
         );
-
-        // Gate the absence poll on the request consumer actually running, so the negative assertion below
-        // only runs after the consumer body has executed SetResponse (with no callback name present).
-        var consumerRan = await requestConsumer.WaitForAttemptAsync(TimeSpan.FromSeconds(20), AbortToken);
-        consumerRan.Should().BeTrue("the request consumer should run before asserting the callback is absent");
-
-        var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(2), AbortToken);
-
-        // then
-        received.Should().BeFalse("responses without callback names are captured but not published");
-    }
 
     public virtual async Task should_publish_one_callback_response_per_fanout_subscriber()
     {
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<FanOutResponse>>();
-        collector.Clear();
+        var collector = _GetFreshCollector<FanOutResponse>();
         var request = new FanOutRequestMessage(Guid.NewGuid().ToString("N"));
 
         // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "fanout-request",
-                CallbackName = "fanout-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _PublishDurableAsync(request, "fanout-request", callbackName: "fanout-response");
         var received = await collector.WaitForCountAsync(2, TimeSpan.FromSeconds(20), AbortToken);
 
         // then
@@ -980,24 +752,12 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_isolate_callback_controls_between_fanout_subscribers()
     {
         // given
-        var originalCollector = ServiceProvider.GetRequiredService<MessageCollector<IsolationKeepResponse>>();
-        var rewrittenCollector = ServiceProvider.GetRequiredService<MessageCollector<IsolationRewriteResponse>>();
-        originalCollector.Clear();
-        rewrittenCollector.Clear();
+        var originalCollector = _GetFreshCollector<IsolationKeepResponse>();
+        var rewrittenCollector = _GetFreshCollector<IsolationRewriteResponse>();
         var request = new IsolationRequestMessage(Guid.NewGuid().ToString("N"));
 
         // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "isolation-request",
-                CallbackName = "isolation-callback",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _PublishDurableAsync(request, "isolation-request", callbackName: "isolation-callback");
         var originalReceived = await originalCollector.WaitForCountAsync(1, TimeSpan.FromSeconds(20), AbortToken);
         var rewrittenReceived = await rewrittenCollector.WaitForCountAsync(1, TimeSpan.FromSeconds(20), AbortToken);
 
@@ -1011,22 +771,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_chain_callback_when_response_sets_next_callback_header()
     {
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<ChainFinalResponse>>();
-        collector.Clear();
+        var collector = _GetFreshCollector<ChainFinalResponse>();
         var request = new ChainRequestMessage(Guid.NewGuid().ToString("N"));
 
         // when
-        await Publisher.PublishAsync(
-            request,
-            new PublishOptions
-            {
-                MessageName = "chain-request",
-                CallbackName = "chain-intermediate-callback",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
-        );
-
+        await _PublishDurableAsync(request, "chain-request", callbackName: "chain-intermediate-callback");
         var received = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(20), AbortToken);
 
         // then
@@ -1039,26 +788,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_fail_consume_when_callback_response_cannot_serialize()
     {
         // given
-        var collector = ServiceProvider.GetRequiredService<MessageCollector<CallbackResponse>>();
+        var collector = _GetFreshCollector<CallbackResponse>();
         var failingConsumer = ServiceProvider.GetRequiredService<CallbackFailureRequestConsumer>();
-        collector.Clear();
         failingConsumer.Reset();
         var requestId = Guid.NewGuid().ToString("N");
         var messageId = $"callback-failure-{requestId}";
 
         // when
-        await Publisher.PublishAsync(
+        await _PublishDurableAsync(
             new CallbackFailureRequestMessage(requestId),
-            new PublishOptions
-            {
-                MessageName = "callback-failure-request",
-                MessageId = messageId,
-                CallbackName = "callback-response",
-                DeliveryMode = DeliveryMode.Durable,
-            },
-            AbortToken
+            "callback-failure-request",
+            callbackName: "callback-response",
+            messageId: messageId
         );
-
         var attempted = await failingConsumer.WaitForAttemptAsync(TimeSpan.FromSeconds(15), AbortToken);
         var callbackReceived = await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(2), AbortToken);
 
@@ -1104,8 +846,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_deliver_a_message_published_in_a_committed_unit_of_work_once()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "CommittedUnit" };
         await using var connection = CreateStorageConnection();
         await connection.OpenAsync(AbortToken);
@@ -1137,8 +878,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_never_deliver_a_message_published_in_a_rolled_back_unit_of_work()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
+        var subscriber = _GetFreshSubscriber();
         var rolledBack = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "RolledBackUnit" };
         var sentinel = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "AfterRollback" };
         PublishReceipt receipt;
@@ -1221,8 +961,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_run_the_handler_once_when_the_broker_delivers_a_message_twice()
     {
         // given — two direct sends under one message ID reach the broker as two deliveries, past any outbox
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
+        var subscriber = _GetFreshSubscriber();
         var duplicateId = $"duplicate-{Guid.NewGuid():N}";
         var duplicate = new TestMessage { Id = duplicateId, Name = "Duplicate" };
         var sentinel = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "AfterDuplicate" };
@@ -1251,8 +990,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     public virtual async Task should_deliver_a_row_written_while_the_broker_is_unreachable_once_it_returns()
     {
         // given
-        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
-        subscriber.Clear();
+        var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "DuringOutage" };
         var messageId = $"outage-{message.Id}";
         bool receivedDuringOutage;
@@ -1420,6 +1158,88 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         Func<MessageView, bool> predicate
     ) => _WaitForRowAsync(MessageType.Publish, messageName, messageId, predicate);
 
+    private TestSubscriber _GetFreshSubscriber()
+    {
+        var subscriber = ServiceProvider.GetRequiredService<TestSubscriber>();
+        subscriber.Clear();
+        return subscriber;
+    }
+
+    private MessageCollector<T> _GetFreshCollector<T>()
+        where T : class
+    {
+        var collector = ServiceProvider.GetRequiredService<MessageCollector<T>>();
+        collector.Clear();
+        return collector;
+    }
+
+    private Task _PublishDurableAsync<T>(
+        T message,
+        string messageName,
+        string? callbackName = null,
+        string? messageId = null,
+        IDictionary<string, string?>? headers = null,
+        TimeSpan? delay = null
+    )
+        where T : class =>
+        Publisher.PublishAsync(
+            message,
+            new PublishOptions
+            {
+                MessageName = messageName,
+                CallbackName = callbackName,
+                MessageId = messageId,
+                Headers = headers,
+                Delay = delay,
+                DeliveryMode = DeliveryMode.Durable,
+            },
+            AbortToken
+        );
+
+    private Task _EnqueueDurableCallbackAsync<T>(T message, string messageId, string messageName, string callbackName)
+        where T : class =>
+        QueuePublisher.EnqueueAsync(
+            message,
+            new QueueOptions
+            {
+                MessageId = messageId,
+                MessageName = messageName,
+                CallbackName = callbackName,
+                DeliveryMode = DeliveryMode.Durable,
+            },
+            AbortToken
+        );
+
+    private async Task _AssertCallbackSuppressedAsync(CallbackRequestMode mode, string? callbackName, string because)
+    {
+        var collector = _GetFreshCollector<CallbackResponse>();
+        var requestConsumer = ServiceProvider.GetRequiredService<CallbackRequestConsumer>();
+        requestConsumer.Reset();
+        var request = new CallbackRequestMessage(Guid.NewGuid().ToString("N"), mode);
+
+        await _PublishDurableAsync(request, "callback-request", callbackName: callbackName);
+
+        // Gate the absence poll on the request consumer actually running before asserting no callback arrived.
+        (await requestConsumer.WaitForAttemptAsync(TimeSpan.FromSeconds(20), AbortToken))
+            .Should()
+            .BeTrue("the request consumer should run before asserting the callback is absent");
+        (await collector.WaitForCountAsync(1, TimeSpan.FromSeconds(2), AbortToken)).Should().BeFalse(because);
+    }
+
+    private async Task _AssertOnlyBusStoredCallbackAsync(
+        string requestMessageId,
+        string callbackName,
+        string busBecause = "",
+        string queueBecause = ""
+    )
+    {
+        await ServiceProvider.GetRequiredService<TimeProvider>().Delay(TimeSpan.FromMilliseconds(250), AbortToken);
+        var busCallbacks = await _FindStoredCallbacksAsync(requestMessageId, callbackName, MessageLane.Bus);
+        var queueCallbacks = await _FindStoredCallbacksAsync(requestMessageId, callbackName, MessageLane.Queue);
+        busCallbacks.Should().ContainSingle(busBecause);
+        queueCallbacks.Should().BeEmpty(queueBecause);
+    }
+
     private async Task<MessageView?> _WaitForRowAsync(
         MessageType messageType,
         string messageName,
@@ -1427,30 +1247,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         Func<MessageView, bool> predicate
     )
     {
-        var monitoringApi = DataStorage.GetMonitoringApi();
         var timeProvider = ServiceProvider.GetRequiredService<TimeProvider>();
         var deadline = timeProvider.GetUtcNow() + _DeliveryTimeout;
 
         while (timeProvider.GetUtcNow() < deadline)
         {
-            var page = await monitoringApi.GetMessagesAsync(
-                new MessageQuery
-                {
-                    MessageType = messageType,
-                    Name = ResolveMessageName(messageName),
-                    CurrentPage = 0,
-                    PageSize = 100,
-                },
+            var items = await _QuerySinglePageAsync(
+                new MessageQuery { MessageType = messageType, Name = ResolveMessageName(messageName) },
+                "MessageId filtering is in-memory; rows beyond one page risk truncation",
                 AbortToken
             );
-
-            page.TotalItems.Should()
-                .BeLessThan(100, "MessageId filtering is in-memory; rows beyond one page risk truncation");
-
-            var row = page.Items.FirstOrDefault(item =>
+            var row = items.FirstOrDefault(item =>
                 string.Equals(item.MessageId, messageId, StringComparison.Ordinal) && predicate(item)
             );
-
             if (row is not null)
             {
                 return row;
@@ -1472,21 +1281,16 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
 
         while (timeProvider.GetUtcNow() < deadline)
         {
-            var page = await monitoringApi.GetMessagesAsync(
+            var items = await _QuerySinglePageAsync(
                 new MessageQuery
                 {
                     MessageType = MessageType.Subscribe,
                     Name = ResolveMessageName("callback-response"),
-                    CurrentPage = 0,
-                    PageSize = 100,
                 },
+                "callback correlation filtering is in-memory; rows beyond one page risk truncation",
                 AbortToken
             );
-
-            page.TotalItems.Should()
-                .BeLessThan(100, "callback correlation filtering is in-memory; rows beyond one page risk truncation");
-
-            foreach (var candidate in page.Items)
+            foreach (var candidate in items)
             {
                 var stored = await monitoringApi.GetReceivedMessageAsync(candidate.StorageId, AbortToken);
                 if (
@@ -1512,23 +1316,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     )
     {
         var monitoringApi = DataStorage.GetMonitoringApi();
-        var page = await monitoringApi.GetMessagesAsync(
+        var items = await _QuerySinglePageAsync(
             new MessageQuery
             {
                 MessageType = MessageType.Publish,
                 Name = ResolveMessageName(callbackName),
                 Lane = lane,
-                CurrentPage = 0,
-                PageSize = 100,
             },
+            "callback correlation filtering is in-memory; rows beyond one page risk truncation",
             AbortToken
         );
 
-        page.TotalItems.Should()
-            .BeLessThan(100, "callback correlation filtering is in-memory; rows beyond one page risk truncation");
-
-        var matches = new List<MediumMessage>();
-        foreach (var candidate in page.Items)
+        List<MediumMessage> matches = [];
+        foreach (var candidate in items)
         {
             var stored = await monitoringApi.GetPublishedMessageAsync(candidate.StorageId, AbortToken);
             if (
@@ -1550,28 +1350,28 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         CancellationToken cancellationToken
     )
     {
+        var items = await _QuerySinglePageAsync(
+            new MessageQuery { MessageType = MessageType.Subscribe, StatusName = statusName },
+            "MessageId filtering is in-memory; rows beyond one page risk silent truncation",
+            cancellationToken
+        );
+        return items.Where(message => string.Equals(message.MessageId, messageId, StringComparison.Ordinal)).ToArray();
+    }
+
+    private async Task<IReadOnlyList<MessageView>> _QuerySinglePageAsync(
+        MessageQuery query,
+        string truncationReason,
+        CancellationToken cancellationToken
+    )
+    {
+        query.CurrentPage = 0;
+        query.PageSize = 100;
         var page = await DataStorage
             .GetMonitoringApi()
-            .GetMessagesAsync(
-                new MessageQuery
-                {
-                    MessageType = MessageType.Subscribe,
-                    StatusName = statusName,
-                    CurrentPage = 0,
-                    PageSize = 100,
-                },
-                cancellationToken
-            )
+            .GetMessagesAsync(query, cancellationToken)
             .ConfigureAwait(false);
-
-        // MessageQuery has no MessageId predicate, so we page by status and filter in memory. Guard against
-        // silent truncation: if more rows than a page exist, the target could be paged out, yielding a false empty.
-        page.TotalItems.Should()
-            .BeLessThan(100, "MessageId filtering is in-memory; rows beyond one page risk silent truncation");
-
-        return page
-            .Items.Where(message => string.Equals(message.MessageId, messageId, StringComparison.Ordinal))
-            .ToArray();
+        page.TotalItems.Should().BeLessThan(100, truncationReason);
+        return page.Items;
     }
 }
 
@@ -1660,106 +1460,65 @@ public sealed class MessagingIntegrationTestsModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
-        catalog.AddBusConsumer<BacklogConsumer, BacklogMessage>(
-            BacklogConsumerIdentity,
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<BacklogConsumer, BacklogMessage>()
+        _AddBus<BacklogConsumer, BacklogMessage>(catalog, BacklogConsumerIdentity);
+        _AddBus<TerminalFailureConsumer, TerminalFailureMessage>(catalog, TerminalFailureConsumerIdentity);
+        _AddBus<TestSubscriber, TestMessage>(catalog, "tests.integration.test-subscriber");
+        _AddBus<FailingTestSubscriber, FailingTestMessage>(catalog, "tests.integration.failing-subscriber");
+        _AddBus<CallbackRequestConsumer, CallbackRequestMessage>(catalog, "tests.integration.callback-request");
+        _AddBus<CallbackFailureRequestConsumer, CallbackFailureRequestMessage>(
+            catalog,
+            "tests.integration.callback-failure-request"
         );
-        catalog.AddBusConsumer<TerminalFailureConsumer, TerminalFailureMessage>(
-            TerminalFailureConsumerIdentity,
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<TerminalFailureConsumer, TerminalFailureMessage>()
+        AddQueue<CallbackQueueRequestConsumer, CallbackQueueRequestMessage>(
+            catalog,
+            "tests.integration.callback-queue-request"
         );
-        catalog.AddBusConsumer<TestSubscriber, TestMessage>(
-            "tests.integration.test-subscriber",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<TestSubscriber, TestMessage>()
+        _AddBus<FanOutConsumerA, FanOutRequestMessage>(catalog, "tests.integration.fanout-a");
+        _AddBus<FanOutConsumerB, FanOutRequestMessage>(catalog, "tests.integration.fanout-b");
+        _AddBus<IsolationKeepConsumer, IsolationRequestMessage>(catalog, "tests.integration.isolation-keep");
+        _AddBus<IsolationRewriteConsumer, IsolationRequestMessage>(catalog, "tests.integration.isolation-rewrite");
+        _AddBus<ChainRequestConsumer, ChainRequestMessage>(catalog, "tests.integration.chain-request");
+        _AddBus<MessageCollector<CallbackResponse>, CallbackResponse>(catalog, "tests.integration.callback-response");
+        _AddBus<MessageCollector<ConcreteCallbackResponse>, ConcreteCallbackResponse>(
+            catalog,
+            "tests.integration.callback-contract-response"
         );
-        catalog.AddBusConsumer<FailingTestSubscriber, FailingTestMessage>(
-            "tests.integration.failing-subscriber",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<FailingTestSubscriber, FailingTestMessage>()
+        _AddBus<MessageCollector<RewrittenCallbackResponse>, RewrittenCallbackResponse>(
+            catalog,
+            "tests.integration.rewritten-callback-response"
         );
-        catalog.AddBusConsumer<CallbackRequestConsumer, CallbackRequestMessage>(
-            "tests.integration.callback-request",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<CallbackRequestConsumer, CallbackRequestMessage>()
+        _AddBus<MessageCollector<FanOutResponse>, FanOutResponse>(catalog, "tests.integration.fanout-response");
+        _AddBus<MessageCollector<IsolationKeepResponse>, IsolationKeepResponse>(
+            catalog,
+            "tests.integration.isolation-callback"
         );
-        catalog.AddBusConsumer<CallbackFailureRequestConsumer, CallbackFailureRequestMessage>(
-            "tests.integration.callback-failure-request",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<CallbackFailureRequestConsumer, CallbackFailureRequestMessage>()
+        _AddBus<MessageCollector<IsolationRewriteResponse>, IsolationRewriteResponse>(
+            catalog,
+            "tests.integration.isolation-rewritten-callback"
         );
-        catalog.AddQueueConsumer<CallbackQueueRequestConsumer, CallbackQueueRequestMessage>(
-            "tests.integration.callback-queue-request",
-            TestConsumerDispatch.FromServices<CallbackQueueRequestConsumer, CallbackQueueRequestMessage>()
+        _AddBus<ChainIntermediateConsumer, ChainIntermediateResponse>(
+            catalog,
+            "tests.integration.chain-intermediate-callback"
         );
-        catalog.AddBusConsumer<FanOutConsumerA, FanOutRequestMessage>(
-            "tests.integration.fanout-a",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<FanOutConsumerA, FanOutRequestMessage>()
-        );
-        catalog.AddBusConsumer<FanOutConsumerB, FanOutRequestMessage>(
-            "tests.integration.fanout-b",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<FanOutConsumerB, FanOutRequestMessage>()
-        );
-        catalog.AddBusConsumer<IsolationKeepConsumer, IsolationRequestMessage>(
-            "tests.integration.isolation-keep",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<IsolationKeepConsumer, IsolationRequestMessage>()
-        );
-        catalog.AddBusConsumer<IsolationRewriteConsumer, IsolationRequestMessage>(
-            "tests.integration.isolation-rewrite",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<IsolationRewriteConsumer, IsolationRequestMessage>()
-        );
-        catalog.AddBusConsumer<ChainRequestConsumer, ChainRequestMessage>(
-            "tests.integration.chain-request",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<ChainRequestConsumer, ChainRequestMessage>()
-        );
-        catalog.AddBusConsumer<MessageCollector<CallbackResponse>, CallbackResponse>(
-            "tests.integration.callback-response",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<CallbackResponse>, CallbackResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<ConcreteCallbackResponse>, ConcreteCallbackResponse>(
-            "tests.integration.callback-contract-response",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<ConcreteCallbackResponse>, ConcreteCallbackResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<RewrittenCallbackResponse>, RewrittenCallbackResponse>(
-            "tests.integration.rewritten-callback-response",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<RewrittenCallbackResponse>, RewrittenCallbackResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<FanOutResponse>, FanOutResponse>(
-            "tests.integration.fanout-response",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<FanOutResponse>, FanOutResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<IsolationKeepResponse>, IsolationKeepResponse>(
-            "tests.integration.isolation-callback",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<IsolationKeepResponse>, IsolationKeepResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<IsolationRewriteResponse>, IsolationRewriteResponse>(
-            "tests.integration.isolation-rewritten-callback",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<IsolationRewriteResponse>, IsolationRewriteResponse>()
-        );
-        catalog.AddBusConsumer<ChainIntermediateConsumer, ChainIntermediateResponse>(
-            "tests.integration.chain-intermediate-callback",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<ChainIntermediateConsumer, ChainIntermediateResponse>()
-        );
-        catalog.AddBusConsumer<MessageCollector<ChainFinalResponse>, ChainFinalResponse>(
-            "tests.integration.chain-final-callback",
-            everyInstance: false,
-            TestConsumerDispatch.FromServices<MessageCollector<ChainFinalResponse>, ChainFinalResponse>()
+        _AddBus<MessageCollector<ChainFinalResponse>, ChainFinalResponse>(
+            catalog,
+            "tests.integration.chain-final-callback"
         );
     }
+
+    private static void _AddBus<TConsumer, TMessage>(MessagingCatalogBuilder catalog, string id)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class =>
+        catalog.AddBusConsumer<TConsumer, TMessage>(
+            id,
+            everyInstance: false,
+            TestConsumerDispatch.FromServices<TConsumer, TMessage>()
+        );
+
+    internal static void AddQueue<TConsumer, TMessage>(MessagingCatalogBuilder catalog, string id)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class =>
+        catalog.AddQueueConsumer<TConsumer, TMessage>(id, TestConsumerDispatch.FromServices<TConsumer, TMessage>());
 }
 
 /// <summary>
@@ -1770,21 +1529,21 @@ public sealed class MessagingIntegrationQueueLaneModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
-        catalog.AddQueueConsumer<TestSubscriber, TestMessage>(
-            "tests.integration.test-subscriber",
-            TestConsumerDispatch.FromServices<TestSubscriber, TestMessage>()
+        MessagingIntegrationTestsModule.AddQueue<TestSubscriber, TestMessage>(
+            catalog,
+            "tests.integration.test-subscriber"
         );
-        catalog.AddQueueConsumer<FailingTestSubscriber, FailingTestMessage>(
-            "tests.integration.failing-subscriber",
-            TestConsumerDispatch.FromServices<FailingTestSubscriber, FailingTestMessage>()
+        MessagingIntegrationTestsModule.AddQueue<FailingTestSubscriber, FailingTestMessage>(
+            catalog,
+            "tests.integration.failing-subscriber"
         );
-        catalog.AddQueueConsumer<BacklogConsumer, BacklogMessage>(
-            MessagingIntegrationTestsModule.BacklogConsumerIdentity,
-            TestConsumerDispatch.FromServices<BacklogConsumer, BacklogMessage>()
+        MessagingIntegrationTestsModule.AddQueue<BacklogConsumer, BacklogMessage>(
+            catalog,
+            MessagingIntegrationTestsModule.BacklogConsumerIdentity
         );
-        catalog.AddQueueConsumer<TerminalFailureConsumer, TerminalFailureMessage>(
-            MessagingIntegrationTestsModule.TerminalFailureConsumerIdentity,
-            TestConsumerDispatch.FromServices<TerminalFailureConsumer, TerminalFailureMessage>()
+        MessagingIntegrationTestsModule.AddQueue<TerminalFailureConsumer, TerminalFailureMessage>(
+            catalog,
+            MessagingIntegrationTestsModule.TerminalFailureConsumerIdentity
         );
     }
 }

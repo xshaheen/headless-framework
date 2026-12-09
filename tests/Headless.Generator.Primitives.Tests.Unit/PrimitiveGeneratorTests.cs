@@ -50,530 +50,121 @@ public sealed class PrimitiveGeneratorTests
     [Fact]
     public Task should_generate_all_converters_when_string_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public sealed partial class StringPrimitive : IPrimitive<string>
-            {
-                public static PrimitiveValidationResult Validate(string value)
-                {
-                    return string.Equals(value, "Test", StringComparison.Ordinal) ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("StringPrimitive", "string", isClass: true));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_guid_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct GuidPrimitive : IPrimitive<Guid>
-            {
-                public static PrimitiveValidationResult Validate(Guid value)
-                {
-                    return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("GuidPrimitive", "Guid"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_bool_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct BoolPrimitive : IPrimitive<bool>
-            {
-                public static PrimitiveValidationResult Validate(bool value)
-                {
-                   return !value ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("BoolPrimitive", "bool"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_sbyte_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct SBytePrimitive : IPrimitive<SByte>
-            {
-                public static PrimitiveValidationResult Validate(SByte value)
-                {
-                    return value < 10 || value > 20 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("SBytePrimitive", "SByte"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_byte_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct BytePrimitive : IPrimitive<byte>
-            {
-                public static PrimitiveValidationResult Validate(byte value)
-                {
-                    return value < 10 || value > 20 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("BytePrimitive", "byte"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_short_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct ShortPrimitive : IPrimitive<short>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(short value)
-                {
-                   return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("ShortPrimitive", "short"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_ushort_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct UShortPrimitive : IPrimitive<ushort>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(ushort value)
-                {
-                    return value > 100 ? "Value must be less than or equal to 100" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("UShortPrimitive", "ushort"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_int_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct IntPrimitive : IPrimitive<int>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(int value)
-                {
-                    return value < 10 || value > 20 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("IntPrimitive", "int"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_uint_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct IntPrimitive : IPrimitive<uint>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(uint value)
-                {
-                    return value < 10 || value > 20 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("IntPrimitive", "uint"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_long_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct LongPrimitive : IPrimitive<long>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(long value)
-                {
-                   return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("LongPrimitive", "long"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_ulong_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            /// <inheritdoc/>
-            public readonly partial struct LongValue : IPrimitive<ulong>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(ulong value)
-                {
-                    return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("LongValue", "ulong"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_decimal_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct DecimalPrimitive : IPrimitive<decimal>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(decimal value)
-                {
-                    return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("DecimalPrimitive", "decimal"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_float_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct FloatPrimitive : IPrimitive<float>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(float value)
-                {
-                    return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("FloatPrimitive", "float"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_double_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct DoublePrimitive : IPrimitive<double>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(double value)
-                {
-                    return value < 0 ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("DoublePrimitive", "double"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_time_span_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct TimeSpanPrimitive : IPrimitive<TimeSpan>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(TimeSpan value)
-                {
-                    return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("TimeSpanPrimitive", "TimeSpan"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_date_only_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct DateOnlyPrimitive : IPrimitive<DateOnly>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(DateOnly value)
-                {
-                    return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("DateOnlyPrimitive", "DateOnly"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_time_only_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct TimeOnlyPrimitive : IPrimitive<TimeOnly>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(TimeOnly value)
-                {
-                   return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("TimeOnlyPrimitive", "TimeOnly"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_date_time_primitive()
     {
-        const string source = """
-            using System;
-            using System.Collections.Generic;
-            using System.Linq;
-            using System.Text;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct DateTimePrimitive : IPrimitive<DateTime>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(DateTime value)
-                {
-                    if (value == default)
-                        return "Invalid Value";
-
-                    return PrimitiveValidationResult.Ok;
-                }
-            }
-
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("DateTimePrimitive", "DateTime"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_date_time_offset_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct DateTimeOffsetPrimitive : IPrimitive<DateTimeOffset>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(DateTimeOffset value)
-                {
-                    return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("DateTimeOffsetPrimitive", "DateTimeOffset"));
     }
 
     [Fact]
     public Task should_generate_all_converters_when_char_primitive()
     {
-        const string source = """
-            using System;
-            using System.Text;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives
-
-            public readonly partial struct CharPrimitive : IPrimitive<char>
-            {
-                /// <inheritdoc/>
-                public static PrimitiveValidationResult Validate(char value)
-                {
-                    return value == default ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(_PrimitiveSource("CharPrimitive", "char"));
     }
 
     [Fact]
@@ -601,11 +192,7 @@ public sealed class PrimitiveGeneratorTests
             }
             """;
 
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(source);
     }
 
     [Fact]
@@ -635,11 +222,7 @@ public sealed class PrimitiveGeneratorTests
             }
             """;
 
-        return TestHelper.Verify(
-            source,
-            generated => generated.Files.Should().HaveCount(_GenerateAllFileCounts + 5),
-            _generateAllOptions
-        );
+        return _VerifyAllConverters(source, _GenerateAllFileCounts + 5);
     }
 
     [Fact]
@@ -664,7 +247,7 @@ public sealed class PrimitiveGeneratorTests
             }
             """;
 
-        return TestHelper.VerifyDiagnostic(source, "HF1001", generated => generated.Files.Should().BeEmpty());
+        return _VerifyDiagnostic(source, "HF1001", static generated => generated.Files.Should().BeEmpty());
     }
 
     [Fact]
@@ -682,7 +265,7 @@ public sealed class PrimitiveGeneratorTests
             }
             """;
 
-        return TestHelper.VerifyDiagnostic(source, "HF1002");
+        return _VerifyDiagnostic(source, "HF1002");
     }
 
     [Fact]
@@ -703,35 +286,20 @@ public sealed class PrimitiveGeneratorTests
             }
             """;
 
-        return TestHelper.VerifyDiagnostic(source, "HF1001", generated => generated.Files.Should().BeEmpty());
+        return _VerifyDiagnostic(source, "HF1001", static generated => generated.Files.Should().BeEmpty());
     }
 
     [Fact]
     public Task should_generate_messagepack_formatter_when_struct_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives;
-
-            public readonly partial struct OrderId : IPrimitive<Guid>
-            {
-                public static PrimitiveValidationResult Validate(Guid value)
-                {
-                    return value == Guid.Empty ? "Invalid Value" : PrimitiveValidationResult.Ok;
-                }
-            }
-            """;
-
-        return TestHelper.Verify(
-            source,
-            generated =>
+        return _Verify(
+            _PrimitiveSource("OrderId", "Guid"),
+            static generated =>
             {
                 generated.Files.Should().HaveCount(2);
                 generated
                     .Files.Should()
-                    .Contain(file =>
+                    .Contain(static file =>
                         file.Contains(
                             "[global::MessagePack.MessagePackFormatter(typeof(global::Headless.Primitives.Converters.OrderIdMessagePackFormatter))]",
                             StringComparison.Ordinal
@@ -745,78 +313,78 @@ public sealed class PrimitiveGeneratorTests
     [Fact]
     public Task should_generate_messagepack_formatter_with_nil_handling_when_class_primitive()
     {
-        const string source = """
-            using System;
-            using Headless.Generator.Primitives;
-
-            namespace Headless.Primitives;
-
-            public sealed partial class Email : IPrimitive<string>
-            {
-                public static PrimitiveValidationResult Validate(string value)
-                {
-                    return value.Contains('@', StringComparison.Ordinal) ? PrimitiveValidationResult.Ok : "Invalid Value";
-                }
-            }
-            """;
-
-        return TestHelper.Verify(source, generated => generated.Files.Should().HaveCount(2), _MessagePackOnlyOptions);
+        return _Verify(
+            _PrimitiveSource("Email", "string", isClass: true),
+            static generated => generated.Files.Should().HaveCount(2),
+            _MessagePackOnlyOptions
+        );
     }
 
     [Fact]
     public void should_not_generate_messagepack_formatter_when_switch_is_off()
     {
-        // given
-        const string source = """
+        // when
+        var generated = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(
+            _PrimitiveSource("OrderId", "Guid"),
+            _generateAllOptions
+        );
+
+        // then
+        generated.Diagnostics.Where(static x => x.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        generated.Files.Should().NotBeEmpty();
+        generated.Files.Should().NotContain(static file => file.Contains("MessagePack", StringComparison.Ordinal));
+    }
+
+    private static string _PrimitiveSource(string typeName, string underlyingType, bool isClass = false)
+    {
+        var declaration = isClass ? "sealed partial class" : "readonly partial struct";
+
+        return $$"""
             using System;
             using Headless.Generator.Primitives;
 
             namespace Headless.Primitives;
 
-            public readonly partial struct OrderId : IPrimitive<Guid>
+            public {{declaration}} {{typeName}} : IPrimitive<{{underlyingType}}>
             {
-                public static PrimitiveValidationResult Validate(Guid value) => PrimitiveValidationResult.Ok;
+                public static PrimitiveValidationResult Validate({{underlyingType}} value) => PrimitiveValidationResult.Ok;
             }
             """;
-
-        // when
-        var generated = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(source, _generateAllOptions);
-
-        // then
-        generated.Diagnostics.Where(x => x.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
-        generated.Files.Should().NotBeEmpty();
-        generated.Files.Should().NotContain(file => file.Contains("MessagePack", StringComparison.Ordinal));
     }
 
-    private static class TestHelper
+    private Task _VerifyAllConverters(string source, int expectedFileCount = _GenerateAllFileCounts)
     {
-        internal static Task Verify(
-            string source,
-            Action<GeneratedOutput>? additionalChecks = null,
-            PrimitiveGlobalOptions? options = null
-        )
-        {
-            var generatedOutput = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(source, options);
+        return _Verify(source, generated => generated.Files.Should().HaveCount(expectedFileCount), _generateAllOptions);
+    }
 
-            generatedOutput.Diagnostics.Where(x => x.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
-            additionalChecks?.Invoke(generatedOutput);
+    private static Task _Verify(
+        string source,
+        Action<GeneratedOutput>? additionalChecks = null,
+        PrimitiveGlobalOptions? options = null
+    )
+    {
+        var generatedOutput = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(source, options);
 
-            return Verifier.Verify(generatedOutput.Driver).UseDirectory("Snapshots");
-        }
+        generatedOutput.Diagnostics.Where(static x => x.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        additionalChecks?.Invoke(generatedOutput);
 
-        internal static Task VerifyDiagnostic(
-            string source,
-            string expectedDiagnosticId,
-            Action<GeneratedOutput>? additionalChecks = null,
-            PrimitiveGlobalOptions? options = null
-        )
-        {
-            var generatedOutput = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(source, options);
+        return Verifier.Verify(generatedOutput.Driver).UseDirectory("Snapshots");
+    }
 
-            generatedOutput.Diagnostics.Should().Contain(d => d.Id == expectedDiagnosticId);
-            additionalChecks?.Invoke(generatedOutput);
+    private static Task _VerifyDiagnostic(
+        string source,
+        string expectedDiagnosticId,
+        Action<GeneratedOutput>? additionalChecks = null,
+        PrimitiveGlobalOptions? options = null
+    )
+    {
+        var generatedOutput = TestHelpers.GetGeneratedOutput<PrimitiveGenerator>(source, options);
 
-            return Verifier.Verify(generatedOutput.Driver).UseDirectory("Snapshots");
-        }
+        generatedOutput
+            .Diagnostics.Should()
+            .Contain(d => string.Equals(d.Id, expectedDiagnosticId, StringComparison.Ordinal));
+        additionalChecks?.Invoke(generatedOutput);
+
+        return Verifier.Verify(generatedOutput.Driver).UseDirectory("Snapshots");
     }
 }

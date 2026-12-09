@@ -2,14 +2,12 @@
 
 using Headless.AuditLog;
 using Headless.EntityFramework;
-using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Npgsql;
 
 namespace Tests;
 
@@ -24,13 +22,12 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
     private const string _AppSchema = "audit_log_pg_strict_app";
 
     [Fact]
-    public async Task should_commit_entity_and_audit_row_together_when_strict_save_opens_no_transaction()
+    public async Task should_commit_entity_and_audit_row_together_and_leave_no_audit_row_when_save_fails()
     {
         // given — the save pipeline begins its own transaction for an audited save, so the store joins it
         using var host = await _StartHostAsync(MissingTransactionStrategy.Throw);
         var id = Guid.NewGuid();
 
-        // when
         await using (var scope = host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
@@ -38,28 +35,10 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
             await db.SaveChangesAsync(AbortToken);
         }
 
-        // then
-        (await _CountNotesAsync(host, id))
-            .Should()
-            .Be(1);
-        (await _CountAuditRowsByEntityIdAsync(id)).Should().Be(1);
-    }
+        (await _CountNotesAsync(host, id)).Should().Be(1);
+        (await _CountAuditRowsAsync("entity_id", id.ToString())).Should().Be(1);
 
-    [Fact]
-    public async Task should_leave_no_audit_row_when_the_strict_entity_save_fails()
-    {
-        // given — a committed note, then a second insert with the same key that fails after the audit row is written
-        using var host = await _StartHostAsync(MissingTransactionStrategy.Throw);
-        var id = Guid.NewGuid();
-
-        await using (var scope = host.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
-            db.Notes.Add(new AuditedNote { Id = id, Title = "first" });
-            await db.SaveChangesAsync(AbortToken);
-        }
-
-        // when
+        // when — a duplicate insert fails after the audit row is written
         await using (var scope = host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
@@ -69,11 +48,11 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
             await act.Should().ThrowAsync<DbUpdateException>();
         }
 
-        // then — only the first save's audit row exists
+        // then — only the first save's entity and audit row exist
         (await _CountNotesAsync(host, id))
             .Should()
             .Be(1);
-        (await _CountAuditRowsByEntityIdAsync(id)).Should().Be(1);
+        (await _CountAuditRowsAsync("entity_id", id.ToString())).Should().Be(1);
     }
 
     [Fact]
@@ -97,7 +76,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         (await _CountNotesAsync(host, id))
             .Should()
             .Be(0);
-        (await _CountAuditRowsByEntityIdAsync(id)).Should().Be(0);
+        (await _CountAuditRowsAsync("entity_id", id.ToString())).Should().Be(0);
     }
 
     [Fact]
@@ -115,37 +94,22 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage($"*{typeof(StrictAuditDbContext).FullName}*has no active transaction*");
-        (await _CountAuditRowsByActionAsync("strict.log_outside")).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_commit_strict_log_with_the_caller_transaction()
-    {
-        // given
-        using var host = await _StartHostAsync(MissingTransactionStrategy.Throw);
-        await using var scope = host.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
-        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<StrictAuditDbContext>>();
-        await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
-
-        // when
-        await auditLog.LogAsync(new AuditLogWriteRequest { Action = "strict.log_commit" }, AbortToken);
-        var visibleBeforeCommit = await _CountAuditRowsByActionAsync("strict.log_commit");
-        await transaction.CommitAsync(AbortToken);
-
-        // then
-        visibleBeforeCommit.Should().Be(0);
-        (await _CountAuditRowsByActionAsync("strict.log_commit")).Should().Be(1);
+        (await _CountAuditRowsAsync("action", "strict.log_outside")).Should().Be(0);
     }
 
     [Theory]
-    [InlineData(MissingTransactionStrategy.Throw)]
-    [InlineData(MissingTransactionStrategy.Continue)]
-    public async Task should_roll_back_log_with_the_caller_transaction(MissingTransactionStrategy strategy)
+    [InlineData(MissingTransactionStrategy.Throw, true, 1)]
+    [InlineData(MissingTransactionStrategy.Throw, false, 0)]
+    [InlineData(MissingTransactionStrategy.Continue, false, 0)]
+    public async Task should_enlist_log_with_the_caller_transaction(
+        MissingTransactionStrategy strategy,
+        bool commit,
+        long expectedRows
+    )
     {
         // given
         using var host = await _StartHostAsync(strategy);
-        var action = $"strict.log_rollback_{strategy}";
+        var action = $"strict.log_{strategy}_{commit}";
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<StrictAuditDbContext>>();
@@ -153,12 +117,20 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
 
         // when
         await auditLog.LogAsync(new AuditLogWriteRequest { Action = action }, AbortToken);
-        await transaction.RollbackAsync(AbortToken);
+        var visibleBeforeEnd = await _CountAuditRowsAsync("action", action);
+
+        if (commit)
+        {
+            await transaction.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await transaction.RollbackAsync(AbortToken);
+        }
 
         // then
-        (await _CountAuditRowsByActionAsync(action))
-            .Should()
-            .Be(0);
+        visibleBeforeEnd.Should().Be(0);
+        (await _CountAuditRowsAsync("action", action)).Should().Be(expectedRows);
     }
 
     [Fact]
@@ -173,7 +145,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await auditLog.LogAsync(new AuditLogWriteRequest { Action = "lenient.log_outside" }, AbortToken);
 
         // then
-        (await _CountAuditRowsByActionAsync("lenient.log_outside"))
+        (await _CountAuditRowsAsync("action", "lenient.log_outside"))
             .Should()
             .Be(1);
     }
@@ -193,7 +165,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await transaction.RollbackAsync(AbortToken);
 
         // then
-        (await _CountAuditRowsByActionAsync("strict.writer"))
+        (await _CountAuditRowsAsync("action", "strict.writer"))
             .Should()
             .Be(1);
     }
@@ -218,7 +190,14 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await writer.WriteAsync(new AuditLogWriteRequest { Action = "client.writer" }, AbortToken);
 
         // then
-        (await _CountAuditRowsByClientAsync("198.51.100.23"))
+        (
+            await PostgreSqlTestDatabase.ScalarAsync<long>(
+                fixture.ConnectionString,
+                $"""SELECT COUNT(*) FROM "{_AuditSchema}"."audit_log_entries" WHERE "ip_address" = @value AND "user_agent" = 'agent/1.0';""",
+                [("value", "198.51.100.23")],
+                AbortToken
+            )
+        )
             .Should()
             .Be(2);
     }
@@ -228,35 +207,43 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         IAuditClientInfoProvider? clientInfo = null
     )
     {
-        await _ExecuteAsync(
-            $"""DROP SCHEMA IF EXISTS "{_AuditSchema}" CASCADE; DROP SCHEMA IF EXISTS "{_AppSchema}" CASCADE;"""
+        await PostgreSqlTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
+            $"""DROP SCHEMA IF EXISTS "{_AuditSchema}" CASCADE; DROP SCHEMA IF EXISTS "{_AppSchema}" CASCADE;""",
+            AbortToken
         );
 
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessDbContext<StrictAuditDbContext>(options =>
-            options.UseNpgsql(fixture.ConnectionString)
-        );
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureOptions(options => options.MissingTransactionStrategy = strategy);
-            setup.ConfigureStorage(options => options.Schema = _AuditSchema);
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
+        var host = await PostgreSqlTestDatabase.StartHostAsync(
+            fixture.ConnectionString,
+            _AuditSchema,
+            configureOptions: options => options.MissingTransactionStrategy = strategy,
+            configureBuilder: builder =>
+            {
+                builder.Services.AddHeadlessDbContext<StrictAuditDbContext>(options =>
+                    options.UseNpgsql(fixture.ConnectionString)
+                );
 
-        if (clientInfo is not null)
+                if (clientInfo is not null)
+                {
+                    builder.Services.AddSingleton(clientInfo);
+                }
+            },
+            dropSchema: false,
+            cancellationToken: AbortToken
+        );
+
+        try
         {
-            builder.Services.AddSingleton(clientInfo);
+            await using var scope = host.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
+            await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
+            return host;
         }
-
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        var host = builder.Build();
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
-        await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
-
-        return host;
+        catch
+        {
+            host.Dispose();
+            throw;
+        }
     }
 
     private static async Task<int> _CountNotesAsync(IHost host, Guid id)
@@ -267,47 +254,9 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         return await db.Notes.CountAsync(note => note.Id == id, AbortToken);
     }
 
-    private async Task<long> _CountAuditRowsByEntityIdAsync(Guid id)
+    private Task<long> _CountAuditRowsAsync(string column, string value)
     {
-        return await _ScalarAsync(
-            $"""SELECT COUNT(*) FROM "{_AuditSchema}"."audit_log_entries" WHERE "entity_id" = @value;""",
-            id.ToString()
-        );
-    }
-
-    private async Task<long> _CountAuditRowsByClientAsync(string ipAddress)
-    {
-        return await _ScalarAsync(
-            $"""SELECT COUNT(*) FROM "{_AuditSchema}"."audit_log_entries" WHERE "ip_address" = @value AND "user_agent" = 'agent/1.0';""",
-            ipAddress
-        );
-    }
-
-    private async Task<long> _CountAuditRowsByActionAsync(string action)
-    {
-        return await _ScalarAsync(
-            $"""SELECT COUNT(*) FROM "{_AuditSchema}"."audit_log_entries" WHERE "action" = @value;""",
-            action
-        );
-    }
-
-    private async Task<long> _ScalarAsync(string sql, object value)
-    {
-        // A fresh connection sees only committed rows.
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(sql, connection);
-        command.Parameters.AddWithValue("value", value);
-
-        return (long)(await command.ExecuteScalarAsync(AbortToken))!;
-    }
-
-    private async Task _ExecuteAsync(string sql)
-    {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
+        return PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _AuditSchema, column, value, AbortToken);
     }
 }
 

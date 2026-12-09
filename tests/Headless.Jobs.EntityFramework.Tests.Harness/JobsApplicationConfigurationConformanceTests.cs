@@ -5,7 +5,6 @@ using Headless.EntityFramework;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
-using Headless.Messaging.Persistence;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -20,16 +19,16 @@ namespace Tests;
 public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsApplicationConfigurationFixture
 {
+    private static readonly DateTimeOffset _DueAt = new(2035, 4, 5, 12, 30, 0, TimeSpan.Zero);
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public virtual Task application_message_and_scheduled_job_share_transaction(bool commit)
-    {
-        return _ShareTransactionAsync<ApplicationContext>(
+    public virtual Task application_message_and_scheduled_job_share_transaction(bool commit) =>
+        _ShareTransactionAsync<ApplicationContext>(
             services => services.AddDbContext<ApplicationContext>(fixture.ConfigureStore),
             commit
         );
-    }
 
     // A HeadlessDbContext takes only its options, so Jobs builds it outside any scope, from its pooled factory and
     // cloned onto the unit's connection for the coordinated write, and the context opens its own scope for the save.
@@ -38,9 +37,8 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     [InlineData(false, false)]
     [InlineData(true, true)]
     [InlineData(true, false)]
-    public virtual Task headless_application_context_shares_transaction(bool pooled, bool commit)
-    {
-        return _ShareTransactionAsync<HeadlessApplicationContext>(
+    public virtual Task headless_application_context_shares_transaction(bool pooled, bool commit) =>
+        _ShareTransactionAsync<HeadlessApplicationContext>(
             services =>
             {
                 if (pooled)
@@ -54,67 +52,45 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
             },
             commit
         );
-    }
 
     // EF refuses a transaction begun outside a retrying execution strategy, so on a retrying application context
     // host start (the cron seed) and every enlisted write must run inside the context's strategy.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public virtual Task retrying_application_context_shares_transaction(bool commit)
-    {
-        return _ShareTransactionAsync<ApplicationContext>(
+    public virtual Task retrying_application_context_shares_transaction(bool commit) =>
+        _ShareTransactionAsync<ApplicationContext>(
             services => services.AddDbContext<ApplicationContext>(fixture.ConfigureRetryingStore),
             commit
         );
-    }
 
     // A running node on a retrying application context: the startup seed writes a cron definition, and a scheduled
     // job is claimed, run, and completed by the background scheduler through the same context.
     [Fact]
     public virtual async Task retrying_application_context_seeds_and_runs_jobs()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        var builder = Host.CreateApplicationBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Services.AddDbContext<ApplicationContext>(fixture.ConfigureRetryingStore);
-        builder.Services.AddHeadlessJobs(jobs =>
+        await using var host = await _StartApplicationHostAsync<ApplicationContext>(
+            "application-retrying",
+            services => services.AddDbContext<ApplicationContext>(fixture.ConfigureRetryingStore),
+            disableBackgroundServices: false,
+            configureJobs: static jobs => jobs.AddModule<SeededCronJobsModule>()
+        );
+
+        (await fixture.CountCronJobsAsync(AbortToken)).Should().Be(1);
+
+        Guid jobId;
+        await using (var scope = host.Services.CreateAsyncScope())
         {
-            jobs.AddModule<CoordinatedJobsModule>();
-            jobs.AddModule<SeededCronJobsModule>();
-            fixture.ConfigureApplicationJobs<ApplicationContext>(
-                jobs,
-                coordination => coordination.ClusterName = "application-retrying"
-            );
-        });
-
-        builder.Services.AddDeployStepsOnStartup();
-        using var host = builder.Build();
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<ApplicationContext>(host, AbortToken);
-        await host.StartAsync(AbortToken);
-
-        try
-        {
-            (await fixture.CountCronJobsAsync(AbortToken)).Should().Be(1);
-
-            Guid jobId;
-            await using (var scope = host.Services.CreateAsyncScope())
-            {
-                jobId = await scope
-                    .ServiceProvider.GetRequiredService<IJobScheduler>()
-                    .ScheduleAsync(
-                        new CoordinatedFacadeRequest(Guid.NewGuid(), "retrying"),
-                        DateTimeOffset.UtcNow,
-                        AbortToken
-                    );
-            }
-
-            (await _WaitForTimeJobStatusAsync(jobId, JobStatus.Succeeded)).Should().Be((int)JobStatus.Succeeded);
+            jobId = await scope
+                .ServiceProvider.GetRequiredService<IJobScheduler>()
+                .ScheduleAsync(
+                    new CoordinatedFacadeRequest(Guid.NewGuid(), "retrying"),
+                    DateTimeOffset.UtcNow,
+                    AbortToken
+                );
         }
-        finally
-        {
-            await host.StopAsync(AbortToken);
-        }
+
+        (await _WaitForTimeJobStatusAsync(jobId, JobStatus.Succeeded)).Should().Be((int)JobStatus.Succeeded);
     }
 
     // A raw-connection unit owns the transaction, so the enlisted Jobs write joins it rather than running under the
@@ -124,62 +100,33 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     [InlineData(false)]
     public virtual async Task retrying_application_context_enlists_in_connection_unit(bool commit)
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        var builder = Host.CreateApplicationBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Services.AddDbContext<ApplicationContext>(fixture.ConfigureRetryingStore);
-        fixture.ConfigureUnitOfWork(builder.Services);
-        builder.Services.AddHeadlessJobs(jobs =>
-        {
-            jobs.DisableBackgroundServices();
-            jobs.AddModule<CoordinatedJobsModule>();
-            fixture.ConfigureApplicationJobs<ApplicationContext>(
-                jobs,
-                coordination => coordination.ClusterName = "application-retrying-connection"
-            );
-        });
+        await using var host = await _StartApplicationHostAsync<ApplicationContext>(
+            "application-retrying-connection",
+            services => services.AddDbContext<ApplicationContext>(fixture.ConfigureRetryingStore),
+            configureUnitOfWork: true
+        );
 
-        builder.Services.AddDeployStepsOnStartup();
-        using var host = builder.Build();
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<ApplicationContext>(host, AbortToken);
-        await host.StartAsync(AbortToken);
-
-        try
-        {
-            var sentinel = new InvalidOperationException("rollback connection unit");
-            var operation = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unit, _, _, ct) =>
+        var sentinel = new InvalidOperationException("rollback connection unit");
+        var operation = () =>
+            fixture.RunCoordinatedTransactionAsync(
+                host.Services,
+                async (_, unit, _, _, ct) =>
+                {
+                    await unit.Jobs.ScheduleAsync(
+                        new CoordinatedFacadeRequest(Guid.NewGuid(), "connection unit"),
+                        _DueAt,
+                        ct
+                    );
+                    if (!commit)
                     {
-                        await unit.Jobs.ScheduleAsync(
-                            new CoordinatedFacadeRequest(Guid.NewGuid(), "connection unit"),
-                            new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.Zero),
-                            ct
-                        );
-                        if (!commit)
-                        {
-                            throw sentinel;
-                        }
-                    },
-                    AbortToken
-                );
+                        throw sentinel;
+                    }
+                },
+                AbortToken
+            );
 
-            if (commit)
-            {
-                await operation();
-            }
-            else
-            {
-                (await operation.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            }
-
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(commit ? 1 : 0);
-        }
-        finally
-        {
-            await host.StopAsync(AbortToken);
-        }
+        await _RunCommitOrRollbackAsync(operation, commit, sentinel);
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(commit ? 1 : 0);
     }
 
     // AddDbContext and AddHeadlessDbContext register scoped DbContextOptions by default, and a Development host
@@ -188,16 +135,14 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public virtual Task scoped_options_application_context_runs_under_scope_validation(bool headless)
-    {
-        return headless
+    public virtual Task scoped_options_application_context_runs_under_scope_validation(bool headless) =>
+        headless
             ? _RunUnderScopeValidationAsync<HeadlessApplicationContext>(services =>
                 services.AddHeadlessDbContext<HeadlessApplicationContext>(fixture.ConfigureStore)
             )
             : _RunUnderScopeValidationAsync<ApplicationContext>(services =>
                 services.AddDbContext<ApplicationContext>(fixture.ConfigureStore)
             );
-    }
 
     // Scoped options are resolved once, from a scope Jobs holds for the host's lifetime. A HeadlessDbContext built from
     // them must still open its own scope per context, so its save pipeline's scoped collaborators are not shared by
@@ -205,235 +150,221 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
     [Fact]
     public virtual async Task scoped_options_headless_context_opens_a_scope_per_coordinated_write()
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
         var recorder = new ScopeProbeRecorder();
-        var builder = Host.CreateApplicationBuilder(
-            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        await using var host = await _StartApplicationHostAsync<HeadlessApplicationContext>(
+            "application-scope-per-write",
+            services =>
+                services.AddHeadlessDbContext<HeadlessApplicationContext>(
+                    fixture.ConfigureStore,
+                    static options => options.AddSaveEntryProcessor<ScopeProbeProcessor>(ServiceLifetime.Scoped)
+                ),
+            development: true,
+            configureUnitOfWork: true,
+            configureServices: services => services.AddSingleton(recorder)
         );
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Services.AddSingleton(recorder);
-        builder.Services.AddHeadlessDbContext<HeadlessApplicationContext>(
-            fixture.ConfigureStore,
-            options => options.AddSaveEntryProcessor<ScopeProbeProcessor>(ServiceLifetime.Scoped)
-        );
-        fixture.ConfigureUnitOfWork(builder.Services);
-        builder.Services.AddHeadlessJobs(jobs =>
+
+        // Startup writes are not the subject; only the two enlisted writes below are counted.
+        recorder.Clear();
+        List<int> seenAfterEachWrite = [];
+        for (var write = 0; write < 2; write++)
         {
-            jobs.DisableBackgroundServices();
-            jobs.AddModule<CoordinatedJobsModule>();
-            fixture.ConfigureApplicationJobs<HeadlessApplicationContext>(
-                jobs,
-                coordination => coordination.ClusterName = "application-scope-per-write"
+            await fixture.RunCoordinatedTransactionAsync(
+                host.Services,
+                async (_, unit, _, _, ct) =>
+                {
+                    await unit.Jobs.ScheduleAsync(new CoordinatedFacadeRequest(Guid.NewGuid(), "enlisted"), _DueAt, ct);
+                },
+                AbortToken
             );
-        });
-
-        builder.Services.AddDeployStepsOnStartup();
-        using var host = builder.Build();
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<HeadlessApplicationContext>(host, AbortToken);
-        await host.StartAsync(AbortToken);
-
-        try
-        {
-            // Startup writes are not the subject; only the two enlisted writes below are counted.
-            recorder.Clear();
-            var seenAfterEachWrite = new List<int>();
-            for (var write = 0; write < 2; write++)
-            {
-                await fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unit, _, _, ct) =>
-                    {
-                        await unit.Jobs.ScheduleAsync(
-                            new CoordinatedFacadeRequest(Guid.NewGuid(), "enlisted"),
-                            new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.Zero),
-                            ct
-                        );
-                    },
-                    AbortToken
-                );
-                seenAfterEachWrite.Add(recorder.Instances.Count);
-            }
-
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(2);
-            seenAfterEachWrite[0].Should().BePositive("the enlisted write saves through the Headless pipeline");
-            seenAfterEachWrite[1]
-                .Should()
-                .BeGreaterThan(seenAfterEachWrite[0], "the second write's context opens a scope of its own");
+            seenAfterEachWrite.Add(recorder.Instances.Count);
         }
-        finally
-        {
-            await host.StopAsync(AbortToken);
-        }
+
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(2);
+        seenAfterEachWrite[0].Should().BePositive("the enlisted write saves through the Headless pipeline");
+        seenAfterEachWrite[1]
+            .Should()
+            .BeGreaterThan(seenAfterEachWrite[0], "the second write's context opens a scope of its own");
     }
 
     private async Task _RunUnderScopeValidationAsync<TContext>(Action<IServiceCollection> registerContext)
         where TContext : DbContext
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        var builder = Host.CreateApplicationBuilder(
-            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        await using var host = await _StartApplicationHostAsync<TContext>(
+            "application-scope-validation",
+            registerContext,
+            development: true,
+            configureUnitOfWork: true
         );
+
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IJobScheduler>()
+                .ScheduleAsync(new CoordinatedFacadeRequest(Guid.NewGuid(), "autonomous"), _DueAt, AbortToken);
+        }
+
+        // The enlisted write builds its context on the unit's connection from the same options.
+        await fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unit, _, _, ct) =>
+            {
+                await unit.Jobs.ScheduleAsync(new CoordinatedFacadeRequest(Guid.NewGuid(), "enlisted"), _DueAt, ct);
+            },
+            AbortToken
+        );
+
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(2);
+    }
+
+    private async Task<StartedJobsHost> _StartApplicationHostAsync<TContext>(
+        string clusterName,
+        Action<IServiceCollection> registerContext,
+        bool disableBackgroundServices = true,
+        bool development = false,
+        bool configureUnitOfWork = false,
+        Action<IServiceCollection>? configureServices = null,
+        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configureJobs = null
+    )
+        where TContext : DbContext
+    {
+        await fixture.ResetDatabaseAsync(AbortToken);
+        var builder = development
+            ? Host.CreateApplicationBuilder(
+                new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+            )
+            : Host.CreateApplicationBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         registerContext(builder.Services);
-        fixture.ConfigureUnitOfWork(builder.Services);
+        if (configureUnitOfWork)
+        {
+            fixture.ConfigureUnitOfWork(builder.Services);
+        }
+
         builder.Services.AddHeadlessJobs(jobs =>
         {
-            jobs.DisableBackgroundServices();
-            jobs.AddModule<CoordinatedJobsModule>();
-            fixture.ConfigureApplicationJobs<TContext>(
-                jobs,
-                coordination => coordination.ClusterName = "application-scope-validation"
-            );
-        });
-
-        builder.Services.AddDeployStepsOnStartup();
-        using var host = builder.Build();
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<TContext>(host, AbortToken);
-        await host.StartAsync(AbortToken);
-
-        try
-        {
-            await using (var scope = host.Services.CreateAsyncScope())
+            if (disableBackgroundServices)
             {
-                await scope
-                    .ServiceProvider.GetRequiredService<IJobScheduler>()
-                    .ScheduleAsync(
-                        new CoordinatedFacadeRequest(Guid.NewGuid(), "autonomous"),
-                        new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.Zero),
-                        AbortToken
-                    );
+                jobs.DisableBackgroundServices();
             }
 
-            // The enlisted write builds its context on the unit's connection from the same options.
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unit, _, _, ct) =>
-                {
-                    await unit.Jobs.ScheduleAsync(
-                        new CoordinatedFacadeRequest(Guid.NewGuid(), "enlisted"),
-                        new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.Zero),
-                        ct
-                    );
-                },
-                AbortToken
-            );
+            jobs.AddModule<CoordinatedJobsModule>();
+            configureJobs?.Invoke(jobs);
+            fixture.ConfigureApplicationJobs<TContext>(jobs, coordination => coordination.ClusterName = clusterName);
+        });
+        configureServices?.Invoke(builder.Services);
+        builder.Services.AddDeployStepsOnStartup();
 
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(2);
-        }
-        finally
+        var handle = new StartedJobsHost(builder.Build(), started: false);
+        try
         {
-            await host.StopAsync(AbortToken);
+            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<TContext>(handle.Host, AbortToken);
+            await handle.Host.StartAsync(AbortToken);
+            handle.MarkStarted();
+            return handle;
+        }
+        catch
+        {
+            await handle.DisposeAsync();
+            throw;
         }
     }
 
-    private async Task<int> _WaitForTimeJobStatusAsync(Guid jobId, JobStatus expected)
+    private static async Task _RunCommitOrRollbackAsync(
+        Func<Task> operation,
+        bool commit,
+        InvalidOperationException sentinel
+    )
     {
+        if (commit)
+        {
+            await operation();
+        }
+        else
+        {
+            (await operation.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
+        }
+    }
+
+    private Task<int> _WaitForTimeJobStatusAsync(Guid jobId, JobStatus expected) =>
         // The background scheduler completes the job on its own loop, so the test observes the row until it reaches
         // the expected status or the budget runs out and the last status is reported.
-        return await Eventually.UntilAsync(
+        Eventually.UntilAsync(
             async cancellationToken => (await fixture.ReadTimeJobAsync(jobId, cancellationToken)).Status,
             status => status == (int)expected,
             TimeSpan.FromSeconds(30),
-            TimeSpan.FromMilliseconds(100)
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
         );
-    }
 
     private async Task _ShareTransactionAsync<TContext>(Action<IServiceCollection> registerContext, bool commit)
         where TContext : DbContext
     {
-        await fixture.ResetDatabaseAsync(AbortToken);
-        var builder = Host.CreateApplicationBuilder();
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        registerContext(builder.Services);
-        builder.Services.AddHeadlessJobs(jobs =>
-        {
-            jobs.DisableBackgroundServices();
-            jobs.AddModule<CoordinatedJobsModule>();
-            fixture.ConfigureApplicationJobs<TContext>(
-                jobs,
-                coordination =>
+        await using var host = await _StartApplicationHostAsync<TContext>(
+            "application-dx",
+            registerContext,
+            configureServices: services =>
+                services.AddHeadlessMessaging(messaging =>
                 {
-                    coordination.ClusterName = "application-dx";
-                }
-            );
-        });
-        builder.Services.AddHeadlessMessaging(messaging =>
-        {
-            messaging.UseInMemory();
-            fixture.ConfigureMessagingStorage(messaging);
-        });
+                    messaging.UseInMemory();
+                    fixture.ConfigureMessagingStorage(messaging);
+                })
+        );
 
-        builder.Services.AddDeployStepsOnStartup();
-        using var host = builder.Build();
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<TContext>(host, AbortToken);
-        await host.StartAsync(AbortToken);
+        await using var scope = host.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var context = services.GetRequiredService<TContext>();
+        var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "application transaction");
+        var dueAt = new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.FromHours(3));
 
-        try
-        {
-            await using var scope = host.Services.CreateAsyncScope();
-            var services = scope.ServiceProvider;
-            var context = services.GetRequiredService<TContext>();
-            var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "application transaction");
-            var dueAt = new DateTimeOffset(2035, 4, 5, 12, 30, 0, TimeSpan.FromHours(3));
-
-            var sentinel = new InvalidOperationException("rollback application transaction");
-            var scheduledId = Guid.Empty;
-            var unitOfWorkFactory = services.GetRequiredService<IUnitOfWorkFactory>();
-            var operation = async () =>
-                await unitOfWorkFactory.RunAsync(
-                    context,
-                    async (unit, ct) =>
+        var sentinel = new InvalidOperationException("rollback application transaction");
+        var scheduledId = Guid.Empty;
+        var unitOfWorkFactory = services.GetRequiredService<IUnitOfWorkFactory>();
+        var operation = async () =>
+            await unitOfWorkFactory.RunAsync(
+                context,
+                async (unit, ct) =>
+                {
+                    context.Add(new ApplicationProbe { Id = request.Id });
+                    await context.SaveChangesAsync(ct);
+                    // The enlisted surface: an IBus publish here would write a standalone row that survives
+                    // the rollback this test forces.
+                    await unit.Outbox.PublishAsync(new ApplicationMessage(request.Id), ct);
+                    scheduledId = await unit.Jobs.ScheduleAsync(request, dueAt, ct);
+                    if (!commit)
                     {
-                        context.Add(new ApplicationProbe { Id = request.Id });
-                        await context.SaveChangesAsync(ct);
-                        // The enlisted surface: an IBus publish here would write a standalone row that survives
-                        // the rollback this test forces.
-                        await unit.Outbox.PublishAsync(new ApplicationMessage(request.Id), ct);
-                        scheduledId = await unit.Jobs.ScheduleAsync(request, dueAt, ct);
-                        if (!commit)
-                        {
-                            throw sentinel;
-                        }
-                    },
-                    cancellationToken: AbortToken
-                );
+                        throw sentinel;
+                    }
+                },
+                cancellationToken: AbortToken
+            );
 
-            if (commit)
-            {
-                await operation();
-            }
-            else
-            {
-                (await operation.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            }
+        await _RunCommitOrRollbackAsync(operation, commit, sentinel);
 
-            await using var readScope = host.Services.CreateAsyncScope();
-            var readContext = readScope.ServiceProvider.GetRequiredService<TContext>();
-            var expectedRows = commit ? 1 : 0;
-            (await readContext.Set<ApplicationProbe>().CountAsync(AbortToken)).Should().Be(expectedRows);
-            (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(expectedRows);
-            (await fixture.CountPublishedMessagesAsync(host.Services, AbortToken)).Should().Be(expectedRows);
-            if (commit)
-            {
-                var job = await readContext.Set<TimeJobEntity>().SingleAsync(x => x.Id == scheduledId, AbortToken);
-                job.ExecutionTime.Should().BeCloseTo(dueAt.UtcDateTime, TimeSpan.FromMicroseconds(1));
-            }
-        }
-        finally
+        await using var readScope = host.Services.CreateAsyncScope();
+        var readContext = readScope.ServiceProvider.GetRequiredService<TContext>();
+        var expectedRows = commit ? 1 : 0;
+        (await readContext.Set<ApplicationProbe>().CountAsync(AbortToken)).Should().Be(expectedRows);
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(expectedRows);
+        (await fixture.CountPublishedMessagesAsync(host.Services, AbortToken)).Should().Be(expectedRows);
+        if (commit)
         {
-            await host.StopAsync(AbortToken);
+            var job = await readContext.Set<TimeJobEntity>().SingleAsync(x => x.Id == scheduledId, AbortToken);
+            job.ExecutionTime.Should().BeCloseTo(dueAt.UtcDateTime, TimeSpan.FromMicroseconds(1));
         }
     }
+
+    private static void _MapProbe(ModelBuilder modelBuilder) =>
+        modelBuilder
+            .Entity<ApplicationProbe>()
+            .ToTable("ApplicationProbe", HeadlessStorageDefaults.Schema)
+            .HasKey(x => x.Id);
 
     private sealed class ApplicationContext(DbContextOptions<ApplicationContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
-            modelBuilder
-                .Entity<ApplicationProbe>()
-                .ToTable("ApplicationProbe", HeadlessStorageDefaults.Schema)
-                .HasKey(x => x.Id);
+            _MapProbe(modelBuilder);
         }
     }
 
@@ -445,10 +376,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
-            modelBuilder
-                .Entity<ApplicationProbe>()
-                .ToTable("ApplicationProbe", HeadlessStorageDefaults.Schema)
-                .HasKey(x => x.Id);
+            _MapProbe(modelBuilder);
         }
     }
 

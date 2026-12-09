@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,13 +23,88 @@ public sealed class KafkaConsumerClientTests : TestBase
 
     private readonly IServiceProvider _serviceProvider = new ServiceCollection().BuildServiceProvider();
 
+    private KafkaConsumerClient _CreateClient(
+        string subscriptionName = "test-group",
+        byte concurrency = 1,
+        IOptions<KafkaMessagingOptions>? options = null,
+        IServiceProvider? serviceProvider = null,
+        KafkaConsumerConfig? consumerConfig = null,
+        IConsumer<string, byte[]>? consumer = null,
+        Func<ConsumerConfig, IConsumer<string, byte[]>>? consumerFactory = null,
+        Func<AdminClientConfig, IAdminClient>? adminClientFactory = null,
+        bool provisionsTopology = false
+    )
+    {
+        return new KafkaConsumerClient(
+            subscriptionName,
+            concurrency,
+            options ?? _options,
+            serviceProvider ?? _serviceProvider,
+            consumerConfig,
+            consumerFactory ?? (consumer is null ? null : _ => consumer),
+            adminClientFactory,
+            provisionsTopology
+        );
+    }
+
+    private static IConsumer<string, byte[]> _CreateConsumerYielding(
+        IdlePollGate? gate,
+        params ConsumeResult<string, byte[]>[] results
+    )
+    {
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        var index = -1;
+        consumer
+            .Consume(default(TimeSpan))
+            .ReturnsForAnyArgs(_ =>
+            {
+                var next = Interlocked.Increment(ref index);
+                return next < results.Length ? results[next] : gate?.Idle()!;
+            });
+
+        return consumer;
+    }
+
+    private static (
+        ConcurrentQueue<long> Offsets,
+        ConcurrentDictionary<long, TaskCompletionSource> Signals,
+        Task FirstStored
+    ) _TrackStoredOffsets(IConsumer<string, byte[]> consumer)
+    {
+        var committedOffsets = new ConcurrentQueue<long>();
+        var stored = new ConcurrentDictionary<long, TaskCompletionSource>();
+        var firstStored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        consumer
+            .WhenForAnyArgs(c => c.StoreOffset(default(TopicPartitionOffset)!))
+            .Do(call =>
+            {
+                var offset = call.Arg<TopicPartitionOffset>().Offset.Value;
+                committedOffsets.Enqueue(offset);
+                _StoredSignal(stored, offset).TrySetResult();
+                firstStored.TrySetResult();
+            });
+
+        return (committedOffsets, stored, firstStored.Task);
+    }
+
+    private ListeningScope _StartListening(
+        KafkaConsumerClient client,
+        IdlePollGate? gate = null,
+        Action? onDispose = null,
+        bool ignoreFaultOnDispose = false,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        client.OnLogCallback ??= _ => { };
+        return new ListeningScope(client, gate, onDispose, ignoreFaultOnDispose, cancellationToken ?? AbortToken);
+    }
+
     [Fact]
     public async Task should_have_correct_broker_address()
     {
-        // given, when
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
+        await using var client = _CreateClient();
 
-        // then
         client.BrokerAddress.Name.Should().Be("kafka");
         client.BrokerAddress.Endpoint.Should().Be("localhost:9092");
     }
@@ -36,13 +112,9 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_sanitize_broker_address_when_credentials_are_present()
     {
-        // given
         var credentialedOptions = Options.Create(new KafkaMessagingOptions { Servers = "user:secret@broker:9092" });
+        await using var client = _CreateClient(options: credentialedOptions);
 
-        // when
-        await using var client = new KafkaConsumerClient("test-group", 1, credentialedOptions, _serviceProvider);
-
-        // then
         client.BrokerAddress.Name.Should().Be("kafka");
         client.BrokerAddress.Endpoint.Should().Be("broker:9092");
     }
@@ -50,33 +122,26 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_throw_when_subscribing_with_null_topics()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
+        await using var client = _CreateClient();
 
-        // when
-        var act = async () => await client.SubscribeAsync(null!);
+        var act = async () => await client.SubscribeAsync(null!, AbortToken);
 
-        // then
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
     [Fact]
     public async Task should_throw_when_fetching_null_topics()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
+        await using var client = _CreateClient();
 
-        // when
-        var act = async () => await client.FetchMessageNamesAsync(null!);
+        var act = async () => _ = await client.FetchMessageNamesAsync(null!, AbortToken);
 
-        // then
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
     [Fact]
     public async Task should_return_topics_when_fetch_message_names_async()
     {
-        // given
         var options = Options.Create(
             new KafkaMessagingOptions
             {
@@ -84,13 +149,11 @@ public sealed class KafkaConsumerClientTests : TestBase
                 MainConfig = { ["allow.auto.create.topics"] = "false" },
             }
         );
-        await using var client = new KafkaConsumerClient("test-group", 1, options, _serviceProvider);
+        await using var client = _CreateClient(options: options);
         client.OnLogCallback = _ => { }; // Set callback to avoid null ref
 
-        // when
         var result = await client.FetchMessageNamesAsync(["topic1", "topic2"], AbortToken);
 
-        // then
         result.Should().HaveCount(2);
         result.Should().Contain("topic1");
         result.Should().Contain("topic2");
@@ -99,35 +162,28 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_log_topic_creation_failure_when_no_log_callback_is_attached()
     {
-        // given
         var adminClient = Substitute.For<IAdminClient>();
         adminClient
-            .CreateTopicsAsync(Arg.Any<IEnumerable<TopicSpecification>>(), Arg.Any<CreateTopicsOptions>())
-            .Returns(Task.FromException(new KafkaException(ErrorCode.BrokerNotAvailable)));
-        var logger = new CapturingLogger<KafkaConsumerClient>();
-        var serviceProvider = new ServiceCollection()
-            .AddSingleton<ILogger<KafkaConsumerClient>>(logger)
+            .CreateTopicsAsync(default!, default)
+            .ReturnsForAnyArgs(Task.FromException(new KafkaException(ErrorCode.BrokerNotAvailable)));
+        using var logs = new RecordingLoggerProvider();
+        await using var serviceProvider = new ServiceCollection()
+            .AddSingleton(logs.CreateLogger<KafkaConsumerClient>())
             .BuildServiceProvider();
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            serviceProvider,
+        await using var client = _CreateClient(
+            serviceProvider: serviceProvider,
             adminClientFactory: _ => adminClient,
             provisionsTopology: true
         );
 
-        // when
         var result = await client.FetchMessageNamesAsync(["orders.created"], AbortToken);
 
-        // then
         result.Should().ContainSingle().Which.Should().Be("orders.created");
-        logger
-            .Entries.Should()
+        logs.Entries.Should()
             .ContainSingle()
             .Which.Should()
-            .Match<(LogLevel Level, string Message)>(e =>
+            .Match<RecordedLogEntry>(e =>
                 e.Level == LogLevel.Warning && e.Message.Contains(nameof(KafkaException), StringComparison.Ordinal)
             );
     }
@@ -135,32 +191,23 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_create_only_the_concrete_topics_of_a_runtime_subscription()
     {
-        // given
         var adminClient = Substitute.For<IAdminClient>();
-        adminClient
-            .CreateTopicsAsync(Arg.Any<IEnumerable<TopicSpecification>>(), Arg.Any<CreateTopicsOptions>())
-            .Returns(Task.CompletedTask);
+        adminClient.CreateTopicsAsync(default!, default).ReturnsForAnyArgs(Task.CompletedTask);
 
-        await using IConsumerClient client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
+        await using IConsumerClient client = _CreateClient(
             adminClientFactory: _ => adminClient,
             provisionsTopology: true
         );
 
-        // when
         var result = await client.FetchMessageNamesAsync(["orders.created", "orders.*"], AbortToken);
 
-        // then
         result.Should().Contain("orders.created");
         result.Should().Contain(x => x.StartsWith("^orders\\.", StringComparison.Ordinal));
         await adminClient
             .Received(1)
             .CreateTopicsAsync(
                 Arg.Is<IEnumerable<TopicSpecification>>(specs =>
-                    specs.Select(x => x.Name).SequenceEqual(new[] { "orders.created" })
+                    specs.Select(x => x.Name).SequenceEqual(new[] { "orders.created" }, StringComparer.Ordinal)
                 ),
                 Arg.Any<CreateTopicsOptions>()
             );
@@ -169,25 +216,16 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_create_no_topic_when_the_deployment_provisions_the_subscription()
     {
-        // given
         var adminClient = Substitute.For<IAdminClient>();
         var adminClients = 0;
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            adminClientFactory: _ =>
-            {
-                adminClients++;
-                return adminClient;
-            }
-        );
+        await using var client = _CreateClient(adminClientFactory: _ =>
+        {
+            adminClients++;
+            return adminClient;
+        });
 
-        // when
         var result = await client.FetchMessageNamesAsync(["orders.created"], AbortToken);
 
-        // then
         result.Should().Equal("orders.created");
         adminClients
             .Should()
@@ -197,7 +235,6 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public void should_leave_broker_topic_auto_creation_off_unless_main_config_sets_it()
     {
-        // given
         var defaults = new KafkaMessagingOptions { Servers = "localhost:9092" };
         var explicitOn = new KafkaMessagingOptions
         {
@@ -205,11 +242,9 @@ public sealed class KafkaConsumerClientTests : TestBase
             MainConfig = { ["allow.auto.create.topics"] = "true" },
         };
 
-        // when
         var defaultConfig = KafkaConsumerClient.BuildConfig(defaults, "orders", consumerConfig: null);
         var explicitConfig = KafkaConsumerClient.BuildConfig(explicitOn, "orders", consumerConfig: null);
 
-        // then
         defaultConfig.AllowAutoCreateTopics.Should().BeFalse();
         explicitConfig.AllowAutoCreateTopics.Should().BeTrue();
     }
@@ -217,90 +252,53 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_seek_failed_offset_when_reject_async()
     {
-        // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(consumer: consumer);
         client.Connect();
-        var consumeResult = new ConsumeResult<string, byte[]>
-        {
-            TopicPartitionOffset = new TopicPartitionOffset("orders.created", new Partition(2), new Offset(17)),
-            Message = new Message<string, byte[]> { Value = [1], Headers = _CreateHeaders() },
-        };
+        var consumeResult = _CreateConsumeResult(17, partition: 2, value: [1]);
 
-        // when
         await client.RejectAsync(consumeResult, AbortToken);
 
-        // then
         consumer.Received(1).Seek(consumeResult.TopicPartitionOffset);
     }
 
     [Fact]
     public async Task should_ignore_offset_after_partition_is_revoked_when_commit_async()
     {
-        // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(consumer: consumer);
         client.Connect();
         var consumeResult = _CreateConsumeResult(17);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
 
-        // when
         client.PartitionsRevoked([consumeResult.TopicPartitionOffset]);
         await client.CommitAsync(consumeResult, AbortToken);
 
-        // then
-        consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
     }
 
     [Fact]
     public async Task should_ignore_offset_after_partition_is_lost_when_reject_async()
     {
-        // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(consumer: consumer);
         client.Connect();
         var consumeResult = _CreateConsumeResult(17);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
 
-        // when
         client.PartitionsLost([consumeResult.TopicPartitionOffset]);
         await client.RejectAsync(consumeResult, AbortToken);
 
-        // then
-        consumer.DidNotReceive().Seek(Arg.Any<TopicPartitionOffset>());
+        consumer.DidNotReceiveWithAnyArgs().Seek(default!);
     }
 
     [Fact]
     public async Task should_apply_consumer_isolation_level_config_when_connect()
     {
-        // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
         ConsumerConfig? capturedConfig = null;
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            new KafkaConsumerConfig(IsolationLevel.ReadCommitted),
+        await using var client = _CreateClient(
+            consumerConfig: new KafkaConsumerConfig(IsolationLevel.ReadCommitted),
             consumerFactory: config =>
             {
                 capturedConfig = config;
@@ -308,47 +306,27 @@ public sealed class KafkaConsumerClientTests : TestBase
             }
         );
 
-        // when
         client.Connect();
 
-        // then
         capturedConfig!.IsolationLevel.Should().Be(IsolationLevel.ReadCommitted);
     }
 
     [Fact]
     public async Task should_use_queue_message_name_as_the_same_consumer_group_on_every_host()
     {
-        // given - two hosts consuming one Queue message
+        // given — two hosts consuming one Queue message
         var groupIds = new List<string?>();
+        Func<ConsumerConfig, IConsumer<string, byte[]>> captureGroup = config =>
+        {
+            groupIds.Add(config.GroupId);
+            return Substitute.For<IConsumer<string, byte[]>>();
+        };
+        await using var first = _CreateClient("orders.created", consumerFactory: captureGroup);
+        await using var second = _CreateClient("orders.created", consumerFactory: captureGroup);
 
-        await using var first = new KafkaConsumerClient(
-            "orders.created",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: config =>
-            {
-                groupIds.Add(config.GroupId);
-                return Substitute.For<IConsumer<string, byte[]>>();
-            }
-        );
-        await using var second = new KafkaConsumerClient(
-            "orders.created",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: config =>
-            {
-                groupIds.Add(config.GroupId);
-                return Substitute.For<IConsumer<string, byte[]>>();
-            }
-        );
-
-        // when
         first.Connect();
         second.Connect();
 
-        // then
         groupIds.Should().Equal("orders.created", "orders.created");
     }
 
@@ -364,46 +342,13 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_process_messages_concurrently_when_listening_async_concurrency_is_requested()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                var callIndex = Interlocked.Increment(ref consumeCallCount);
-                return callIndex switch
-                {
-                    1 => new ConsumeResult<string, byte[]>
-                    {
-                        TopicPartitionOffset = new TopicPartitionOffset(
-                            "orders.created",
-                            new Partition(0),
-                            new Offset(0)
-                        ),
-                        Message = new Message<string, byte[]> { Value = [1], Headers = _CreateHeaders() },
-                    },
-                    2 => new ConsumeResult<string, byte[]>
-                    {
-                        TopicPartitionOffset = new TopicPartitionOffset(
-                            "orders.created",
-                            new Partition(0),
-                            new Offset(1)
-                        ),
-                        Message = new Message<string, byte[]> { Value = [2], Headers = _CreateHeaders() },
-                    },
-                    _ => gate.Idle(),
-                };
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
+        var consumer = _CreateConsumerYielding(
+            gate,
+            _CreateConsumeResult(0, value: [1]),
+            _CreateConsumeResult(1, value: [2])
         );
+        await using var client = _CreateClient(concurrency: 2, consumer: consumer);
 
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -412,8 +357,7 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         client.OnMessageCallback = async (_, _) =>
         {
-            var current = Interlocked.Increment(ref callbackCount);
-            if (current == 1)
+            if (Interlocked.Increment(ref callbackCount) == 1)
             {
                 firstStarted.TrySetResult();
                 await releaseFirst.Task.ConfigureAwait(false);
@@ -422,122 +366,50 @@ public sealed class KafkaConsumerClientTests : TestBase
 
             secondStarted.TrySetResult();
         };
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
+        await using var scope = _StartListening(client, gate, () => releaseFirst.TrySetResult());
 
-        // when
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-
-        try
-        {
-            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-
-            // then
-            await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
-        finally
-        {
-            releaseFirst.TrySetResult();
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
     }
 
     [Fact]
     public async Task should_block_in_consume_on_a_dedicated_thread_instead_of_a_thread_pool_thread()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         var consumeOnPoolThread = new ConcurrentQueue<bool>();
         var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
+            .Consume(default(TimeSpan))
+            .ReturnsForAnyArgs(_ =>
             {
                 consumeOnPoolThread.Enqueue(Thread.CurrentThread.IsThreadPoolThread);
                 polled.TrySetResult();
                 return gate.Idle();
             });
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
-        client.OnLogCallback = _ => { };
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-
-        // when
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-
-        try
+        await using var client = _CreateClient(consumer: consumer);
+        await using (var _ = _StartListening(client, gate))
         {
             await polled.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-        }
 
-        // then
         consumeOnPoolThread.Should().NotBeEmpty().And.OnlyContain(onPool => !onPool);
     }
 
     [Fact]
     public async Task should_not_commit_past_inflight_lower_offsets_when_commit_async_processing_concurrently()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                var callIndex = Interlocked.Increment(ref consumeCallCount);
-
-                return callIndex switch
-                {
-                    1 => _CreateConsumeResult(100),
-                    2 => _CreateConsumeResult(101),
-                    3 => _CreateConsumeResult(102),
-                    _ => gate.Idle(),
-                };
-            });
-
-        var committedOffsets = new ConcurrentQueue<long>();
-        var stored = new ConcurrentDictionary<long, TaskCompletionSource>();
-        consumer
-            .When(c => c.StoreOffset(Arg.Any<TopicPartitionOffset>()))
-            .Do(call =>
-            {
-                var offset = call.Arg<TopicPartitionOffset>().Offset.Value;
-                committedOffsets.Enqueue(offset);
-                _StoredSignal(stored, offset).TrySetResult();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            3,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
+        var consumer = _CreateConsumerYielding(
+            gate,
+            _CreateConsumeResult(100),
+            _CreateConsumeResult(101),
+            _CreateConsumeResult(102)
         );
+        var (committedOffsets, stored, _) = _TrackStoredOffsets(consumer);
+        await using var client = _CreateClient(concurrency: 3, consumer: consumer);
 
         var releaseOffset100 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseOffset101 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -545,62 +417,47 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         client.OnMessageCallback = async (message, sender) =>
         {
-            var offset = BitConverter.ToInt64(message.Body.Span);
-
-            switch (offset)
+            switch (BitConverter.ToInt64(message.Body.Span))
             {
                 case 100:
                     await releaseOffset100.Task.Bounded().ConfigureAwait(false);
                     await client.CommitAsync(sender).ConfigureAwait(false);
-
                     break;
 
                 case 101:
                     await releaseOffset101.Task.Bounded().ConfigureAwait(false);
                     await client.CommitAsync(sender).ConfigureAwait(false);
-
                     break;
 
                 case 102:
                     await client.CommitAsync(sender).ConfigureAwait(false);
                     highOffsetCommitted.TrySetResult();
-
                     break;
             }
         };
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
+        await using var scope = _StartListening(
+            client,
+            gate,
+            () =>
+            {
+                releaseOffset100.TrySetResult();
+                releaseOffset101.TrySetResult();
+            }
         );
 
-        try
-        {
-            await highOffsetCommitted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await highOffsetCommitted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        committedOffsets.Should().BeEmpty("offset 102 cannot commit while 100 and 101 are still in flight");
 
-            committedOffsets.Should().BeEmpty("offset 102 cannot commit while 100 and 101 are still in flight");
+        releaseOffset100.TrySetResult();
+        await _StoredSignal(stored, 101).Task.Bounded();
+        committedOffsets.Should().Equal([101]);
 
-            releaseOffset100.TrySetResult();
-            await _StoredSignal(stored, 101).Task.Bounded();
-            committedOffsets.Should().Equal([101]);
+        releaseOffset101.TrySetResult();
+        await _StoredSignal(stored, 103).Task.Bounded();
+        committedOffsets.Should().Equal([101, 103]);
 
-            releaseOffset101.TrySetResult();
-            await _StoredSignal(stored, 103).Task.Bounded();
-            committedOffsets.Should().Equal([101, 103]);
-
-            consumer.DidNotReceive().Commit(Arg.Any<ConsumeResult<string, byte[]>>());
-        }
-        finally
-        {
-            releaseOffset100.TrySetResult();
-            releaseOffset101.TrySetResult();
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
+        consumer.DidNotReceiveWithAnyArgs().Commit(default(ConsumeResult<string, byte[]>)!);
     }
 
     [Fact]
@@ -608,66 +465,21 @@ public sealed class KafkaConsumerClientTests : TestBase
     {
         // given — a tombstone sits between two records. It is never dispatched to a handler, so the
         // commit watermark has to account for it in the poll loop or the partition stalls on it.
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                var callIndex = Interlocked.Increment(ref consumeCallCount);
-
-                return callIndex switch
-                {
-                    1 => _CreateConsumeResult(100),
-                    2 => _CreateTombstoneResult(101),
-                    3 => _CreateConsumeResult(102),
-                    _ => gate.Idle(),
-                };
-            });
-
-        var committedOffsets = new ConcurrentQueue<long>();
-        var stored = new ConcurrentDictionary<long, TaskCompletionSource>();
-        consumer
-            .When(c => c.StoreOffset(Arg.Any<TopicPartitionOffset>()))
-            .Do(call =>
-            {
-                var offset = call.Arg<TopicPartitionOffset>().Offset.Value;
-                committedOffsets.Enqueue(offset);
-                _StoredSignal(stored, offset).TrySetResult();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
+        var consumer = _CreateConsumerYielding(
+            gate,
+            _CreateConsumeResult(100),
+            _CreateTombstoneResult(101),
+            _CreateConsumeResult(102)
         );
-
+        var (_, stored, _) = _TrackStoredOffsets(consumer);
+        await using var client = _CreateClient(concurrency: 2, consumer: consumer);
         client.OnMessageCallback = async (_, sender) => await client.CommitAsync(sender).ConfigureAwait(false);
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
+        await using var scope = _StartListening(client, gate);
 
-        // when
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-
-        try
-        {
-            // then — 103 is only reachable if the tombstone at 101 moved the watermark
-            await _StoredSignal(stored, 103).Task.Bounded();
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
+        // then — 103 is only reachable if the tombstone at 101 moved the watermark
+        await _StoredSignal(stored, 103).Task.Bounded();
     }
 
     [Theory]
@@ -681,199 +493,61 @@ public sealed class KafkaConsumerClientTests : TestBase
         long expectedOffset
     )
     {
-        // given
-        using var cts = new CancellationTokenSource();
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        using var gate = new IdlePollGate();
         var consumeResult = isPartitionEof ? _CreateEndOfPartitionResult(100) : _CreateTombstoneResult(100);
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    return consumeResult;
-                }
+        var consumer = _CreateConsumerYielding(gate, consumeResult);
+        var (committedOffsets, _, firstStored) = _TrackStoredOffsets(consumer);
 
-                cts.Token.WaitHandle.WaitOne();
-
-                return null!;
-            });
-
-        var committedOffsets = new ConcurrentQueue<long>();
-        var commitObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer
-            .When(c => c.StoreOffset(Arg.Any<TopicPartitionOffset>()))
-            .Do(call =>
-            {
-                committedOffsets.Enqueue(call.Arg<TopicPartitionOffset>().Offset.Value);
-
-                commitObserved.TrySetResult();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            checked((byte)concurrency),
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(concurrency: checked((byte)concurrency), consumer: consumer);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
         var callbackCount = 0;
         client.OnMessageCallback = (_, _) =>
         {
             Interlocked.Increment(ref callbackCount);
-
             return Task.CompletedTask;
         };
-        client.OnLogCallback = _ => { };
 
-        // when — Consume is a synchronous Kafka API. Run the poll loop on a worker so the trailing-only
-        // fake can block after its marker without preventing this test from observing the commit.
-        var listeningTask = Task.Run(
-            async () => await client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token),
-            CancellationToken.None
-        );
+        await using var scope = _StartListening(client, gate);
 
-        try
-        {
-            await commitObserved.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-            // then
-            committedOffsets.Should().Equal([expectedOffset]);
-            Volatile.Read(ref callbackCount).Should().Be(0);
-            consumer.DidNotReceive().Commit(Arg.Any<ConsumeResult<string, byte[]>>());
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
+        await firstStored.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        committedOffsets.Should().Equal([expectedOffset]);
+        Volatile.Read(ref callbackCount).Should().Be(0);
+        consumer.DidNotReceiveWithAnyArgs().Commit(default(ConsumeResult<string, byte[]>)!);
     }
 
-    [Fact]
-    public async Task should_ignore_tracked_delivery_from_before_reassignment_when_commit_async()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_ignore_tracked_delivery_from_before_reassignment_when_settling(bool commit)
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
         var consumeResult = _CreateConsumeResult(42);
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    return consumeResult;
-                }
-
-                return gate.Idle();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        var consumer = _CreateConsumerYielding(gate, consumeResult);
+        await using var client = _CreateClient(concurrency: 2, consumer: consumer);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
+
         var capturedSender = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = (_, sender) =>
         {
             capturedSender.TrySetResult(sender!);
             return Task.CompletedTask;
         };
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
+        await using var scope = _StartListening(client, gate);
+        var sender = await capturedSender.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-        try
+        // when
+        client.PartitionsRevoked([consumeResult.TopicPartitionOffset]);
+        client.PartitionsAssigned([consumeResult.TopicPartition]);
+        if (commit)
         {
-            var sender = await capturedSender.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-            // when
-            client.PartitionsRevoked([consumeResult.TopicPartitionOffset]);
-            client.PartitionsAssigned([consumeResult.TopicPartition]);
             await client.CommitAsync(sender, AbortToken);
-
-            // then
-            consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
+            consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
         }
-        finally
+        else
         {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-        }
-    }
-
-    [Fact]
-    public async Task should_ignore_tracked_delivery_from_before_reassignment_when_reject_async()
-    {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        using var gate = new IdlePollGate();
-        var consumeResult = _CreateConsumeResult(42);
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    return consumeResult;
-                }
-
-                return gate.Idle();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
-        client.PartitionsAssigned([consumeResult.TopicPartition]);
-        var capturedSender = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.OnMessageCallback = (_, sender) =>
-        {
-            capturedSender.TrySetResult(sender!);
-            return Task.CompletedTask;
-        };
-        client.OnLogCallback = _ => { };
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-
-        try
-        {
-            var sender = await capturedSender.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-            // when
-            client.PartitionsRevoked([consumeResult.TopicPartitionOffset]);
-            client.PartitionsAssigned([consumeResult.TopicPartition]);
             await client.RejectAsync(sender, AbortToken);
-
-            // then
-            consumer.DidNotReceive().Seek(Arg.Any<TopicPartitionOffset>());
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+            consumer.DidNotReceiveWithAnyArgs().Seek(default!);
         }
     }
 
@@ -884,81 +558,54 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task pause_async_is_idempotent_when_called_twice()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
-
-        // when — no consumer built yet, but should not throw
+        await using var client = _CreateClient();
         await client.PauseAsync(AbortToken);
         await client.PauseAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
     public async Task resume_async_is_noop_when_not_paused()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
-
-        // when — never paused, resume should be a no-op
+        await using var client = _CreateClient();
         await client.ResumeAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
     public async Task pause_async_then_resume_async_completes_full_cycle()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
-
-        // when
+        await using var client = _CreateClient();
         await client.PauseAsync(AbortToken);
         await client.ResumeAsync(AbortToken);
-
-        // then — no exception, state restored
     }
 
     [Fact]
     public async Task pause_async_is_noop_after_disposal()
     {
-        // given
-        var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
+        var client = _CreateClient();
         await client.DisposeAsync();
-
-        // when — should not throw
         await client.PauseAsync(AbortToken);
     }
 
     [Fact]
     public async Task resume_async_is_noop_after_disposal()
     {
-        // given
-        var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
+        var client = _CreateClient();
         await client.DisposeAsync();
-
-        // when — should not throw
         await client.ResumeAsync(AbortToken);
     }
 
     [Fact]
     public async Task resume_async_is_idempotent_after_resume()
     {
-        // given
-        await using var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider);
-
-        // when
+        await using var client = _CreateClient();
         await client.PauseAsync(AbortToken);
         await client.ResumeAsync(AbortToken);
-        await client.ResumeAsync(AbortToken); // second resume is no-op
-
-        // then — no exception
+        await client.ResumeAsync(AbortToken);
     }
 
     [Fact]
     public async Task should_seek_without_commit_when_custom_headers_builder_throws()
     {
-        // given
         var throwingOptions = Options.Create(
             new KafkaMessagingOptions
             {
@@ -967,70 +614,19 @@ public sealed class KafkaConsumerClientTests : TestBase
             }
         );
 
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        var consumeCallCount = 0;
+        using var gate = new IdlePollGate();
+        var consumer = _CreateConsumerYielding(gate, _CreateConsumeResult(5, value: [1]));
         var seekCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    return new ConsumeResult<string, byte[]>
-                    {
-                        TopicPartitionOffset = new TopicPartitionOffset(
-                            "orders.created",
-                            new Partition(0),
-                            new Offset(5)
-                        ),
-                        Message = new Message<string, byte[]> { Value = [1], Headers = _CreateHeaders() },
-                    };
-                }
+        consumer.WhenForAnyArgs(c => c.Seek(default!)).Do(_ => seekCalled.TrySetResult());
 
-                throw new OperationCanceledException();
-            });
-
-        consumer.When(instance => instance.Seek(Arg.Any<TopicPartitionOffset>())).Do(_ => seekCalled.TrySetResult());
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            throwingOptions,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(options: throwingOptions, consumer: consumer);
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-        try
-        {
-            // when
-            await seekCalled.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await using var scope = _StartListening(client, gate);
+        await seekCalled.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-            // then
-            consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
-            consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            try
-            {
-                await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-            }
-#pragma warning disable ERP022 // Best-effort cleanup observes the expected mocked cancellation.
-            catch
-            {
-                // Best-effort cleanup only.
-            }
-#pragma warning restore ERP022
-        }
+        consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
     }
 
     [Theory]
@@ -1038,13 +634,12 @@ public sealed class KafkaConsumerClientTests : TestBase
     [InlineData((byte)2)]
     public async Task should_seek_back_and_keep_listening_when_the_message_callback_throws(byte concurrency)
     {
-        // given
         var consumer = Substitute.For<IConsumer<string, byte[]>>();
         var handedOut = 0;
         var seeks = 0;
         consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
+            .Consume(default(TimeSpan))
+            .ReturnsForAnyArgs(_ =>
             {
                 // A broker hands the record out once, and again only after the seek back: never two copies at once.
                 var allowed = Volatile.Read(ref seeks) == 0 ? 1 : 2;
@@ -1054,17 +649,9 @@ public sealed class KafkaConsumerClientTests : TestBase
                     ? _CreateConsumeResult(5)
                     : null;
             });
-        consumer
-            .When(instance => instance.Seek(Arg.Any<TopicPartitionOffset>()))
-            .Do(_ => Interlocked.Increment(ref seeks));
+        consumer.WhenForAnyArgs(c => c.Seek(default!)).Do(_ => Interlocked.Increment(ref seeks));
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            concurrency,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(concurrency: concurrency, consumer: consumer);
         var attempts = 0;
         var secondAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = (_, _) =>
@@ -1076,47 +663,25 @@ public sealed class KafkaConsumerClientTests : TestBase
 
             // The record is handed out again only after the seek back, so a second attempt proves the seek ran.
             secondAttempt.TrySetResult();
-
             return Task.CompletedTask;
         };
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-
-        // when
+        await using var scope = _StartListening(client);
         await secondAttempt.Task.Bounded();
 
-        // then
         consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
-        consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
-        listeningTask.IsCompleted.Should().BeFalse("a callback failure must not end the listener");
-
-        await cts.CancelAsync();
-        await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
+        scope.Task.IsCompleted.Should().BeFalse("a callback failure must not end the listener");
     }
 
     [Fact]
     public async Task should_seek_back_and_keep_listening_when_a_callback_throws_while_its_partition_revoke_drains()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        using var gate = new IdlePollGate();
         var consumeResult = _CreateConsumeResult(5);
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ => Interlocked.Increment(ref consumeCallCount) == 1 ? consumeResult : null);
+        var consumer = _CreateConsumerYielding(gate, consumeResult);
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(concurrency: 2, consumer: consumer);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
         var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1124,17 +689,12 @@ public sealed class KafkaConsumerClientTests : TestBase
         {
             callbackEntered.TrySetResult();
             await releaseCallback.Task.Bounded();
-
             throw new InvalidOperationException("callback failure");
         };
         var logs = new ConcurrentQueue<LogMessageEventArgs>();
         client.OnLogCallback = logs.Enqueue;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
+        await using var scope = _StartListening(client, gate, () => releaseCallback.TrySetResult());
         await callbackEntered.Task.Bounded();
 
         // when: the revoke waits for the handler, which fails while the partition is still assigned
@@ -1144,36 +704,26 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         // then: the failure releases the record to the next owner and is not latched as a listener failure
         consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
-        consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
 
         // Shutdown waits for every handler task to finish and logs one that faulted, so a callback failure latched as
         // a listener failure shows up here without waiting for the poll loop to notice it.
-        await cts.CancelAsync();
+        await scope.CancelAsync();
         await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
         logs.Should()
             .NotContain(log => log.Reason!.Contains("draining in-flight Kafka handlers", StringComparison.Ordinal));
-        var listened = async () => await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        var listened = async () => await scope.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         await listened.Should().NotThrowAsync("a callback failure must not end the listener");
     }
 
     [Fact]
     public async Task should_skip_the_seek_and_keep_listening_when_a_callback_throws_after_its_partition_is_gone()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        using var gate = new IdlePollGate();
         var consumeResult = _CreateConsumeResult(5);
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ => Interlocked.Increment(ref consumeCallCount) == 1 ? consumeResult : null);
+        var consumer = _CreateConsumerYielding(gate, consumeResult);
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            2,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(concurrency: 2, consumer: consumer);
         client.PartitionsAssigned([consumeResult.TopicPartition]);
         var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1183,17 +733,12 @@ public sealed class KafkaConsumerClientTests : TestBase
             callbackEntered.TrySetResult();
             await releaseCallback.Task.Bounded();
             callbackFinished.TrySetResult();
-
             throw new InvalidOperationException("callback failure");
         };
         var logs = new ConcurrentQueue<LogMessageEventArgs>();
         client.OnLogCallback = logs.Enqueue;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
+        await using var scope = _StartListening(client, gate, () => releaseCallback.TrySetResult());
         await callbackEntered.Task.Bounded();
 
         // when: the partition goes without a drain (lost, or a revoke whose drain timed out), then the handler fails
@@ -1203,15 +748,15 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         // Shutdown waits for the handler task to finish, which is the only point after which a seek or a latched
         // failure for the lost partition can no longer appear; it also logs a handler that faulted.
-        await cts.CancelAsync();
+        await scope.CancelAsync();
         await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // then: the new owner reads the record from its committed offset, so this client neither seeks nor fails
-        consumer.DidNotReceive().Seek(Arg.Any<TopicPartitionOffset>());
-        consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
+        consumer.DidNotReceiveWithAnyArgs().Seek(default!);
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
         logs.Should()
             .NotContain(log => log.Reason!.Contains("draining in-flight Kafka handlers", StringComparison.Ordinal));
-        var listened = async () => await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        var listened = async () => await scope.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         await listened.Should().NotThrowAsync("a callback failure on a partition this client lost is not fatal");
     }
 
@@ -1220,42 +765,24 @@ public sealed class KafkaConsumerClientTests : TestBase
     [InlineData((byte)2)]
     public async Task should_fail_the_listener_when_seeking_back_after_a_callback_failure_throws(byte concurrency)
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ => Interlocked.Increment(ref consumeCallCount) == 1 ? _CreateConsumeResult(5) : null);
-        consumer
-            .When(instance => instance.Seek(Arg.Any<TopicPartitionOffset>()))
-            .Do(_ => throw new KafkaException(ErrorCode.Local_Fatal));
+        // Null gate lets the poll loop advance to observe a background handler's latched Seek failure.
+        var consumer = _CreateConsumerYielding(gate: null, _CreateConsumeResult(5));
+        consumer.WhenForAnyArgs(c => c.Seek(default!)).Do(_ => throw new KafkaException(ErrorCode.Local_Fatal));
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            concurrency,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
+        await using var client = _CreateClient(concurrency: concurrency, consumer: consumer);
         client.OnMessageCallback = (_, _) => throw new InvalidOperationException("callback failure");
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-        // when
-        var listening = () =>
-            Task.Run(() => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(), AbortToken)
-                .WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await using var scope = _StartListening(client, ignoreFaultOnDispose: true);
+        var listening = () => scope.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
         // then: the record stays unsettled, so only a rebuilt consumer can read it again from the last commit.
         await listening.Should().ThrowAsync<KafkaException>();
-        consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
+        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
     }
 
     [Fact]
     public async Task should_terminally_commit_when_required_header_is_missing()
     {
-        // given
         var malformedOptions = Options.Create(
             new KafkaMessagingOptions
             {
@@ -1265,40 +792,11 @@ public sealed class KafkaConsumerClientTests : TestBase
             }
         );
 
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        var consumeCallCount = 0;
-        var commitCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    return new ConsumeResult<string, byte[]>
-                    {
-                        TopicPartitionOffset = new TopicPartitionOffset(
-                            "orders.created",
-                            new Partition(0),
-                            new Offset(5)
-                        ),
-                        Message = new Message<string, byte[]> { Value = [1], Headers = _CreateHeaders() },
-                    };
-                }
+        using var gate = new IdlePollGate();
+        var consumer = _CreateConsumerYielding(gate, _CreateConsumeResult(5, value: [1]));
+        var (_, _, commitCalled) = _TrackStoredOffsets(consumer);
 
-                // Block to avoid tight spin — throw OCE when cancellation fires
-                throw new OperationCanceledException();
-            });
-
-        consumer.When(c => c.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(_ => commitCalled.TrySetResult());
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            malformedOptions,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
-
+        await using var client = _CreateClient(options: malformedOptions, consumer: consumer);
         var callbackInvoked = false;
         LogMessageEventArgs? loggedError = null;
         client.OnMessageCallback = (_, _) =>
@@ -1314,89 +812,30 @@ public sealed class KafkaConsumerClientTests : TestBase
             }
         };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var scope = _StartListening(client, gate);
+        await commitCalled.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-        // when — ListeningAsync will fault after the terminal commit; we only need to observe the commit signal
-        // Consume blocks, so run the loop off the test thread the way the consumer register does.
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
-        try
-        {
-            await commitCalled.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-            // Observe the faulted task to prevent unobserved exception
-            try
-            {
-                await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-            }
-#pragma warning disable ERP022 // Unobserved exception in generic exception handler
-            catch
-            {
-                // Expected — mock throws OCE on second Consume call.
-            }
-#pragma warning restore ERP022
-
-            // then — callback should not be invoked and the poison offset must not be sought for redelivery
-            callbackInvoked.Should().BeFalse();
-            consumer.Received(1).StoreOffset(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 6));
-            consumer.DidNotReceive().Seek(Arg.Any<TopicPartitionOffset>());
-            loggedError.Should().NotBeNull();
-            loggedError!.Reason.Should().Contain("terminally committed").And.NotContain("Messaging header");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            try
-            {
-                await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-            }
-#pragma warning disable ERP022 // Unobserved exception in generic exception handler
-            catch
-            {
-                // Best-effort cleanup only.
-            }
-#pragma warning restore ERP022 // Unobserved exception in generic exception handler
-        }
+        // then — callback should not be invoked and the poison offset must not be sought for redelivery
+        callbackInvoked.Should().BeFalse();
+        consumer.Received(1).StoreOffset(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 6));
+        consumer.DidNotReceiveWithAnyArgs().Seek(default!);
+        loggedError.Should().NotBeNull();
+        loggedError!.Reason.Should().Contain("terminally committed").And.NotContain("Messaging header");
     }
 
     [Fact]
     public async Task should_stamp_topic_as_transport_address_when_wire_header_spoofs_it()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        var consumeCallCount = 0;
-        consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
-            {
-                if (Interlocked.Increment(ref consumeCallCount) == 1)
-                {
-                    var headers = _CreateHeaders();
-                    headers.Add(Headless.Messaging.Headers.TransportAddress, "spoofed.topic"u8.ToArray());
-
-                    return new ConsumeResult<string, byte[]>
-                    {
-                        TopicPartitionOffset = new TopicPartitionOffset(
-                            "orders.created",
-                            new Partition(0),
-                            new Offset(5)
-                        ),
-                        Message = new Message<string, byte[]> { Value = [1], Headers = headers },
-                    };
-                }
-
-                throw new OperationCanceledException();
-            });
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
+        using var gate = new IdlePollGate();
+        var consumer = _CreateConsumerYielding(
+            gate,
+            _CreateConsumeResult(
+                5,
+                value: [1],
+                extraHeaders: [(Headless.Messaging.Headers.TransportAddress, "spoofed.topic")]
+            )
         );
+        await using var client = _CreateClient(consumer: consumer);
 
         var delivered = new TaskCompletionSource<TransportMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = (message, _) =>
@@ -1404,62 +843,26 @@ public sealed class KafkaConsumerClientTests : TestBase
             delivered.TrySetResult(message);
             return Task.CompletedTask;
         };
-        client.OnLogCallback = _ => { };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
-        try
-        {
-            // when
-            var message = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await using var scope = _StartListening(client, gate);
+        var message = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-            // then
-            message
-                .Headers.Should()
-                .ContainKey(Headless.Messaging.Headers.TransportAddress)
-                .WhoseValue.Should()
-                .Be("orders.created");
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            try
-            {
-                await listeningTask.WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
-            }
-#pragma warning disable ERP022 // Best-effort cleanup observes the expected mocked cancellation.
-            catch
-            {
-                // Best-effort cleanup only.
-            }
-#pragma warning restore ERP022
-        }
+        message
+            .Headers.Should()
+            .ContainKey(Headless.Messaging.Headers.TransportAddress)
+            .WhoseValue.Should()
+            .Be("orders.created");
     }
 
     [Fact]
     public async Task should_end_listening_when_a_topic_subscribed_by_name_is_deleted()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
-        consumer.Consume(Arg.Any<TimeSpan>()).Returns(_ => gate.Idle());
-
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
-        client.OnLogCallback = _ => { };
+        var consumer = _CreateConsumerYielding(gate);
+        await using var client = _CreateClient(consumer: consumer);
         await client.SubscribeAsync(["orders.created"], AbortToken);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
-        );
+        await using var scope = _StartListening(client, gate, ignoreFaultOnDispose: true);
 
         // when: librdkafka reports the deleted topic through the error handler, not as a ConsumeException
         client.ConsumerError(
@@ -1467,8 +870,7 @@ public sealed class KafkaConsumerClientTests : TestBase
         );
         gate.Grant();
 
-        // then
-        var act = () => listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        var act = () => scope.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         (await act.Should().ThrowAsync<ResourceProvisioningException>())
             .Which.Message.Should()
             .Contain("'orders.created'")
@@ -1478,14 +880,13 @@ public sealed class KafkaConsumerClientTests : TestBase
     [Fact]
     public async Task should_keep_listening_when_a_topic_matched_only_by_pattern_is_deleted()
     {
-        // given
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         using var gate = new IdlePollGate();
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
         var polls = 0;
         var thirdPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer
-            .Consume(Arg.Any<TimeSpan>())
-            .Returns(_ =>
+            .Consume(default(TimeSpan))
+            .ReturnsForAnyArgs(_ =>
             {
                 if (Interlocked.Increment(ref polls) == 3)
                 {
@@ -1495,51 +896,43 @@ public sealed class KafkaConsumerClientTests : TestBase
                 return gate.Idle();
             });
 
-        await using var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ => consumer
-        );
-        client.OnLogCallback = _ => { };
+        await using var client = _CreateClient(consumer: consumer);
         await client.SubscribeAsync(["orders.created", "^payments\\..*"], AbortToken);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var gateRegistration = gate.OpenWhenCancelled(cts.Token);
-        var listeningTask = Task.Run(
-            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask(),
-            AbortToken
+        await using var scope = _StartListening(client, gate);
+
+        // when: a topic the pattern matched goes away, which a pattern subscription expects
+        client.ConsumerError(
+            new Error(ErrorCode.UnknownTopicOrPart, "payments.old [0]: topic does not exist (Broker: Unknown topic)")
         );
+        gate.Grant(2);
+        await thirdPoll.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-        try
-        {
-            // when: a topic the pattern matched goes away, which a pattern subscription expects
-            client.ConsumerError(
-                new Error(
-                    ErrorCode.UnknownTopicOrPart,
-                    "payments.old [0]: topic does not exist (Broker: Unknown topic)"
-                )
-            );
-            gate.Grant(2);
-            await thirdPoll.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-
-            // then: the loop passed its fault check twice after the error and kept polling
-            listeningTask.IsCompleted.Should().BeFalse();
-        }
-        finally
-        {
-            await cts.CancelAsync();
-            await listeningTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
-        }
+        // then: the loop passed its fault check twice after the error and kept polling
+        scope.Task.IsCompleted.Should().BeFalse();
     }
 
-    private static ConsumeResult<string, byte[]> _CreateConsumeResult(long offset)
+    private static ConsumeResult<string, byte[]> _CreateConsumeResult(
+        long offset,
+        int partition = 0,
+        byte[]? value = null,
+        params (string Key, string Value)[] extraHeaders
+    )
     {
+        var headers = _CreateHeaders();
+        foreach (var (key, headerValue) in extraHeaders)
+        {
+            headers.Add(key, Encoding.UTF8.GetBytes(headerValue));
+        }
+
         return new ConsumeResult<string, byte[]>
         {
-            TopicPartitionOffset = new TopicPartitionOffset("orders.created", new Partition(0), new Offset(offset)),
-            Message = new Message<string, byte[]> { Value = BitConverter.GetBytes(offset), Headers = _CreateHeaders() },
+            TopicPartitionOffset = new TopicPartitionOffset(
+                "orders.created",
+                new Partition(partition),
+                new Offset(offset)
+            ),
+            Message = new Message<string, byte[]> { Value = value ?? BitConverter.GetBytes(offset), Headers = headers },
         };
     }
 
@@ -1584,25 +977,62 @@ public sealed class KafkaConsumerClientTests : TestBase
             static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         );
     }
-}
 
-file sealed class CapturingLogger<T> : ILogger<T>
-{
-    public ConcurrentQueue<(LogLevel Level, string Message)> Entries { get; } = new();
-
-    public IDisposable? BeginScope<TState>(TState state)
-        where TState : notnull => null;
-
-    public bool IsEnabled(LogLevel logLevel) => true;
-
-    public void Log<TState>(
-        LogLevel logLevel,
-        EventId eventId,
-        TState state,
-        Exception? exception,
-        Func<TState, Exception?, string> formatter
-    )
+    private sealed class ListeningScope : IAsyncDisposable
     {
-        Entries.Enqueue((logLevel, formatter(state, exception)));
+        private readonly CancellationTokenSource _cts = new(TimeSpan.FromSeconds(5));
+        private readonly CancellationTokenRegistration _gateRegistration;
+        private readonly Action? _onDispose;
+        private readonly bool _ignoreFaultOnDispose;
+        private readonly CancellationToken _abortToken;
+        private bool _disposed;
+
+        public ListeningScope(
+            KafkaConsumerClient client,
+            IdlePollGate? gate,
+            Action? onDispose,
+            bool ignoreFaultOnDispose,
+            CancellationToken abortToken
+        )
+        {
+            _onDispose = onDispose;
+            _ignoreFaultOnDispose = ignoreFaultOnDispose;
+            _abortToken = abortToken;
+            _gateRegistration = gate?.OpenWhenCancelled(_cts.Token) ?? default;
+            // Consume blocks, so run the loop off the test thread the way the consumer register does.
+            Task = Task.Run(
+                () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), _cts.Token).AsTask(),
+                abortToken
+            );
+        }
+
+        public Task Task { get; }
+
+        public Task CancelAsync() => _cts.CancelAsync();
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _onDispose?.Invoke();
+            await _cts.CancelAsync();
+
+            try
+            {
+                if (!_ignoreFaultOnDispose)
+                {
+                    await Task.WaitAsync(TimeSpan.FromSeconds(2), _abortToken);
+                }
+            }
+            finally
+            {
+                await _gateRegistration.DisposeAsync();
+                _cts.Dispose();
+            }
+        }
     }
 }

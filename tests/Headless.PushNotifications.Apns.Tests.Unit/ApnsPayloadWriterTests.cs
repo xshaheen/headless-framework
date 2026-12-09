@@ -57,139 +57,109 @@ public sealed class ApnsPayloadWriterTests : TestBase
             .Equal("apns-push-type: alert", $"apns-topic: {_BundleId}", "apns-priority: 10");
     }
 
-    [Fact]
-    public void should_write_localization_keys_instead_of_literals_when_alert_is_localized()
-    {
-        // given
-        var notification = new ApnsAlertNotification
+    public static TheoryData<string, ApnsAlertNotification, string> AlertPayloads =>
+        new()
         {
-            Alert = new ApnsAlert
             {
-                TitleLocKey = "GAME_TITLE",
-                TitleLocArgs = ["Shelly"],
-                SubtitleLocKey = "GAME_SUB",
-                SubtitleLocArgs = ["2", "3"],
-                LocKey = "GAME_BODY",
-                LocArgs = ["Jenna"],
-                LaunchImage = "launch.png",
+                "localized alert",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert
+                    {
+                        TitleLocKey = "GAME_TITLE",
+                        TitleLocArgs = ["Shelly"],
+                        SubtitleLocKey = "GAME_SUB",
+                        SubtitleLocArgs = ["2", "3"],
+                        LocKey = "GAME_BODY",
+                        LocArgs = ["Jenna"],
+                        LaunchImage = "launch.png",
+                    },
+                },
+                """{"aps":{"alert":{"title-loc-key":"GAME_TITLE","title-loc-args":["Shelly"],"subtitle-loc-key":"GAME_SUB","subtitle-loc-args":["2","3"],"loc-key":"GAME_BODY","loc-args":["Jenna"],"launch-image":"launch.png"}}}"""
+            },
+            {
+                "critical sound",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Body = "Fire" },
+                    Sound = ApnsSound.Critical("alarm", 0.8),
+                },
+                """{"aps":{"alert":{"body":"Fire"},"sound":{"critical":1,"name":"alarm","volume":0.8}}}"""
+            },
+            {
+                "badge only",
+                new ApnsAlertNotification { Badge = 7 },
+                """{"aps":{"badge":7}}"""
             },
         };
 
+    [Theory]
+    [MemberData(nameof(AlertPayloads))]
+    public void should_write_expected_alert_payload(
+        string scenario,
+        ApnsAlertNotification notification,
+        string expectedJson
+    )
+    {
         // when
         var json = _Json(_Prepare(notification));
 
         // then
-        json.Should()
-            .Be(
-                """{"aps":{"alert":{"title-loc-key":"GAME_TITLE","title-loc-args":["Shelly"],"subtitle-loc-key":"GAME_SUB","subtitle-loc-args":["2","3"],"loc-key":"GAME_BODY","loc-args":["Jenna"],"launch-image":"launch.png"}}}"""
-            );
+        json.Should().Be(expectedJson, scenario);
     }
 
-    [Fact]
-    public void should_throw_when_alert_sets_both_title_and_its_localization_key()
-    {
-        // given
-        var notification = new ApnsAlertNotification
+    public static TheoryData<string, ApnsAlertNotification> InvalidAlertNotifications =>
+        new()
         {
-            Alert = new ApnsAlert { Title = "Title", TitleLocKey = "KEY" },
+            {
+                "title and title-loc-key",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Title = "Title", TitleLocKey = "KEY" },
+                }
+            },
+            {
+                "loc-args without loc-key",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Body = "Body", LocArgs = ["x"] },
+                }
+            },
+            {
+                "relevance score above 1",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Body = "Body" },
+                    RelevanceScore = 1.2,
+                }
+            },
+            {
+                "relevance score below 0",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Body = "Body" },
+                    RelevanceScore = -0.5,
+                }
+            },
+            {
+                "negative badge",
+                new ApnsAlertNotification { Badge = -1 }
+            },
+            {
+                "no alert, badge, or sound",
+                new ApnsAlertNotification { Category = "REPLY" }
+            },
         };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_alert_sets_localization_args_without_the_key()
-    {
-        // given
-        var notification = new ApnsAlertNotification
-        {
-            Alert = new ApnsAlert { Body = "Body", LocArgs = ["x"] },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_write_critical_sound_dictionary_when_sound_is_critical()
-    {
-        // given
-        var notification = new ApnsAlertNotification
-        {
-            Alert = new ApnsAlert { Body = "Fire" },
-            Sound = ApnsSound.Critical("alarm", 0.8),
-        };
-
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should().Be("""{"aps":{"alert":{"body":"Fire"},"sound":{"critical":1,"name":"alarm","volume":0.8}}}""");
-    }
 
     [Theory]
-    [InlineData(1.5)]
-    [InlineData(-0.1)]
-    [InlineData(double.NaN)]
-    public void should_throw_when_critical_sound_volume_is_outside_zero_to_one(double volume)
+    [MemberData(nameof(InvalidAlertNotifications))]
+    public void should_throw_when_alert_notification_is_invalid(string scenario, ApnsAlertNotification notification)
     {
-        // when
-        var act = () => ApnsSound.Critical("alarm", volume);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Theory]
-    [InlineData(1.2)]
-    [InlineData(-0.5)]
-    public void should_throw_when_alert_relevance_score_is_outside_zero_to_one(double score)
-    {
-        // given
-        var notification = new ApnsAlertNotification
-        {
-            Alert = new ApnsAlert { Body = "Body" },
-            RelevanceScore = score,
-        };
-
         // when
         var act = () => _Prepare(notification);
 
         // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_alert_badge_is_negative()
-    {
-        // given
-        var notification = new ApnsAlertNotification { Badge = -1 };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_alert_has_no_alert_badge_or_sound()
-    {
-        // given
-        var notification = new ApnsAlertNotification { Category = "REPLY" };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>(scenario);
     }
 
     [Fact]
@@ -205,17 +175,17 @@ public sealed class ApnsPayloadWriterTests : TestBase
         act.Should().Throw<ArgumentException>().WithMessage("An APNs alert needs a title, a subtitle, or a body.*");
     }
 
-    [Fact]
-    public void should_write_badge_only_payload_when_alert_sets_only_a_badge()
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(-0.1)]
+    [InlineData(double.NaN)]
+    public void should_throw_when_critical_sound_volume_is_outside_zero_to_one(double volume)
     {
-        // given
-        var notification = new ApnsAlertNotification { Badge = 7 };
-
         // when
-        var json = _Json(_Prepare(notification));
+        var act = () => ApnsSound.Critical("alarm", volume);
 
         // then
-        json.Should().Be("""{"aps":{"badge":7}}""");
+        act.Should().Throw<ArgumentException>();
     }
 
     [Fact]
@@ -268,10 +238,12 @@ public sealed class ApnsPayloadWriterTests : TestBase
     public void should_default_every_voip_push_to_deliver_once()
     {
         // given
-        var alert = new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Call" } };
-        var data = new ApnsVoipDataNotification { Data = new JsonObject { ["callId"] = "1" } };
-        var raw = new ApnsRawNotification { Type = ApnsNotificationType.Voip, Payload = _Element("""{"aps":{}}""") };
-        ApnsNotification[] notifications = [alert, data, raw];
+        ApnsNotification[] notifications =
+        [
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Call" } },
+            new ApnsVoipDataNotification { Data = new JsonObject { ["callId"] = "1" } },
+            new ApnsRawNotification { Type = ApnsNotificationType.Voip, Payload = _Element("""{"aps":{}}""") },
+        ];
 
         // when
         var headers = notifications.Select(n => _Prepare(n, o => o.PushType = ApnsPushType.Voip).Headers);
@@ -321,26 +293,6 @@ public sealed class ApnsPayloadWriterTests : TestBase
             .Equal("apns-push-type: background", $"apns-topic: {_BundleId}", "apns-priority: 5");
     }
 
-    [Fact]
-    public void should_write_bare_content_available_when_background_has_no_data()
-    {
-        // when
-        var json = _Json(_Prepare(new ApnsBackgroundNotification()));
-
-        // then
-        json.Should().Be("""{"aps":{"content-available":1}}""");
-    }
-
-    [Fact]
-    public void should_throw_when_background_is_sent_through_a_voip_instance()
-    {
-        // when
-        var act = () => _Prepare(new ApnsBackgroundNotification(), o => o.PushType = ApnsPushType.Voip);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
     #endregion
 
     #region Live Activity
@@ -375,24 +327,6 @@ public sealed class ApnsPayloadWriterTests : TestBase
     }
 
     [Fact]
-    public void should_write_the_caller_timestamp_when_live_activity_sets_one()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":2}"""),
-            Timestamp = _Now.AddHours(2),
-        };
-
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should().Be("""{"aps":{"timestamp":1790337600,"event":"update","content-state":{"score":2}}}""");
-    }
-
-    [Fact]
     public void should_write_attributes_and_alert_when_live_activity_starts()
     {
         // given
@@ -419,290 +353,246 @@ public sealed class ApnsPayloadWriterTests : TestBase
         prepared.Headers.Priority.Should().Be(ApnsPriority.Immediate);
     }
 
-    [Fact]
-    public void should_write_localized_live_activity_alert_as_loc_dictionaries()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
+    public static TheoryData<string, ApnsLiveActivityNotification, string> LiveActivityPayloads =>
+        new()
         {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":1}"""),
-            Alert = new ApnsAlert
             {
-                TitleLocKey = "GOAL_TITLE",
-                TitleLocArgs = ["A"],
-                LocKey = "GOAL_BODY",
+                "caller timestamp",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":2}"""),
+                    Timestamp = _Now.AddHours(2),
+                },
+                """{"aps":{"timestamp":1790337600,"event":"update","content-state":{"score":2}}}"""
+            },
+            {
+                "localized alert",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    Alert = new ApnsAlert
+                    {
+                        TitleLocKey = "GOAL_TITLE",
+                        TitleLocArgs = ["A"],
+                        LocKey = "GOAL_BODY",
+                    },
+                },
+                """{"aps":{"timestamp":1790330400,"event":"update","content-state":{"score":1},"alert":{"title":{"loc-key":"GOAL_TITLE","loc-args":["A"]},"body":{"loc-key":"GOAL_BODY"}}}}"""
+            },
+            {
+                "sound inside alert",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    Alert = new ApnsAlert { Title = "Goal", Body = "A scores" },
+                    Sound = ApnsSound.Named("chime.aiff"),
+                },
+                """{"aps":{"timestamp":1790330400,"event":"update","content-state":{"score":1},"alert":{"title":"Goal","body":"A scores","sound":"chime.aiff"}}}"""
+            },
+            {
+                "end with dismissal date and no content state",
+                new ApnsLiveActivityNotification { Event = ApnsLiveActivityEvent.End, DismissalDate = _Now.AddDays(1) },
+                """{"aps":{"timestamp":1790330400,"event":"end","dismissal-date":1790416800}}"""
+            },
+            {
+                "start requesting push token",
+                _LiveActivityStart(requestPushToken: true),
+                """{"aps":{"timestamp":1790330400,"event":"start","content-state":{"score":0},"input-push-token":1,"attributes-type":"MatchAttributes","attributes":{"home":"A"},"alert":{"title":"Kickoff"}}}"""
+            },
+            {
+                "start subscribing to input push channel",
+                _LiveActivityStart(inputPushChannel: "dHN0LXNyY2gtY2hubA=="),
+                """{"aps":{"timestamp":1790330400,"event":"start","content-state":{"score":0},"input-push-channel":"dHN0LXNyY2gtY2hubA==","attributes-type":"MatchAttributes","attributes":{"home":"A"},"alert":{"title":"Kickoff"}}}"""
             },
         };
 
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should()
-            .Be(
-                """{"aps":{"timestamp":1790330400,"event":"update","content-state":{"score":1},"alert":{"title":{"loc-key":"GOAL_TITLE","loc-args":["A"]},"body":{"loc-key":"GOAL_BODY"}}}}"""
-            );
-    }
-
-    [Fact]
-    public void should_write_the_sound_inside_the_alert_when_live_activity_sets_one()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":1}"""),
-            Alert = new ApnsAlert { Title = "Goal", Body = "A scores" },
-            Sound = ApnsSound.Named("chime.aiff"),
-        };
-
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should()
-            .Be(
-                """{"aps":{"timestamp":1790330400,"event":"update","content-state":{"score":1},"alert":{"title":"Goal","body":"A scores","sound":"chime.aiff"}}}"""
-            );
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_sets_a_sound_without_an_alert()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":1}"""),
-            Sound = ApnsSound.Default,
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_sound_is_critical()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":1}"""),
-            Alert = new ApnsAlert { Body = "A scores" },
-            Sound = ApnsSound.Critical("default", 0.5),
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_alert_sets_a_field_live_activities_do_not_show()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":1}"""),
-            Alert = new ApnsAlert { Title = "T", Subtitle = "S" },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_start_has_no_attributes()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Alert = new ApnsAlert { Title = "Kickoff" },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_start_has_no_attributes_type()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            Attributes = _Element("""{"home":"A"}"""),
-            Alert = new ApnsAlert { Title = "Kickoff" },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_start_has_no_alert()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("""{"home":"A"}"""),
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_update_sets_attributes()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("""{"home":"A"}"""),
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
     [Theory]
-    [InlineData(ApnsLiveActivityEvent.Start)]
-    [InlineData(ApnsLiveActivityEvent.Update)]
-    public void should_throw_when_live_activity_start_or_update_has_no_content_state(
-        ApnsLiveActivityEvent activityEvent
+    [MemberData(nameof(LiveActivityPayloads))]
+    public void should_write_expected_live_activity_payload(
+        string scenario,
+        ApnsLiveActivityNotification notification,
+        string expectedJson
     )
     {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = activityEvent,
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("""{"home":"A"}"""),
-            Alert = new ApnsAlert { Title = "Kickoff" },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_write_the_dismissal_date_when_live_activity_ends_without_content_state()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.End,
-            DismissalDate = _Now.AddDays(1),
-        };
-
         // when
         var json = _Json(_Prepare(notification));
 
         // then
-        json.Should().Be("""{"aps":{"timestamp":1790330400,"event":"end","dismissal-date":1790416800}}""");
+        json.Should().Be(expectedJson, scenario);
     }
 
-    [Fact]
-    public void should_throw_when_live_activity_content_state_is_not_a_json_object()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
+    public static TheoryData<string, ApnsLiveActivityNotification> InvalidLiveActivityNotifications =>
+        new()
         {
-            Event = ApnsLiveActivityEvent.Update,
-            ContentState = _Element("[1,2]"),
+            {
+                "sound without alert",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    Sound = ApnsSound.Default,
+                }
+            },
+            {
+                "critical sound",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    Alert = new ApnsAlert { Body = "A scores" },
+                    Sound = ApnsSound.Critical("default", 0.5),
+                }
+            },
+            {
+                "unsupported alert subtitle",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    Alert = new ApnsAlert { Title = "T", Subtitle = "S" },
+                }
+            },
+            {
+                "start without attributes",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Start,
+                    ContentState = _Element("""{"score":0}"""),
+                    AttributesType = "MatchAttributes",
+                    Alert = new ApnsAlert { Title = "Kickoff" },
+                }
+            },
+            {
+                "start without attributes-type",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Start,
+                    ContentState = _Element("""{"score":0}"""),
+                    Attributes = _Element("""{"home":"A"}"""),
+                    Alert = new ApnsAlert { Title = "Kickoff" },
+                }
+            },
+            {
+                "start without alert",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Start,
+                    ContentState = _Element("""{"score":0}"""),
+                    AttributesType = "MatchAttributes",
+                    Attributes = _Element("""{"home":"A"}"""),
+                }
+            },
+            {
+                "update with attributes",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":0}"""),
+                    AttributesType = "MatchAttributes",
+                    Attributes = _Element("""{"home":"A"}"""),
+                }
+            },
+            {
+                "start without content-state",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Start,
+                    AttributesType = "MatchAttributes",
+                    Attributes = _Element("""{"home":"A"}"""),
+                    Alert = new ApnsAlert { Title = "Kickoff" },
+                }
+            },
+            {
+                "update without content-state",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    AttributesType = "MatchAttributes",
+                    Attributes = _Element("""{"home":"A"}"""),
+                    Alert = new ApnsAlert { Title = "Kickoff" },
+                }
+            },
+            {
+                "non-object content-state",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("[1,2]"),
+                }
+            },
+            {
+                "non-object attributes",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Start,
+                    ContentState = _Element("""{"score":0}"""),
+                    AttributesType = "MatchAttributes",
+                    Attributes = _Element("\"home\""),
+                    Alert = new ApnsAlert { Title = "Kickoff" },
+                }
+            },
+            {
+                "power-prioritized priority",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.End,
+                    Priority = ApnsPriority.PowerPrioritized,
+                }
+            },
+            {
+                "update requesting push token",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    RequestPushToken = true,
+                }
+            },
+            {
+                "end requesting push token",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.End,
+                    ContentState = _Element("""{"score":1}"""),
+                    RequestPushToken = true,
+                }
+            },
+            {
+                "update with input push channel",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = _Element("""{"score":1}"""),
+                    InputPushChannel = "dHN0LXNyY2gtY2hubA==",
+                }
+            },
+            {
+                "end with input push channel",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.End,
+                    ContentState = _Element("""{"score":1}"""),
+                    InputPushChannel = "dHN0LXNyY2gtY2hubA==",
+                }
+            },
+            { "start with blank input push channel", _LiveActivityStart(inputPushChannel: " ") },
         };
 
+    [Theory]
+    [MemberData(nameof(InvalidLiveActivityNotifications))]
+    public void should_throw_when_live_activity_notification_is_invalid(
+        string scenario,
+        ApnsLiveActivityNotification notification
+    )
+    {
         // when
         var act = () => _Prepare(notification);
 
         // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_attributes_is_not_a_json_object()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("\"home\""),
-            Alert = new ApnsAlert { Title = "Kickoff" },
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_priority_is_power_prioritized()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.End,
-            Priority = ApnsPriority.PowerPrioritized,
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_live_activity_is_sent_through_a_voip_instance()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification { Event = ApnsLiveActivityEvent.End };
-
-        // when
-        var act = () => _Prepare(notification, o => o.PushType = ApnsPushType.Voip);
-
-        // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>(scenario);
     }
 
     #endregion
@@ -772,26 +662,36 @@ public sealed class ApnsPayloadWriterTests : TestBase
         _Lines(prepared.Headers).Should().Equal(expectedHeaders, scenario);
     }
 
-    [Fact]
-    public void should_write_a_bare_empty_aps_when_location_has_no_data()
+    public static TheoryData<string, ApnsNotification, string> MinimalPayloads =>
+        new()
+        {
+            { "bare background", new ApnsBackgroundNotification(), """{"aps":{"content-available":1}}""" },
+            { "bare location", new ApnsLocationNotification(), """{"aps":{}}""" },
+            {
+                "widgets with collapse id",
+                new ApnsWidgetsNotification { CollapseId = "w" },
+                """{"aps":{"content-changed":true}}"""
+            },
+            {
+                "controls with collapse id",
+                new ApnsControlsNotification { CollapseId = "c" },
+                """{"aps":{"content-changed":true}}"""
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(MinimalPayloads))]
+    public void should_write_minimal_payload_for_empty_or_flag_only_notifications(
+        string scenario,
+        ApnsNotification notification,
+        string expectedJson
+    )
     {
         // when
-        var json = _Json(_Prepare(new ApnsLocationNotification()));
+        var json = _Json(_Prepare(notification));
 
         // then
-        json.Should().Be("""{"aps":{}}""");
-    }
-
-    [Fact]
-    public void should_write_only_content_changed_when_widgets_or_controls_are_sent()
-    {
-        // when
-        var widgets = _Json(_Prepare(new ApnsWidgetsNotification { CollapseId = "w" }));
-        var controls = _Json(_Prepare(new ApnsControlsNotification { CollapseId = "c" }));
-
-        // then
-        widgets.Should().Be("""{"aps":{"content-changed":true}}""");
-        controls.Should().Be("""{"aps":{"content-changed":true}}""");
+        json.Should().Be(expectedJson, scenario);
     }
 
     [Fact]
@@ -807,86 +707,21 @@ public sealed class ApnsPayloadWriterTests : TestBase
         _Lines(headers).Should().Contain("apns-expiration: 1790337600").And.NotContain("apns-expiration: 0");
     }
 
-    public static TheoryData<string, ApnsNotification> NicheTypesWithPriority5 =>
-        new()
-        {
-            {
-                "location",
-                new ApnsLocationNotification { Priority = ApnsPriority.PowerConsiderate }
-            },
-            {
-                "widgets",
-                new ApnsWidgetsNotification { Priority = ApnsPriority.PowerConsiderate }
-            },
-            {
-                "controls",
-                new ApnsControlsNotification { Priority = ApnsPriority.PowerConsiderate }
-            },
-            {
-                "complication",
-                new ApnsComplicationNotification { Priority = ApnsPriority.PowerConsiderate }
-            },
-            {
-                "file provider",
-                new ApnsFileProviderNotification
-                {
-                    ContainerIdentifier = "c",
-                    Domain = "d",
-                    Priority = ApnsPriority.PowerConsiderate,
-                }
-            },
-        };
-
     [Theory]
-    [MemberData(nameof(NicheTypesWithPriority5))]
-    public void should_send_priority_5_when_a_niche_type_asks_for_it(string scenario, ApnsNotification notification)
+    [InlineData("location")]
+    [InlineData("widgets")]
+    [InlineData("controls")]
+    [InlineData("complication")]
+    [InlineData("file provider")]
+    public void should_allow_priority_5_and_reject_priority_1_for_niche_types(string kind)
     {
         // when
-        var headers = _Prepare(notification).Headers;
+        var priority5Headers = _Prepare(_NicheWithPriority(kind, ApnsPriority.PowerConsiderate)).Headers;
+        var priority1Act = () => _Prepare(_NicheWithPriority(kind, ApnsPriority.PowerPrioritized));
 
         // then
-        _Lines(headers).Should().Contain("apns-priority: 5", scenario);
-    }
-
-    public static TheoryData<string, ApnsNotification> NicheTypesWithPriority1 =>
-        new()
-        {
-            {
-                "location",
-                new ApnsLocationNotification { Priority = ApnsPriority.PowerPrioritized }
-            },
-            {
-                "widgets",
-                new ApnsWidgetsNotification { Priority = ApnsPriority.PowerPrioritized }
-            },
-            {
-                "controls",
-                new ApnsControlsNotification { Priority = ApnsPriority.PowerPrioritized }
-            },
-            {
-                "complication",
-                new ApnsComplicationNotification { Priority = ApnsPriority.PowerPrioritized }
-            },
-            {
-                "file provider",
-                new ApnsFileProviderNotification
-                {
-                    ContainerIdentifier = "c",
-                    Domain = "d",
-                    Priority = ApnsPriority.PowerPrioritized,
-                }
-            },
-        };
-
-    [Theory]
-    [MemberData(nameof(NicheTypesWithPriority1))]
-    public void should_throw_when_a_niche_type_uses_priority_1(string scenario, ApnsNotification notification)
-    {
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>(scenario);
+        _Lines(priority5Headers).Should().Contain("apns-priority: 5", kind);
+        priority1Act.Should().Throw<ArgumentException>(kind);
     }
 
     [Theory]
@@ -913,94 +748,14 @@ public sealed class ApnsPayloadWriterTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
-    public static TheoryData<string, ApnsNotification> NicheTypesWithReservedKey =>
+    public static TheoryData<string, ApnsNotification> VoipInstanceDisallowedNotifications =>
         new()
         {
+            { "background", new ApnsBackgroundNotification() },
             {
-                "location",
-                new ApnsLocationNotification { Data = _Reserved() }
+                "live activity",
+                new ApnsLiveActivityNotification { Event = ApnsLiveActivityEvent.End }
             },
-            {
-                "push-to-talk",
-                new ApnsPushToTalkNotification { Data = _Reserved() }
-            },
-            {
-                "complication",
-                new ApnsComplicationNotification { Data = _Reserved() }
-            },
-        };
-
-    [Theory]
-    [MemberData(nameof(NicheTypesWithReservedKey))]
-    public void should_throw_when_niche_data_uses_the_reserved_aps_key(string scenario, ApnsNotification notification)
-    {
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>(scenario);
-    }
-
-    public static TheoryData<string, Func<int, ApnsNotification>> NicheTypesWithData =>
-        new()
-        {
-            {
-                "location",
-                filler => new ApnsLocationNotification { Data = _Filler(filler) }
-            },
-            {
-                "push-to-talk",
-                filler => new ApnsPushToTalkNotification { Data = _Filler(filler) }
-            },
-            {
-                "complication",
-                filler => new ApnsComplicationNotification { Data = _Filler(filler) }
-            },
-        };
-
-    [Theory]
-    [MemberData(nameof(NicheTypesWithData))]
-    public void should_accept_4096_bytes_and_refuse_one_more_when_a_niche_type_carries_data(
-        string scenario,
-        Func<int, ApnsNotification> create
-    )
-    {
-        // given: {"aps":{},"k":"<filler>"} is 17 bytes of fixed JSON plus the filler.
-        var atLimit = create(4096 - 17);
-        var overLimit = create(4096 - 17 + 1);
-
-        // when
-        var accepted = _Prepare(atLimit);
-        var act = () => _Prepare(overLimit);
-
-        // then
-        accepted.Payload.Should().HaveCount(4096, scenario);
-        act.Should().Throw<ArgumentException>(scenario);
-    }
-
-    [Fact]
-    public void should_refuse_a_file_provider_payload_over_4096_bytes()
-    {
-        // given: {"container-identifier":"<filler>","domain":"d"} is 40 bytes of fixed JSON plus the filler.
-        var atLimit = new ApnsFileProviderNotification
-        {
-            ContainerIdentifier = new string('x', 4096 - 40),
-            Domain = "d",
-        };
-        var overLimit = atLimit with { ContainerIdentifier = new string('x', 4096 - 40 + 1) };
-
-        // when
-        var accepted = _Prepare(atLimit);
-        var act = () => _Prepare(overLimit);
-
-        // then
-        accepted.Payload.Should().HaveCount(4096);
-        act.Should().Throw<ArgumentException>();
-    }
-
-    public static TheoryData<string, ApnsNotification> NicheNotifications =>
-        new()
-        {
             { "location", new ApnsLocationNotification() },
             { "push-to-talk", new ApnsPushToTalkNotification() },
             { "widgets", new ApnsWidgetsNotification() },
@@ -1010,11 +765,19 @@ public sealed class ApnsPayloadWriterTests : TestBase
                 "file provider",
                 new ApnsFileProviderNotification { ContainerIdentifier = "c", Domain = "d" }
             },
+            {
+                "raw background",
+                new ApnsRawNotification
+                {
+                    Type = ApnsNotificationType.Background,
+                    Payload = _Element("""{"aps":{"content-available":1}}"""),
+                }
+            },
         };
 
     [Theory]
-    [MemberData(nameof(NicheNotifications))]
-    public void should_throw_when_a_niche_type_is_sent_through_a_voip_instance(
+    [MemberData(nameof(VoipInstanceDisallowedNotifications))]
+    public void should_throw_when_a_non_voip_type_is_sent_through_a_voip_instance(
         string scenario,
         ApnsNotification notification
     )
@@ -1025,6 +788,22 @@ public sealed class ApnsPayloadWriterTests : TestBase
         // then
         act.Should().Throw<ArgumentException>(scenario);
     }
+
+    private static ApnsNotification _NicheWithPriority(string kind, ApnsPriority priority) =>
+        kind switch
+        {
+            "location" => new ApnsLocationNotification { Priority = priority },
+            "widgets" => new ApnsWidgetsNotification { Priority = priority },
+            "controls" => new ApnsControlsNotification { Priority = priority },
+            "complication" => new ApnsComplicationNotification { Priority = priority },
+            "file provider" => new ApnsFileProviderNotification
+            {
+                ContainerIdentifier = "c",
+                Domain = "d",
+                Priority = priority,
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
+        };
 
     private static JsonObject _KeyValue() => new() { ["k"] = "v" };
 
@@ -1096,28 +875,18 @@ public sealed class ApnsPayloadWriterTests : TestBase
     }
 
     [Fact]
-    public void should_accept_a_collapse_id_of_exactly_64_bytes()
+    public void should_accept_64_byte_collapse_id_and_reject_one_more_byte()
     {
-        // given
-        var notification = new ApnsBackgroundNotification { CollapseId = new string('c', 64) };
+        // given: 63 ASCII bytes plus one two-byte character exceeds 64 UTF-8 bytes while staying at 64 chars.
+        var atLimit = new ApnsBackgroundNotification { CollapseId = new string('c', 64) };
+        var overLimit = new ApnsBackgroundNotification { CollapseId = new string('c', 63) + "é" };
 
         // when
-        var headers = _Prepare(notification).Headers;
+        var headers = _Prepare(atLimit).Headers;
+        var act = () => _Prepare(overLimit);
 
         // then
         headers.CollapseId.Should().HaveLength(64);
-    }
-
-    [Fact]
-    public void should_throw_when_collapse_id_exceeds_64_bytes()
-    {
-        // given: 63 ASCII bytes plus one two-byte character, so the length in chars stays under the limit.
-        var notification = new ApnsBackgroundNotification { CollapseId = new string('c', 63) + "é" };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
         act.Should().Throw<ArgumentException>();
     }
 
@@ -1125,50 +894,122 @@ public sealed class ApnsPayloadWriterTests : TestBase
 
     #region Data and size limits
 
-    [Fact]
-    public void should_throw_when_alert_data_uses_the_reserved_aps_key()
-    {
-        // given
-        var notification = new ApnsAlertNotification
+    public static TheoryData<string, ApnsNotification> NotificationsWithReservedApsKey =>
+        new()
         {
-            Alert = new ApnsAlert { Body = "Body" },
-            Data = new JsonObject { ["aps"] = "x" },
+            {
+                "alert",
+                new ApnsAlertNotification
+                {
+                    Alert = new ApnsAlert { Body = "Body" },
+                    Data = _Reserved(),
+                }
+            },
+            {
+                "background",
+                new ApnsBackgroundNotification { Data = _Reserved() }
+            },
+            {
+                "location",
+                new ApnsLocationNotification { Data = _Reserved() }
+            },
+            {
+                "push-to-talk",
+                new ApnsPushToTalkNotification { Data = _Reserved() }
+            },
+            {
+                "complication",
+                new ApnsComplicationNotification { Data = _Reserved() }
+            },
         };
 
+    [Theory]
+    [MemberData(nameof(NotificationsWithReservedApsKey))]
+    public void should_throw_when_custom_data_uses_the_reserved_aps_key(string scenario, ApnsNotification notification)
+    {
         // when
         var act = () => _Prepare(notification);
 
         // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>(scenario);
     }
 
-    [Fact]
-    public void should_throw_when_background_data_uses_the_reserved_aps_key()
+    public static TheoryData<string, Func<int, ApnsNotification>, int, int, ApnsPushType> PayloadSizeLimits =>
+        new()
+        {
+            // {"aps":{},"k":"<filler>"} is 17 bytes of fixed JSON plus the filler.
+            {
+                "location",
+                filler => new ApnsLocationNotification { Data = _Filler(filler) },
+                17,
+                4096,
+                ApnsPushType.Alert
+            },
+            {
+                "push-to-talk",
+                filler => new ApnsPushToTalkNotification { Data = _Filler(filler) },
+                17,
+                4096,
+                ApnsPushType.Alert
+            },
+            {
+                "complication",
+                filler => new ApnsComplicationNotification { Data = _Filler(filler) },
+                17,
+                4096,
+                ApnsPushType.Alert
+            },
+            // {"container-identifier":"<filler>","domain":"d"} is 40 bytes of fixed JSON plus the filler.
+            {
+                "file provider",
+                filler => new ApnsFileProviderNotification
+                {
+                    ContainerIdentifier = new string('x', filler),
+                    Domain = "d",
+                },
+                40,
+                4096,
+                ApnsPushType.Alert
+            },
+            // {"aps":{"content-available":1},"k":"<filler>"} is 38 bytes of fixed JSON plus the filler.
+            { "background string data", _BackgroundWithFiller, 38, 4096, ApnsPushType.Alert },
+            // {"aps":{"content-available":1},"k":["<filler>"]} is 40 bytes of fixed JSON plus the filler.
+            {
+                "background json array data",
+                filler => new ApnsBackgroundNotification
+                {
+                    Data = new JsonObject { ["k"] = new JsonArray(new string('x', filler)) },
+                },
+                40,
+                4096,
+                ApnsPushType.Alert
+            },
+            // {"k":"<filler>"} is 8 bytes of fixed JSON plus the filler.
+            { "raw alert", filler => _RawWithFiller(ApnsNotificationType.Alert, filler), 8, 4096, ApnsPushType.Alert },
+            { "raw voip", filler => _RawWithFiller(ApnsNotificationType.Voip, filler), 8, 5120, ApnsPushType.Voip },
+        };
+
+    [Theory]
+    [MemberData(nameof(PayloadSizeLimits))]
+    public void should_accept_exact_byte_limit_and_refuse_one_more_byte(
+        string scenario,
+        Func<int, ApnsNotification> create,
+        int fixedOverhead,
+        int limit,
+        ApnsPushType instancePushType
+    )
     {
         // given
-        var notification = new ApnsBackgroundNotification { Data = new JsonObject { ["aps"] = "x" } };
+        var atLimit = create(limit - fixedOverhead);
+        var overLimit = create(limit - fixedOverhead + 1);
 
         // when
-        var act = () => _Prepare(notification);
+        var accepted = _Prepare(atLimit, o => o.PushType = instancePushType);
+        var act = () => _Prepare(overLimit, o => o.PushType = instancePushType);
 
         // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_accept_a_payload_of_exactly_4096_bytes_and_refuse_one_more()
-    {
-        // given: {"aps":{"content-available":1},"k":"<filler>"} is 38 bytes of fixed JSON plus the filler.
-        var atLimit = _BackgroundWithFiller(4096 - 38);
-        var overLimit = _BackgroundWithFiller(4096 - 38 + 1);
-
-        // when
-        var accepted = _Prepare(atLimit);
-        var act = () => _Prepare(overLimit);
-
-        // then
-        accepted.Payload.Should().HaveCount(4096);
-        act.Should().Throw<ArgumentException>();
+        accepted.Payload.Should().HaveCount(limit, scenario);
+        act.Should().Throw<ArgumentException>(scenario);
     }
 
     [Fact]
@@ -1243,28 +1084,6 @@ public sealed class ApnsPayloadWriterTests : TestBase
         data.Should().HaveCount(2);
     }
 
-    [Fact]
-    public void should_count_json_data_toward_the_payload_limit()
-    {
-        // given: {"aps":{"content-available":1},"k":["<filler>"]} is 40 bytes of fixed JSON plus the filler.
-        var atLimit = new ApnsBackgroundNotification
-        {
-            Data = new JsonObject { ["k"] = new JsonArray(new string('x', 4096 - 40)) },
-        };
-        var overLimit = new ApnsBackgroundNotification
-        {
-            Data = new JsonObject { ["k"] = new JsonArray(new string('x', 4096 - 40 + 1)) },
-        };
-
-        // when
-        var accepted = _Prepare(atLimit);
-        var act = () => _Prepare(overLimit);
-
-        // then
-        accepted.Payload.Should().HaveCount(4096);
-        act.Should().Throw<ArgumentException>();
-    }
-
     #endregion
 
     #region Raw notification
@@ -1335,6 +1154,20 @@ public sealed class ApnsPayloadWriterTests : TestBase
     }
 
     [Fact]
+    public void should_send_the_raw_payload_bytes_verbatim()
+    {
+        // given
+        const string payload = """{ "aps" : { "alert" : "é" },  "k" : 1.0 }""";
+        var notification = new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element(payload) };
+
+        // when
+        var prepared = _Prepare(notification);
+
+        // then
+        prepared.Payload.Should().Equal(Encoding.UTF8.GetBytes(payload));
+    }
+
+    [Fact]
     public void should_default_a_raw_push_to_talk_to_deliver_once()
     {
         // given
@@ -1351,20 +1184,44 @@ public sealed class ApnsPayloadWriterTests : TestBase
         _Lines(headers).Should().Contain("apns-expiration: 0");
     }
 
-    [Theory]
-    [InlineData("[]")]
-    [InlineData("\"text\"")]
-    [InlineData("1")]
-    public void should_throw_when_the_raw_payload_is_not_a_json_object(string payload)
-    {
-        // given
-        var notification = new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element(payload) };
+    public static TheoryData<string, ApnsRawNotification> InvalidRawNotifications =>
+        new()
+        {
+            {
+                "array payload",
+                new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element("[]") }
+            },
+            {
+                "string payload",
+                new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element("\"text\"") }
+            },
+            {
+                "number payload",
+                new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element("1") }
+            },
+            {
+                "undefined payload",
+                new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = default }
+            },
+            {
+                "undefined type",
+                new ApnsRawNotification { Type = (ApnsNotificationType)99, Payload = _Element("{}") }
+            },
+            {
+                "voip through non-voip instance",
+                new ApnsRawNotification { Type = ApnsNotificationType.Voip, Payload = _Element("{}") }
+            },
+        };
 
+    [Theory]
+    [MemberData(nameof(InvalidRawNotifications))]
+    public void should_throw_when_raw_notification_is_invalid(string scenario, ApnsRawNotification notification)
+    {
         // when
         var act = () => _Prepare(notification);
 
         // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().Throw<ArgumentException>(scenario);
     }
 
     [Theory]
@@ -1388,46 +1245,6 @@ public sealed class ApnsPayloadWriterTests : TestBase
 
         // then
         act.Should().Throw<ArgumentException>().WithMessage("*strict JSON*");
-    }
-
-    [Fact]
-    public void should_send_the_raw_payload_bytes_verbatim()
-    {
-        // given
-        const string payload = """{ "aps" : { "alert" : "é" },  "k" : 1.0 }""";
-        var notification = new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = _Element(payload) };
-
-        // when
-        var prepared = _Prepare(notification);
-
-        // then
-        prepared.Payload.Should().Equal(Encoding.UTF8.GetBytes(payload));
-    }
-
-    [Fact]
-    public void should_throw_when_the_raw_payload_is_undefined()
-    {
-        // given
-        var notification = new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = default };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_the_raw_type_is_undefined()
-    {
-        // given
-        var notification = new ApnsRawNotification { Type = (ApnsNotificationType)99, Payload = _Element("{}") };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
     }
 
     public static TheoryData<ApnsNotificationType, ApnsPriority> RawDisallowedPriorities =>
@@ -1481,58 +1298,6 @@ public sealed class ApnsPayloadWriterTests : TestBase
         voipHeaders.Topic.Should().Be($"{_BundleId}.voip");
     }
 
-    [Fact]
-    public void should_throw_when_a_raw_voip_is_sent_through_a_non_voip_instance()
-    {
-        // given
-        var notification = new ApnsRawNotification { Type = ApnsNotificationType.Voip, Payload = _Element("{}") };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_throw_when_a_voip_instance_gets_a_raw_non_voip_type()
-    {
-        // given
-        var notification = new ApnsRawNotification
-        {
-            Type = ApnsNotificationType.Background,
-            Payload = _Element("""{"aps":{"content-available":1}}"""),
-        };
-
-        // when
-        var act = () => _Prepare(notification, o => o.PushType = ApnsPushType.Voip);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_apply_the_size_limit_of_the_raw_type()
-    {
-        // given: {"k":"<filler>"} is 8 bytes of fixed JSON plus the filler.
-        var atAlertLimit = _RawWithFiller(ApnsNotificationType.Alert, 4096 - 8);
-        var overAlertLimit = _RawWithFiller(ApnsNotificationType.Alert, 4096 - 8 + 1);
-        var atVoipLimit = _RawWithFiller(ApnsNotificationType.Voip, 5120 - 8);
-        var overVoipLimit = _RawWithFiller(ApnsNotificationType.Voip, 5120 - 8 + 1);
-
-        // when
-        var acceptedAlert = _Prepare(atAlertLimit);
-        var actAlert = () => _Prepare(overAlertLimit);
-        var acceptedVoip = _Prepare(atVoipLimit, o => o.PushType = ApnsPushType.Voip);
-        var actVoip = () => _Prepare(overVoipLimit, o => o.PushType = ApnsPushType.Voip);
-
-        // then
-        acceptedAlert.Payload.Should().HaveCount(4096);
-        actAlert.Should().Throw<ArgumentException>();
-        acceptedVoip.Payload.Should().HaveCount(5120);
-        actVoip.Should().Throw<ArgumentException>();
-    }
-
     private static ApnsRawNotification _RawWithFiller(ApnsNotificationType type, int fillerLength)
     {
         return new ApnsRawNotification
@@ -1544,106 +1309,24 @@ public sealed class ApnsPayloadWriterTests : TestBase
 
     #endregion
 
-    #region Live Activity push token
+    #region Helpers
 
-    [Fact]
-    public void should_write_input_push_token_inside_aps_when_a_start_requests_a_push_token()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("""{"home":"A"}"""),
-            Alert = new ApnsAlert { Title = "Kickoff" },
-            RequestPushToken = true,
-        };
-
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should()
-            .Be(
-                """{"aps":{"timestamp":1790330400,"event":"start","content-state":{"score":0},"input-push-token":1,"attributes-type":"MatchAttributes","attributes":{"home":"A"},"alert":{"title":"Kickoff"}}}"""
-            );
-    }
-
-    [Theory]
-    [InlineData(ApnsLiveActivityEvent.Update)]
-    [InlineData(ApnsLiveActivityEvent.End)]
-    public void should_throw_when_a_non_start_event_requests_a_push_token(ApnsLiveActivityEvent activityEvent)
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = activityEvent,
-            ContentState = _Element("""{"score":1}"""),
-            RequestPushToken = true,
-        };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
-    }
-
-    [Fact]
-    public void should_write_input_push_channel_inside_aps_when_a_start_subscribes_to_a_channel()
-    {
-        // given
-        var notification = new ApnsLiveActivityNotification
-        {
-            Event = ApnsLiveActivityEvent.Start,
-            ContentState = _Element("""{"score":0}"""),
-            AttributesType = "MatchAttributes",
-            Attributes = _Element("""{"home":"A"}"""),
-            Alert = new ApnsAlert { Title = "Kickoff" },
-            InputPushChannel = "dHN0LXNyY2gtY2hubA==",
-        };
-
-        // when
-        var json = _Json(_Prepare(notification));
-
-        // then
-        json.Should()
-            .Be(
-                """{"aps":{"timestamp":1790330400,"event":"start","content-state":{"score":0},"input-push-channel":"dHN0LXNyY2gtY2hubA==","attributes-type":"MatchAttributes","attributes":{"home":"A"},"alert":{"title":"Kickoff"}}}"""
-            );
-    }
-
-    [Theory]
-    [InlineData(ApnsLiveActivityEvent.Update, "dHN0LXNyY2gtY2hubA==")]
-    [InlineData(ApnsLiveActivityEvent.End, "dHN0LXNyY2gtY2hubA==")]
-    [InlineData(ApnsLiveActivityEvent.Start, " ")]
-    public void should_throw_when_the_input_push_channel_is_not_on_a_start_or_is_blank(
-        ApnsLiveActivityEvent activityEvent,
-        string channel
+    private static ApnsLiveActivityNotification _LiveActivityStart(
+        bool requestPushToken = false,
+        string? inputPushChannel = null
     )
     {
-        // given
-        var notification = new ApnsLiveActivityNotification
+        return new ApnsLiveActivityNotification
         {
-            Event = activityEvent,
-            ContentState = _Element("""{"score":1}"""),
-            AttributesType = activityEvent == ApnsLiveActivityEvent.Start ? "MatchAttributes" : null,
-            Attributes = activityEvent == ApnsLiveActivityEvent.Start ? _Element("""{"home":"A"}""") : null,
-            Alert = activityEvent == ApnsLiveActivityEvent.Start ? new ApnsAlert { Title = "Kickoff" } : null,
-            InputPushChannel = channel,
+            Event = ApnsLiveActivityEvent.Start,
+            ContentState = _Element("""{"score":0}"""),
+            AttributesType = "MatchAttributes",
+            Attributes = _Element("""{"home":"A"}"""),
+            Alert = new ApnsAlert { Title = "Kickoff" },
+            RequestPushToken = requestPushToken,
+            InputPushChannel = inputPushChannel,
         };
-
-        // when
-        var act = () => _Prepare(notification);
-
-        // then
-        act.Should().Throw<ArgumentException>();
     }
-
-    #endregion
-
-    #region Helpers
 
     private ApnsPreparedNotification _Prepare(ApnsNotification notification, Action<ApnsOptions>? configure = null)
     {

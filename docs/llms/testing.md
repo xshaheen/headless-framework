@@ -13,7 +13,7 @@ Pick the package by the kind of test you write:
 
 | Package | Use for | Main types |
 | --- | --- | --- |
-| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `TenantWorld`, `TenantIsolationHttpAssertions` |
+| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, and the other fixtures |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
@@ -33,7 +33,11 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - When the code under test waits on the clock from another thread or loop, advance only after its timer exists: use `TimerSignalingFakeTimeProvider` and await `WaitForTimerAsync(...)` or `WhenTimerCreated(...)` before `Advance(...)`. Do not write a local `FakeTimeProvider` subclass that overrides `CreateTimer` to signal.
 - A `FakeTimeProvider` does not move lease, lock, or TTL expiry that PostgreSQL, SQL Server, or Redis decides, and it does not drive retry back-offs, reconnects, or I/O timeouts, which wait real time. Test those with a real wait in an integration test.
 - For ASP.NET Core integration tests, use `HeadlessTestServer<TProgram>`, not a hand-wired `WebApplicationFactory<TProgram>`. Wrap it for project helpers. Do not reimplement its clock, database reset, or scope execution.
-- To run a test against a host configured differently, call `await using var variant = await App.DeriveAsync(...)`. Never call `App.Factory.WithWebHostBuilder(...)`: that host skips the warm-up wait, readiness checks, shared clock, and database reset, and stays alive until the fixture is disposed.
+- To run a test against a host configured differently, call `await using var variant = await App.DeriveAsync(...)`. Never call `App.Factory.WithWebHostBuilder(...)`: that host skips the warm-up wait, readiness checks, shared clock, own host name, and database reset, and stays alive until the fixture is disposed.
+- To run code as a tenant in an integration test, call `App.ExecuteScopeAsync(sp => ..., tenantId: "t1")`. Do not open `ICurrentTenant.Change(...)` by hand around a scope: a throwing action then leaks the tenant into the next test unless you add the `try`/`finally` yourself.
+- To test code that reads the client IP, send the request through `App.CreateClient(IPAddress.Parse("10.0.0.7"))`. Do not fake it with an `X-Forwarded-For` header: the in-memory server sets no remote address, and that header counts only when the application's forwarded-headers settings trust the sender.
+- To wait for a log line that another thread, a hosted service, or a handler writes, `await logs.WaitForEntryAsync(entry => ..., timeout, AbortToken)`. Do not poll `logs.Entries` with `Eventually` or a delay loop: the wait completes on the `Log` call itself.
+- To assert an error response, `await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, HttpStatusCode.UnprocessableEntity, "g:must_be_not_empty", "name", AbortToken)`. Do not deserialize the body and search `errors` by hand: the framework puts codes in three shapes, and the assertion reads all of them and quotes the body when it fails.
 - Share the test server through an xUnit collection fixture, not a class fixture. Reset shared state from `IntegrationTestBase.InitializeAsync()` so tests run in any order.
 - `ResetDatabaseAsync()` clears database rows only. Reset distributed caches, singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
@@ -91,11 +95,12 @@ public sealed class OrderServiceTests : TestBase
 | `TestHelpers` | `Headless.Testing` | `CreateXUnitLoggerFactory(...)`, a shared `JsonSerializerOptions`, and `PrettyPrintJson()`. |
 | `RecordedTestActivity.Start()` | `Headless.Testing` | Starts a fully recorded `Activity` on a private source and makes it `Activity.Current`, so a test asserts span tags without an OpenTelemetry pipeline. Dispose it to stop it. |
 | `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities and meter measurements of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
-| `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. |
+| `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
 | `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
+| `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
 | `TenantWorld`, `TenantIsolationHttpAssertions` | `Headless.Testing` | See [Tenant isolation](#tenant-isolation). |
 
 ### Controllable time
@@ -125,6 +130,59 @@ timeProvider.SetUtcNow(new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero));
 ```
 
 The fake clock is the app clock: the authority for when something happened (audit fields, `CreatedAt`, logs). Ownership time, such as lease, lock, and TTL expiry, belongs to the store's clock. To prove code that decides ownership does not read the app clock, set the `FakeTimeProvider` far from real time and assert the behavior does not change.
+
+### Waiting for a log entry
+
+Use `WaitForEntryAsync` when the code under test logs from another thread, such as a hosted service, a message handler, or a timer callback:
+
+```csharp
+using var logs = new RecordingLoggerProvider("MyApp.Billing");
+// register logs with the host or the ILoggerFactory under test, then trigger the work
+
+var entry = await logs.WaitForEntryAsync(
+    e => e.Level == LogLevel.Warning && e.OriginalFormat == "Invoice {InvoiceId} retried",
+    TimeSpan.FromSeconds(10),
+    AbortToken
+);
+entry["InvoiceId"].Should().Be(42);
+```
+
+- An entry recorded before the call counts, so the wait completes at once when one already matches. `Clear()` the provider first when an earlier entry must not count.
+- The wait completes on the `Log` call that records the match. It never polls.
+- `timeout` runs on real time, not on the `FakeTimeProvider` the host uses, because logging threads run in real time. Pass `Timeout.InfiniteTimeSpan` to wait only on `cancellationToken`.
+- On expiry it throws `TimeoutException` with the number of recorded entries that did not match. Cancellation throws `OperationCanceledException`.
+- The predicate runs on the logging thread for each new entry. Keep it cheap. A predicate that throws fails the wait with that exception and never fails the code that logged.
+
+**Verify:** the awaited call returns the entry, and a wait for a message the code never logs throws `TimeoutException` after `timeout`.
+
+### Asserting a problem response
+
+Use `ProblemDetailsHttpAssertions.ShouldBeProblemAsync` to check a framework error response in one call:
+
+```csharp
+using System.Net;
+using Headless.Testing;
+
+using var response = await client.PostAsJsonAsync("/orders", new { name = "" }, AbortToken);
+
+await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+    response,
+    HttpStatusCode.UnprocessableEntity,
+    "g:must_be_not_empty",
+    field: "name",
+    cancellationToken: AbortToken
+);
+```
+
+- The response must answer `statusCode` with content type `application/problem+json`.
+- The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- `field` names a key of the 422 `errors` map. A FluentValidation failure is keyed by its camelCase property path, such as `name` or `address.street`. A failure returned through `ApiResult.ValidationFailed` is keyed by the field name the application wrote. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
+- Codes match exactly, including app codes such as `orders:already_shipped`.
+- Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
+- The body stays readable after the call, so you can assert more of it, such as an error's `params`.
+- A Development host that answers exceptions with the developer error page sends HTML, not a problem. Build the test host with a production-style environment, as for the [HTTP assertion](#http-assertion).
+
+**Verify:** the call passes for the response you expect, and fails with a message that quotes the body when you change `errorCode` to a code the endpoint does not return.
 
 ### Telemetry assertions
 
@@ -208,12 +266,13 @@ On start, the server does these steps in order:
 | --- | --- |
 | `TimeProvider` | The clock the host resolves: the `FakeTimeProvider`, unless `configureTestServices` registered another one. |
 | `AdvanceTime(TimeSpan)`, `SetTime(DateTimeOffset)` | Move the fake clock and return the resulting UTC time. Both throw `InvalidOperationException` when the host runs on another clock. |
-| `ExecuteScopeAsync(...)` | Runs a delegate in a new DI scope, optionally with a `ClaimsPrincipal`. Returns the delegate's result when it has one. |
+| `ExecuteScopeAsync(...)` | Runs a delegate in a new DI scope, optionally with a `ClaimsPrincipal` or as a tenant (`tenantId:`). Returns the delegate's result when it has one. See [Running a scope as a tenant](#running-a-scope-as-a-tenant). |
 | `CreateClient()` | An `HttpClient` to the in-memory server. |
+| `CreateClient(remoteIpAddress, options)` | An `HttpClient` whose requests reach the application with `HttpContext.Connection.RemoteIpAddress` set to `remoteIpAddress`. `options` defaults to the options `CreateClient()` uses. See [Client IP](#client-ip). |
 | `AddReadinessCheck(check, timeout)` | Adds a post-start probe. Call it before `InitializeAsync()`. |
 | `ConfigureDatabaseReset(configure)` | Turns on Respawn-based reset. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
-| `DeriveAsync(configureTestServices, configureWebHost, configureHost)` | Starts an initialized variant host. See [Varying host settings per test](#varying-host-settings-per-test). |
+| `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
 ### Configuration
@@ -327,10 +386,53 @@ public async Task should_limit_attempts_with_redis_cache()
 
 - The variant runs the server's own `configureTestServices`, `configureWebHost`, and `configureHost` first, then yours, so your settings win.
 - It waits for warm-ups, runs the server's readiness checks, and supports `ResetDatabaseAsync()` with the server's reset configuration.
-- It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks.
-- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server.
+- It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks. Pass `timeProvider:` to run it on its own clock instead, such as a second `FakeTimeProvider` for a node whose time must not move with the server's. The clock you pass wins over any clock your delegates register.
+- It always gets its own host name: the server's `IHostIdentityAccessor.HostName` followed by `-variant-` and a number, with the server's `ApplicationName`. Coordination treats two hosts with one host name as one cluster node, so a variant on the server's name would take over its membership. A host name your delegates set is replaced too.
+- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure.
 - Each variant costs a host start. Put additive settings, such as an extra test controller, in the shared server's configuration instead.
 - `DeriveAsync` throws `InvalidOperationException` when the server is not initialized.
+
+To run two cluster nodes on separate clocks:
+
+```csharp
+var nodeBClock = new FakeTimeProvider(App.TimeProvider.GetUtcNow());
+await using var nodeB = await App.DeriveAsync(timeProvider: nodeBClock);
+
+App.AdvanceTime(TimeSpan.FromMinutes(5)); // node B's clock stays where it was
+```
+
+**Verify:** `nodeB.Services.GetRequiredService<IHostIdentityAccessor>().HostName` differs from the server's, and `nodeB.TimeProvider` is `nodeBClock`.
+
+### Running a scope as a tenant
+
+```csharp
+var invoices = await App.ExecuteScopeAsync(
+    sp => sp.GetRequiredService<IInvoiceStore>().ListAsync(AbortToken),
+    tenantId: "tenant-a"
+);
+```
+
+- The scope's `ICurrentTenant` is changed to `tenantId` for the delegate, and the tenant that was current before is restored afterwards, also when the delegate throws. Pass `tenantId: null` to run with no current tenant.
+- Name the argument (`tenantId:`). A bare `null` is ambiguous with the `ClaimsPrincipal` overload and does not compile.
+- The host must register an `ICurrentTenant` that applies the change: the application's tenancy, or a `TestCurrentTenant` in `configureTestServices`. Without one, or with one that ignores the change such as `NullCurrentTenant`, the call throws `InvalidOperationException` before the delegate runs.
+- A `TestCurrentTenant` is one mutable value for the whole host. Do not run tenant scopes in parallel against it; the application's tenancy keeps each async flow's tenant apart.
+
+**Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
+
+### Client IP
+
+The in-memory server sets no remote address, so `HttpContext.Connection.RemoteIpAddress` is `null` for requests from `CreateClient()`. Use `CreateClient(remoteIpAddress)` for code that reads the client IP, such as rate limiting, audit, or IP allow-lists:
+
+```csharp
+using var client = App.CreateClient(IPAddress.Parse("10.0.0.7"));
+using var response = await client.PostAsync("/login", content, AbortToken);
+```
+
+- Every request from that client carries the address. Create one client per address.
+- The second parameter takes the same `WebApplicationFactoryClientOptions` as `CreateClient(options)`: base address, redirects, and cookies. It defaults to the options `CreateClient()` uses.
+- The address is set before the application pipeline runs, so forwarded-headers middleware can still replace it.
+
+**Verify:** an endpoint that returns `HttpContext.Connection.RemoteIpAddress` answers `10.0.0.7`.
 
 ### Time in integration tests
 

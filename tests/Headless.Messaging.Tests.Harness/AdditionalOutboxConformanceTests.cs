@@ -88,13 +88,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_commit_the_row_in_the_units_database_and_relay_it_after_commit()
     {
         // given
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"))
-        );
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
         await _StartAsync(host);
         var marker = $"billing-{Guid.NewGuid():N}";
 
@@ -115,13 +110,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_leave_no_row_in_any_database_when_the_unit_rolls_back()
     {
         // given
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"))
-        );
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
         await _StartAsync(host);
         var marker = $"rollback-{Guid.NewGuid():N}";
         var sentinel = new InvalidOperationException("roll the unit back");
@@ -144,18 +134,9 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_refuse_a_unit_on_a_database_without_an_outbox()
     {
         // given
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
         var shipping = await _CreateDatabaseAsync("shipping");
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing")),
-            services =>
-                services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, shipping.ConnectionString)
-                )
-        );
+        using var host = _BuildHost(orders, billing, shippingConnectionString: shipping.ConnectionString);
         await _StartAsync(host);
 
         // when
@@ -173,16 +154,11 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_fail_startup_when_two_outboxes_resolve_to_the_same_database()
     {
         // given
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
         using var host = _BuildHost(
             orders,
             billing,
-            setup =>
-            {
-                UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"));
-                UseOutboxStorage(setup.AddOutbox("billing-direct"), billing.ConnectionString);
-            }
+            setup => UseOutboxStorage(setup.AddOutbox("billing-direct"), billing.ConnectionString)
         );
 
         // when
@@ -199,24 +175,19 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_keep_relaying_the_other_outboxes_while_one_database_is_down()
     {
         // given — rows committed while the dispatcher is stopped, so only the relay can deliver them
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
         var shipping = await _CreateDatabaseAsync("shipping");
         using var host = _BuildHost(
             orders,
             billing,
             setup =>
             {
-                UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"));
                 UseOutboxStorage<ShippingOutboxDbContext>(setup.AddOutbox("shipping"));
                 setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(3);
                 setup.Options.RetryProcessor.BaseInterval = TimeSpan.FromMilliseconds(500);
                 setup.Options.RetryProcessor.AdaptivePolling = false;
             },
-            services =>
-                services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, shipping.ConnectionString)
-                )
+            shippingConnectionString: shipping.ConnectionString
         );
         await _InitializeAllOutboxesAsync(host);
         var billingMarker = $"billing-{Guid.NewGuid():N}";
@@ -252,22 +223,14 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_start_while_an_outbox_database_is_down_and_publish_to_it_once_it_is_back()
     {
         // given — the shipping database does not exist when the host starts
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
         var shipping = await _CreateDatabaseAsync("shipping");
         await DropDatabaseAsync(shipping.Name);
         using var host = _BuildHost(
             orders,
             billing,
-            setup =>
-            {
-                UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"));
-                UseOutboxStorage<ShippingOutboxDbContext>(setup.AddOutbox("shipping"));
-            },
-            services =>
-                services.AddDbContext<ShippingOutboxDbContext>(options =>
-                    UseDatabase(options, ForDatabaseTakenAway(shipping.ConnectionString))
-                ),
+            setup => UseOutboxStorage<ShippingOutboxDbContext>(setup.AddOutbox("shipping")),
+            shippingConnectionString: ForDatabaseTakenAway(shipping.ConnectionString),
             setupResources: false
         );
 
@@ -307,14 +270,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_export_an_outbox_schema_that_creates_its_tables_on_an_empty_database()
     {
         // given — a host with an additional outbox whose database is still empty
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing")),
-            setupResources: false
-        );
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing, setupResources: false);
         var runner = host.Services.GetRequiredService<SchemaRunner>();
         var outboxContribution = runner.Contributions.Single(c => c.ExportOnly);
 
@@ -333,16 +290,11 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     public async Task should_sample_the_backlog_of_each_outbox_tagged_with_its_database()
     {
         // given — rows committed while the host is stopped, so none is relayed: one on the primary, two on billing
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
         using var host = _BuildHost(
             orders,
             billing,
-            setup =>
-            {
-                UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"));
-                setup.Options.BacklogSamplingInterval = TimeSpan.FromMinutes(5);
-            }
+            setup => setup.Options.BacklogSamplingInterval = TimeSpan.FromMinutes(5)
         );
         await _InitializeAllOutboxesAsync(host);
         await _PublishAsync<OrdersOutboxDbContext>(host.Services, $"orders-{Guid.NewGuid():N}");
@@ -374,50 +326,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             as string;
     }
 
-    private IHost _BuildHost(
-        TestDatabase primary,
-        TestDatabase billing,
-        Action<MessagingSetupBuilder> configureOutboxes,
-        Action<IServiceCollection>? configureServices = null,
-        bool setupResources = true
-    )
-    {
-        var builder = Host.CreateApplicationBuilder();
-        var services = builder.Services;
-        services.AddLogging();
-
-        if (setupResources)
-        {
-            services.AddDeployStepsOnStartup(o => o.Seed = false);
-        }
-
-        services.AddSingleton<ProbeInbox>();
-        services.AddDbContext<OrdersOutboxDbContext>(options => UseDatabase(options, primary.ConnectionString));
-        services.AddDbContext<BillingOutboxDbContext>(options => UseDatabase(options, billing.ConnectionString));
-        configureServices?.Invoke(services);
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseInMemory();
-            UsePrimaryStorage<OrdersOutboxDbContext>(setup);
-            configureOutboxes(setup);
-            setup.AddModule<AdditionalOutboxTestsModule>();
-        });
-        services.ConfigureMessaging(messaging => messaging.Message<OutboxProbe>("tests.additional-outbox.probe"));
-
-        return builder.Build();
-    }
-
     [Fact]
     public async Task should_stamp_and_read_changes_of_a_row_through_its_outboxs_storage()
     {
         // given
-        var orders = await _CreateDatabaseAsync("orders");
-        var billing = await _CreateDatabaseAsync("billing");
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"))
-        );
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
         await _StartAsync(host);
         var outboxes = host.Services.GetRequiredService<MessagingOutboxes>();
         var billingStorage = outboxes.Secondaries.Single().Storage;
@@ -451,13 +365,54 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
+    private IHost _BuildHost(
+        TestDatabase primary,
+        TestDatabase billing,
+        Action<MessagingSetupBuilder>? configureAdditional = null,
+        string? shippingConnectionString = null,
+        bool setupResources = true
+    )
+    {
+        var builder = Host.CreateApplicationBuilder();
+        var services = builder.Services;
+        services.AddLogging();
+
+        if (setupResources)
+        {
+            services.AddDeployStepsOnStartup(o => o.Seed = false);
+        }
+
+        services.AddSingleton<ProbeInbox>();
+        services.AddDbContext<OrdersOutboxDbContext>(options => UseDatabase(options, primary.ConnectionString));
+        services.AddDbContext<BillingOutboxDbContext>(options => UseDatabase(options, billing.ConnectionString));
+        if (shippingConnectionString is not null)
+        {
+            services.AddDbContext<ShippingOutboxDbContext>(options => UseDatabase(options, shippingConnectionString));
+        }
+
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            UsePrimaryStorage<OrdersOutboxDbContext>(setup);
+            UseOutboxStorage<BillingOutboxDbContext>(setup.AddOutbox("billing"));
+            configureAdditional?.Invoke(setup);
+            setup.AddModule<AdditionalOutboxTestsModule>();
+        });
+        services.ConfigureMessaging(messaging => messaging.Message<OutboxProbe>("tests.additional-outbox.probe"));
+
+        return builder.Build();
+    }
+
+    private async Task<(TestDatabase Orders, TestDatabase Billing)> _CreateOrdersAndBillingAsync() =>
+        (await _CreateDatabaseAsync("orders"), await _CreateDatabaseAsync("billing"));
+
     // Reads changes until two reads in a row return a short page, so every row committed before them is seen.
     private static async Task<List<MessageChange>> _ReadAllChangesAsync(
         IDataStorage storage,
         MessageChangeCursor cursor
     )
     {
-        var changes = new List<MessageChange>();
+        List<MessageChange> changes = [];
         var shortReads = 0;
         for (var read = 0; read < 100 && shortReads < 2; read++)
         {
@@ -510,9 +465,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         );
     }
 
-    private Task _WaitForStatusAsync(string connectionString, string marker, string status)
-    {
-        return Eventually.UntilAsync(
+    private Task _WaitForStatusAsync(string connectionString, string marker, string status) =>
+        Eventually.UntilAsync(
             async _ =>
             {
                 var rows = await ReadPublishedAsync(connectionString);
@@ -524,7 +478,6 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             interval: TimeSpan.FromMilliseconds(200),
             cancellationToken: AbortToken
         );
-    }
 
     private async Task<TestDatabase> _CreateDatabaseAsync(string role)
     {

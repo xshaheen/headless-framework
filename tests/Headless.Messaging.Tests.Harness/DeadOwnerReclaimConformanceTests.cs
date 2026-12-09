@@ -44,10 +44,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     protected abstract void ConfigureStorage(MessagingSetupBuilder setup);
 
     /// <summary>Clears the store before a test seeds it (a no-op for per-instance InMemory; TRUNCATE for shared SQL DBs).</summary>
-    protected virtual Task ResetStorageAsync(IDataStorage storage)
-    {
-        return Task.CompletedTask;
-    }
+    protected virtual Task ResetStorageAsync(IDataStorage storage) => Task.CompletedTask;
 
     /// <summary>
     /// Whether a second concurrent bridge host shares the <em>same</em> <see cref="IDataStorage"/> instance
@@ -91,21 +88,17 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     {
         // A Dead owner's in-flight rows are re-dispatched, not skipped.
         var (_, storage) = await _StartPrimaryStackAsync();
-        var dead = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(
-            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
-            ControlledNodeMembership.Snapshot(dead.Owner, NodeLivenessState.Dead)
-        );
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Dead));
 
         await _StartBridgeAsync(_providers[0]);
 
-        (await _BecomesRetriableAsync(storage, dead.Published, published: true))
-            .Should()
-            .BeTrue("the dead owner's published row must be reclaimed and re-dispatched");
-        (await _BecomesRetriableAsync(storage, dead.Received, published: false))
-            .Should()
-            .BeTrue("the dead owner's received row must be reclaimed and re-dispatched");
+        await _AssertRetriableAsync(
+            storage,
+            rows,
+            expected: true,
+            "the dead owner's row must be reclaimed and re-dispatched"
+        );
     }
 
     [Guarantee("MSG-COORD-01")]
@@ -114,24 +107,15 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     {
         // A Suspected owner is never reclaimed through watch or reconcile.
         var (_, storage) = await _StartPrimaryStackAsync();
-        var suspected = await _SeedOwnedRowsAsync(storage, "suspected-node", incarnation: 5, _FutureLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(
-            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
-            ControlledNodeMembership.Snapshot(suspected.Owner, NodeLivenessState.Suspected)
-        );
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "suspected-node", incarnation: 5, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Suspected));
 
         await _StartBridgeAsync(_providers[0]);
         // A Suspected node also emits a NodeSuspected event — neither path may reclaim it.
-        Membership.Emit(new NodeSuspected(suspected.Owner));
+        Membership.Emit(new NodeSuspected(owner));
         await Task.Delay(_NegativeSettle, AbortToken);
 
-        (await _IsRetriableAsync(storage, suspected.Published, published: true))
-            .Should()
-            .BeFalse("a suspected owner's published row stays leased");
-        (await _IsRetriableAsync(storage, suspected.Received, published: false))
-            .Should()
-            .BeFalse("a suspected owner's received row stays leased");
+        await _AssertRetriableAsync(storage, rows, expected: false, "a suspected owner's row stays leased");
     }
 
     [Guarantee("MSG-COORD-02")]
@@ -140,18 +124,13 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     {
         // A Dead owner surfaced by both a NodeLeft event and the reconcile is reclaimed (dedup, no thrash).
         var (_, storage) = await _StartPrimaryStackAsync();
-        var dead = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 9, _FutureLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(
-            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
-            ControlledNodeMembership.Snapshot(dead.Owner, NodeLivenessState.Dead)
-        );
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 9, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Dead));
 
         await _StartBridgeAsync(_providers[0]);
-        Membership.EmitNodeLeft(dead.Owner);
+        Membership.EmitNodeLeft(owner);
 
-        (await _BecomesRetriableAsync(storage, dead.Published, published: true)).Should().BeTrue();
-        (await _BecomesRetriableAsync(storage, dead.Received, published: false)).Should().BeTrue();
+        await _AssertRetriableAsync(storage, rows, expected: true);
     }
 
     [Guarantee("MSG-COORD-03")]
@@ -160,25 +139,19 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     {
         // node@N dead, node@N+1 live (restart) → only the dead incarnation's rows are reclaimed.
         var (_, storage) = await _StartPrimaryStackAsync();
-        var dead = await _SeedOwnedRowsAsync(storage, "restart-node", incarnation: 5, _FutureLease());
-        var live = await _SeedOwnedRowsAsync(storage, "restart-node", incarnation: 6, _FutureLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(
-            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
-            ControlledNodeMembership.Snapshot(dead.Owner, NodeLivenessState.Dead),
-            ControlledNodeMembership.Snapshot(live.Owner, NodeLivenessState.Alive)
-        );
+        var (deadOwner, deadRows) = await _SeedOwnedRowsAsync(storage, "restart-node", incarnation: 5, _FutureLease());
+        var (liveOwner, liveRows) = await _SeedOwnedRowsAsync(storage, "restart-node", incarnation: 6, _FutureLease());
+        _SetSnapshots((deadOwner, NodeLivenessState.Dead), (liveOwner, NodeLivenessState.Alive));
 
         await _StartBridgeAsync(_providers[0]);
 
-        (await _BecomesRetriableAsync(storage, dead.Published, published: true)).Should().BeTrue();
-        (await _BecomesRetriableAsync(storage, dead.Received, published: false)).Should().BeTrue();
-        (await _IsRetriableAsync(storage, live.Published, published: true))
-            .Should()
-            .BeFalse("the restarted incarnation's published row must not be reclaimed by the dead incarnation's state");
-        (await _IsRetriableAsync(storage, live.Received, published: false))
-            .Should()
-            .BeFalse("the restarted incarnation's received row must not be reclaimed");
+        await _AssertRetriableAsync(storage, deadRows, expected: true);
+        await _AssertRetriableAsync(
+            storage,
+            liveRows,
+            expected: false,
+            "the restarted incarnation's row must not be reclaimed by the dead incarnation's state"
+        );
     }
 
     [Fact]
@@ -187,18 +160,17 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         // A dead owner that aged out of the snapshot before reclaim still recovers once its lease expires.
         var (_, storage) = await _StartPrimaryStackAsync();
         // Lease already expired and the owner is absent from the snapshot — the bridge cannot act, only the floor.
-        var aged = await _SeedOwnedRowsAsync(storage, "aged-out-node", incarnation: 5, _ExpiredLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive));
+        var (_, rows) = await _SeedOwnedRowsAsync(storage, "aged-out-node", incarnation: 5, _ExpiredLease());
+        _SetSnapshots();
 
         await _StartBridgeAsync(_providers[0]);
 
-        (await _BecomesRetriableAsync(storage, aged.Published, published: true))
-            .Should()
-            .BeTrue("an expired lease is recovered by the per-row floor even with no bridge reclaim");
-        (await _BecomesRetriableAsync(storage, aged.Received, published: false))
-            .Should()
-            .BeTrue("an expired lease is recovered by the per-row floor even with no bridge reclaim");
+        await _AssertRetriableAsync(
+            storage,
+            rows,
+            expected: true,
+            "an expired lease is recovered by the per-row floor even with no bridge reclaim"
+        );
     }
 
     [Guarantee("MSG-COORD-02")]
@@ -208,12 +180,8 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         // Concurrency: two bridge hosts reclaiming the same Dead owner → rows reclaimed, no duplicate-thrash error
         // (the owner-scoped conditional UPDATE is idempotent).
         var (_, storage) = await _StartPrimaryStackAsync();
-        var dead = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
-        var local = Membership.SetIdentity("local-node", incarnation: 1);
-        Membership.SetSnapshot(
-            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
-            ControlledNodeMembership.Snapshot(dead.Owner, NodeLivenessState.Dead)
-        );
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Dead));
 
         // Second host: shares the same store (same InMemory instance, or same SQL database via the connection string).
         var (secondProvider, _) = await _BuildStackAsync(SharesStorageInstanceForConcurrency ? storage : null);
@@ -221,8 +189,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         await _StartBridgeAsync(_providers[0]);
         await _StartBridgeAsync(secondProvider);
 
-        (await _BecomesRetriableAsync(storage, dead.Published, published: true)).Should().BeTrue();
-        (await _BecomesRetriableAsync(storage, dead.Received, published: false)).Should().BeTrue();
+        await _AssertRetriableAsync(storage, rows, expected: true);
     }
 
     [Fact]
@@ -237,37 +204,26 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
 
         // given: two hosts of one cluster on the real membership store, and a doomed node that registered and leased
         // a published and a received row for an hour
-        var cluster = $"reclaim-{Guid.NewGuid():N}";
-        var (doomedProvider, doomedStorage) = await _BuildCoordinatedStackAsync(
-            "doomed-node",
-            cluster,
+        var (doomedIdentity, survivorProvider, survivorStorage, rows) = await _SeedCoordinatedPairAsync(
             coordinationProvider
         );
-        var (survivorProvider, survivorStorage) = await _BuildCoordinatedStackAsync(
-            "survivor-node",
-            cluster,
-            coordinationProvider
-        );
-        await ResetStorageAsync(doomedStorage);
-        var doomedIdentity = await doomedProvider.GetRequiredService<INodeMembership>().RegisterAsync(AbortToken);
-        var rows = await _SeedLeasedRowsAsync(doomedStorage, "doomed-node", _FutureLease());
 
         // when: the doomed node is killed, so it never beats again, and the survivor runs its dead-owner bridge
         await _StartBridgeAsync(survivorProvider);
 
         // then: once the store's clock declares the node dead, the survivor claims each of its rows, and only once
-        (await _BecomesRetriableAsync(survivorStorage, rows.Published, published: true))
-            .Should()
-            .BeTrue("a killed node's published row must return to the retry processor long before its lease ends");
-        (await _BecomesRetriableAsync(survivorStorage, rows.Received, published: false))
-            .Should()
-            .BeTrue("a killed node's received row must return to the retry processor long before its lease ends");
-        (await _IsRetriableAsync(survivorStorage, rows.Published, published: true))
-            .Should()
-            .BeFalse("the survivor's claim leases the published row, so it is not handed out a second time");
-        (await _IsRetriableAsync(survivorStorage, rows.Received, published: false))
-            .Should()
-            .BeFalse("the survivor's claim leases the received row, so it is not handed out a second time");
+        await _AssertRetriableAsync(
+            survivorStorage,
+            rows,
+            expected: true,
+            "a killed node's row must return to the retry processor long before its lease ends"
+        );
+        await _AssertRetriableAsync(
+            survivorStorage,
+            rows,
+            expected: false,
+            "the survivor's claim leases the row, so it is not handed out a second time"
+        );
         (await survivorProvider.GetRequiredService<INodeMembership>().GetLivenessSnapshotAsync(AbortToken))
             .Should()
             .Contain(node => node.Identity == doomedIdentity && node.State == NodeLivenessState.Dead);
@@ -284,33 +240,76 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
 
         // given: no reconcile interval is configured, so it follows the coordination retention window; no host beats,
         // so the doomed node's death reaches the survivor through the reconcile alone, never through a NodeLeft event
-        var cluster = $"reclaim-{Guid.NewGuid():N}";
-        var (doomedProvider, doomedStorage) = await _BuildCoordinatedStackAsync(
-            "doomed-node",
-            cluster,
+        var (_, survivorProvider, survivorStorage, rows) = await _SeedCoordinatedPairAsync(
             coordinationProvider,
             deriveReconcileInterval: true
         );
-        var (survivorProvider, survivorStorage) = await _BuildCoordinatedStackAsync(
-            "survivor-node",
-            cluster,
-            coordinationProvider,
-            deriveReconcileInterval: true
-        );
-        await ResetStorageAsync(doomedStorage);
-        await doomedProvider.GetRequiredService<INodeMembership>().RegisterAsync(AbortToken);
-        var rows = await _SeedLeasedRowsAsync(doomedStorage, "doomed-node", _FutureLease());
 
         // when
         await _StartBridgeAsync(survivorProvider);
 
         // then: a reconcile tick lands while the node is still observable as Dead, before its entry is pruned
-        (await _BecomesRetriableAsync(survivorStorage, rows.Published, published: true))
-            .Should()
-            .BeTrue("the derived reconcile must observe the dead node inside its retention window");
-        (await _BecomesRetriableAsync(survivorStorage, rows.Received, published: false))
-            .Should()
-            .BeTrue("the derived reconcile must observe the dead node inside its retention window");
+        await _AssertRetriableAsync(
+            survivorStorage,
+            rows,
+            expected: true,
+            "the derived reconcile must observe the dead node inside its retention window"
+        );
+    }
+
+    private void _SetSnapshots(params (NodeIdentity Owner, NodeLivenessState State)[] others)
+    {
+        var local = Membership.SetIdentity("local-node", incarnation: 1);
+        Membership.SetSnapshot([
+            ControlledNodeMembership.Snapshot(local, NodeLivenessState.Alive),
+            .. others.Select(entry => ControlledNodeMembership.Snapshot(entry.Owner, entry.State)),
+        ]);
+    }
+
+    private async Task _AssertRetriableAsync(
+        IDataStorage storage,
+        (Guid Published, Guid Received) rows,
+        bool expected,
+        string because = ""
+    )
+    {
+        var pub = expected
+            ? await _BecomesRetriableAsync(storage, rows.Published, published: true)
+            : await _IsRetriableAsync(storage, rows.Published, published: true);
+        var rec = expected
+            ? await _BecomesRetriableAsync(storage, rows.Received, published: false)
+            : await _IsRetriableAsync(storage, rows.Received, published: false);
+        pub.Should().Be(expected, because);
+        rec.Should().Be(expected, because);
+    }
+
+    private async Task<(
+        NodeIdentity DoomedIdentity,
+        IServiceProvider SurvivorProvider,
+        IDataStorage SurvivorStorage,
+        (Guid Published, Guid Received) Rows
+    )> _SeedCoordinatedPairAsync(
+        Action<HeadlessCoordinationSetupBuilder> coordinationProvider,
+        bool deriveReconcileInterval = false
+    )
+    {
+        var cluster = $"reclaim-{Guid.NewGuid():N}";
+        var (doomedProvider, doomedStorage) = await _BuildCoordinatedStackAsync(
+            "doomed-node",
+            cluster,
+            coordinationProvider,
+            deriveReconcileInterval
+        );
+        var (survivorProvider, survivorStorage) = await _BuildCoordinatedStackAsync(
+            "survivor-node",
+            cluster,
+            coordinationProvider,
+            deriveReconcileInterval
+        );
+        await ResetStorageAsync(doomedStorage);
+        var doomedIdentity = await doomedProvider.GetRequiredService<INodeMembership>().RegisterAsync(AbortToken);
+        var rows = await _SeedLeasedRowsAsync(doomedStorage, "doomed-node", _FutureLease());
+        return (doomedIdentity, survivorProvider, survivorStorage, rows);
     }
 
     private async Task<(IServiceProvider Provider, IDataStorage Storage)> _StartPrimaryStackAsync()
@@ -364,7 +363,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         _startedBridges.Add(bridge);
     }
 
-    private async Task<(NodeIdentity Owner, Guid Published, Guid Received)> _SeedOwnedRowsAsync(
+    private async Task<(NodeIdentity Owner, (Guid Published, Guid Received) Rows)> _SeedOwnedRowsAsync(
         IDataStorage storage,
         string nodeId,
         long incarnation,
@@ -373,9 +372,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     {
         // The store stamps Owner from the membership identity at lease time, so set it to the owner-to-seed first.
         var owner = Membership.SetIdentity(nodeId, incarnation);
-        var (published, received) = await _SeedLeasedRowsAsync(storage, $"{nodeId}-{incarnation}", leaseDuration);
-
-        return (owner, published, received);
+        return (owner, await _SeedLeasedRowsAsync(storage, $"{nodeId}-{incarnation}", leaseDuration));
     }
 
     /// <summary>Seeds a published and a received retry row leased by whatever identity the storage's membership holds.</summary>
@@ -499,29 +496,19 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         return retriable.Any(message => message.StorageId == storageId);
     }
 
-    private static TimeSpan _FutureLease()
-    {
-        return TimeSpan.FromHours(1);
-    }
+    private static TimeSpan _FutureLease() => TimeSpan.FromHours(1);
 
     /// <summary>
     /// A lease short enough to expire before the bridge looks at the row; a grant rejects a duration that is not
     /// positive, and the polling probe waits past this one.
     /// </summary>
-    private static TimeSpan _ExpiredLease()
-    {
-        return TimeSpan.FromMilliseconds(20);
-    }
+    private static TimeSpan _ExpiredLease() => TimeSpan.FromMilliseconds(20);
 
-    private static long _NextId()
-    {
-        return Interlocked.Increment(ref _messageCounter);
-    }
+    private static long _NextId() => Interlocked.Increment(ref _messageCounter);
 
     private static Message _CreateMessage()
     {
         var id = $"conformance-{Interlocked.Increment(ref _messageCounter)}";
-
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             { MessagingHeaders.MessageId, id },

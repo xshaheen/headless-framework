@@ -517,9 +517,8 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     [Fact]
-    public async Task should_read_only_runs_whose_correlation_id_matches_character_for_character()
+    public async Task should_read_exact_correlation_matches_chain_causation_and_unrun_occurrence_due_time()
     {
-        // given
         var store = _Create();
         var upperCron = await _AddCronJobAsync(store, "report.build", correlationId: "C-42");
         var lowerCron = await _AddCronJobAsync(store, "report.build", correlationId: "c-42");
@@ -529,20 +528,6 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         var upperOccurrence = await _AddOccurrenceAsync(store, upperCron, JobStatus.Succeeded, _Base.AddMinutes(3));
         var lowerOccurrence = await _AddOccurrenceAsync(store, lowerCron, JobStatus.Succeeded, _Base.AddMinutes(4));
 
-        // when
-        var lowerRead = await _Store(store).ReadJobRunsByCorrelationAsync("c-42", 10, AbortToken);
-        var upperRead = await _Store(store).ReadJobRunsByCorrelationAsync("C-42", 10, AbortToken);
-
-        // then
-        lowerRead.Select(x => x.Id).Should().Equal(lower, lowerOccurrence);
-        upperRead.Select(x => x.Id).Should().Equal(upper, upperOccurrence);
-    }
-
-    [Fact]
-    public async Task should_list_a_chain_of_one_correlation_oldest_first_with_each_causation_key()
-    {
-        // given
-        var store = _Create();
         var root = await _AddTimeJobAsync(store, JobStatus.Succeeded, _Base, correlationId: "chain-1");
         var child = await _AddTimeJobAsync(
             store,
@@ -559,35 +544,27 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             causationId: child.ToString("D")
         );
 
-        // when
-        var runs = await _Store(store).ReadJobRunsByCorrelationAsync("chain-1", 10, AbortToken);
-
-        // then
-        runs.Select(x => x.Id).Should().Equal(root, child, grandchild);
-        runs.Select(x => x.CausationId).Should().Equal(null, root.ToString("D"), child.ToString("D"));
-    }
-
-    [Fact]
-    public async Task should_return_an_occurrence_that_has_not_run_with_its_due_time()
-    {
-        // given
-        var store = _Create();
-        var cron = await _AddCronJobAsync(store, "report.build", correlationId: "nightly-1");
+        var nightly = await _AddCronJobAsync(store, "report.build", correlationId: "nightly-1");
         var due = _Base.AddHours(2);
-        var occurrence = await _AddOccurrenceAsync(store, cron, JobStatus.Idle, due);
+        var unrun = await _AddOccurrenceAsync(store, nightly, JobStatus.Idle, due);
 
-        // when
-        var run = (await _Store(store).ReadJobRunsByCorrelationAsync("nightly-1", 10, AbortToken))
+        var lowerRead = await _Store(store).ReadJobRunsByCorrelationAsync("c-42", 10, AbortToken);
+        var upperRead = await _Store(store).ReadJobRunsByCorrelationAsync("C-42", 10, AbortToken);
+        var chain = await _Store(store).ReadJobRunsByCorrelationAsync("chain-1", 10, AbortToken);
+        var idleRun = (await _Store(store).ReadJobRunsByCorrelationAsync("nightly-1", 10, AbortToken))
             .Should()
             .ContainSingle()
             .Subject;
 
-        // then
-        run.Id.Should().Be(occurrence);
-        run.Kind.Should().Be(JobRunKind.CronJobOccurrence);
-        run.Status.Should().Be(JobStatus.Idle);
-        run.ExecutionTime.Should().Be(due);
-        run.ExecutedAt.Should().BeNull();
+        lowerRead.Select(x => x.Id).Should().Equal(lower, lowerOccurrence);
+        upperRead.Select(x => x.Id).Should().Equal(upper, upperOccurrence);
+        chain.Select(x => x.Id).Should().Equal(root, child, grandchild);
+        chain.Select(x => x.CausationId).Should().Equal(null, root.ToString("D"), child.ToString("D"));
+        idleRun.Id.Should().Be(unrun);
+        idleRun.Kind.Should().Be(JobRunKind.CronJobOccurrence);
+        idleRun.Status.Should().Be(JobStatus.Idle);
+        idleRun.ExecutionTime.Should().Be(due);
+        idleRun.ExecutedAt.Should().BeNull();
     }
 
     [Fact]
@@ -645,110 +622,47 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_no_last_run_when_a_cron_job_has_no_started_occurrence()
+    public async Task should_select_latest_started_occurrence_per_cron_job_ignoring_idle_and_queued()
     {
-        // given
         var store = _Create();
-        await _AddCronJobAsync(store, "report.build");
-        var waiting = await _AddCronJobAsync(store, "report.build");
-        await _AddOccurrenceAsync(store, waiting, JobStatus.Idle, _Base);
-        await _AddOccurrenceAsync(store, waiting, JobStatus.Queued, _Base.AddMinutes(1));
+        await _AddCronJobAsync(store, "empty.job");
+        var waitingOnly = await _AddCronJobAsync(store, "waiting.job");
+        await _AddOccurrenceAsync(store, waitingOnly, JobStatus.Idle, _Base);
+        await _AddOccurrenceAsync(store, waitingOnly, JobStatus.Queued, _Base.AddMinutes(1));
 
-        // when
-        var lastRuns = await _Store(store).GetCronJobLastRunsAsync(AbortToken);
-
-        // then
-        lastRuns.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_return_the_occurrence_latest_by_execution_time_when_a_cron_job_ran_several_times()
-    {
-        // given
-        var store = _Create();
-        var cron = await _AddCronJobAsync(store, "report.build");
-        // The earliest occurrence ended last, as a requeued one does: the execution time decides, not the end.
-        await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base, executedAt: _Now.AddMinutes(-1));
-        await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base.AddMinutes(10));
-        var latest = await _AddOccurrenceAsync(
+        // Earliest ended last (like a requeue): execution time decides, not ExecutedAt.
+        var multi = await _AddCronJobAsync(store, "multi.job");
+        await _AddOccurrenceAsync(store, multi, JobStatus.Succeeded, _Base, executedAt: _Now.AddMinutes(-1));
+        await _AddOccurrenceAsync(store, multi, JobStatus.Succeeded, _Base.AddMinutes(10));
+        var multiLatest = await _AddOccurrenceAsync(
             store,
-            cron,
+            multi,
             JobStatus.Failed,
             _Base.AddMinutes(20),
             executedAt: _Now.AddMinutes(-50)
         );
 
-        // when
+        var withWaiting = await _AddCronJobAsync(store, "finished.job");
+        var finished = await _AddOccurrenceAsync(store, withWaiting, JobStatus.Succeeded, _Base);
+        await _AddOccurrenceAsync(store, withWaiting, JobStatus.Queued, _Base.AddMinutes(10));
+        await _AddOccurrenceAsync(store, withWaiting, JobStatus.Idle, _Base.AddHours(2));
+
+        var runningCron = await _AddCronJobAsync(store, "running.job");
+        await _AddOccurrenceAsync(store, runningCron, JobStatus.Succeeded, _Base);
+        var inProgress = await _AddOccurrenceAsync(store, runningCron, JobStatus.InProgress, _Base.AddMinutes(30));
+
         var lastRuns = await _Store(store).GetCronJobLastRunsAsync(AbortToken);
 
-        // then
-        var lastRun = lastRuns.Should().ContainSingle().Subject;
-        lastRun.Key.Should().Be(cron.Id);
-        lastRun.Value.CronJobId.Should().Be(cron.Id);
-        lastRun.Value.OccurrenceId.Should().Be(latest);
-        lastRun.Value.Status.Should().Be(JobStatus.Failed);
-        lastRun.Value.ExecutedAt.Should().Be(_Now.AddMinutes(-50));
-    }
-
-    [Fact]
-    public async Task should_keep_a_finished_last_run_when_a_later_occurrence_is_idle_or_queued()
-    {
-        // given
-        var store = _Create();
-        var cron = await _AddCronJobAsync(store, "report.build");
-        var finished = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base);
-        await _AddOccurrenceAsync(store, cron, JobStatus.Queued, _Base.AddMinutes(10));
-        await _AddOccurrenceAsync(store, cron, JobStatus.Idle, _Base.AddHours(2));
-
-        // when
-        var lastRuns = await _Store(store).GetCronJobLastRunsAsync(AbortToken);
-
-        // then
-        var lastRun = lastRuns.Should().ContainSingle().Subject.Value;
-        lastRun.OccurrenceId.Should().Be(finished);
-        lastRun.Status.Should().Be(JobStatus.Succeeded);
-    }
-
-    [Fact]
-    public async Task should_return_a_running_last_run_without_an_end_time_when_the_latest_occurrence_is_in_progress()
-    {
-        // given
-        var store = _Create();
-        var cron = await _AddCronJobAsync(store, "report.build");
-        await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base);
-        var running = await _AddOccurrenceAsync(store, cron, JobStatus.InProgress, _Base.AddMinutes(10));
-
-        // when
-        var lastRuns = await _Store(store).GetCronJobLastRunsAsync(AbortToken);
-
-        // then
-        var lastRun = lastRuns.Should().ContainSingle().Subject.Value;
-        lastRun.OccurrenceId.Should().Be(running);
-        lastRun.Status.Should().Be(JobStatus.InProgress);
-        lastRun.ExecutedAt.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_return_each_cron_job_its_own_last_run_when_two_cron_jobs_ran()
-    {
-        // given
-        var store = _Create();
-        var first = await _AddCronJobAsync(store, "report.build");
-        var second = await _AddCronJobAsync(store, "billing.charge");
-        await _AddOccurrenceAsync(store, first, JobStatus.Succeeded, _Base);
-        var firstLatest = await _AddOccurrenceAsync(store, first, JobStatus.Failed, _Base.AddMinutes(5));
-        // The other cron job's occurrence is the latest of all, and must not become the first one's last run.
-        var secondLatest = await _AddOccurrenceAsync(store, second, JobStatus.Succeeded, _Base.AddMinutes(30));
-
-        // when
-        var lastRuns = await _Store(store).GetCronJobLastRunsAsync(AbortToken);
-
-        // then
-        lastRuns.Should().HaveCount(2);
-        lastRuns[first.Id].OccurrenceId.Should().Be(firstLatest);
-        lastRuns[first.Id].Status.Should().Be(JobStatus.Failed);
-        lastRuns[second.Id].OccurrenceId.Should().Be(secondLatest);
-        lastRuns[second.Id].Status.Should().Be(JobStatus.Succeeded);
+        lastRuns.Keys.Should().BeEquivalentTo([multi.Id, withWaiting.Id, runningCron.Id]);
+        lastRuns[multi.Id].CronJobId.Should().Be(multi.Id);
+        lastRuns[multi.Id].OccurrenceId.Should().Be(multiLatest);
+        lastRuns[multi.Id].Status.Should().Be(JobStatus.Failed);
+        lastRuns[multi.Id].ExecutedAt.Should().Be(_Now.AddMinutes(-50));
+        lastRuns[withWaiting.Id].OccurrenceId.Should().Be(finished);
+        lastRuns[withWaiting.Id].Status.Should().Be(JobStatus.Succeeded);
+        lastRuns[runningCron.Id].OccurrenceId.Should().Be(inProgress);
+        lastRuns[runningCron.Id].Status.Should().Be(JobStatus.InProgress);
+        lastRuns[runningCron.Id].ExecutedAt.Should().BeNull();
     }
 
     [Fact]

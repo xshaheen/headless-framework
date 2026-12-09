@@ -5,7 +5,6 @@ using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -24,52 +23,33 @@ public sealed class SqlServerUnitOfWorkFixture
 {
     public UnitOfWorkResourceSession CreateSession(CapturingLoggerProvider? logs = null)
     {
-        var provider = BuildProvider(logs);
-        var scope = provider.CreateAsyncScope();
-        var manager = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-
-        return new UnitOfWorkResourceSession(provider, scope, manager);
+        return RelationalUnitOfWorkFixtureSupport.CreateSession(logs);
     }
 
-    public async ValueTask<UnitOfWorkResourceHandle> BeginOwnedAsync(
+    public ValueTask<UnitOfWorkResourceHandle> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
         CancellationToken cancellationToken
     )
     {
-#pragma warning disable CA2000 // Ownership moves to the returned handle; the catch covers the only path returning none.
-        var connection = new SqlConnection(ConnectionString);
-#pragma warning restore CA2000
-
-        try
-        {
-            var unitOfWork = await factory.BeginAsync(connection, cancellationToken);
-
-            return new UnitOfWorkResourceHandle(unitOfWork, connection);
-        }
-        catch
-        {
-            // A rejected begin (a second resource under an active unit) never returns a handle to release the
-            // connection; the factory already rolled the transaction back, but the ADO object must still be
-            // disposed here.
-            await connection.DisposeAsync();
-
-            throw;
-        }
+        return RelationalUnitOfWorkFixtureSupport.BeginOwnedAsync(
+            factory,
+            () => new SqlConnection(ConnectionString),
+            static (uowFactory, connection, ct) => uowFactory.BeginAsync(connection, ct),
+            cancellationToken
+        );
     }
 
-    public async Task<UnitOfWorkObservedHandle> EnlistObservedAsync(
+    public Task<UnitOfWorkObservedHandle> EnlistObservedAsync(
         IUnitOfWorkFactory factory,
         CancellationToken cancellationToken
     )
     {
-#pragma warning disable CA2000 // Ownership moves to the returned handle; the catch covers the only path returning none.
-        var connection = new SqlConnection(ConnectionString);
-#pragma warning restore CA2000
-        await connection.OpenAsync(cancellationToken);
-        var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        var unitOfWork = factory.Enlist(connection, transaction);
-
-        return new UnitOfWorkObservedHandle(unitOfWork, connection, transaction);
+        return RelationalUnitOfWorkFixtureSupport.EnlistObservedAsync<SqlConnection, SqlTransaction>(
+            factory,
+            () => new SqlConnection(ConnectionString),
+            static (uowFactory, connection, transaction) => uowFactory.Enlist(connection, transaction),
+            cancellationToken
+        );
     }
 
     public ValueTask<IUnitOfWork> BeginOwnedOnAsync(
@@ -98,70 +78,50 @@ public sealed class SqlServerUnitOfWorkFixture
 
     public Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken)
     {
-        var resource =
-            (IRelationalUnitOfWorkResource?)unitOfWork.Resource
-            ?? throw new InvalidOperationException("The unit of work exposed no relational resource.");
-
-        return InsertProbeRowAsync(
-            (SqlConnection)resource.Connection,
-            (SqlTransaction)resource.Transaction,
-            name,
-            cancellationToken
-        );
+        return RelationalUnitOfWorkFixtureSupport.InsertProbeRowAsync(unitOfWork, name, cancellationToken);
     }
 
-    public async Task RunAsync(
+    public Task RunAsync(
         Func<IUnitOfWorkRunContext, CancellationToken, Task> operation,
         CancellationToken cancellationToken
     )
     {
-        await using var provider = BuildProvider();
-        await using var scope = provider.CreateAsyncScope();
-        var manager = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-        await using var connection = new SqlConnection(ConnectionString);
-
-        await manager.RunAsync(
-            connection,
-            (unitOfWork, ct) => operation(new SqlServerRunContext(connection, unitOfWork), ct),
-            cancellationToken: cancellationToken
+        return RelationalUnitOfWorkFixtureSupport.RunAsync(
+            () => new SqlConnection(ConnectionString),
+            static (uowFactory, connection, op, ct) => uowFactory.RunAsync(connection, op, ct),
+            operation,
+            cancellationToken
         );
     }
 
-    public async Task<int> CountProbeRowsAsync(CancellationToken cancellationToken)
+    public Task<int> CountProbeRowsAsync(CancellationToken cancellationToken)
     {
-        await using var connection = new SqlConnection(ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand("SELECT count(*) FROM probe_rows", connection);
-
-        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        return RelationalUnitOfWorkFixtureSupport.CountProbeRowsAsync(
+            () => new SqlConnection(ConnectionString),
+            cancellationToken
+        );
     }
 
-    public async Task ResetAsync(CancellationToken cancellationToken)
+    public Task ResetAsync(CancellationToken cancellationToken)
     {
-        await using var connection = new SqlConnection(ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(
-            "IF OBJECT_ID('dbo.probe_rows', 'U') IS NULL CREATE TABLE dbo.probe_rows (id int IDENTITY PRIMARY KEY, name nvarchar(200)); DELETE FROM dbo.probe_rows;",
-            connection
+        return RelationalUnitOfWorkFixtureSupport.ExecuteNonQueryAsync(
+            () => new SqlConnection(ConnectionString),
+            static command =>
+                command.CommandText =
+                    "IF OBJECT_ID('dbo.probe_rows', 'U') IS NULL CREATE TABLE dbo.probe_rows (id int IDENTITY PRIMARY KEY, name nvarchar(200)); DELETE FROM dbo.probe_rows;",
+            cancellationToken
         );
-        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Inserts one probe row on <paramref name="transaction" />; shared by the provider-specific scenarios.</summary>
-    public static async Task InsertProbeRowAsync(
+    public static Task InsertProbeRowAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         string name,
         CancellationToken cancellationToken
     )
     {
-        await using var command = new SqlCommand(
-            "INSERT INTO dbo.probe_rows (name) VALUES (@name)",
-            connection,
-            transaction
-        );
-        command.Parameters.AddWithValue("@name", name);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return RelationalUnitOfWorkFixtureSupport.InsertProbeRowAsync(connection, transaction, name, cancellationToken);
     }
 
     /// <summary>
@@ -210,30 +170,6 @@ public sealed class SqlServerUnitOfWorkFixture
 
     public static ServiceProvider BuildProvider(CapturingLoggerProvider? logs = null)
     {
-        var services = new ServiceCollection();
-        services.AddLogging(builder =>
-        {
-            if (logs is not null)
-            {
-                builder.AddProvider(logs);
-            }
-        });
-        services.AddUnitOfWork();
-
-        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-    }
-
-    private sealed class SqlServerRunContext(SqlConnection connection, IUnitOfWork unitOfWork) : IUnitOfWorkRunContext
-    {
-        public IUnitOfWork UnitOfWork => unitOfWork;
-
-        public Task InsertProbeRowAsync(string name, CancellationToken cancellationToken)
-        {
-            var transaction =
-                (SqlTransaction?)(unitOfWork.Resource as IRelationalUnitOfWorkResource)?.Transaction
-                ?? throw new InvalidOperationException("The helper exposed no live relational transaction.");
-
-            return SqlServerUnitOfWorkFixture.InsertProbeRowAsync(connection, transaction, name, cancellationToken);
-        }
+        return RelationalUnitOfWorkFixtureSupport.BuildProvider(logs);
     }
 }

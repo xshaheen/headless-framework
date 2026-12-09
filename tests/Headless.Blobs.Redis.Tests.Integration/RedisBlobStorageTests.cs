@@ -35,6 +35,10 @@ public sealed class RedisBlobStorageTests(RedisBlobStorageFixture fixture) : Blo
     // Redis is the lazy backend: the backing hash materializes on first write, so no provisioning is ever required.
     protected override bool ExpectedRequiresContainerProvisioning => false;
 
+    // Redis lists through an HSCAN cursor whose COUNT is only a hint, so a page is neither bounded by PageSize nor
+    // in ordinal order across pages; token_paging_round_trips_across_serialization covers its paging.
+    protected override bool SupportsOrderedPaging => false;
+
     #region Delete by prefix / glob
 
     [Fact]
@@ -86,22 +90,6 @@ public sealed class RedisBlobStorageTests(RedisBlobStorageFixture fixture) : Blo
             .Should()
             .BeFalse();
         (await database.KeyExistsAsync(infoHash)).Should().BeFalse();
-    }
-
-    #endregion
-
-    #region Bulk operations
-
-    [Fact]
-    public override Task bulk_delete_reports_per_entry_results()
-    {
-        return base.bulk_delete_reports_per_entry_results();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_each_blob_by_identity()
-    {
-        return base.bulk_delete_reports_each_blob_by_identity();
     }
 
     #endregion

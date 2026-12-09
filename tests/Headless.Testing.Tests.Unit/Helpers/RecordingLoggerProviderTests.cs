@@ -53,6 +53,102 @@ public sealed class RecordingLoggerProviderTests : TestBase
     }
 
     [Fact]
+    public async Task should_complete_the_wait_when_a_matching_entry_is_logged_after_it_starts()
+    {
+        // given
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger("MyApp.Orders");
+        var wait = provider.WaitForEntryAsync(
+            entry => entry.Message.Contains("shipped", StringComparison.Ordinal),
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        // when
+        logger.LogInformation("Order 7 created");
+        var pendingAfterOtherEntry = wait.IsCompleted;
+        logger.LogInformation("Order 7 shipped");
+
+        // then
+        pendingAfterOtherEntry.Should().BeFalse();
+        var entry = await wait.Bounded();
+        entry.Message.Should().Be("Order 7 shipped");
+    }
+
+    [Fact]
+    public async Task should_complete_the_wait_at_once_when_a_matching_entry_already_exists()
+    {
+        // given
+        using var provider = new RecordingLoggerProvider();
+        provider.CreateLogger("MyApp.Orders").LogWarning("Order 7 shipped late");
+
+        // when
+        var wait = provider.WaitForEntryAsync(entry => entry.Level == LogLevel.Warning, TimeSpan.Zero, AbortToken);
+
+        // then
+        wait.IsCompletedSuccessfully.Should().BeTrue();
+        (await wait).Message.Should().Be("Order 7 shipped late");
+    }
+
+    [Fact]
+    public async Task should_throw_timeout_exception_when_no_entry_matches_within_the_budget()
+    {
+        // given
+        using var provider = new RecordingLoggerProvider();
+        provider.CreateLogger("MyApp.Orders").LogInformation("Order 7 created");
+
+        // when
+        var act = () =>
+            provider.WaitForEntryAsync(
+                entry => entry.Level == LogLevel.Error,
+                TimeSpan.FromMilliseconds(50), // real-wait: the budget runs on real time, and its expiry is the behavior under test
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>().WithMessage("*1 recorded entr*");
+    }
+
+    [Fact]
+    public async Task should_cancel_the_wait_when_the_token_is_cancelled()
+    {
+        // given
+        using var provider = new RecordingLoggerProvider();
+        using var cts = new CancellationTokenSource();
+        var wait = provider.WaitForEntryAsync(_ => true, Timeout.InfiniteTimeSpan, cts.Token);
+
+        // when
+        await cts.CancelAsync();
+
+        // then
+        await wait.Awaiting(w => w).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_fault_the_wait_without_failing_the_logger_when_the_predicate_throws()
+    {
+        // given
+        using var provider = new RecordingLoggerProvider();
+        var logger = provider.CreateLogger("MyApp.Orders");
+        var wait = provider.WaitForEntryAsync(
+            _ => throw new InvalidOperationException("bad predicate"),
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        // when
+        var log = () => logger.LogInformation("Order 7 created");
+
+        // then
+        log.Should().NotThrow();
+        provider.Entries.Should().ContainSingle();
+        await wait.Awaiting(w => w)
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("bad predicate");
+    }
+
+    [Fact]
     public void should_filter_by_dot_delimited_category_prefix_and_min_level()
     {
         using var provider = new RecordingLoggerProvider("Tests.Probes", LogLevel.Warning);
