@@ -44,6 +44,12 @@ public static class GeneralErrorCodes
     /// <summary>The supplied <c>If-Match</c> precondition was invalid. Maps to 400.</summary>
     public const string IfMatchInvalid = "g:if_match_invalid";
 
+    /// <summary>
+    /// The supplied <c>If-None-Match</c> precondition was not the single value <c>*</c>, or came beside <c>If-Match</c>,
+    /// on an endpoint that accepts create-only writes. Maps to 400.
+    /// </summary>
+    public const string IfNoneMatchInvalid = "g:if_none_match_invalid";
+
     /// <summary>The request was already processed or is a duplicate of an in-flight request. Maps to 409.</summary>
     public const string DuplicatedRequest = "g:duplicated_request";
 
