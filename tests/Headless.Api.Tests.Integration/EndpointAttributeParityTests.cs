@@ -116,6 +116,25 @@ public sealed class EndpointAttributeParityTests : TestBase
     }
 
     [Fact]
+    public async Task should_vary_by_accept_language_when_a_map_controllers_convention_adds_the_attribute()
+    {
+        // given
+        await using var app = await _CreateAppAsync(controllers: application =>
+            application.MapControllers().WithMetadata(new VaryByAcceptLanguageAttribute()).ApplyEndpointAttributes()
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var unmarked = await client.GetAsync("/parity-mvc/not-in-production", AbortToken);
+        using var marked = await client.GetAsync("/parity-mvc/localized", AbortToken);
+
+        // then
+        unmarked.StatusCode.Should().Be(HttpStatusCode.OK);
+        _Count(unmarked, HeaderNames.AcceptLanguage).Should().Be(1);
+        _Count(marked, HeaderNames.AcceptLanguage).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_check_if_match_once_on_an_mvc_action_under_the_convention()
     {
         // given

@@ -67,8 +67,9 @@ public static class RouteBuilderExtensions
     /// <para>
     /// <see cref="HeadlessApiSurfaceEndpointRouteBuilderExtensions.MapApiSurface"/> applies it to every endpoint of a
     /// surface; call it on any other group or endpoint. Applying it twice, or beside <see cref="RequireIfMatch{TBuilder}"/>
-    /// or <c>VaryByAcceptLanguage()</c>, runs each check once. MVC actions are left alone, because MVC runs the same
-    /// attributes as filters.
+    /// or <c>VaryByAcceptLanguage()</c>, runs each check once. On <c>MapControllers()</c> it enforces only an
+    /// environment or <c>Vary</c> attribute that a convention added as metadata, because MVC runs the action's and
+    /// controller's own attributes as filters and checks <c>If-Match</c> with its own filter.
     /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
