@@ -61,9 +61,36 @@ internal sealed class SubscribeInvoker(
                 $"Consumer {descriptor.ConsumerType.Name} of message '{descriptor.MessageName}' declares no message type."
             );
 
-        // Deserialize message
+        var messageInstance = DeserializeMessage(serializer, _jsonOptions, mediumMessage.Origin, messageType);
+
+        return services is null
+            ? await executionPipeline.ExecuteAsync(context, messageInstance, cancellationToken).ConfigureAwait(false)
+            : await executionPipeline
+                .ExecuteInScopeAsync(context, messageInstance, services, cancellationToken)
+                .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Turns a stored envelope's body into the consumer's message type. A payload that cannot be read as that type, an
+    /// empty body included, throws <see cref="MessageDeserializationException"/>, which no retry can fix.
+    /// </summary>
+    /// <param name="serializer">The host's message serializer.</param>
+    /// <param name="jsonOptions">
+    /// The host's JSON options. A string payload is decoded here rather than by the serializer, so it must use them;
+    /// otherwise a configured naming policy or converter silently stops applying to that one path.
+    /// </param>
+    /// <param name="origin">The stored envelope.</param>
+    /// <param name="messageType">The consumer's message type.</param>
+    /// <exception cref="MessageDeserializationException">The body is empty or cannot be read as <paramref name="messageType"/>.</exception>
+    internal static object DeserializeMessage(
+        IMessageSerializer serializer,
+        JsonSerializerOptions jsonOptions,
+        Message origin,
+        Type messageType
+    )
+    {
         object? messageInstance = null;
-        var originValue = mediumMessage.Origin.Value;
+        var originValue = origin.Value;
 
         if (originValue != null)
         {
@@ -77,7 +104,7 @@ internal sealed class SubscribeInvoker(
                 else if (originValue is string jsonString)
                 {
                     // Value is a JSON string - deserialize it
-                    messageInstance = JsonSerializer.Deserialize(jsonString, messageType, _jsonOptions);
+                    messageInstance = JsonSerializer.Deserialize(jsonString, messageType, jsonOptions);
                 }
                 else if (messageType.IsInstanceOfType(originValue))
                 {
@@ -101,15 +128,7 @@ internal sealed class SubscribeInvoker(
             }
         }
 
-        if (messageInstance == null)
-        {
-            throw new MessageDeserializationException(MessageDeserializationException.EmptyBody(messageType));
-        }
-
-        return services is null
-            ? await executionPipeline.ExecuteAsync(context, messageInstance, cancellationToken).ConfigureAwait(false)
-            : await executionPipeline
-                .ExecuteInScopeAsync(context, messageInstance, services, cancellationToken)
-                .ConfigureAwait(false);
+        return messageInstance
+            ?? throw new MessageDeserializationException(MessageDeserializationException.EmptyBody(messageType));
     }
 }

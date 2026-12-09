@@ -264,6 +264,12 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
                 _renewalsAtExit = RenewalCount?.Invoke() ?? -1;
             }
         }
+
+        public Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run single-message consumers only.");
     }
 
     private IServiceProvider _ServicesWith(RecordingInboxRunner runner)

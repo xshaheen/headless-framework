@@ -42,6 +42,7 @@ public enum TransportConformanceScenario
     HandlerConcurrencyCap,
     PerKeyOrdering,
     KeySequencing,
+    BatchConsume,
     BodySizeLimit,
     MessageExpiry,
 }
@@ -338,6 +339,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.MessageExpiry, ConformanceSupport.Supported)
                 .EnableRealBrokerLeaf(),
@@ -395,6 +397,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.MessageExpiry, ConformanceSupport.Supported)
                 .EnableRealBrokerLeaf(),
@@ -458,6 +461,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.HandlerConcurrencyCap, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PerKeyOrdering, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.MessageExpiry,
@@ -547,6 +551,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.HandlerConcurrencyCap, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.PerKeyOrdering, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(TransportConformanceScenario.BodySizeLimit, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.MessageExpiry,
@@ -593,6 +598,7 @@ public static class TransportConformanceManifest
                 .WithScenario(TransportConformanceScenario.EmptyBodyDispatch, _AzureWorkflowGap)
                 .WithScenario(TransportConformanceScenario.MalformedEnvelopeTerminalSettlement, _AzureWorkflowGap)
                 .WithScenario(TransportConformanceScenario.KeySequencing, _AzureWorkflowGap)
+                .WithScenario(TransportConformanceScenario.BatchConsume, _AzureWorkflowGap)
                 .WithScenario(
                     TransportConformanceScenario.ConnectionDropRecovery,
                     _NetworkFaultGap("Azure Service Bus", _AzureWorkflowIssueUrl)
@@ -681,6 +687,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.BodySizeLimit,
                     ConformanceSupport.NotApplicable("InMemory keeps bodies in process memory and has no size limit.")
@@ -793,6 +800,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+                .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.BodySizeLimit,
                     ConformanceSupport.NotApplicable(
@@ -1005,6 +1013,7 @@ public static class TransportConformanceManifest
                 )
             )
             .WithScenario(TransportConformanceScenario.KeySequencing, ConformanceSupport.Supported)
+            .WithScenario(TransportConformanceScenario.BatchConsume, ConformanceSupport.Supported)
             .WithScenario(
                 TransportConformanceScenario.BodySizeLimit,
                 ConformanceSupport.NotApplicable("The simulator keeps bodies in memory and has no size limit.")
@@ -1037,6 +1046,7 @@ public static class TransportConformanceManifest
             TransportConformanceScenario.HandlerFailureRedelivery,
             TransportConformanceScenario.BoundedGracefulShutdown,
             TransportConformanceScenario.KeySequencing,
+            TransportConformanceScenario.BatchConsume,
             TransportConformanceScenario.EmptyBodyDispatch,
             TransportConformanceScenario.StandardHeaderRoundTrip,
             TransportConformanceScenario.HandlerConcurrencyCap,

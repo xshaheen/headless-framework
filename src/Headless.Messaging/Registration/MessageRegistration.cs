@@ -58,14 +58,23 @@ internal sealed record MessageRegistration(
 /// <param name="ConsumerType">The consumer class.</param>
 /// <param name="Lane">The lane its attribute names.</param>
 /// <param name="ConsumerIdentity">The consumer identity from its attribute.</param>
-/// <param name="Dispatch">The generated dispatch that runs the consumer class.</param>
+/// <param name="Dispatch">
+/// The generated dispatch that runs the consumer class, or <see langword="null"/> for a batch consumer, which runs
+/// through <see cref="BatchDispatch"/> instead.
+/// </param>
 internal sealed record MessageConsumerRegistration(
     Type ConsumerType,
     MessageLane Lane,
     string ConsumerIdentity,
-    MessageConsumerDispatch Dispatch
+    MessageConsumerDispatch? Dispatch
 )
 {
+    /// <summary>
+    /// The generated batch dispatch of an <see cref="IConsumeBatch{TMessage}"/> consumer, or <see langword="null"/> for a
+    /// consumer that handles one message at a time.
+    /// </summary>
+    public MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
     /// <summary>
     /// The typed consume code of the consumed message, captured where the generated module named the type as a generic
     /// argument.

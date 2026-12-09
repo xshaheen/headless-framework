@@ -74,8 +74,38 @@ public sealed record ConsumerMetadata(
     /// </summary>
     internal ConsumeMessageBinding? MessageBinding { get; init; }
 
-    /// <summary>The generated dispatch that runs the consumer class.</summary>
+    /// <summary>
+    /// The generated dispatch that runs the consumer class, or <see langword="null"/> for a batch consumer, which runs
+    /// through <see cref="BatchDispatch"/>.
+    /// </summary>
     internal MessageConsumerDispatch? Dispatch { get; init; }
+
+    /// <summary>
+    /// The generated batch dispatch of an <see cref="IConsumeBatch{TMessage}"/> consumer, or <see langword="null"/> for a
+    /// consumer that handles one message at a time.
+    /// </summary>
+    internal MessageConsumerBatchDispatch? BatchDispatch { get; init; }
+
+    /// <summary>Whether this consumer implements <see cref="IConsumeBatch{TMessage}"/> and receives messages in batches.</summary>
+    internal bool IsBatch => BatchDispatch is not null;
+
+    /// <summary>
+    /// The most messages one batch holds, from <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Batch:MaxSize</c>
+    /// configuration. Read only for a batch consumer.
+    /// </summary>
+    internal int BatchMaxSize { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxSize;
+
+    /// <summary>
+    /// How long the first message of a batch waits for more before the batch is handed over, from <c>Tune</c> or
+    /// <c>Headless:Messaging:Consumers:{identity}:Batch:MaxWait</c> configuration. Read only for a batch consumer.
+    /// </summary>
+    internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
+
+    /// <summary>
+    /// Batch middleware types that <c>Tune</c> attached to this batch consumer alone, in the order they run inside the
+    /// lane-wide and per-message batch middleware.
+    /// </summary>
+    internal IReadOnlyList<Type> BatchMiddleware { get; init; } = [];
 
     /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements

@@ -534,6 +534,47 @@ public sealed class MessagingTelemetryTests : TestBase
         }
     }
 
+    [Fact]
+    public void should_leave_lane_tags_off_a_batch_span_only_when_lane_tags_are_suppressed()
+    {
+        using var listener = _StartActivityListener([]);
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(MessagingTelemetryTests),
+            MessageName = "orders.placed",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Queue,
+        };
+        MediumMessage[] rows =
+        [
+            new()
+            {
+                StorageId = Guid.NewGuid(),
+                Origin = _CreateMessage("orders.placed"),
+                Content = "{}",
+                Lane = MessageLane.Queue,
+            },
+        ];
+        var suppressed = new MessagingTelemetry(
+            new MessagingInstrumentationOptions { SuppressLaneTags = true }.BuildEnrichers()
+        );
+        var tagged = new MessagingTelemetry(new MessagingInstrumentationOptions().BuildEnrichers());
+
+        using (
+            var span = suppressed.ConsumeBatchStart(descriptor, rows, tenantId: null, completion: null, "TestBroker")
+        )
+        {
+            span.Should().NotBeNull();
+            _TagKeys(span!).Should().NotContain([MessagingTags.Lane, MessagingTags.DestinationKind]);
+        }
+
+        using (var span = tagged.ConsumeBatchStart(descriptor, rows, tenantId: null, completion: null, "TestBroker"))
+        {
+            span.Should().NotBeNull();
+            span!.GetTagItem(MessagingTags.Lane).Should().Be("queue");
+        }
+    }
+
     // A custom enricher's tag is present even when the span ends immediately (sync at start).
     [Fact]
     public void should_apply_custom_enricher_tag_synchronously_when_span_starts()

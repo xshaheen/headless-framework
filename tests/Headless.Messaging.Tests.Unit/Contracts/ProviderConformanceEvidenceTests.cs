@@ -25,6 +25,7 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
                 ),
                 (RoutingAffinityMappingOrHeader, nameof(Consumer.should_prove_routing_affinity_mapping_or_header)),
                 (KeySequencing, nameof(Consumer.should_run_one_key_at_a_time_on_a_sequential_consumer)),
+                (BatchConsume, nameof(Consumer.should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)),
                 (QueueRoundTrip, nameof(Consumer.should_round_trip_queue_message_body_and_headers)),
                 (
                     BusRoundTrip,

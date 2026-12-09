@@ -43,6 +43,35 @@ internal sealed class ConsumerRateLimiters : IDisposable
     }
 
     /// <summary>
+    /// Waits until <paramref name="consumer"/> may start <paramref name="count"/> more deliveries, as one batch. Returns
+    /// at once for a consumer with no rate limit.
+    /// </summary>
+    /// <remarks>
+    /// Each delivery takes its own permit, one acquisition after another: one acquisition of many permits throws when
+    /// the count is above the limiter's burst, so a batch larger than the rate's window could never start.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was canceled while waiting, or the host disposed the limiter while it
+    /// stopped.
+    /// </exception>
+    public async ValueTask WaitAsync(
+        ConsumerExecutorDescriptor consumer,
+        int count,
+        CancellationToken cancellationToken
+    )
+    {
+        if (consumer.RateLimit is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            await WaitAsync(consumer, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Waits as <see cref="WaitAsync(ConsumerExecutorDescriptor, CancellationToken)"/> does, for the delivery of the
     /// stored row <paramref name="storageId"/>. While it waits, <see cref="IsWaiting"/> reports the row, so the retry
     /// processor leaves it to this delivery instead of dispatching it a second time.

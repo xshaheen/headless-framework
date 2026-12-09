@@ -910,6 +910,11 @@ export interface MessagingConsumer {
    * messaging lock, or not at all. Missing when it is not sequential.
    */
   activeHost?: string
+  /**
+   * A batch consumer's limits: a batch runs once it holds `maxSize` messages or its oldest message has waited
+   * `maxWaitSeconds`. Missing when the consumer handles one message at a time.
+   */
+  batch?: { maxSize: number; maxWaitSeconds: number }
   inboxRetentionSeconds?: number
   rateLimit?:
     | { algorithm: 'token-bucket'; tokenLimit: number; tokensPerPeriod: number; replenishmentPeriodSeconds: number }
@@ -921,6 +926,8 @@ export interface MessagingConsumer {
     customTransientPredicate?: boolean
   }
   middleware?: string[]
+  /** The middleware that wraps each batch of a batch consumer, outermost first; missing when there is none. */
+  batchMiddleware?: string[]
 }
 
 export interface MessagingContract {

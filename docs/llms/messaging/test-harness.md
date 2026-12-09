@@ -71,7 +71,8 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **`RecordedMessage`.** `RequestedDeliveryMode` and `ResolvedDeliveryMode` report what was asked for and what ran. `IsEnlisted` (`bool?`) reports whether the row was written inside a unit of work.
 - **`RecordedStorageTransition`.** Carries `StorageId`, `Direction` (`MessageType.Publish` or `MessageType.Subscribe`), `Status` (`StatusName`), `IsTerminal`, `Retries`, `InlineAttempts`, `ExceptionInfo`, and the deserialized payload and headers.
 - **`RunInUnitOfWorkAsync(...)`** creates a service scope, begins a resource-less unit of work on it, and passes the delegate both that scope's `IServiceProvider` and the `IUnitOfWork` (`Func<IServiceProvider, IUnitOfWork, Task>`, plus a `Task<TResult>` overload). Publish through the unit's `Outbox` inside the delegate to test an enlisted publish against a real commit or rollback.
-- **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness.
+- **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does.
+- **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches to settle. See [Test batch consumers](#test-batch-consumers).
 - **`IServiceProvider.ResetMessagingHarnessAsync()`** resolves the registered harness and calls `ResetAsync()`, and does nothing when no harness is registered. A shared test host resets through it, for example `await server.Services.ResetMessagingHarnessAsync(cancellationToken)`.
 - **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so the source generator cannot register it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
 
@@ -81,13 +82,39 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **Join the bootstrap before the first publish.** In a generic or web host, messaging bootstraps in a background service, so the host's `StartAsync` returns before bootstrap finishes and does not surface its failure. Call `await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(cancellationToken)`, which waits for the running bootstrap and rethrows its failure.
 - **Store-first, like production.** `MessagingOptions.DefaultDeliveryMode` stays `Durable`. `PublishAsync` returns once the row is in storage, and the send, the `Published` record, and consumption follow on dispatcher threads. Assert through `WaitFor*`, never by reading the collections right after a publish.
 - **Order of records.** For any one message, `Published` is always observable before `Consumed` or `Faulted`, so reading `harness.Published` after `WaitForConsumedAsync` is safe.
-- **`ResetAsync()`** waits until no published row is `Scheduled` or `Queued` and no received row is `Scheduled`, drops transport messages no consumer picked up, then clears observations. It waits the same way on every storage, the application's database included. It clears stored rows only on in-memory storage. A relational store keeps them. A publish delayed by more than a minute is not awaited and still fires when due. When the wait outlives its timeout, it throws `TimeoutException` naming the messages still in flight.
+- **`ResetAsync()`** flushes open batches, then waits until no published row is `Scheduled` or `Queued` and no received row is `Scheduled`, drops transport messages no consumer picked up, then clears observations. It waits the same way on every storage, the application's database included. It clears stored rows only on in-memory storage. A relational store keeps them. A publish delayed by more than a minute is not awaited and still fires when due. When the wait outlives its timeout, it throws `TimeoutException` naming the messages still in flight.
 - **Give a harness on a relational store a database or schema of its own.** The reset counts every row in the storage tables. A row that another host, or an earlier test that ended mid-consume, left `Scheduled` holds every later reset until it times out.
 - **Commit or roll back your own transaction before you reset.** The reset waits for a consumer's inbox commit in progress on every engine. On SQL Server without `READ_COMMITTED_SNAPSHOT`, it also waits for any messaging row an open transaction has written, so a reset called while the test's own transaction holds one times out.
 - **Reset the harness before the database.** Call `ResetMessagingHarnessAsync()` before a database reset such as `ResetDatabaseAsync()`. A database reset that runs first deletes the outbox and inbox rows the wait reads, so the wait returns while consumers are still running.
 - **Enlistment comes only from the unit passed to the delegate.** In-memory storage is the one storage that joins a resource-less unit (see [Delivery Modes](publishing.md#delivery-modes)), so `unit.Outbox` publishes inside `RunInUnitOfWorkAsync` are captured on the unit. Completion stores them and hands them to the dispatcher. An exception from the delegate rolls the unit back, discards the rows, and records nothing. Each call opens its own scope and unit: a nested call is a second unit. `harness.Publisher`, `harness.Queue`, and `IBus`/`IQueue` resolved anywhere are autonomous, so their publishes are standalone durable writes that survive a rollback, even inside the delegate.
 - **Unit of work registration.** `AddHeadlessMessaging(...)` registers the unit of work, so any host with messaging resolves a real `IUnitOfWorkFactory`. The harness entry points register nothing extra for it.
 - **Deterministic dispatch.** Transport parallelism is off inside the harness.
+
+### Test batch consumers
+
+A batch consumer gathers messages until its batch is full or its `maxWait` passes on the host `TimeProvider`. A test whose host clock is frozen, such as a `FakeTimeProvider` that the test never advances, never reaches that wait. Call `FlushBatchesAsync()` to close every open batch at once, then assert each message as for any consumer:
+
+```csharp
+using AwesomeAssertions;
+
+var harness = provider.GetRequiredService<MessagingTestHarness>();
+var queue = provider.GetRequiredService<IQueue>();
+
+await queue.EnqueueAsync(new OrderPlaced(Guid.NewGuid()), cancellationToken);
+await queue.EnqueueAsync(new OrderPlaced(Guid.NewGuid()), cancellationToken);
+
+// Closes the open batch as if its maximum wait had passed, and waits for it to run.
+await harness.FlushBatchesAsync(cancellationToken: cancellationToken);
+
+var consumed = await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancellationToken);
+consumed.Should().NotBeNull();
+```
+
+- **One observation per message.** Each message of a batch records `Consumed` on its own, so `WaitForConsumedAsync<T>` returns per message, not per batch.
+- **Failures.** A message the handler passed to `Fail` records `Faulted` with that exception. A handler that throws records every message of the batch `Faulted` with what it threw. Each attempt records again, so a batch that retries records once per attempt.
+- **What a flush waits for.** `FlushBatchesAsync` also flushes messages that reach a batch consumer while it waits, and returns once no received row is in flight, so a message published just before the call is not left behind. It reads the rows the same way on every storage, the application's database included. It throws `TimeoutException` when they do not settle within `timeout` (default `MessagingTestHarness.DefaultTimeout`).
+- **`ResetAsync()` flushes first.** Buffered batch messages would otherwise wait out `maxWait` on a frozen clock, so a reset flushes open batches before it waits for in-flight work, and keeps flushing while it waits.
+- **Completion reason.** A flushed batch closes as if its wait had passed, so its span carries `headless.messaging.batch.completion` = `time`.
 
 ### Replacing the transport
 

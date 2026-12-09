@@ -12,7 +12,7 @@ internal sealed record MessagingRegistrationModel(
 
 /// <summary>
 /// One consumer class as the emitter writes it: its model plus the member names chosen for the assembly. The factory,
-/// the dispatcher, and the subscription hook share one suffix, so each class's members stay distinct.
+/// the dispatchers, and the subscription hook share one suffix, so each class's members stay distinct.
 /// </summary>
 internal sealed record ConsumerRegistrationModel(ConsumerModel Consumer, string MemberSuffix)
 {
@@ -24,6 +24,9 @@ internal sealed record ConsumerRegistrationModel(ConsumerModel Consumer, string 
 
     /// <summary>Runs one delivery.</summary>
     public string DispatcherName => "Dispatch_" + MemberSuffix;
+
+    /// <summary>Runs one batch.</summary>
+    public string BatchDispatcherName => "DispatchBatch_" + MemberSuffix;
 
     /// <summary>Runs the class's <c>IOnSubscriptionEstablished</c> hook.</summary>
     public string SubscriptionHookName => "OnSubscriptionEstablished_" + MemberSuffix;

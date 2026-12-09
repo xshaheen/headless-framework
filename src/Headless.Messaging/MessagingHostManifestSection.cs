@@ -303,6 +303,15 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             }
         }
 
+        // Written only for a batch consumer: a consumer that handles one message at a time never reads the limits.
+        if (first.IsBatch)
+        {
+            writer.WriteStartObject("batch");
+            writer.WriteNumber("maxSize", first.BatchMaxSize);
+            writer.WriteNumber("maxWaitSeconds", first.BatchMaxWait.TotalSeconds);
+            writer.WriteEndObject();
+        }
+
         if (first.CircuitBreakerOverride is { } circuitBreaker)
         {
             _WriteCircuitBreaker(writer, circuitBreaker);
@@ -313,6 +322,18 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             writer.WriteStartArray("middleware");
 
             foreach (var middleware in first.Middleware)
+            {
+                writer.WriteStringValue(middleware.FullName ?? middleware.Name);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        if (first.BatchMiddleware.Count != 0)
+        {
+            writer.WriteStartArray("batchMiddleware");
+
+            foreach (var middleware in first.BatchMiddleware)
             {
                 writer.WriteStringValue(middleware.FullName ?? middleware.Name);
             }

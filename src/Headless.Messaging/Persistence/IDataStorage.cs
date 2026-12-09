@@ -487,6 +487,124 @@ public interface IDataStorage
         CancellationToken cancellationToken = default
     );
 
+    #region Bulk received-row operations
+
+    /// <summary>
+    /// Takes the consume lease of many received rows and reserves each row's next inline attempt, in one write that
+    /// commits on its own: the batch counterpart of <see cref="LeaseReceiveAndReserveAttemptAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A row is granted only while it is not terminal, no live lease holds it, and it still holds the
+    /// <see cref="MediumMessage.Retries"/> and <see cref="MediumMessage.InlineAttempts"/> its message carries. The store
+    /// stamps every granted lease from one reading of its own clock, and a granted inbox row starts a new inbox attempt.
+    /// Rows are judged on their own: one refusal does not stop the others.
+    /// </para>
+    /// <para>
+    /// On a grant the store moves the message's <see cref="MediumMessage.InlineAttempts"/> to the reserved value and sets
+    /// its <see cref="MediumMessage.Lease"/> and, for an inbox row, its <see cref="MediumMessage.InboxAttemptFence"/>. A
+    /// refused message is left as it was. Do not call it inside a transaction that runs a handler: the lease must commit
+    /// before the handler starts.
+    /// </para>
+    /// </remarks>
+    /// <param name="messages">The rows to lease, each once.</param>
+    /// <param name="leaseDuration">How long each lease lasts from the store's clock. Must be positive.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per message, in the order given; an applied result carries the granted lease.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="leaseDuration"/> is not positive.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Slides the leases of many received rows forward while their handler runs: the batch counterpart of
+    /// <see cref="RenewReceiveLeaseAsync"/>, committed on its own.
+    /// </summary>
+    /// <remarks>
+    /// Each row renews only while the lease generation its message holds is still the row's and still live by the
+    /// store's clock, and the store stamps the new deadline from that clock. On a renewal the message's
+    /// <see cref="MediumMessage.Lease"/> carries the new deadline. A refused row means its attempt lost the row: stop it
+    /// and write nothing more for it.
+    /// </remarks>
+    /// <param name="messages">The rows whose leases the caller holds, each once.</param>
+    /// <param name="leaseDuration">How long each renewed lease lasts from the store's clock. Must be positive.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per message, in the order given; an applied result carries the renewed lease.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="leaseDuration"/> is not positive.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Writes the retry or failed state of many received rows, each fenced on its own lease and retry counters: the
+    /// batch counterpart of <see cref="ChangeReceiveRetryStateAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Each row records its own <see cref="MediumMessage.Retries"/>, due time, status, failure text, and fingerprint. A
+    /// row already <see cref="StatusName.Succeeded"/>, or <see cref="StatusName.Failed"/> with no retry due, is never
+    /// rewritten. With <paramref name="transaction"/> every write joins it and lands or rolls back with it; without one
+    /// the rows are written in one transaction of the store's own. A store with no transactions writes each row on its
+    /// own. On an applied write the message's <see cref="MediumMessage.Lease"/> carries the lease the write left.
+    /// </remarks>
+    /// <param name="changes">The rows and the state each moves to, each row once.</param>
+    /// <param name="transaction">The relational transaction to join, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per change, in the order given.</returns>
+    /// <exception cref="ArgumentException">Two changes name the same storage id.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> ChangeReceiveRetryStatesAsync(
+        IReadOnlyList<ReceiveRetryStateChange> changes,
+        DbTransaction? transaction,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Puts off retry pickup of many received rows whose first dispatch this node still holds in memory: the batch
+    /// counterpart of <see cref="DeferReceivedDispatchAsync"/>, committed on its own.
+    /// </summary>
+    /// <remarks>
+    /// Each row's due time becomes the store's clock plus <paramref name="delay"/>, from one reading of that clock, and
+    /// only for a row no attempt has touched since the caller read it: not terminal, not held by a live lease, and still
+    /// holding the retry counters its message carries. A delay of zero makes the row due now. Nothing else about a row
+    /// changes, and no lease is taken.
+    /// </remarks>
+    /// <param name="messages">The waiting rows, as the caller holds them, each once.</param>
+    /// <param name="delay">How long from the store's current time until retry pickup may take each row.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per message, in the order given.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="delay"/> is negative.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> DeferReceivedDispatchesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan delay,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Ends the leases of many received rows whose attempt stopped before it wrote an outcome, and makes each released
+    /// row due for retry pickup at once, committed on its own.
+    /// </summary>
+    /// <remarks>
+    /// Each row is released only while the lease generation and inbox attempt its message carries are still the row's,
+    /// so a release never ends a lease another node took since; a terminal row is left alone. The released row's due
+    /// time becomes the store's clock. The messages are left as they were.
+    /// </remarks>
+    /// <param name="messages">The rows whose leases the caller holds, each once.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per message, in the order given.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> ReleaseReceiveLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    );
+
+    #endregion
+
     /// <summary>
     /// Persists an outbound message envelope to the published table and returns the stored row with its assigned <c>StorageId</c>.
     /// </summary>

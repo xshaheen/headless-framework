@@ -26,6 +26,13 @@ public static class MessagingTags
     /// </summary>
     public const string DestinationKind = "headless.messaging.destination.kind";
 
+    /// <summary>
+    /// Why a batch consumer's batch closed, on its <c>message.consume.batch</c> span: <c>size</c>, <c>time</c>,
+    /// <c>pressure</c>, <c>half_open</c>, or <c>shutdown</c>. A retried message runs as a batch of one that no window
+    /// closed, and its span carries no value.
+    /// </summary>
+    public const string BatchCompletion = "headless.messaging.batch.completion";
+
     /// <summary>Number of persisted retry pickups for a subscriber invocation.</summary>
     public const string RetryCount = "headless.messaging.retry_count";
 

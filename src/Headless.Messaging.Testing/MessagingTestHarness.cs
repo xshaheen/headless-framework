@@ -5,8 +5,10 @@ using Headless.Checks;
 using Headless.Messaging.InMemory;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Processor;
 using Headless.Messaging.Storage.InMemory;
 using Headless.Messaging.Testing.Internal;
+using Headless.Messaging.Transport;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -146,6 +148,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         var busRecorded = _DecorateBusTransport(services, store);
         var queueRecorded = _DecorateQueueTransport(services, store);
         _DecoratePipeline(services, store, awaitPublishedRecord: busRecorded || queueRecorded);
+        _DecorateBatchPipeline(services, store, awaitPublishedRecord: busRecorded || queueRecorded);
         _DecorateOnTerminal(services, store);
         _RegisterStorageObserver(services, store);
 
@@ -631,6 +634,31 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     // -------------------------------------------------------------------------
 
     /// <summary>
+    /// Closes every batch a batch consumer is still gathering and hands it to its consumer at once, without the clock
+    /// advancing, then waits for the batches to settle.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A batch consumer gathers messages until its batch is full or its maximum wait passes on the host
+    /// <see cref="TimeProvider"/>. A test that freezes that clock calls this instead of advancing it past the wait, then
+    /// asserts through <c>WaitForConsumedAsync</c> as for any consumer. Each flushed batch closes as if its wait had
+    /// passed.
+    /// </para>
+    /// <para>
+    /// It also flushes messages that reach a batch consumer while it waits, and returns once no received row is still
+    /// in flight, so a message published just before the call is not left behind. On a storage with no monitoring API
+    /// it returns once the batches it closed have run.
+    /// </para>
+    /// </remarks>
+    /// <param name="timeout">How long to wait for the batches to settle; defaults to <see cref="DefaultTimeout"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <exception cref="TimeoutException">The batches did not settle within <paramref name="timeout"/>.</exception>
+    public Task FlushBatchesAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        return _FlushBatchesAsync(TimeProvider.System.GetTimestamp(), timeout ?? DefaultTimeout, cancellationToken);
+    }
+
+    /// <summary>
     /// Waits for in-flight messaging work to settle, then resets the harness: recorded observations, pending
     /// transport messages, and, on in-memory storage, the stored rows. Call between tests that share a harness.
     /// </summary>
@@ -661,6 +689,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// fault when the reset clears the store. A message the transport handed to a consumer just before the reset
     /// still runs afterwards, but it is not awaited and its Consumed or Faulted observation is not recorded.
     /// </para>
+    /// <para>
+    /// Messages a batch consumer is still gathering would otherwise wait for its maximum wait to pass on the host clock,
+    /// so the reset first flushes them as <see cref="FlushBatchesAsync"/> does, and keeps flushing while it waits.
+    /// </para>
     /// </remarks>
     /// <param name="timeout">How long to wait for in-flight work; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
@@ -675,11 +707,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         var waitBudget = timeout ?? DefaultTimeout;
         var startedAt = TimeProvider.System.GetTimestamp();
 
-        if (monitoring is not null)
-        {
-            await _WaitForStorageIdleAsync(monitoring, hostClock, startedAt, waitBudget, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never allows.
+        // With a monitoring API this is also the wait for in-flight work to settle.
+        await _FlushBatchesAsync(startedAt, waitBudget, cancellationToken).ConfigureAwait(false);
 
         ServiceProvider.GetService<MemoryQueue>()?.DrainAllPendingMessages();
 
@@ -687,7 +717,14 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             // A consumer that dequeued a message just before the drain stores its received row next; the second
             // wait covers that hand-off instead of clearing underneath it.
-            await _WaitForStorageIdleAsync(monitoring, hostClock, startedAt, waitBudget, cancellationToken)
+            await _WaitForStorageIdleAsync(
+                    monitoring,
+                    hostClock,
+                    _Dispatcher(),
+                    startedAt,
+                    waitBudget,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -905,9 +942,43 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
     private const string _HeldRowDescription = "a storage row an open transaction holds";
 
+    // Absent when the host replaced the dispatcher, which then owns its own batching.
+    private Dispatcher? _Dispatcher() => ServiceProvider.GetService<IDispatcher>() as Dispatcher;
+
+    /// <summary>
+    /// Flushes the open batches, then waits for the storage to go idle while flushing every batch that opens meanwhile,
+    /// or, on a storage with no monitoring API, for the flushed batches to finish.
+    /// </summary>
+    private async Task _FlushBatchesAsync(long startedAt, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var dispatcher = _Dispatcher();
+        var monitoring = ServiceProvider.GetService<IDataStorage>()?.GetMonitoringApi();
+
+        if (monitoring is not null)
+        {
+            // The dispatcher decides when a parked publish is due on the host clock, which a test host may fake.
+            var hostClock = ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+            await _WaitForStorageIdleAsync(monitoring, hostClock, dispatcher, startedAt, timeout, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (dispatcher is null)
+        {
+            return;
+        }
+
+        var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
+        await dispatcher
+            .FlushBatchesAsync()
+            .WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, TimeProvider.System, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
+        Dispatcher? dispatcher,
         long startedAt,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -916,6 +987,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // A received row a batch consumer is gathering stays in flight until its batch runs, and a message can reach
+            // the consumer after the last flush; each pass closes whatever opened since, and the idle check below waits
+            // for the batches it started.
+            _ = dispatcher?.FlushBatchesAsync();
 
             var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
             var probe = await _ReadAsync(
@@ -1319,6 +1395,28 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// Resolves a service from a captured <see cref="ServiceDescriptor"/>, handling all three
     /// registration shapes: implementation type, factory, and instance.
     /// </summary>
+    private static void _DecorateBatchPipeline(
+        IServiceCollection services,
+        MessageObservationStore store,
+        bool awaitPublishedRecord
+    )
+    {
+        var original = services.FirstOrDefault(d => d.ServiceType == typeof(IConsumeBatchMiddlewarePipeline));
+
+        if (original is null)
+        {
+            return;
+        }
+
+        services.Remove(original);
+
+        services.AddSingleton<IConsumeBatchMiddlewarePipeline>(sp =>
+        {
+            var inner = _ResolveFromDescriptor<IConsumeBatchMiddlewarePipeline>(sp, original);
+            return new RecordingConsumeBatchMiddlewarePipeline(inner, store, awaitPublishedRecord, DefaultTimeout);
+        });
+    }
+
     private static T _ResolveFromDescriptor<T>(IServiceProvider sp, ServiceDescriptor descriptor)
     {
         if (descriptor.ImplementationInstance is T instance)

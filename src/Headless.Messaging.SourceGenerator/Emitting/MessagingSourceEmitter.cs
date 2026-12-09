@@ -21,7 +21,9 @@ internal static class MessagingSourceEmitter
     public const string ModuleClassName = "MessagingModule";
 
     private const string _ConsumeContext = "global::Headless.Messaging.ConsumeContext";
+    private const string _ConsumeBatchContext = "global::Headless.Messaging.ConsumeBatchContext";
     private const string _Consume = "global::Headless.Messaging.IConsume";
+    private const string _ConsumeBatch = "global::Headless.Messaging.IConsumeBatch";
     private const string _Respond = "global::Headless.Messaging.IRespond";
     private const string _Lifecycle = "global::Headless.Messaging.IConsumerLifecycle";
     private const string _SubscriptionHook = "global::Headless.Messaging.IOnSubscriptionEstablished";
@@ -65,10 +67,22 @@ internal static class MessagingSourceEmitter
 
         foreach (var registration in model.Consumers)
         {
+            var consumer = registration.Consumer;
             writer.NewLine();
             _WriteFactory(writer, registration);
-            writer.NewLine();
-            _WriteDispatcher(writer, registration);
+
+            // A class that only consumes batches gets no single-message dispatcher, which nothing would call.
+            if (consumer.MessageTypeNames.Count > 0 || consumer.Responders.Count > 0)
+            {
+                writer.NewLine();
+                _WriteDispatcher(writer, registration);
+            }
+
+            if (consumer.BatchMessageTypeNames.Count > 0)
+            {
+                writer.NewLine();
+                _WriteBatchDispatcher(writer, registration);
+            }
 
             if (registration.Consumer.HasSubscriptionHook)
             {
@@ -106,6 +120,16 @@ internal static class MessagingSourceEmitter
                     consumer.Lane == ConsumerLane.Bus
                         ? $"catalog.AddBusConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, everyInstance: {(consumer.EveryInstance ? "true" : "false")}, dispatch: {registration.DispatcherName}{hook}{policy});"
                         : $"catalog.AddQueueConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, dispatch: {registration.DispatcherName}{policy});"
+                );
+            }
+
+            // A batch registration takes no subscription hook: an every-instance batch consumer is refused at startup.
+            foreach (var message in consumer.BatchMessageTypeNames)
+            {
+                writer.AppendLine(
+                    consumer.Lane == ConsumerLane.Bus
+                        ? $"catalog.AddBusBatchConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, everyInstance: {(consumer.EveryInstance ? "true" : "false")}, dispatch: {registration.BatchDispatcherName}{policy});"
+                        : $"catalog.AddQueueBatchConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, dispatch: {registration.BatchDispatcherName}{policy});"
                 );
             }
 
@@ -175,7 +199,23 @@ internal static class MessagingSourceEmitter
             $"private static async global::System.Threading.Tasks.ValueTask {registration.DispatcherName}({_ServiceProvider} services, {_ConsumeContext} context, {_CancellationToken} cancellationToken)"
         );
         writer.OpenBracket();
-        _WriteOwnedInstance(writer, registration, w => _WriteDelivery(w, consumer));
+        _WriteOwnedInstance(writer, registration, w => _WriteDelivery(w, consumer, _WriteSwitch));
+        writer.CloseBracket();
+    }
+
+    /// <summary>
+    /// Emits the typed batch dispatcher of one consumer class: like the single-message dispatcher, it builds the class
+    /// through its factory, runs the <c>IConsumerLifecycle</c> hooks once around the batch, and calls
+    /// <c>ConsumeAsync</c> through the <c>IConsumeBatch&lt;T&gt;</c> that matches the batch's message type.
+    /// </summary>
+    private static void _WriteBatchDispatcher(SourceCodeBuilder writer, ConsumerRegistrationModel registration)
+    {
+        var consumer = registration.Consumer;
+        writer.AppendLine(
+            $"private static async global::System.Threading.Tasks.ValueTask {registration.BatchDispatcherName}({_ServiceProvider} services, {_ConsumeBatchContext} context, {_CancellationToken} cancellationToken)"
+        );
+        writer.OpenBracket();
+        _WriteOwnedInstance(writer, registration, w => _WriteDelivery(w, consumer, _WriteBatchSwitch));
         writer.CloseBracket();
     }
 
@@ -236,11 +276,15 @@ internal static class MessagingSourceEmitter
         writer.CloseBracket();
     }
 
-    private static void _WriteDelivery(SourceCodeBuilder writer, ConsumerModel consumer)
+    private static void _WriteDelivery(
+        SourceCodeBuilder writer,
+        ConsumerModel consumer,
+        Action<SourceCodeBuilder, ConsumerModel> writeSwitch
+    )
     {
         if (!consumer.HasLifecycle)
         {
-            _WriteSwitch(writer, consumer);
+            writeSwitch(writer, consumer);
             return;
         }
 
@@ -248,7 +292,7 @@ internal static class MessagingSourceEmitter
         writer.AppendLine($"await (({_Lifecycle})consumer).OnStartingAsync(cancellationToken).ConfigureAwait(false);");
         writer.AppendLine("try");
         writer.OpenBracket();
-        _WriteSwitch(writer, consumer);
+        writeSwitch(writer, consumer);
         writer.CloseBracket();
         writer.AppendLine("finally");
         writer.OpenBracket();
@@ -301,6 +345,30 @@ internal static class MessagingSourceEmitter
         writer.IncreaseIndentation();
         writer.AppendLine(
             $"throw new global::System.InvalidOperationException({HandlerSource.Literal($"Consumer {consumer.DisplayName} does not consume ")} + context.MessageType.FullName + \".\");"
+        );
+        writer.RemoveIndentations();
+        writer.CloseBracket();
+    }
+
+    private static void _WriteBatchSwitch(SourceCodeBuilder writer, ConsumerModel consumer)
+    {
+        writer.AppendLine("switch (context)");
+        writer.OpenBracket();
+        foreach (var message in consumer.BatchMessageTypeNames)
+        {
+            writer.AppendLine($"case {_ConsumeBatchContext}<{message}> typed:");
+            writer.IncreaseIndentation();
+            writer.AppendLine(
+                $"await (({_ConsumeBatch}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
+            );
+            writer.AppendLine("return;");
+            writer.RemoveIndentations();
+        }
+
+        writer.AppendLine("default:");
+        writer.IncreaseIndentation();
+        writer.AppendLine(
+            $"throw new global::System.InvalidOperationException({HandlerSource.Literal($"Consumer {consumer.DisplayName} does not consume batches of ")} + context.MessageType.FullName + \".\");"
         );
         writer.RemoveIndentations();
         writer.CloseBracket();

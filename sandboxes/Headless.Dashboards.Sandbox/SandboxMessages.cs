@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Reliability;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -146,6 +148,62 @@ public sealed class SandboxQuoteRequestedConsumer : IConsume<SandboxQuoteRequest
     }
 }
 
+/// <summary>A Queue-lane message its consumer handles in batches.</summary>
+/// <param name="MovementId">Sequence number, visible in the message content.</param>
+/// <param name="Quantity">How many units moved; the projection sums them per batch.</param>
+public sealed record SandboxStockMoved(int MovementId, int Quantity);
+
+/// <summary>
+/// Retries a stock movement that failed inside a batch three times, from 30 s up to 5 minutes. A batch consumer needs
+/// at least one delayed retry, because a member that fails is retried on its own later; the host's default policy has
+/// none.
+/// </summary>
+public sealed class SandboxStockLevelRetryPolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy)
+    {
+        policy.Delayed(retries: 3, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(5));
+    }
+}
+
+/// <summary>
+/// Consumes <see cref="SandboxStockMoved"/> in batches and always succeeds. The host tunes it to batches of up to 500
+/// messages or 1 s of waiting, so the consumer details show batch settings.
+/// </summary>
+[QueueConsumer(SandboxConsumerIds.StockLevels, FailurePolicy = typeof(SandboxStockLevelRetryPolicy))]
+public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMoved>
+{
+    public ValueTask ConsumeAsync(ConsumeBatchContext<SandboxStockMoved> context, CancellationToken cancellationToken)
+    {
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Logs how many messages each batch of <see cref="SandboxStockLevelProjection"/> held and how long it took, so the
+/// consumer details list a batch middleware.
+/// </summary>
+public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddleware> logger)
+    : IConsumeBatchMiddleware<ConsumeBatchContext>
+{
+    public async ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next)
+    {
+        var startedAt = Stopwatch.GetTimestamp();
+        await next();
+        if (!logger.IsEnabled(LogLevel.Information))
+        {
+            return;
+        }
+
+        logger.LogInformation(
+            "Consumed a batch of {Count} {MessageType} messages in {Elapsed}",
+            context.Messages.Count,
+            context.MessageType.Name,
+            Stopwatch.GetElapsedTime(startedAt)
+        );
+    }
+}
+
 /// <summary>The message <see cref="TraceCheckoutJob"/> publishes, consumed by two subscribers.</summary>
 /// <param name="OrderId">The order checked out, visible in the message content.</param>
 public sealed record SandboxCheckoutCompleted(int OrderId);
@@ -184,6 +242,7 @@ public static class SandboxConsumerIds
     public const string Payments = "sandbox.payments";
     public const string StockCounts = "sandbox.stock-counts";
     public const string CarrierQuotes = "sandbox.carrier-quotes";
+    public const string StockLevels = "sandbox.stock-levels";
     public const string Invoices = "sandbox.invoices";
     public const string Fulfilment = "sandbox.fulfilment";
 }

@@ -247,6 +247,26 @@ public sealed class ConsumerRateLimitersTests : TestBase
     }
 
     [Fact]
+    public async Task should_hold_a_batch_larger_than_the_window_instead_of_refusing_it()
+    {
+        // given: a window of 50 that never renews during the test, and a batch of 100
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(50, _Hour));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        // when
+#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
+        var batch = sut.WaitAsync(consumer, 100, stop.Token).AsTask();
+#pragma warning restore AsyncFixer04
+
+        // then: the batch waits for the permits the window lacks; one acquisition of 100 permits would throw instead
+        batch.IsCompleted.Should().BeFalse();
+        await stop.CancelAsync();
+        var waiting = () => batch.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await waiting.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public void should_refuse_a_permit_once_disposed()
     {
         // given
