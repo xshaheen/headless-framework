@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Host-agnostic Cloudflare integration for Headless: request and response header names, Cloudflare's edge IP ranges with optional background refresh, and zone cache purge.</Description>
+    <PackageTags>headless;cloudflare;cdn;cache-purge;ip-ranges;dotnet</PackageTags>
+    <RootNamespace>Headless.Cloudflare</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Cloudflare.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Http.Resilience\Headless.Http.Resilience.csproj" />
+  </ItemGroup>
+</Project>
