@@ -22,6 +22,10 @@ public sealed class ProviderConformanceEvidenceTests(RedisMessagingFixture fixtu
         TransportKeySequencingConformance.AssertAsync(new RedisProviderConformanceDriver(fixture), AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertAsync(new RedisProviderConformanceDriver(fixture), AbortToken);
+
+    [Fact]
     public Task should_reject_a_route_requiring_routing_affinity_at_startup_before_any_side_effect() =>
         TransportStartupRejectionConformance.AssertRoutingAffinityRejectedAsync(
             new RedisProviderConformanceDriver(fixture).ConfigureRequestReplyTransport,
@@ -63,6 +67,11 @@ public sealed class ProviderConformanceEvidenceTests(RedisMessagingFixture fixtu
                 TransportConformanceScenario.KeySequencing,
                 typeof(ProviderConformanceEvidenceTests),
                 nameof(should_run_one_key_at_a_time_on_a_sequential_consumer)
+            ),
+            new(
+                TransportConformanceScenario.BatchConsume,
+                typeof(ProviderConformanceEvidenceTests),
+                nameof(should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)
             ),
             _Bind(
                 TransportConformanceScenario.QueueRoundTrip,

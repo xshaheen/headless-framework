@@ -28,6 +28,10 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
                 nameof(SimulatorConsumerConformanceTests.should_run_one_key_at_a_time_on_a_sequential_consumer)
             ),
             _Consumer(
+                TransportConformanceScenario.BatchConsume,
+                nameof(SimulatorConsumerConformanceTests.should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)
+            ),
+            _Consumer(
                 TransportConformanceScenario.QueueRoundTrip,
                 nameof(SimulatorConsumerConformanceTests.should_round_trip_queue_message_body_and_headers)
             ),

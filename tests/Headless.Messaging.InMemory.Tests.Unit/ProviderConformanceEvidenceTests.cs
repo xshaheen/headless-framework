@@ -36,6 +36,11 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
                 nameof(InMemoryProviderConformanceTests.should_run_one_key_at_a_time_on_a_sequential_consumer)
             ),
             new(
+                TransportConformanceScenario.BatchConsume,
+                typeof(InMemoryProviderConformanceTests),
+                nameof(InMemoryProviderConformanceTests.should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)
+            ),
+            new(
                 TransportConformanceScenario.QueueRoundTrip,
                 typeof(InMemoryQueueTransportTests),
                 nameof(InMemoryQueueTransportTests.should_send_message_body)

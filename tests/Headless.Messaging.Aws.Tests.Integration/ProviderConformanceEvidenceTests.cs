@@ -23,6 +23,10 @@ public sealed class ProviderConformanceEvidenceTests(LocalStackTestFixture fixtu
         TransportKeySequencingConformance.AssertAsync(new AwsProviderConformanceDriver(fixture), AbortToken);
 
     [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait() =>
+        TransportBatchConsumeConformance.AssertAsync(new AwsProviderConformanceDriver(fixture), AbortToken);
+
+    [Fact]
     public Task should_reject_requests_and_responders_at_startup_on_a_transport_without_request_reply() =>
         TransportRequestReplyConformance.AssertRejectedAtStartupAsync(
             new AwsProviderConformanceDriver(fixture),
@@ -78,6 +82,11 @@ public sealed class ProviderConformanceEvidenceTests(LocalStackTestFixture fixtu
                 TransportConformanceScenario.KeySequencing,
                 typeof(ProviderConformanceEvidenceTests),
                 nameof(should_run_one_key_at_a_time_on_a_sequential_consumer)
+            ),
+            new(
+                TransportConformanceScenario.BatchConsume,
+                typeof(ProviderConformanceEvidenceTests),
+                nameof(should_close_a_batch_on_its_maximum_size_or_its_maximum_wait)
             ),
             _Bind(
                 TransportConformanceScenario.QueueRoundTrip,

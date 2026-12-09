@@ -286,6 +286,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "A consumer client never runs more deliveries at once than the concurrency it was asked for."
         ),
+        _Scenarios(
+            "MSG-CONSUME-10",
+            GuaranteeArea.Consume,
+            "A batch consumer receives a batch once it holds its maximum size, or fewer once its maximum wait passes, and handles each message once across its batches.",
+            TransportConformanceScenario.BatchConsume
+        ),
         // Settlement
         _Bound(
             "MSG-SETTLE-01",

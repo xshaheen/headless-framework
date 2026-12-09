@@ -34,6 +34,18 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     /// </summary>
     public const string KeySequencingQueueName = "emulator-queue-key-sequencing";
 
+    /// <summary>
+    /// The queue <c>Config.json</c> declares for the batch scenario's consumer that closes its batches on size, used by
+    /// no other test. The scenario's host publishes to it by message name, so no session hands it out.
+    /// </summary>
+    public const string BatchSizeQueueName = "emulator-queue-batch-size";
+
+    /// <summary>
+    /// The queue <c>Config.json</c> declares for the batch scenario's consumer that closes its batch on its maximum
+    /// wait, used by no other test.
+    /// </summary>
+    public const string BatchTimeQueueName = "emulator-queue-batch-time";
+
     private const string _EulaUrl =
         "https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt";
 

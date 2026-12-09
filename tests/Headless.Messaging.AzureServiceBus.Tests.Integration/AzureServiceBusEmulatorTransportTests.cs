@@ -67,6 +67,29 @@ public sealed class AzureServiceBusEmulatorTransportTests(AzureServiceBusEmulato
         );
     }
 
+    [Fact]
+    public Task should_close_a_batch_on_its_maximum_size_or_its_maximum_wait()
+    {
+        AzureServiceBusEmulatorFixture.RequireEulaAccepted();
+        var connectionString = fixture.ConnectionString;
+        var administrationConnectionString = fixture.AdministrationConnectionString;
+
+        // Each consumer's queue and the topic every host has are in Config.json, so provision only finds them.
+        return TransportBatchConsumeConformance.AssertAsync(
+            setup =>
+                setup.UseAzureServiceBus(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.AdministrationConnectionString = administrationConnectionString;
+                    options.TopicPath = AzureServiceBusEmulatorFixture.TopicName;
+                }),
+            static _ => { },
+            AzureServiceBusEmulatorFixture.BatchSizeQueueName,
+            AzureServiceBusEmulatorFixture.BatchTimeQueueName,
+            AbortToken
+        );
+    }
+
     private static TransportMessage _CreateMessage(string messageName, string messageId)
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)

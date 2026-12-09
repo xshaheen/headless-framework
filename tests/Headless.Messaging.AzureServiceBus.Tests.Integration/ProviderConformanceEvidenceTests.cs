@@ -174,6 +174,13 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
                 nameof(AzureServiceBusEmulatorTransportTests.should_run_one_key_at_a_time_on_a_sequential_consumer)
             ),
             new(
+                TransportConformanceScenario.BatchConsume,
+                typeof(AzureServiceBusEmulatorTransportTests),
+                nameof(
+                    AzureServiceBusEmulatorTransportTests.should_close_a_batch_on_its_maximum_size_or_its_maximum_wait
+                )
+            ),
+            new(
                 TransportConformanceScenario.ConsumerPauseRecovery,
                 typeof(AzureServiceBusEmulatorBrokerFaultTests),
                 nameof(AzureServiceBusEmulatorBrokerFaultTests.should_resume_delivery_once_after_consumer_pause)
