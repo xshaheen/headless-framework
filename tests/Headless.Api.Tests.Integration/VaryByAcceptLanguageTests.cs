@@ -104,6 +104,63 @@ public sealed class VaryByAcceptLanguageTests : TestBase
     }
 
     [Fact]
+    public async Task should_cache_one_response_per_language_when_response_caching_fronts_an_opted_in_endpoint()
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                application.UseResponseCaching();
+                application
+                    .MapGet(
+                        "/cached",
+                        (HttpContext context) =>
+                        {
+                            context.Response.GetTypedHeaders().CacheControl = new CacheControlHeaderValue
+                            {
+                                Public = true,
+                                MaxAge = TimeSpan.FromMinutes(5),
+                            };
+                            return Results.Text(context.Request.Headers.AcceptLanguage.ToString());
+                        }
+                    )
+                    .VaryByAcceptLanguage();
+            },
+            services => services.AddResponseCaching()
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var arabic = await _GetAsync(client, "/cached", "ar");
+        using var english = await _GetAsync(client, "/cached", "en");
+        using var arabicAgain = await _GetAsync(client, "/cached", "ar");
+
+        // then
+        (await english.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Be("en");
+        (await arabicAgain.Content.ReadAsStringAsync(AbortToken)).Should().Be("ar");
+        // An Age header marks a cache hit, so the cache was in play and still kept the languages apart.
+        arabicAgain.Headers.Age.Should().NotBeNull();
+        _Count(english, HeaderNames.AcceptLanguage).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_add_accept_language_to_every_action_when_map_controllers_opts_in()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application => application.MapControllers().VaryByAcceptLanguage());
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/vary-mvc/plain", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _Count(response, HeaderNames.AcceptLanguage).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_not_vary_by_accept_language_when_endpoint_does_not_opt_in()
     {
         // given
@@ -130,7 +187,17 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         return response.Headers.Vary.Count(value => value.Equals(token, StringComparison.OrdinalIgnoreCase));
     }
 
-    private async Task<WebApplication> _CreateAppAsync(Action<WebApplication> map)
+    private static async Task<HttpResponseMessage> _GetAsync(HttpClient client, string path, string language)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.AcceptLanguage.ParseAdd(language);
+        return await client.SendAsync(request, AbortToken);
+    }
+
+    private async Task<WebApplication> _CreateAppAsync(
+        Action<WebApplication> map,
+        Action<IServiceCollection>? configureServices = null
+    )
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -143,6 +210,7 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         });
         builder.Services.AddAuthentication();
         builder.Services.AddControllers().AddApplicationPart(typeof(VaryByAcceptLanguageController).Assembly);
+        configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
         app.UseHeadless(options =>
