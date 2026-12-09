@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Reliability;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -174,6 +176,31 @@ public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMove
     public ValueTask ConsumeAsync(ConsumeBatchContext<SandboxStockMoved> context, CancellationToken cancellationToken)
     {
         return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Logs how many messages each batch of <see cref="SandboxStockLevelProjection"/> held and how long it took, so the
+/// consumer details list a batch middleware.
+/// </summary>
+public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddleware> logger)
+    : IConsumeBatchMiddleware<ConsumeBatchContext>
+{
+    public async ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next)
+    {
+        var startedAt = Stopwatch.GetTimestamp();
+        await next();
+        if (!logger.IsEnabled(LogLevel.Information))
+        {
+            return;
+        }
+
+        logger.LogInformation(
+            "Consumed a batch of {Count} {MessageType} messages in {Elapsed}",
+            context.Messages.Count,
+            context.MessageType.Name,
+            Stopwatch.GetElapsedTime(startedAt)
+        );
     }
 }
 
