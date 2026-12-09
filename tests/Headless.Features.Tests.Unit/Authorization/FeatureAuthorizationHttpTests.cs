@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -300,6 +302,45 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         response.StatusCode.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData(false, true, "permission")]
+    [InlineData(true, false, "feature")]
+    public async Task should_count_the_denial_with_the_failed_requirement_kind_and_the_permission_policy(
+        bool granted,
+        bool featureEnabled,
+        string expectedRequirement
+    )
+    {
+        // given
+        await using var app = await _StartAsync(
+            new HostOptions
+            {
+                EnabledFeatures = featureEnabled ? [_Reports] : [],
+                Granted = granted,
+                CountDenials = true,
+            }
+        );
+        using var denials = new DenialRecorder(app.Services.GetRequiredService<IMeterFactory>());
+
+        // when
+        using var response = await _GetAsync(app, "/permission-and-feature", authenticated: true);
+
+        // then: the permission policy names the endpoint whichever requirement failed.
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        denials
+            .Tags.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Equal(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["headless.api.authorization.reason"] = "forbidden",
+                    ["headless.api.authorization.requirement"] = expectedRequirement,
+                    ["headless.api.authorization.policy"] = _ReportsView,
+                }
+            );
+    }
+
     #endregion Composition with a permission policy
 
     #region Failure reasons
@@ -437,6 +478,50 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         public bool CallUseAuthorization { get; init; } = true;
 
         public bool AddControllers { get; init; } = true;
+
+        public bool CountDenials { get; init; }
+    }
+
+    /// <summary>Records the denial counter of one host's meters; a listener otherwise hears every host in the process.</summary>
+    private sealed class DenialRecorder : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+        private readonly ConcurrentQueue<Dictionary<string, string?>> _tags = new();
+
+        public DenialRecorder(IMeterFactory meterFactory)
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (
+                    ReferenceEquals(instrument.Meter.Scope, meterFactory)
+                    && string.Equals(instrument.Name, "headless.api.requests.denied", StringComparison.Ordinal)
+                )
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<long>(
+                (_, _, tags, _) =>
+                {
+                    var copy = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+                    foreach (var tag in tags)
+                    {
+                        copy[tag.Key] = tag.Value as string;
+                    }
+
+                    _tags.Enqueue(copy);
+                }
+            );
+            _listener.Start();
+        }
+
+        public IReadOnlyList<Dictionary<string, string?>> Tags => [.. _tags];
+
+        public void Dispose()
+        {
+            _listener.Dispose();
+        }
     }
 
     private static async Task<WebApplication> _StartAsync(HostOptions options)
@@ -485,6 +570,11 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddHeadlessProblemDetails();
             builder.Services.AddStatusCodesRewriterMiddleware();
+        }
+
+        if (options.CountDenials)
+        {
+            builder.Services.AddHeadlessAuthorizationDenialMetrics();
         }
 
         if (options.AddControllers)

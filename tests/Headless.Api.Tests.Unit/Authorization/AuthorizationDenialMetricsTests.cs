@@ -22,6 +22,7 @@ public sealed class AuthorizationDenialMetricsTests : TestBase
     private const string _RequirementTag = "headless.api.authorization.requirement";
     private const string _PolicyTag = "headless.api.authorization.policy";
     private const string _Permission = "Orders.Edit";
+    private const string _GrantedPermissionClaim = "test_permission";
 
     [Fact]
     public async Task should_count_unauthenticated_denial_of_permission_endpoint()
@@ -97,6 +98,27 @@ public sealed class AuthorizationDenialMetricsTests : TestBase
         host.Measurements.Should().ContainSingle().Which.Tags[_RequirementTag].Should().Be("roles");
     }
 
+    [Theory]
+    [InlineData("Tenant", "tenant")]
+    [InlineData("Bare", "requirement")]
+    [InlineData("Generic", "scope")]
+    [InlineData("Locked", "locked")]
+    [InlineData("Suspended", "account_status")]
+    public async Task should_derive_requirement_kind_from_the_type_name(string policy, string expectedKind)
+    {
+        // given: TenantRequirement has no handler registered here, so it always fails; Requirement keeps its name
+        // because stripping the suffix would leave nothing; ScopeRequirement<T> drops its generic arity. Locked and
+        // Suspended fail through context.Fail, which reports no pending requirement, so the kind comes from the
+        // failing handler: its AuthorizationHandler<TRequirement> type argument, else its own name.
+        await using var host = MeteredHost.Create(services => services.AddHeadlessAuthorizationDenialMetrics());
+
+        // when
+        await host.AuthorizeAsync(_SignedIn(), policy);
+
+        // then
+        host.Measurements.Should().ContainSingle().Which.Tags[_RequirementTag].Should().Be(expectedKind);
+    }
+
     [Fact]
     public async Task should_tag_every_named_policy_of_the_endpoint_sorted_and_omit_the_tag_without_one()
     {
@@ -165,8 +187,6 @@ public sealed class AuthorizationDenialMetricsTests : TestBase
         builder.Received(1).AddMeter(Arg.Is<string[]>(names => names.SequenceEqual(new[] { "Headless.Api" })));
     }
 
-    private const string _GrantedPermissionClaim = "test_permission";
-
     private static ClaimsPrincipal _Anonymous()
     {
         return new ClaimsPrincipal(new ClaimsIdentity());
@@ -227,15 +247,17 @@ public sealed class AuthorizationDenialMetricsTests : TestBase
             services
                 .AddAuthorizationBuilder()
                 .AddPolicy(_Permission, policy => policy.AddRequirements(new PermissionRequirement(_Permission)))
-                .AddPolicy("Admins", policy => policy.RequireRole("admin"));
+                .AddPolicy("Admins", policy => policy.RequireRole("admin"))
+                .AddPolicy("Tenant", policy => policy.AddRequirements(new TenantRequirement()))
+                .AddPolicy("Bare", policy => policy.AddRequirements(new Requirement()))
+                .AddPolicy("Generic", policy => policy.AddRequirements(new ScopeRequirement<int>()))
+                .AddPolicy("Locked", policy => policy.AddRequirements(new LockedRequirement()))
+                .AddPolicy("Suspended", policy => policy.AddRequirements(new SuspendedRequirement()));
             services.AddSingleton<IAuthorizationHandler, PermissionRequirementHandler>();
+            services.AddSingleton<IAuthorizationHandler, LockedRequirementHandler>();
+            services.AddSingleton<IAuthorizationHandler, AccountStatusHandler>();
 
-            var host = new MeteredHost(services.BuildServiceProvider());
-
-            // Resolve the evaluator once so the counter's instrument is published before the first measurement.
-            _ = host._provider.GetRequiredService<IPolicyEvaluator>();
-
-            return host;
+            return new MeteredHost(services.BuildServiceProvider());
         }
 
         public async Task<PolicyAuthorizationResult> AuthorizeAsync(ClaimsPrincipal user, params string[] policies)
@@ -275,6 +297,40 @@ public sealed class AuthorizationDenialMetricsTests : TestBase
     private sealed class PermissionRequirement(string name) : IAuthorizationRequirement
     {
         public string Name { get; } = name;
+    }
+
+    private sealed class Requirement : IAuthorizationRequirement;
+
+    private sealed class ScopeRequirement<T> : IAuthorizationRequirement;
+
+    private sealed class LockedRequirement : IAuthorizationRequirement;
+
+    private sealed class LockedRequirementHandler : AuthorizationHandler<LockedRequirement>
+    {
+        protected override Task HandleRequirementAsync(
+            AuthorizationHandlerContext context,
+            LockedRequirement requirement
+        )
+        {
+            context.Fail(new AuthorizationFailureReason(this, "The account is locked."));
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class SuspendedRequirement : IAuthorizationRequirement;
+
+    private sealed class AccountStatusHandler : IAuthorizationHandler
+    {
+        public Task HandleAsync(AuthorizationHandlerContext context)
+        {
+            if (context.Requirements.OfType<SuspendedRequirement>().Any())
+            {
+                context.Fail(new AuthorizationFailureReason(this, "The account is suspended."));
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class PermissionRequirementHandler : AuthorizationHandler<PermissionRequirement>

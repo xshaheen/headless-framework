@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
@@ -20,9 +21,12 @@ internal sealed class AuthorizationDenialMetricsPolicyEvaluator(
     AuthorizationDenialMetrics metrics
 ) : IPolicyEvaluator
 {
+    private readonly IPolicyEvaluator _inner = Argument.IsNotNull(inner);
+    private readonly AuthorizationDenialMetrics _metrics = Argument.IsNotNull(metrics);
+
     public Task<AuthenticateResult> AuthenticateAsync(AuthorizationPolicy policy, HttpContext context)
     {
-        return inner.AuthenticateAsync(policy, context);
+        return _inner.AuthenticateAsync(policy, context);
     }
 
     public async Task<PolicyAuthorizationResult> AuthorizeAsync(
@@ -32,11 +36,11 @@ internal sealed class AuthorizationDenialMetricsPolicyEvaluator(
         object? resource
     )
     {
-        var authorizeResult = await inner
+        var authorizeResult = await _inner
             .AuthorizeAsync(policy, authenticationResult, context, resource)
             .ConfigureAwait(false);
 
-        metrics.Record(authorizeResult, context);
+        _metrics.Record(authorizeResult, context);
 
         return authorizeResult;
     }

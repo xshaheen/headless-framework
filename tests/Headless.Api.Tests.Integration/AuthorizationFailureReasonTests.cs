@@ -65,10 +65,22 @@ public sealed class AuthorizationFailureReasonTests : TestBase
         // when
         using var response = await _GetLockedAsync(app);
 
-        // then: one evaluator registration, decorated directly over the framework default.
-        var evaluator = app.Services.GetRequiredService<IPolicyEvaluator>();
-        evaluator.GetType().Name.Should().Be("AuthorizationFailureReasonPolicyEvaluator");
-        _InnerOf(evaluator).Should().BeOfType<PolicyEvaluator>();
+        // then: one evaluator registration, each decorator wrapping the next once, over the framework default.
+        var chain = new List<string>();
+
+        for (object? evaluator = app.Services.GetRequiredService<IPolicyEvaluator>(); evaluator is not null; )
+        {
+            chain.Add(evaluator.GetType().Name);
+            evaluator = evaluator is PolicyEvaluator ? null : _InnerOf((IPolicyEvaluator)evaluator);
+        }
+
+        chain
+            .Should()
+            .Equal(
+                "AuthorizationDenialMetricsPolicyEvaluator",
+                "AuthorizationFailureReasonPolicyEvaluator",
+                "PolicyEvaluator"
+            );
         await _AssertLockedForbiddenAsync(response);
     }
 
@@ -130,7 +142,7 @@ public sealed class AuthorizationFailureReasonTests : TestBase
     private static object? _InnerOf(IPolicyEvaluator evaluator)
     {
         // A second wrap is invisible in the response, because the first rejection set wins, so the shape is read
-        // directly: the decorator must wrap the default evaluator, not another copy of itself.
+        // directly: each decorator must wrap the next one, not another copy of itself.
         // The type is internal and named as a string so this file also compiles against a base without it.
 #pragma warning disable REFL003 // False positive: the analyzer reads the static IPolicyEvaluator type, the runtime type is the decorator that declares _inner.
         return evaluator
