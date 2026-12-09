@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Net;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -9,6 +10,7 @@ using Headless.Blobs.Aws;
 using Headless.IO;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute.ExceptionExtensions;
 
 namespace Tests;
@@ -19,16 +21,23 @@ public sealed class AwsBlobStorageEngineTests : TestBase
 
     // SigV4 presigning is local, so a real client shows what the SDK puts in the URL without a server round trip. The
     // storage owns the client and disposes it.
-    private static AwsBlobStorage _CreateSigningSut()
+    private static AwsBlobStorage _CreateSigningSut(
+        TimeProvider? timeProvider = null,
+        string? authenticationRegion = null
+    )
     {
+        var config = new AmazonS3Config { ServiceURL = "http://localhost:9000", ForcePathStyle = true };
+
+        if (authenticationRegion is not null)
+        {
+            config.AuthenticationRegion = authenticationRegion;
+        }
+
 #pragma warning disable CA2000 // False positive: AwsBlobStorage takes ownership of the client and disposes it in DisposeAsync.
         return new AwsBlobStorage(
-            new AmazonS3Client(
-                new BasicAWSCredentials("access", "secret"),
-                new AmazonS3Config { ServiceURL = "http://localhost:9000", ForcePathStyle = true }
-            ),
+            new AmazonS3Client(new BasicAWSCredentials("access", "secret"), config),
             new MimeTypeProvider(),
-            TimeProvider.System,
+            timeProvider ?? TimeProvider.System,
             new OptionsWrapper<AwsBlobStorageOptions>(new AwsBlobStorageOptions()),
             new AwsBlobNamingNormalizer()
         );
@@ -916,5 +925,31 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     public void reports_content_type_as_the_only_enforced_upload_constraint()
     {
         _CreateSut().SupportedUploadConstraints.Should().Be(PresignedUploadConstraintKinds.ContentType);
+    }
+
+    [Theory]
+    [InlineData(2000)]
+    [InlineData(2099)]
+    public async Task presigned_urls_use_sdk_clock_when_time_provider_is_skewed(int fakeYear)
+    {
+        // given — FakeTimeProvider set either far in the past (year 2000) or > 7 days in the future (year 2099)
+        // against a SigV4-only region where > 604800s throws ArgumentException.
+        var fakeTimeProvider = new FakeTimeProvider(new DateTimeOffset(fakeYear, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var sut = _CreateSigningSut(fakeTimeProvider, authenticationRegion: "eu-central-1");
+        var location = new BlobLocation("bucket", "report.pdf");
+        var expiry = TimeSpan.FromMinutes(15);
+
+        // when
+        var downloadUrl = await sut.GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: AbortToken);
+        var uploadUrl = await sut.GetPresignedUploadUrlAsync(location, expiry, cancellationToken: AbortToken);
+
+        // then
+        foreach (var url in new[] { downloadUrl, uploadUrl })
+        {
+            var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+            query["X-Amz-Algorithm"].Should().Be("AWS4-HMAC-SHA256");
+            var expiresSeconds = long.Parse(query["X-Amz-Expires"]!, CultureInfo.InvariantCulture);
+            expiresSeconds.Should().BeInRange((long)expiry.TotalSeconds - 5, (long)expiry.TotalSeconds);
+        }
     }
 }
