@@ -62,7 +62,9 @@ LEGS: tuple[Leg, ...] = (
     # Runners are UTC, which hides code that trusts DateTime.Kind or a local offset. Schedules, leases and retry times
     # are stored here, so this suite runs a second time in a DST-observing zone east of UTC.
     Leg("storage-postgresql-cairo", _integration("Headless.Messaging.Storage.PostgreSql"), "Africa/Cairo"),
-    Leg("storage-sqlserver", _integration("Headless.Messaging.Storage.SqlServer")),
+    # The test harness's reset suite runs against SQL Server and PostgreSQL; it shares the SQL Server leg, whose runner
+    # already pulls the larger of the two images.
+    Leg("storage-sqlserver", _integration("Headless.Messaging.Storage.SqlServer", "Headless.Messaging.Testing")),
     Leg("entityframework", _integration("Headless.EntityFramework.Messaging")),
 )
 

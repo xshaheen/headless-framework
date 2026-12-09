@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Checks;
 using Headless.Messaging.InMemory;
 using Headless.Messaging.Internal;
@@ -646,7 +647,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// The wait reads the registered storage through its <see cref="IMonitoringApi"/>, so it holds on every storage.
     /// A relational store keeps its rows after the reset, and the wait counts every row in its tables: a row another
     /// host or an earlier test left <c>Scheduled</c> holds the reset until the timeout. Give each harness a database
-    /// or schema of its own.
+    /// or schema of its own. A row an open transaction is moving out of an in-flight state, such as a received row
+    /// whose inbox commit is in progress, still counts as in flight on every engine. On SQL Server without snapshot
+    /// reads, any messaging row an open transaction has written holds the reset, so a reset called while the test's own
+    /// transaction holds one times out.
     /// </para>
     /// <para>
     /// A publish that is not yet due is clock-parked and is not awaited: the dispatcher stores it as <c>Queued</c>
@@ -892,6 +896,15 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
     private const int _DescribedRowLimit = 10;
 
+    // One storage read runs for what is left of the timeout, within these bounds. A read that waits on a row an open
+    // transaction holds (SQL Server without snapshot reads) is cut off and counts as in flight, so the reset polls to its
+    // own timeout instead of blocking until that transaction ends: the floor lets a reset whose budget is spent still
+    // read once, and the ceiling stays under the storage's default 30-second command timeout.
+    private static readonly TimeSpan _MinimumReadTime = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _MaximumReadTime = TimeSpan.FromSeconds(10);
+
+    private const string _HeldRowDescription = "a storage row an open transaction holds";
+
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
@@ -904,22 +917,41 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (
-                !await _HasInFlightWorkAsync(monitoring, hostClock.GetUtcNow(), cancellationToken).ConfigureAwait(false)
-            )
+            var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
+            var probe = await _ReadAsync(
+                    remaining,
+                    token => _HasInFlightWorkAsync(monitoring, hostClock.GetUtcNow(), token),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (probe is { Completed: true, Value: false })
             {
                 return;
             }
 
             if (TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
             {
-                var inFlight = await _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), cancellationToken)
-                    .ConfigureAwait(false);
+                // Name the rows when the storage answers; a held row cannot be read, so it is described instead.
+                var described = probe.Completed
+                    ? await _ReadAsync(
+                            TimeSpan.Zero,
+                            token => _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), token),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                    : default;
+
+                var failure = probe.Failure ?? described.Failure;
+                var inFlight =
+                    described.Completed ? string.Join(", ", described.Value.Take(_DescribedRowLimit))
+                    : failure is not null ? $"unknown, because the storage read failed: {failure.Message}"
+                    : _HeldRowDescription;
 
                 throw new TimeoutException(
                     $"MessagingTestHarness.ResetAsync waited {timeout} for in-flight messages that never settled: "
-                        + $"{string.Join(", ", inFlight.Take(_DescribedRowLimit))}. "
-                        + "Await the matching WaitFor* first, or raise the timeout."
+                        + $"{inFlight}. Await the matching WaitFor* first, or raise the timeout.",
+                    failure
                 );
             }
 
@@ -928,6 +960,47 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             await Task.Delay(_ResetPollInterval, TimeProvider.System, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Runs <paramref name="read"/> for <paramref name="budget"/>, held between <see cref="_MinimumReadTime"/> and
+    /// <see cref="_MaximumReadTime"/>. A read cut off there, or failed by the store
+    /// (a deadlock victim or a command timeout while it waited on a held row), is reported as not completed, with the
+    /// store's exception, so the caller treats the storage as busy and reads again.
+    /// </summary>
+    private static async Task<StorageRead<T>> _ReadAsync<T>(
+        TimeSpan budget,
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
+    {
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        readTimeout.CancelAfter(
+            budget < _MinimumReadTime ? _MinimumReadTime
+            : budget > _MaximumReadTime ? _MaximumReadTime
+            : budget
+        );
+
+        try
+        {
+            return new StorageRead<T>(
+                Completed: true,
+                await read(readTimeout.Token).ConfigureAwait(false),
+                Failure: null
+            );
+        }
+        // A driver reports a command cancelled mid-read as its own exception type (SqlException on SQL Server), so the
+        // read's own cancellation, not the exception type, says it was waiting on a held row.
+        catch (Exception) when (readTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return new StorageRead<T>(Completed: false, Value: default!, Failure: null);
+        }
+        catch (DbException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new StorageRead<T>(Completed: false, Value: default!, exception);
+        }
+    }
+
+    private readonly record struct StorageRead<T>(bool Completed, T Value, DbException? Failure);
 
     private static async Task<bool> _HasInFlightWorkAsync(
         IMonitoringApi monitoring,
@@ -959,10 +1032,14 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        // A cap of one: the wait needs only whether a row exists, so the store reads at most two rows.
-        var count = await monitoring.CountMessagesAsync(query, cap: 1, cancellationToken).ConfigureAwait(false);
+        // A one-row list, not CountMessagesAsync: SQL Server counts skip a row an open transaction holds, such as a
+        // received row whose inbox commit is in progress, while a list waits for it (or, under snapshot reads, sees it
+        // as last committed, as PostgreSQL always does), so a held row stays in flight instead of reading as idle.
+        var page = await monitoring
+            .ListMessagesAsync(query, after: null, pageSize: 1, cancellationToken)
+            .ConfigureAwait(false);
 
-        return count.Count > 0;
+        return page.Items.Count > 0;
     }
 
     private static async Task<List<string>> _DescribeInFlightAsync(
