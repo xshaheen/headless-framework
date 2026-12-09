@@ -1026,7 +1026,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
   - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `ApiResult<T>.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, `ApiResult.ToAcceptedHttpResult()`, and `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. The valued form writes the value, and the unit form writes no body. The `location` overloads add a `Location` field. They return `ApiResultAcceptedHttpResult<T>` and `ApiResultAcceptedHttpResult`, which publish only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
 - `ISender.DispatchAsync(message, ct)`, `ISender.DispatchCreatedAsync(message, value => location, ct)`, and `ISender.DispatchAcceptedAsync(message, ct)` or `DispatchAcceptedAsync(message, location, ct)`: send a `Mediator` `IRequest`, `ICommand`, or `IQuery` (`DispatchAsync` only for queries) whose handler returns `ApiResult` or `ApiResult<T>`, and return the matching result type. A `null` message answers 400 without reaching the mediator.
-- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201.
+- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201. The message's handler may return `ApiResult<TResponse>` or `ApiResult`, or the plain `TResponse` or Mediator `Unit`: the same call maps either, because the compiler picks the overload whose constraint the message's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
 - `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the argument is missing. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
@@ -1036,7 +1036,8 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
 
 ### Design constraints
 
-- **The dispatch helpers require `ApiResult` or `ApiResult<T>`.** Send a `Mediator` message that returns a plain value directly with `sender.Send(...)`.
+- **The `ISender.Dispatch*Async` helpers require `ApiResult` or `ApiResult<T>`.** In your own handler, send a `Mediator` message that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
+- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so a missing entity throws `EntityNotFoundException` rather than returning `null`.
 - **No envelope-specific dispatch.** A handler that returns `ApiResult<DataEnvelope<T>>`, `ApiResult<CollectionEnvelope<T>>`, or `ApiResult<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
 - **The `Map*Request`, `Map*Query`, and `Map*Command` helpers bind the whole message from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body. A message whose body also needs a route value, such as `PUT /orders/{id}`, needs its own handler that binds both and calls `DispatchAsync`.
 - **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result or call `ApiResultError.ToHttpResult(httpContext)`.
@@ -1072,6 +1073,9 @@ orders.MapGetRequest<GetOrder, OrderView>("/{id:guid}").WithEntityTag();
 orders.MapPostRequest<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
 orders.MapDeleteRequest<DeleteOrder>("/{id:guid}");
 
+// A handler that returns the value itself maps the same way, and throws to report a failure.
+orders.MapGetQuery<GetOrderLines, IReadOnlyList<OrderLineView>>("/{id:guid}/lines");
+
 // A handler that binds from two sources dispatches itself.
 orders.MapPut(
     "/{id:guid}",
@@ -1098,6 +1102,8 @@ public sealed record GetOrder(Guid Id) : IRequest<ApiResult<OrderView>>;
 public sealed record CreateOrder(string Name) : IRequest<ApiResult<OrderView>>;
 
 public sealed record DeleteOrder(Guid Id) : IRequest<ApiResult>;
+
+public sealed record GetOrderLines(Guid Id) : IQuery<IReadOnlyList<OrderLineView>>;
 
 public sealed record RenameOrderBody(string Name);
 
