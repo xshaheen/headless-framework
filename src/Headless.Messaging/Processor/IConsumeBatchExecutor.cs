@@ -14,8 +14,8 @@ namespace Headless.Messaging.Processor;
 /// <para>
 /// The token fires when the host's shutdown deadline passes. An executor that sees it before it leased the rows throws
 /// <see cref="OperationCanceledException"/> without touching them; the batcher then puts every row back due at once and
-/// releases its probe. The store refuses that put-back for any row the executor still holds a lease on, so throwing
-/// after the lease was taken loses nothing either.
+/// releases its probe. A row that still holds a lease then, a claim the retry pickup handed over or a lease the executor
+/// took, is let go fenced on that lease, so throwing after the lease was taken loses nothing either.
 /// </para>
 /// </remarks>
 internal interface IConsumeBatchExecutor
@@ -26,8 +26,9 @@ internal interface IConsumeBatchExecutor
     ValueTask ExecuteAsync(ClosedConsumeBatch batch, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Runs a row of a batch consumer that the retry pickup claimed, as a batch of one. A retried row never goes back
-    /// into the batcher: it runs alone, so a message that failed inside a batch is judged on its own.
+    /// Runs a row of a batch consumer that the retry pickup claimed, as a batch of one. A row that already ran never goes
+    /// back into the batcher: it runs alone, so a message that failed inside a batch is judged on its own. A row that
+    /// never ran joins a batch instead, unless the batcher has no room for it.
     /// </summary>
     /// <param name="message">The claimed row, holding the pickup's lease.</param>
     /// <param name="descriptor">The row's batch consumer.</param>

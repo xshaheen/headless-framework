@@ -94,7 +94,8 @@ internal sealed class BatchSubscribeExecutor(
         timeProvider,
         BackoffClock.Resolve(provider),
         logger,
-        dataStorage.DeferReceivedDispatchesAsync
+        dataStorage.DeferReceivedDispatchesAsync,
+        dataStorage.RenewReceiveLeasesAsync
     );
 
     public ValueTask DisposeAsync() => new(_permitWaits.StopAsync());

@@ -213,6 +213,8 @@ internal sealed class Dispatcher
                     _batchExecutor,
                     _storage.DeferReceivedDispatchesAsync,
                     _storage.RenewReceiveLeaseAsync,
+                    _storage.RenewReceiveLeasesAsync,
+                    _storage.ReleaseReceiveLeasesAsync,
                     _options.RetryPolicy,
                     _timeProvider,
                     _backoffClock,
@@ -453,8 +455,8 @@ internal sealed class Dispatcher
                 && _ResolveStoredConsumer(message) is { IsBatch: true } batchConsumer
             )
             {
-                // A stored row handed over without its consumer is a retry, and a batch consumer's retry runs as a batch
-                // of one, never through the batcher.
+                // A stored row handed over without its consumer is a retry the pickup could not claim, so it runs as a
+                // batch of one, never through the batcher, which only takes claimed rows from the pickup.
                 await _ExecuteBatchRetryAsync(batchExecutor, message, batchConsumer, new RetryExecutionState())
                     .ConfigureAwait(false);
             }
@@ -558,7 +560,8 @@ internal sealed class Dispatcher
     )
     {
         // A retry of a sequential consumer takes its turn behind whatever its key has queued, so it never runs beside
-        // another message of that key on this host. A batch consumer's retry runs as a batch of one.
+        // another message of that key on this host. A batch consumer's row that never ran joins a batch; any other
+        // retry of a batch consumer runs as a batch of one.
         var consumer = _ResolveStoredConsumer(message);
         var sequential = consumer is { Sequential: true } ? consumer : null;
         var batch = consumer is { IsBatch: true } && _batchExecutor is not null ? consumer : null;
@@ -593,6 +596,24 @@ internal sealed class Dispatcher
             {
                 return await _EnqueueSequencedRetryAsync(sequencers, message, sequential, attempt, cancellationToken)
                     .ConfigureAwait(false);
+            }
+
+            if (batch is not null && _batcher is { } batcher && ConsumerBatcher.CanRebatch(message))
+            {
+                // A row a stop or a crash left in some host's buffer batches again, keeping this claim, instead of
+                // making a deploy run every such row alone. A full buffer declines it, and it runs alone below.
+                switch (batcher.TryEnqueueClaimed(message, batch, () => _TryStartRetry(attempt)))
+                {
+                    case ClaimedHandOver.Buffered:
+                        return true;
+                    case ClaimedHandOver.NotTaken:
+                        await attempt.AbandonAsync().ConfigureAwait(false);
+                        return false;
+                    case ClaimedHandOver.Stopped:
+                        // The claim moved to the batcher, which stopped before it buffered the row: let it go.
+                        await attempt.CompleteAsync().ConfigureAwait(false);
+                        return false;
+                }
             }
 
             if (_ShouldUseParallelExecute(message))
@@ -1272,7 +1293,7 @@ internal sealed class Dispatcher
             : new RetryExecutionState { DefersWhenThrottled = true };
         try
         {
-            // A batch consumer's retry runs as a batch of one, never through the batcher or the single-message path.
+            // A batch consumer's retry that reaches here runs as a batch of one, never through the single-message path.
             if (
                 executionState is not null
                 && _batchExecutor is { } batchExecutor
@@ -1550,8 +1571,9 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
-    /// Runs a batch consumer's retried row as a batch of one, on the caller's task. A retried row never goes back into
-    /// the batcher, and never through the single-message executor, which has no handler to call for a batch consumer.
+    /// Runs a batch consumer's retried row as a batch of one, on the caller's task: a row that already ran, or one the
+    /// batcher declined. It never runs through the single-message executor, which has no handler to call for a batch
+    /// consumer.
     /// </summary>
     private async Task _ExecuteBatchRetryAsync(
         IConsumeBatchExecutor batchExecutor,
@@ -1663,16 +1685,25 @@ internal sealed class Dispatcher
 
     private async ValueTask<bool> _TryStartRetryAsync(RetryDispatchAttempt attempt)
     {
-        lock (_retryDispatchGate)
+        if (_TryStartRetry(attempt))
         {
-            if (_acceptingRetryDispatch && attempt.TryStart())
-            {
-                return true;
-            }
+            return true;
         }
 
         await attempt.AbandonAsync().ConfigureAwait(false);
         return false;
+    }
+
+    /// <summary>
+    /// Starts <paramref name="attempt"/> while retries are still accepted, so a stop that quiesces the retries either
+    /// releases its claim or finds it started, never both; the caller abandons it otherwise.
+    /// </summary>
+    private bool _TryStartRetry(RetryDispatchAttempt attempt)
+    {
+        lock (_retryDispatchGate)
+        {
+            return _acceptingRetryDispatch && attempt.TryStart();
+        }
     }
 
     private async Task _AbandonUnreadRetryWorkAsync()
