@@ -3,8 +3,6 @@
 using Headless.Checks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
-using Microsoft.Extensions.Primitives;
-using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -86,48 +84,11 @@ internal sealed class HeaderTenantIdentifierSource(IOptions<HeaderTenantIdentifi
 
     private void _AppendVary(HttpResponse response)
     {
-        // Headers are frozen once the response has started; a consult that late (never from the
-        // catalog middleware, which runs before next()) cannot vary the response anyway.
-        if (response.HasStarted)
-        {
-            return;
-        }
-
-        var headers = response.Headers;
-
+        // A consult after the response started (never from the catalog middleware, which runs before
+        // next()) cannot vary the response anyway, so the helper skips it.
         foreach (var headerName in _headerNames)
         {
-            if (!_ContainsToken(headers.Vary, headerName))
-            {
-                headers.Append(HeaderNames.Vary, headerName);
-            }
+            ResponseVary.Append(response, headerName);
         }
-    }
-
-    /// <summary>
-    /// Whether <paramref name="vary"/> already lists <paramref name="token"/>, whether as its own
-    /// entry or inside a comma-joined line a consumer stamped earlier (header names are case-insensitive).
-    /// </summary>
-    private static bool _ContainsToken(StringValues vary, string token)
-    {
-        foreach (var entry in vary)
-        {
-            if (entry is null)
-            {
-                continue;
-            }
-
-            var span = entry.AsSpan();
-
-            foreach (var range in span.Split(','))
-            {
-                if (span[range].Trim().Equals(token, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 }
