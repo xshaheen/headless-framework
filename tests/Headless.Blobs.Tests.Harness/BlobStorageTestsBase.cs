@@ -6,13 +6,14 @@ using Headless;
 using Headless.Blobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
+using Xunit;
 
 namespace Tests;
 
 /// <summary>
-/// Cross-provider conformance suite for <see cref="IBlobStorage"/>. Every behavior here must hold for every provider;
-/// leaf <c>*.Tests.Integration</c> classes attach <c>[Fact]</c>/<c>[Theory]</c> to <c>public override</c> delegations
-/// of these methods. The base intentionally carries no test attributes.
+/// Cross-provider conformance suite for <see cref="IBlobStorage"/>. Every scenario carries <c>[Fact]</c> directly on
+/// the base so concrete provider suites inherit all conformance cases automatically; provider-specific capability gaps
+/// opt out via the <c>Supports*</c> properties.
 /// </summary>
 public abstract class BlobStorageTestsBase : TestBase
 {
@@ -57,6 +58,19 @@ public abstract class BlobStorageTestsBase : TestBase
     /// lazily-materializing backends (Redis) override to <see langword="false"/>.
     /// </summary>
     protected virtual bool ExpectedRequiresContainerProvisioning => true;
+
+    /// <summary>
+    /// Whether <see cref="IBlobStorage.ListAsync"/> guarantees page-bounded ordinal ordering across continuation
+    /// tokens. Backends backed by unordered cursors (for example Redis <c>HSCAN</c>) override to <see langword="false"/>.
+    /// </summary>
+    protected virtual bool SupportsOrderedPaging => true;
+
+    /// <summary>
+    /// Whether <see cref="IBlobStorage.BulkDeleteAsync"/> reports <c>Ok(false)</c> for already-absent blobs against
+    /// this test backend. Azurite reports deleting an absent blob in a batch as success, so the Azure integration suite
+    /// overrides to <see langword="false"/> and pins the 404-to-<c>Ok(false)</c> mapping in unit tests.
+    /// </summary>
+    protected virtual bool SupportsBulkDeleteAbsentReporting => true;
 
     /// <summary>Builds a <see cref="BlobLocation"/> in <see cref="ContainerName"/> from the given path segments.</summary>
     private BlobLocation _Loc(params string[] segments)
@@ -143,6 +157,9 @@ public abstract class BlobStorageTestsBase : TestBase
         await ResetAsync(storage);
 
         /* Not exist */
+        (await storage.GetBlobInfoAsync(_Loc(Guid.NewGuid().ToString()), AbortToken))
+            .Should()
+            .BeNull();
         var missing = _Loc("folder", Guid.NewGuid().ToString());
         (await storage.GetBlobInfoAsync(missing, AbortToken)).Should().BeNull();
 
@@ -190,16 +207,6 @@ public abstract class BlobStorageTestsBase : TestBase
                 startTime,
                 $"File {blobName} modified time {fileInfo.Modified:O} should be newer than the start time {startTime:O}."
             );
-    }
-
-    [Fact]
-    public virtual async Task can_get_non_existent_file_info()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        (await storage.GetBlobInfoAsync(_Loc(Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -466,8 +473,14 @@ public abstract class BlobStorageTestsBase : TestBase
         seen.Distinct(StringComparer.Ordinal).Should().BeEquivalentTo(expected);
     }
 
+    [Fact]
     public virtual async Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
     {
+        Assert.SkipUnless(
+            SupportsOrderedPaging,
+            "The backend does not guarantee page-bounded ordinal ordering across continuation tokens."
+        );
+
         await using var storage = GetStorage();
 
         await ResetAsync(storage);
@@ -970,8 +983,14 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(_Loc("good-2.txt"), AbortToken)).Should().Be("c");
     }
 
+    [Fact]
     public virtual async Task bulk_delete_reports_per_entry_results()
     {
+        Assert.SkipUnless(
+            SupportsBulkDeleteAbsentReporting,
+            "The backend emulator does not distinguish deleting an already-absent blob in a batch."
+        );
+
         await using var storage = GetStorage();
 
         await ResetAsync(storage);
@@ -991,8 +1010,14 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.ExistsAsync(_Loc("present.txt"), AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task bulk_delete_reports_each_blob_by_identity()
     {
+        Assert.SkipUnless(
+            SupportsBulkDeleteAbsentReporting,
+            "The backend emulator does not distinguish deleting an already-absent blob in a batch."
+        );
+
         await using var storage = GetStorage();
 
         await ResetAsync(storage);
@@ -1109,132 +1134,39 @@ public abstract class BlobStorageTestsBase : TestBase
     #region Empty / missing container (no throw)
 
     [Fact]
-    public virtual async Task can_call_delete_all_async_with_empty_container()
+    public virtual async Task operations_on_missing_container_do_not_throw()
     {
         await using var storage = GetStorage();
 
         await ResetAsync(storage);
 
-        var query = new BlobQuery(Faker.Random.String2(5, 25));
+        string missingContainer() => Faker.Random.String2(5, 25);
+        BlobLocation missingLocation() => new(missingContainer(), Faker.Random.String2(5, 25));
 
-        var action = () => storage.DeleteAllAsync(query, AbortToken).AsTask();
+        (string Operation, Func<Task> Action)[] operations =
+        [
+            (
+                "DeleteAllAsync",
+                async () => _ = await storage.DeleteAllAsync(new BlobQuery(missingContainer()), AbortToken)
+            ),
+            ("DeleteAsync", async () => _ = await storage.DeleteAsync(missingLocation(), AbortToken)),
+            (
+                "BulkDeleteAsync",
+                async () =>
+                    _ = await storage.BulkDeleteAsync(missingContainer(), [Faker.Random.String2(5, 25)], AbortToken)
+            ),
+            ("MoveAsync", async () => _ = await storage.MoveAsync(missingLocation(), missingLocation(), AbortToken)),
+            ("CopyAsync", async () => _ = await storage.CopyAsync(missingLocation(), missingLocation(), AbortToken)),
+            ("ExistsAsync", async () => _ = await storage.ExistsAsync(missingLocation(), AbortToken)),
+            ("OpenReadStreamAsync", async () => _ = await storage.OpenReadStreamAsync(missingLocation(), AbortToken)),
+            ("GetBlobInfoAsync", async () => _ = await storage.GetBlobInfoAsync(missingLocation(), AbortToken)),
+            ("ListAsync", async () => _ = await storage.ListAsync(new BlobQuery(missingContainer()), AbortToken)),
+        ];
 
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_delete_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.DeleteAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_bulk_Delete_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var container = Faker.Random.String2(5, 25);
-        IReadOnlyCollection<string> paths = [Faker.Random.String2(5, 25)];
-
-        var action = () => storage.BulkDeleteAsync(container, paths, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_move_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var source = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-        var destination = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.MoveAsync(source, destination, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_copy_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var source = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-        var destination = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.CopyAsync(source, destination, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_exists_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.ExistsAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_download_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.OpenReadStreamAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_get_blob_info_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.GetBlobInfoAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_list_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var query = new BlobQuery(Faker.Random.String2(5, 25));
-
-        var action = () => storage.ListAsync(query, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
+        foreach (var (operation, action) in operations)
+        {
+            await action.Should().NotThrowAsync("{0} on a missing container should not throw", operation);
+        }
     }
 
     #endregion

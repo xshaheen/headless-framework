@@ -12,44 +12,7 @@ namespace Tests;
 /// <summary>Runs the replay conformance suite against <c>RunAsync(SqlConnection, …)</c>, which never replays.</summary>
 [Collection<SqlServerUnitOfWorkFixture>]
 public sealed class SqlServerConnectionReplayConformanceTests(SqlServerUnitOfWorkFixture fixture)
-    : UnitOfWorkReplayConformanceTests(new SqlServerConnectionReplayFixture(fixture))
-{
-    [Fact]
-    public override Task should_replay_a_fault_before_the_commit_only_when_the_spelling_replays()
-    {
-        return base.should_replay_a_fault_before_the_commit_only_when_the_spelling_replays();
-    }
-
-    [Fact]
-    public override Task should_not_replay_when_the_commit_faults()
-    {
-        return base.should_not_replay_when_the_commit_faults();
-    }
-
-    [Fact]
-    public override Task should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit()
-    {
-        return base.should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit();
-    }
-
-    [Fact]
-    public override Task should_not_replay_after_the_block_prevents_retry()
-    {
-        return base.should_not_replay_after_the_block_prevents_retry();
-    }
-
-    [Fact]
-    public override Task should_return_the_result_when_the_drain_faults_after_a_durable_commit()
-    {
-        return base.should_return_the_result_when_the_drain_faults_after_a_durable_commit();
-    }
-
-    [Fact]
-    public override Task should_replay_a_joined_block_only_with_its_owner()
-    {
-        return base.should_replay_a_joined_block_only_with_its_owner();
-    }
-}
+    : UnitOfWorkReplayConformanceTests(new SqlServerConnectionReplayFixture(fixture));
 
 /// <summary>Runs the replay conformance suite against <c>RunAsync(DbContext, …)</c> over SqlClient.</summary>
 [Collection<SqlServerUnitOfWorkFixture>]
@@ -65,44 +28,7 @@ public sealed class SqlServerEntityFrameworkReplayConformanceTests(SqlServerUnit
                     ct
                 )
         )
-    )
-{
-    [Fact]
-    public override Task should_replay_a_fault_before_the_commit_only_when_the_spelling_replays()
-    {
-        return base.should_replay_a_fault_before_the_commit_only_when_the_spelling_replays();
-    }
-
-    [Fact]
-    public override Task should_not_replay_when_the_commit_faults()
-    {
-        return base.should_not_replay_when_the_commit_faults();
-    }
-
-    [Fact]
-    public override Task should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit()
-    {
-        return base.should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit();
-    }
-
-    [Fact]
-    public override Task should_not_replay_after_the_block_prevents_retry()
-    {
-        return base.should_not_replay_after_the_block_prevents_retry();
-    }
-
-    [Fact]
-    public override Task should_return_the_result_when_the_drain_faults_after_a_durable_commit()
-    {
-        return base.should_return_the_result_when_the_drain_faults_after_a_durable_commit();
-    }
-
-    [Fact]
-    public override Task should_replay_a_joined_block_only_with_its_owner()
-    {
-        return base.should_replay_a_joined_block_only_with_its_owner();
-    }
-}
+    );
 
 /// <summary>
 /// Runs the replay conformance suite against <c>RunAsync(Func&lt;CancellationToken, ValueTask&lt;SqlConnection&gt;&gt;, …)</c>
@@ -110,44 +36,7 @@ public sealed class SqlServerEntityFrameworkReplayConformanceTests(SqlServerUnit
 /// </summary>
 [Collection<SqlServerUnitOfWorkFixture>]
 public sealed class SqlServerConnectionFactoryReplayConformanceTests(SqlServerUnitOfWorkFixture fixture)
-    : UnitOfWorkReplayConformanceTests(new SqlServerConnectionFactoryReplayFixture(fixture))
-{
-    [Fact]
-    public override Task should_replay_a_fault_before_the_commit_only_when_the_spelling_replays()
-    {
-        return base.should_replay_a_fault_before_the_commit_only_when_the_spelling_replays();
-    }
-
-    [Fact]
-    public override Task should_not_replay_when_the_commit_faults()
-    {
-        return base.should_not_replay_when_the_commit_faults();
-    }
-
-    [Fact]
-    public override Task should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit()
-    {
-        return base.should_report_an_in_doubt_commit_without_replay_when_the_connection_fails_during_the_commit();
-    }
-
-    [Fact]
-    public override Task should_not_replay_after_the_block_prevents_retry()
-    {
-        return base.should_not_replay_after_the_block_prevents_retry();
-    }
-
-    [Fact]
-    public override Task should_return_the_result_when_the_drain_faults_after_a_durable_commit()
-    {
-        return base.should_return_the_result_when_the_drain_faults_after_a_durable_commit();
-    }
-
-    [Fact]
-    public override Task should_replay_a_joined_block_only_with_its_owner()
-    {
-        return base.should_replay_a_joined_block_only_with_its_owner();
-    }
-}
+    : UnitOfWorkReplayConformanceTests(new SqlServerConnectionFactoryReplayFixture(fixture));
 
 /// <summary>
 /// <c>RunAsync(Func&lt;CancellationToken, ValueTask&lt;SqlConnection&gt;&gt;, …)</c>, with the replay policy passed on
