@@ -9,12 +9,15 @@ using Headless.Messaging.Aws;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using NSubstitute.ExceptionExtensions;
 
 namespace Tests;
 
 public sealed class AmazonSnsBusTransportTests : TestBase
 {
+    private const string _ArnPrefix = "arn:aws:sns:us-east-1:123456789:";
+
+    private readonly IAmazonSimpleNotificationService _sns = Substitute.For<IAmazonSimpleNotificationService>();
+
     private static IOptions<AmazonSqsMessagingOptions> _CreateOptions()
     {
         return Options.Create(
@@ -25,6 +28,55 @@ public sealed class AmazonSnsBusTransportTests : TestBase
                 SnsServiceUrl = "http://localhost:4566",
             }
         );
+    }
+
+    private AmazonSnsBusTransport _CreateTransport(
+        IOptions<AmazonSqsMessagingOptions>? options = null,
+        bool seedTopicCache = true,
+        bool stubPublishSuccess = true,
+        params string[] cachedTopicNames
+    )
+    {
+        if (stubPublishSuccess)
+        {
+            _sns.PublishAsync((PublishRequest)null!, AbortToken)
+                .ReturnsForAnyArgs(new PublishResponse { MessageId = "msg-123" });
+        }
+
+        var transport = new AmazonSnsBusTransport(
+            Substitute.For<ILogger<AmazonSnsBusTransport>>(),
+            options ?? _CreateOptions()
+        );
+        _SetField(transport, "_snsClient", _sns);
+
+        if (seedTopicCache)
+        {
+            var topicMap = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var topic in cachedTopicNames)
+            {
+                topicMap[topic] = $"{_ArnPrefix}{topic}";
+            }
+
+            // Also sets _topicArnMaps to prevent _FetchExistingTopicArns from overwriting the mock.
+            _SetField(transport, "_topicArnMaps", topicMap);
+        }
+
+        return transport;
+    }
+
+    private static TransportMessage _CreateMessage(
+        string name,
+        string? body = "test",
+        params (string Key, string? Value)[] extraHeaders
+    )
+    {
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = name };
+        foreach (var (key, value) in extraHeaders)
+        {
+            headers[key] = value;
+        }
+
+        return new TransportMessage(headers, body is null ? ReadOnlyMemory<byte>.Empty : Encoding.UTF8.GetBytes(body));
     }
 
     private static Dictionary<string, string?> _PublishedHeaders(IAmazonSimpleNotificationService snsClient)
@@ -48,36 +100,27 @@ public sealed class AmazonSnsBusTransportTests : TestBase
         return JsonSerializer.Deserialize<Dictionary<string, string?>>(bag.StringValue)!;
     }
 
+    private static void _SetField(AmazonSnsBusTransport transport, string name, object value)
+    {
+        typeof(AmazonSnsBusTransport)
+            .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
+            .SetValue(transport, value);
+    }
+
     [Fact]
     public async Task should_return_failed_result_without_sending_when_sending_after_dispose()
     {
-        var transport = new AmazonSnsBusTransport(Substitute.For<ILogger<AmazonSnsBusTransport>>(), _CreateOptions());
-        var client = Substitute.For<IAmazonSimpleNotificationService>();
-        _SetSnsClient(
-            transport,
-            client,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-orders"] = "arn:aws:sns:us-east-1:123456789:bus-orders",
-            }
-        );
+        var transport = _CreateTransport(stubPublishSuccess: false, cachedTopicNames: ["bus-orders"]);
         await transport.DisposeAsync();
 
         var result = await transport.SendAsync(
-            new TransportMessage(
-                new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    [Headers.MessageId] = "message-1",
-                    [Headers.MessageName] = "orders",
-                },
-                "payload"u8.ToArray()
-            ),
+            _CreateMessage("orders", "payload", (Headers.MessageId, "message-1")),
             AbortToken
         );
 
         result.Succeeded.Should().BeFalse();
         result.Exception.Should().BeOfType<ObjectDisposedException>();
-        await client.DidNotReceive().PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>());
+        await _sns.DidNotReceiveWithAnyArgs().PublishAsync((PublishRequest)null!, AbortToken);
     }
 
     [Theory]
@@ -85,126 +128,67 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [InlineData("order-42")]
     public async Task should_map_typed_affinity_to_native_sns_fifo_group(string? raw)
     {
-        await using var transport = new AmazonSnsBusTransport(
-            Substitute.For<ILogger<AmazonSnsBusTransport>>(),
-            _CreateOptions()
-        );
-        var client = Substitute.For<IAmazonSimpleNotificationService>();
-        _SetSnsClient(
-            transport,
-            client,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-orders.fifo"] = "arn:aws:sns:us-east-1:123456789:bus-orders.fifo",
-            }
-        );
-        client.PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>()).Returns(new PublishResponse());
-        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [Headers.MessageId] = "message-1",
-            [Headers.MessageName] = "orders.fifo",
-            [Headers.RoutingAffinityKey] = "order-42",
-        };
-        if (raw is not null)
-        {
-            headers[AwsMessagingHeaders.MessageGroupId] = raw;
-        }
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-orders.fifo"]);
+        (string Key, string? Value)[] extraHeaders = raw is not null
+            ?
+            [
+                (Headers.MessageId, "message-1"),
+                (Headers.RoutingAffinityKey, "order-42"),
+                (AwsMessagingHeaders.MessageGroupId, raw),
+            ]
+            : [(Headers.MessageId, "message-1"), (Headers.RoutingAffinityKey, "order-42")];
 
-        var result = await transport.SendAsync(new TransportMessage(headers, "payload"u8.ToArray()), AbortToken);
+        var result = await transport.SendAsync(_CreateMessage("orders.fifo", "payload", extraHeaders), AbortToken);
 
         result.Succeeded.Should().BeTrue();
-        await client
-            .Received(1)
-            .PublishAsync(Arg.Is<PublishRequest>(request => request.MessageGroupId == "order-42"), AbortToken);
+        await _sns.Received(1)
+            .PublishAsync(
+                Arg.Is<PublishRequest>(r => string.Equals(r.MessageGroupId, "order-42", StringComparison.Ordinal)),
+                AbortToken
+            );
     }
 
-    [Fact]
-    public async Task should_return_correct_broker_address()
+    [Theory]
+    [InlineData("us-east-1", "http://localhost:4566", "localhost:4566")]
+    [InlineData("us-east-1", null, "sns.us-east-1.amazonaws.com")]
+    [InlineData("cn-north-1", null, "sns.cn-north-1.amazonaws.com.cn")]
+    public async Task should_resolve_broker_address_from_service_url_or_region(
+        string regionSystemName,
+        string? serviceUrl,
+        string expectedEndpoint
+    )
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        var options = Options.Create(
+            new AmazonSqsMessagingOptions
+            {
+                Region = Amazon.RegionEndpoint.GetBySystemName(regionSystemName),
+                SqsServiceUrl = serviceUrl,
+                SnsServiceUrl = serviceUrl,
+            }
+        );
+        await using var transport = new AmazonSnsBusTransport(
+            Substitute.For<ILogger<AmazonSnsBusTransport>>(),
+            options
+        );
 
-        // when
-        var brokerAddress = transport.BrokerAddress;
-
-        // then
-        brokerAddress.Name.Should().Be("aws.sns");
-        brokerAddress.Endpoint.Should().Be("localhost:4566");
-    }
-
-    [Fact]
-    public async Task should_use_region_based_broker_endpoint_when_service_url_not_configured()
-    {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        var options = Options.Create(new AmazonSqsMessagingOptions { Region = Amazon.RegionEndpoint.USEast1 });
-        await using var transport = new AmazonSnsBusTransport(logger, options);
-
-        // when
-        var brokerAddress = transport.BrokerAddress;
-
-        // then
-        brokerAddress.Name.Should().Be("aws.sns");
-        brokerAddress.Endpoint.Should().Be("sns.us-east-1.amazonaws.com");
-    }
-
-    [Fact]
-    public async Task should_use_partition_dns_suffix_for_non_standard_regions()
-    {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        var options = Options.Create(new AmazonSqsMessagingOptions { Region = Amazon.RegionEndpoint.CNNorth1 });
-        await using var transport = new AmazonSnsBusTransport(logger, options);
-
-        // when
-        var brokerAddress = transport.BrokerAddress;
-
-        // then
-        brokerAddress.Name.Should().Be("aws.sns");
-        brokerAddress.Endpoint.Should().Be("sns.cn-north-1.amazonaws.com.cn");
+        transport.BrokerAddress.Name.Should().Be("aws.sns");
+        transport.BrokerAddress.Endpoint.Should().Be(expectedEndpoint);
     }
 
     [Fact]
     public async Task should_send_message_to_topic()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-TestEvent"]);
+        var message = _CreateMessage("TestEvent", """{"data": "test"}""", (Headers.MessageId, "test-id-123"));
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "TestEvent",
-                [Headers.MessageId] = "test-id-123",
-            },
-            body: """{"data": "test"}"""u8.ToArray()
-        );
-
-        // when
         var result = await transport.SendAsync(message, AbortToken);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await snsClient
-            .Received(1)
+        await _sns.Received(1)
             .PublishAsync(
                 Arg.Is<PublishRequest>(r =>
-                    r.TopicArn == "arn:aws:sns:us-east-1:123456789:bus-TestEvent" && r.Message == """{"data": "test"}"""
+                    string.Equals(r.TopicArn, $"{_ArnPrefix}bus-TestEvent", StringComparison.Ordinal)
+                    && string.Equals(r.Message, """{"data": "test"}""", StringComparison.Ordinal)
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -213,41 +197,17 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [Fact]
     public async Task should_publish_the_headers_as_one_bag_attribute()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-TestEvent"]);
+        var message = _CreateMessage(
+            "TestEvent",
+            extraHeaders: [(Headers.MessageId, "test-id-123"), ("custom-header", "custom-value")]
         );
 
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "TestEvent",
-                [Headers.MessageId] = "test-id-123",
-                ["custom-header"] = "custom-value",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
         var result = await transport.SendAsync(message, AbortToken);
 
-        // then
         result.Succeeded.Should().BeTrue();
         // One bag attribute, not one per header: raw delivery hands SNS attributes to SQS, which takes at most ten.
-        var headers = _PublishedHeaders(snsClient);
+        var headers = _PublishedHeaders(_sns);
         headers[Headers.MessageName].Should().Be("TestEvent");
         headers[Headers.MessageId].Should().Be("test-id-123");
         headers["custom-header"].Should().Be("custom-value");
@@ -256,90 +216,53 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [Fact]
     public async Task should_look_up_a_topic_provisioned_after_the_listing_instead_of_creating_it()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        // An empty topic map forces the lookup.
+        await using var transport = _CreateTransport();
+        _sns.FindTopicAsync("bus-NewTopic").Returns(new Topic { TopicArn = $"{_ArnPrefix}bus-NewTopic" });
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .FindTopicAsync("bus-NewTopic")
-            .Returns(new Topic { TopicArn = "arn:aws:sns:us-east-1:123456789:bus-NewTopic" });
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        var result = await transport.SendAsync(_CreateMessage("NewTopic"), AbortToken);
 
-        // An empty topic map forces the lookup
-        _SetSnsClient(transport, snsClient, []);
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "NewTopic" },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
         result.Succeeded.Should().BeTrue();
-        await snsClient.Received(1).FindTopicAsync("bus-NewTopic");
-        await snsClient.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(string)!, AbortToken);
-        await snsClient.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(CreateTopicRequest)!, AbortToken);
+        await _sns.Received(1).FindTopicAsync("bus-NewTopic");
+        await _sns.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(string)!, AbortToken);
+        await _sns.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(CreateTopicRequest)!, AbortToken);
     }
 
     [Fact]
     public async Task should_issue_one_lookup_per_topic_when_first_sends_are_concurrent()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        await using var transport = _CreateTransport();
 
         // The lookups stay pending until every send has started, so the sends overlap on each unlisted topic.
         var ordersFound = new TaskCompletionSource<Topic?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var invoicesFound = new TaskCompletionSource<Topic?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient.FindTopicAsync("bus-orders").Returns(ordersFound.Task);
-        snsClient.FindTopicAsync("bus-invoices").Returns(invoicesFound.Task);
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        _sns.FindTopicAsync("bus-orders").Returns(ordersFound.Task);
+        _sns.FindTopicAsync("bus-invoices").Returns(invoicesFound.Task);
 
-        _SetSnsClient(transport, snsClient, []);
-
-        // when
         var sends = Enumerable
             .Range(0, 20)
-            .Select(i =>
-                transport.SendAsync(
-                    new TransportMessage(
-                        new Dictionary<string, string?>(StringComparer.Ordinal)
-                        {
-                            [Headers.MessageName] = i % 2 == 0 ? "orders" : "invoices",
-                        },
-                        "test"u8.ToArray()
-                    ),
-                    AbortToken
-                )
-            )
+            .Select(i => transport.SendAsync(_CreateMessage(i % 2 == 0 ? "orders" : "invoices"), AbortToken))
             .ToArray();
 
-        ordersFound.SetResult(new Topic { TopicArn = "arn:aws:sns:us-east-1:123456789:bus-orders" });
-        invoicesFound.SetResult(new Topic { TopicArn = "arn:aws:sns:us-east-1:123456789:bus-invoices" });
+        ordersFound.SetResult(new Topic { TopicArn = $"{_ArnPrefix}bus-orders" });
+        invoicesFound.SetResult(new Topic { TopicArn = $"{_ArnPrefix}bus-invoices" });
         var results = await Task.WhenAll(sends);
 
-        // then
         results.Should().AllSatisfy(r => r.Succeeded.Should().BeTrue("the send failed with {0}", r.Exception));
-        await snsClient.Received(1).FindTopicAsync("bus-orders");
-        await snsClient.Received(1).FindTopicAsync("bus-invoices");
-        await snsClient
-            .Received(10)
+        await _sns.Received(1).FindTopicAsync("bus-orders");
+        await _sns.Received(1).FindTopicAsync("bus-invoices");
+        await _sns.Received(10)
             .PublishAsync(
-                Arg.Is<PublishRequest>(r => r.TopicArn == "arn:aws:sns:us-east-1:123456789:bus-orders"),
+                Arg.Is<PublishRequest>(r =>
+                    string.Equals(r.TopicArn, $"{_ArnPrefix}bus-orders", StringComparison.Ordinal)
+                ),
                 Arg.Any<CancellationToken>()
             );
-        await snsClient
-            .Received(10)
+        await _sns.Received(10)
             .PublishAsync(
-                Arg.Is<PublishRequest>(r => r.TopicArn == "arn:aws:sns:us-east-1:123456789:bus-invoices"),
+                Arg.Is<PublishRequest>(r =>
+                    string.Equals(r.TopicArn, $"{_ArnPrefix}bus-invoices", StringComparison.Ordinal)
+                ),
                 Arg.Any<CancellationToken>()
             );
     }
@@ -347,199 +270,66 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [Fact]
     public async Task should_retry_the_topic_lookup_on_the_next_send_after_a_failed_lookup()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .FindTopicAsync("bus-orders")
+        await using var transport = _CreateTransport();
+        _sns.FindTopicAsync("bus-orders")
             .Returns(
                 _ => Task.FromException<Topic?>(new AmazonSimpleNotificationServiceException("Throttled")),
-                _ => Task.FromResult<Topic?>(new Topic { TopicArn = "arn:aws:sns:us-east-1:123456789:bus-orders" })
+                _ => Task.FromResult<Topic?>(new Topic { TopicArn = $"{_ArnPrefix}bus-orders" })
             );
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        var message = _CreateMessage("orders");
 
-        _SetSnsClient(transport, snsClient, []);
-
-        var message = new TransportMessage(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "orders" },
-            "test"u8.ToArray()
-        );
-
-        // when
         var first = await transport.SendAsync(message, AbortToken);
         var second = await transport.SendAsync(message, AbortToken);
 
-        // then
         first.Succeeded.Should().BeFalse();
         first.Exception!.Message.Should().Contain("Throttled");
         second.Succeeded.Should().BeTrue("the send failed with {0}", second.Exception);
-        await snsClient.Received(2).FindTopicAsync("bus-orders");
-        await snsClient.Received(1).PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>());
+        await _sns.Received(2).FindTopicAsync("bus-orders");
+        await _sns.ReceivedWithAnyArgs(1).PublishAsync((PublishRequest)null!, AbortToken);
     }
 
-    [Fact]
-    public async Task should_publish_to_a_fifo_topic_with_fifo_metadata()
+    [Theory]
+    [InlineData(Headers.RoutingAffinityKey, "tenant-a", "tenant-a")]
+    [InlineData(Headers.ConsumerIdentity, "billing.invoice-projection", "default")]
+    [InlineData(AwsMessagingHeaders.MessageGroupId, "tenant-b", "tenant-b")]
+    public async Task should_resolve_fifo_message_group_and_deduplication_id(
+        string extraHeaderName,
+        string extraHeaderValue,
+        string expectedGroupId
+    )
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-        var expectedTopicName = AwsPhysicalAddress.BusTopic("", "order.created.fifo");
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [expectedTopicName] = $"arn:aws:sns:us-east-1:123456789:{expectedTopicName}",
-            }
+        var topicName = AwsPhysicalAddress.BusTopic("", "order.created.fifo");
+        await using var transport = _CreateTransport(cachedTopicNames: [topicName]);
+        var message = _CreateMessage(
+            "order.created.fifo",
+            extraHeaders: [(Headers.MessageId, "message-1"), (extraHeaderName, extraHeaderValue)]
         );
 
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "order.created.fifo",
-                [Headers.MessageId] = "message-1",
-                [Headers.RoutingAffinityKey] = "tenant-a",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
         var result = await transport.SendAsync(message, AbortToken);
 
-        // then
+        // Consumer identity is not an ordering key, so without an affinity or explicit group header it falls back to "default".
         result.Succeeded.Should().BeTrue();
-        await snsClient
-            .Received(1)
+        await _sns.Received(1)
             .PublishAsync(
-                Arg.Is<PublishRequest>(r => r.MessageGroupId == "tenant-a" && r.MessageDeduplicationId == "message-1"),
+                Arg.Is<PublishRequest>(r =>
+                    string.Equals(r.MessageGroupId, expectedGroupId, StringComparison.Ordinal)
+                    && string.Equals(r.MessageDeduplicationId, "message-1", StringComparison.Ordinal)
+                ),
                 Arg.Any<CancellationToken>()
             );
     }
 
     [Fact]
-    public async Task should_use_default_message_group_for_fifo_topic_without_affinity_key()
-    {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        var topicName = AwsPhysicalAddress.BusTopic("", "order.created.fifo");
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [topicName] = $"arn:aws:sns:us-east-1:123456789:{topicName}",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "order.created.fifo",
-                [Headers.MessageId] = "message-1",
-                [Headers.ConsumerIdentity] = "billing.invoice-projection",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then — a consumer identity header is not an ordering key
-        result.Succeeded.Should().BeTrue();
-        await snsClient
-            .Received(1)
-            .PublishAsync(Arg.Is<PublishRequest>(r => r.MessageGroupId == "default"), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task should_prefer_explicit_message_group_id_header_for_fifo_topic()
-    {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        var topicName = AwsPhysicalAddress.BusTopic("", "order.created.fifo");
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [topicName] = $"arn:aws:sns:us-east-1:123456789:{topicName}",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "order.created.fifo",
-                [Headers.MessageId] = "message-1",
-                [AwsMessagingHeaders.MessageGroupId] = "tenant-b",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
-        result.Succeeded.Should().BeTrue();
-        await snsClient
-            .Received(1)
-            .PublishAsync(Arg.Is<PublishRequest>(r => r.MessageGroupId == "tenant-b"), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
     public async Task should_handle_send_failure()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        await using var transport = _CreateTransport(stubPublishSuccess: false, cachedTopicNames: ["bus-TestEvent"]);
+        _sns.PublishAsync((PublishRequest)null!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Task.FromException<PublishResponse>(new AmazonSimpleNotificationServiceException("Network error"))
+            );
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonSimpleNotificationServiceException("Network error"));
+        var result = await transport.SendAsync(_CreateMessage("TestEvent"), AbortToken);
 
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "TestEvent" },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
         result.Succeeded.Should().BeFalse();
         result.Exception.Should().NotBeNull();
         result.Exception!.Message.Should().Contain("Network error");
@@ -548,176 +338,77 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [Fact]
     public async Task should_return_failed_when_the_lookup_finds_no_topic()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        // An empty topic map forces the lookup.
+        await using var transport = _CreateTransport(stubPublishSuccess: false);
+        _sns.FindTopicAsync(default!).ReturnsForAnyArgs((Topic?)null);
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient.FindTopicAsync(Arg.Any<string>()).Returns((Topic?)null);
+        var result = await transport.SendAsync(_CreateMessage("NonExistent"), AbortToken);
 
-        // An empty topic map forces the lookup
-        _SetSnsClient(transport, snsClient, []);
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "NonExistent" },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
         result.Succeeded.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_normalize_topic_name_for_aws()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
         var expectedTopicName = AwsPhysicalAddress.BusTopic("", "my.topic:name");
+        await using var transport = _CreateTransport();
+        _sns.FindTopicAsync(expectedTopicName).Returns(new Topic { TopicArn = $"{_ArnPrefix}{expectedTopicName}" });
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .FindTopicAsync(expectedTopicName)
-            .Returns(new Topic { TopicArn = $"arn:aws:sns:us-east-1:123456789:{expectedTopicName}" });
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        // Topic name with dots and colons should be normalized.
+        var result = await transport.SendAsync(_CreateMessage("my.topic:name"), AbortToken);
 
-        // An empty topic map forces the lookup
-        _SetSnsClient(transport, snsClient, []);
-
-        // Topic name with dots and colons should be normalized
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "my.topic:name",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
         result.Succeeded.Should().BeTrue();
         // Normalized characters retain a stable discriminator so distinct logical names remain distinct.
-        await snsClient.Received(1).FindTopicAsync(expectedTopicName);
+        await _sns.Received(1).FindTopicAsync(expectedTopicName);
     }
 
     [Fact]
     public async Task should_handle_empty_message_body()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-TestEvent"]);
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        var result = await transport.SendAsync(_CreateMessage("TestEvent", body: null), AbortToken);
 
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "TestEvent" },
-            body: ReadOnlyMemory<byte>.Empty
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then
         result.Succeeded.Should().BeTrue();
-        await snsClient
-            .Received(1)
-            .PublishAsync(Arg.Is<PublishRequest>(r => r.Message == string.Empty), Arg.Any<CancellationToken>());
+        await _sns.Received(1)
+            .PublishAsync(
+                Arg.Is<PublishRequest>(r => string.Equals(r.Message, string.Empty, StringComparison.Ordinal)),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
     public async Task should_cache_topic_arns_after_first_fetch()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-TestEvent"]);
+        var message = _CreateMessage("TestEvent");
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
-        );
-
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "TestEvent" },
-            body: "test"u8.ToArray()
-        );
-
-        // when - send multiple messages
         await transport.SendAsync(message, AbortToken);
         await transport.SendAsync(message, AbortToken);
         await transport.SendAsync(message, AbortToken);
 
-        // then - _topicArnMaps is pre-populated, so ListTopicsAsync should never be called
-        await snsClient.DidNotReceive().ListTopicsAsync(Arg.Any<ListTopicsRequest>(), Arg.Any<CancellationToken>());
-
-        // All three messages should be published successfully
-        await snsClient.Received(3).PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>());
+        // _topicArnMaps is pre-populated, so ListTopicsAsync should never be called.
+        await _sns.DidNotReceiveWithAnyArgs().ListTopicsAsync(default(ListTopicsRequest)!, AbortToken);
+        await _sns.ReceivedWithAnyArgs(3).PublishAsync((PublishRequest)null!, AbortToken);
     }
 
     [Fact]
     public async Task should_keep_null_header_values_in_the_bag()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
-
-        _SetSnsClient(
-            transport,
-            snsClient,
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["bus-TestEvent"] = "arn:aws:sns:us-east-1:123456789:bus-TestEvent",
-            }
+        await using var transport = _CreateTransport(cachedTopicNames: ["bus-TestEvent"]);
+        var message = _CreateMessage(
+            "TestEvent",
+            extraHeaders:
+            [
+                ("null-header", null), // Kept: the bag is lossless.
+                ("valid-header", "value"),
+            ]
         );
 
-        var message = new TransportMessage(
-            headers: new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageName] = "TestEvent",
-                ["null-header"] = null, // Kept: the bag is lossless
-                ["valid-header"] = "value",
-            },
-            body: "test"u8.ToArray()
-        );
-
-        // when
         var result = await transport.SendAsync(message, AbortToken);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        var headers = _PublishedHeaders(snsClient);
+        var headers = _PublishedHeaders(_sns);
         headers.Should().ContainKey("null-header").WhoseValue.Should().BeNull();
         headers["valid-header"].Should().Be("value");
     }
@@ -725,129 +416,59 @@ public sealed class AmazonSnsBusTransportTests : TestBase
     [Fact]
     public async Task should_dispose_resources()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
+        var transport = _CreateTransport(stubPublishSuccess: false);
 
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        _SetSnsClient(transport, snsClient);
-
-        // when
         await transport.DisposeAsync();
 
-        // then
-        snsClient.Received(1).Dispose();
+        _sns.Received(1).Dispose();
     }
 
     [Fact]
     public async Task should_fail_the_send_naming_resources_provision_when_the_topic_does_not_exist()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
+        await using var transport = _CreateTransport(seedTopicCache: false, stubPublishSuccess: false);
         // The SDK leaves Topics null when the listing has no topics.
-        snsClient
-            .ListTopicsAsync(Arg.Any<ListTopicsRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new ListTopicsResponse { Topics = null });
+        _sns.ListTopicsAsync(default(ListTopicsRequest)!, AbortToken)
+            .ReturnsForAnyArgs(new ListTopicsResponse { Topics = null });
 
-        _SetSnsClientWithoutTopicCache(transport, snsClient);
+        var result = await transport.SendAsync(_CreateMessage("orders"), AbortToken);
 
-        var message = new TransportMessage(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "orders" },
-            "test"u8.ToArray()
-        );
-
-        // when
-        var result = await transport.SendAsync(message, AbortToken);
-
-        // then - the publisher never creates the topic; the deploy step does
+        // The publisher never creates the topic; the deploy step does.
         result.Succeeded.Should().BeFalse();
         result.Exception!.Message.Should().Contain("bus-orders").And.Contain("resources provision");
-        await snsClient.DidNotReceive().CreateTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await snsClient.DidNotReceive().CreateTopicAsync(Arg.Any<CreateTopicRequest>(), Arg.Any<CancellationToken>());
-        await snsClient.DidNotReceive().PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>());
+        await _sns.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(string)!, AbortToken);
+        await _sns.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(CreateTopicRequest)!, AbortToken);
+        await _sns.DidNotReceiveWithAnyArgs().PublishAsync((PublishRequest)null!, AbortToken);
     }
 
     [Fact]
     public async Task should_list_topics_again_on_the_next_send_after_a_failed_listing()
     {
-        // given
-        var logger = Substitute.For<ILogger<AmazonSnsBusTransport>>();
-        await using var transport = new AmazonSnsBusTransport(logger, _CreateOptions());
-
-        var snsClient = Substitute.For<IAmazonSimpleNotificationService>();
-        snsClient
-            .ListTopicsAsync(Arg.Any<ListTopicsRequest>(), Arg.Any<CancellationToken>())
-            .Returns(
+        await using var transport = _CreateTransport(seedTopicCache: false);
+        _sns.ListTopicsAsync(default(ListTopicsRequest)!, AbortToken)
+            .ReturnsForAnyArgs(
                 _ => Task.FromException<ListTopicsResponse>(new AmazonSimpleNotificationServiceException("Throttled")),
                 _ =>
                     Task.FromResult(
-                        new ListTopicsResponse
-                        {
-                            Topics = [new Topic { TopicArn = "arn:aws:sns:us-east-1:123456789:bus-orders" }],
-                        }
+                        new ListTopicsResponse { Topics = [new Topic { TopicArn = $"{_ArnPrefix}bus-orders" }] }
                     )
             );
-        snsClient
-            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PublishResponse { MessageId = "msg-123" });
+        var message = _CreateMessage("orders");
 
-        _SetSnsClientWithoutTopicCache(transport, snsClient);
-
-        var message = new TransportMessage(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "orders" },
-            "test"u8.ToArray()
-        );
-
-        // when
         var first = await transport.SendAsync(message, AbortToken);
         var second = await transport.SendAsync(message, AbortToken);
 
-        // then - the second send uses the listed topic instead of a partial cache from the failed listing
+        // The second send uses the listed topic instead of a partial cache from the failed listing.
         first.Succeeded.Should().BeFalse();
         second.Succeeded.Should().BeTrue("the send failed with {0}", second.Exception);
-        await snsClient.Received(2).ListTopicsAsync(Arg.Any<ListTopicsRequest>(), Arg.Any<CancellationToken>());
-        await snsClient.DidNotReceive().CreateTopicAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await snsClient
-            .Received(1)
+        await _sns.ReceivedWithAnyArgs(2).ListTopicsAsync(default(ListTopicsRequest)!, AbortToken);
+        await _sns.DidNotReceiveWithAnyArgs().CreateTopicAsync(default(string)!, AbortToken);
+        await _sns.Received(1)
             .PublishAsync(
-                Arg.Is<PublishRequest>(r => r.TopicArn == "arn:aws:sns:us-east-1:123456789:bus-orders"),
+                Arg.Is<PublishRequest>(r =>
+                    string.Equals(r.TopicArn, $"{_ArnPrefix}bus-orders", StringComparison.Ordinal)
+                ),
                 Arg.Any<CancellationToken>()
             );
-    }
-
-    private static void _SetSnsClientWithoutTopicCache(
-        AmazonSnsBusTransport transport,
-        IAmazonSimpleNotificationService snsClient
-    )
-    {
-        typeof(AmazonSnsBusTransport)
-            .GetField("_snsClient", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
-            .SetValue(transport, snsClient);
-    }
-
-    private static void _SetSnsClient(
-        AmazonSnsBusTransport transport,
-        IAmazonSimpleNotificationService snsClient,
-        Dictionary<string, string>? topicArnMaps = null
-    )
-    {
-        var snsClientField = typeof(AmazonSnsBusTransport).GetField(
-            "_snsClient",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        );
-        snsClientField!.SetValue(transport, snsClient);
-
-        // Must also set _topicArnMaps to prevent _FetchExistingTopicArns from overwriting the mock
-        var topicArnMapsField = typeof(AmazonSnsBusTransport).GetField(
-            "_topicArnMaps",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        );
-        topicArnMapsField!.SetValue(
-            transport,
-            new ConcurrentDictionary<string, string>(topicArnMaps ?? [], StringComparer.Ordinal)
-        );
     }
 }
