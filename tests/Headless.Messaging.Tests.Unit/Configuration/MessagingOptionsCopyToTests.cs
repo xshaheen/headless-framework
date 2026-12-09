@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Linq.Expressions;
 using System.Reflection;
 using Headless.Messaging;
 using Headless.Testing.Tests;
@@ -131,6 +132,97 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         target.RequestReply.DefaultTimeout.Should().Be(TimeSpan.FromSeconds(11));
         target.RequestReply.IncludeExceptionDetailsInFaults.Should().BeTrue();
         target.RequestReply.MaxPendingRequests.Should().Be(64);
+
+        // then: every public settable property of every nested options object is carried, not only the ones named
+        // above. Each nested type copies by hand, so a property added without its line in that CopyTo would keep its
+        // default in the registered options while the setup callback's value is silently dropped.
+        var walkSource = new MessagingOptions();
+        foreach (var nested in _NestedOptionsProperties())
+        {
+            var options = nested.GetValue(walkSource)!;
+            foreach (var prop in _PublicMutableProperties(nested.PropertyType))
+            {
+                prop.SetValue(options, _OtherValue(prop.PropertyType, prop.GetValue(options)));
+            }
+        }
+
+        var walkTarget = new MessagingOptions();
+        _InvokeCopyTo(walkSource, walkTarget);
+
+        foreach (var nested in _NestedOptionsProperties())
+        {
+            var sourceOptions = nested.GetValue(walkSource);
+            var targetOptions = nested.GetValue(walkTarget);
+            foreach (var prop in _PublicMutableProperties(nested.PropertyType))
+            {
+                prop.GetValue(targetOptions)
+                    .Should()
+                    .Be(
+                        prop.GetValue(sourceOptions),
+                        $"'{nested.Name}.{prop.Name}' must be propagated by its CopyTo — drift detected"
+                    );
+            }
+        }
+    }
+
+    // The get-only options objects MessagingOptions owns and copies through their own CopyTo.
+    private static IEnumerable<PropertyInfo> _NestedOptionsProperties()
+    {
+        return typeof(MessagingOptions)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static p =>
+                (!p.CanWrite || p.SetMethod?.IsPublic != true)
+                && !p.PropertyType.IsValueType
+                && p.PropertyType.Assembly == typeof(MessagingOptions).Assembly
+            );
+    }
+
+    private static IEnumerable<PropertyInfo> _PublicMutableProperties(Type type)
+    {
+        return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static p => p is { CanWrite: true, SetMethod.IsPublic: true });
+    }
+
+    // A value of the property's type that differs from the current one, so a dropped copy cannot pass by chance.
+    private static object _OtherValue(Type type, object? current)
+    {
+        var valueType = Nullable.GetUnderlyingType(type) ?? type;
+
+        if (valueType == typeof(int))
+        {
+            return ((int?)current ?? 0) + 1;
+        }
+
+        if (valueType == typeof(double))
+        {
+            return ((double?)current ?? 0) + 0.01;
+        }
+
+        if (valueType == typeof(bool))
+        {
+            return !((bool?)current ?? false);
+        }
+
+        if (valueType == typeof(TimeSpan))
+        {
+            return ((TimeSpan?)current ?? TimeSpan.FromSeconds(1)) + TimeSpan.FromSeconds(1);
+        }
+
+        if (typeof(Delegate).IsAssignableFrom(valueType))
+        {
+            var invoke = valueType.GetMethod("Invoke")!;
+            var parameters = invoke.GetParameters().Select(static p => Expression.Parameter(p.ParameterType)).ToArray();
+            return Expression.Lambda(valueType, Expression.Default(invoke.ReturnType), parameters).Compile();
+        }
+
+        if (valueType.IsClass && valueType.GetConstructor(Type.EmptyTypes) is not null)
+        {
+            return Activator.CreateInstance(valueType)!;
+        }
+
+        throw new InvalidOperationException(
+            $"No distinct test value for a nested option of type {type}; add one to {nameof(_OtherValue)}."
+        );
     }
 
     [Fact]
