@@ -4,7 +4,6 @@ using System.Buffers;
 using System.Net.Mime;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Headless.Dashboard;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
@@ -124,8 +123,8 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
                 .Select(static pair => new KeyValuePair<string, StringValues>(pair.Key, pair.Value))
         );
 
-        // This node decides what its user may read and enforces it on the answer too, so a peer on an older build that
-        // ignores the payload header still never shows this node's user a payload.
+        // This node decides what its user may read and enforces it on the answer too, so a peer that ignores the payload
+        // header, as an older build under a forwarding policy does, still never shows this node's user a payload.
         var payload = await MessagingModuleApi.CanReadPayloadAsync(http).ConfigureAwait(false);
         var pathAndQuery = escaped + query.ToUriComponent();
         ForwardResponse response;
@@ -201,18 +200,24 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
         return new RelayedResult(response.Status, response.Body);
     }
 
-    /// <summary>Returns whether a relayed search body asks for a content search.</summary>
-    /// <remarks>A body that is not a search is relayed as it is, and the peer refuses it.</remarks>
+    /// <summary>
+    /// Returns whether a relayed search body may ask for a content search: it does, or it is not a search this node can
+    /// read. A body this node cannot read is refused rather than relayed, because a peer on another build may read it.
+    /// </summary>
     internal static bool SearchesContent(byte[] body)
     {
         try
         {
-            return JsonSerializer.Deserialize(body, MessagingDashboardJsonContext.Default.MessagingSearchRequest)
-                is { Content.Length: > 0 };
+            // The endpoint reads the body as a stream, which skips a byte order mark; reading the bytes would not.
+            return JsonSerializer.Deserialize(
+                body.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? body.AsSpan(Encoding.UTF8.Preamble.Length) : body,
+                MessagingDashboardJsonContext.Default.MessagingSearchRequest
+            )
+                is not { Content: null or "" };
         }
         catch (JsonException)
         {
-            return false;
+            return true;
         }
     }
 
@@ -222,37 +227,24 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
     /// </summary>
     internal static byte[]? WithholdPayload(byte[] body)
     {
-        JsonObject? detail;
+        MessagingMessageDetail? detail;
 
         try
         {
-            detail = JsonNode.Parse(body) as JsonObject;
+            // A peer on an older build serves no correlation id beside the headers; the detail reads it from them.
+            detail = JsonSerializer.Deserialize(body, MessagingDashboardJsonContext.Default.MessagingMessageDetail);
         }
         catch (JsonException)
         {
             return null;
         }
 
-        if (detail is null)
-        {
-            return null;
-        }
-
-        // A peer on an older build serves the correlation id only inside the headers.
-        var correlationId =
-            detail["correlationId"]?.GetValueKind() is JsonValueKind.String
-                ? detail["correlationId"]!.GetValue<string>()
-            : detail["headers"] is JsonObject headers
-            && headers[Messaging.Headers.CorrelationId]?.GetValueKind() is JsonValueKind.String
-                ? headers[Messaging.Headers.CorrelationId]!.GetValue<string>()
-            : null;
-
-        detail["headers"] = new JsonObject();
-        detail["content"] = string.Empty;
-        detail["correlationId"] = correlationId;
-        detail["payloadWithheld"] = true;
-
-        return JsonSerializer.SerializeToUtf8Bytes(detail);
+        return detail is null
+            ? null
+            : JsonSerializer.SerializeToUtf8Bytes(
+                detail.Withheld(),
+                MessagingDashboardJsonContext.Default.MessagingMessageDetail
+            );
     }
 
     // Only the detail route carries both a kind and an id.

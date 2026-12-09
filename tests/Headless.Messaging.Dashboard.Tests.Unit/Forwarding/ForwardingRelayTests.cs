@@ -157,7 +157,7 @@ public sealed class ForwardingRelayTests : TestBase
             _ =>
                 _Json(
                     HttpStatusCode.OK,
-                    """{"row":{},"headers":{"headless-corr-id":"corr-7","x-tenant":"t-1"},"content":"NATIONAL-ID-991","exceptionInfo":"boom"}"""
+                    $"{{\"row\":{_RowJson(id)},\"headers\":{{\"headless-corr-id\":\"corr-7\",\"x-tenant\":\"t-1\"}},\"content\":\"NATIONAL-ID-991\",\"exceptionInfo\":\"boom\"}}"
                 )
         );
 
@@ -207,6 +207,32 @@ public sealed class ForwardingRelayTests : TestBase
     }
 
     [Fact]
+    public async Task should_send_the_payload_permission_with_a_shell_payload_read_of_another_node_message()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ => _Json(HttpStatusCode.NotFound, "{}"));
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"/headless/api/payload?module={MessagingDashboardOptions.ModuleId}&kind=published&id={Uri.EscapeDataString(id)}",
+            ops,
+            AbortToken
+        );
+
+        // then: the shell admitted the operator, and node A told node B so
+        _network
+            .Calls.Should()
+            .ContainSingle(call => call.Uri.AbsolutePath.EndsWith("/peer/payload", StringComparison.Ordinal))
+            .Which.Payload.Should()
+            .Be(ForwardingProtocol.PayloadAllowed);
+    }
+
+    [Fact]
     public async Task should_refuse_a_relayed_content_search_from_a_viewer_and_call_no_node()
     {
         // given
@@ -234,7 +260,14 @@ public sealed class ForwardingRelayTests : TestBase
     {
         // when
         var kept = NodeRelayFilter.WithholdPayload(
-            Encoding.UTF8.GetBytes("""{"row":{},"headers":{"a":"b"},"content":"x","correlationId":"corr-9"}""")
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"a\":\"b\"}},\"content\":\"x\",\"correlationId\":\"corr-9\"}}"
+            )
+        );
+        var headerless = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"content\":\"x\"}}"
+            )
         );
         var notDetail = NodeRelayFilter.WithholdPayload(Encoding.UTF8.GetBytes("[1,2]"));
         var notJson = NodeRelayFilter.WithholdPayload(Encoding.UTF8.GetBytes("<html>"));
@@ -243,18 +276,48 @@ public sealed class ForwardingRelayTests : TestBase
         using var detail = JsonDocument.Parse(kept!);
         detail.RootElement.GetProperty("correlationId").GetString().Should().Be("corr-9");
         detail.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
+        detail.RootElement.GetProperty("content").GetString().Should().BeEmpty();
+        using var withoutHeaders = JsonDocument.Parse(headerless!);
+        withoutHeaders.RootElement.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
         notDetail.Should().BeNull();
         notJson.Should().BeNull();
     }
 
     [Theory]
     [InlineData("""{"content":"x"}""", true)]
+    [InlineData("\uFEFF{\"content\":\"x\"}", true)]
     [InlineData("""{"content":""}""", false)]
     [InlineData("""{"correlationId":"corr-1"}""", false)]
-    [InlineData("not json", false)]
-    public void should_read_whether_a_relayed_search_body_searches_content(string body, bool expected)
+    [InlineData("not json", true)]
+    public void should_read_whether_a_relayed_search_body_may_search_content(string body, bool expected)
     {
         NodeRelayFilter.SearchesContent(Encoding.UTF8.GetBytes(body)).Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_relayed_search_body_with_a_byte_order_mark_from_a_viewer_and_call_no_node()
+    {
+        // given: a body a stream reader reads as a content search, preceded by a UTF-8 byte order mark
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{_Api}/published/search?node=node-b", UriKind.Relative)
+        )
+        {
+            Content = new ByteArrayContent([.. Encoding.UTF8.Preamble, .. """{"content":"national"}"""u8]),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.TryAddWithoutValidation("Cookie", viewer);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _network.Calls.Should().BeEmpty();
     }
 
     [Theory]
@@ -515,6 +578,9 @@ public sealed class ForwardingRelayTests : TestBase
             options,
             moduleOptions: payloadPolicy is null ? null : module => module.PayloadPolicy = payloadPolicy
         );
+
+    private static string _RowJson(string id) =>
+        $"{{\"id\":\"{id}\",\"store\":\"primary\",\"storageId\":\"{id[^36..]}\"}}";
 
     private static HttpResponseMessage _Json(HttpStatusCode status, string json)
     {

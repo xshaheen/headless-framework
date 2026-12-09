@@ -72,7 +72,7 @@ A user must pass the view policy and `PayloadPolicy` to read payloads. For a use
 - **Operations.** A confirm whose filter has `content` answers `400` on `filter` with `Needs payload permission`, even for an operator, and a chunk of such an Operation answers `400` with the same reason.
 - **Payload reads.** `GET {base}/api/payload` for a message answers `403`.
 - **Session.** `GET {base}/api/auth/info` reports `canReadPayload: false` for the module.
-- **Other nodes.** The serving node decides and enforces the permission for every forwarded read, so a peer on an older build never shows the user a payload.
+- **Other nodes.** The serving node decides the permission and enforces it on every read it relays to another node. In key mode, upgrade every node together, because a node on an older build refuses a call that carries the payload permission.
 
 An empty `PayloadPolicy` uses the module's view policy, so every viewer reads payloads, as before. Basic, API key, and no-auth modes grant every permission, payloads included.
 

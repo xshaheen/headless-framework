@@ -14,9 +14,9 @@ namespace Headless.Dashboard;
 /// <remarks>
 /// The signed string is the version tag, the timestamp, the nonce, the method, the request target as sent (path and
 /// query, escaped), the hex SHA-256 of the body, and the hop, actor, and access headers, joined with <c>\n</c>. A call
-/// that carries the payload header appends its value as one more line; a call without it signs the same string an
-/// older node signs, so a rollout keeps working while the header can be neither added nor stripped in transit. None
-/// of those values can hold a raw line break, so two different calls never give the same string.
+/// that carries the payload header appends its value as one more line, so the header can be neither added nor stripped
+/// in transit. A call without it signs the string an older node signs; an older node refuses a call that carries it.
+/// None of those values can hold a raw line break, so two different calls never give the same string.
 /// </remarks>
 internal static class ForwardingSignature
 {

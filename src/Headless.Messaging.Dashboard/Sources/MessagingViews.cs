@@ -487,7 +487,8 @@ internal sealed record MessagingMessageDetail(
     /// The correlation id from the stored headers. It is served apart from them, because a user who may not read the
     /// headers may still search by it and open its trace.
     /// </summary>
-    public string? CorrelationId { get; init; } = Headers.GetValueOrDefault(Messaging.Headers.CorrelationId);
+    // A peer's answer read back without headers leaves them null, so the read is guarded.
+    public string? CorrelationId { get; init; } = Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId);
 
     /// <summary>Whether the headers and content were withheld from a user without the payload permission.</summary>
     public bool PayloadWithheld { get; init; }
@@ -500,7 +501,9 @@ internal sealed record MessagingMessageDetail(
         {
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
             Content = string.Empty,
-            CorrelationId = CorrelationId ?? Headers.GetValueOrDefault(Messaging.Headers.CorrelationId),
+            // Read back from a peer's JSON, an absent correlation id arrives as null rather than the headers' value, and
+            // a peer on an older build sends it only inside the headers.
+            CorrelationId = CorrelationId ?? Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId),
             PayloadWithheld = true,
         };
 }

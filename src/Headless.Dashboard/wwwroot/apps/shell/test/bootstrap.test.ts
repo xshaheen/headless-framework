@@ -50,6 +50,24 @@ describe('bootstrap', () => {
     expect(() => readBootstrapState(document)).toThrow(/does not hold the dashboard's page state/)
   })
 
+  it('reads each module’s payload permission, and a module the server sends without one as refused', () => {
+    // A module from a server that predates the payload permission carries no flag.
+    const older = Object.fromEntries(
+      Object.entries(moduleManifest('legacy')).filter(([key]) => key !== 'canReadPayload'),
+    )
+    const state = shellState([
+      moduleManifest('diag', { canReadPayload: true }),
+      moduleManifest('audit', { canReadPayload: false }),
+    ])
+    document.body.innerHTML = `<script type="application/json" id="${stateElementId}">${JSON.stringify({ ...state, modules: [...state.modules, older] })}</script>`
+
+    expect(readBootstrapState(document).modules.map((module) => [module.id, module.canReadPayload])).toEqual([
+      ['diag', true],
+      ['audit', false],
+      ['legacy', false],
+    ])
+  })
+
   it('reads each product with its sidebar, and refuses a sidebar entry without a route', () => {
     const state = shellState([moduleManifest('diag')])
     document.body.innerHTML = `<script type="application/json" id="${stateElementId}">${JSON.stringify(state)}</script>`

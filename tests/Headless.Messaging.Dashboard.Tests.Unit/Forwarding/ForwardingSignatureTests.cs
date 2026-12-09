@@ -95,6 +95,24 @@ public sealed class ForwardingSignatureTests : TestBase
         current.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task should_refuse_a_signed_peer_content_scope_that_carries_no_payload_permission()
+    {
+        // given: node A's operator may operate, but node A did not send the payload permission
+        await using var nodeB = await _StartBAsync(_Operate);
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = _Write(_Scope, """{"filter":{"status":"Failed","content":"national-id"}}""");
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadAsStringAsync(AbortToken);
+        problem.Should().Contain("Needs payload permission").And.NotContain("national-id");
+    }
+
     [Theory]
     [InlineData(false, HttpStatusCode.Forbidden)]
     [InlineData(true, HttpStatusCode.NotFound)]
