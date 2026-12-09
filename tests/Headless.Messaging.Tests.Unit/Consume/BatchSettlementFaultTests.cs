@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -133,6 +134,52 @@ public sealed class BatchSettlementFaultTests : TestBase
         failed.Retries.Should().Be(1);
         failed.NextRetryAt.Should().NotBeNull();
         failed.LockedUntil.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_a_failed_member_charged_once_when_its_durable_failure_write_lands_but_loses_its_reply()
+    {
+        // given: the handler fails m-2 under a policy with no immediate retries, and the failure write lands in the
+        // store before its reply is lost, so the executor sees a transient fault after m-2 was already charged
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.LoseStoreReply(StorageOperation.ChangeReceiveRetryStates, onCall: 2);
+        var startedAt = host.Clock.GetUtcNow();
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the follow-up write reached the store and was refused, so m-2 keeps the one charge and the delayed
+        // retry the landed write gave it, instead of being charged again or handed back as unspent
+        host.Storage.CallsFinished(StorageOperation.ChangeReceiveRetryStates).Should().Be(3);
+        var stored = await _RowsAsync(host);
+        var failed = _Row(stored, "m-2");
+        failed.Retries.Should().Be(1);
+        // The landed write's delayed retry, jittered; a hand-back would have made it due within about a second.
+        failed
+            .NextRetryAt.Should()
+            .BeCloseTo(startedAt + _RetryDelay, _RetryDelay * FailurePolicyDefinition.JitterFraction);
+        failed.LockedUntil.Should().BeNull();
+        _states.Of(rows[1]).Should().BeEmpty();
+
+        // then: the consumed members hold the one success the first write gave them
+        foreach (var id in new[] { "m-1", "m-3" })
+        {
+            var consumed = _Row(stored, id);
+            consumed.StatusName.Should().Be(StatusName.Succeeded);
+            consumed.Retries.Should().Be(0);
+            consumed.LockedUntil.Should().BeNull();
+        }
+
+        _states.Of(rows[0]).Should().Equal(StatusName.Succeeded);
+        _states.Of(rows[2]).Should().Equal(StatusName.Succeeded);
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
     }
 
     [Fact]

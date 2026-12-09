@@ -1,15 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Processor;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Tests.Guarantees;
 using Tests.Toxiproxy;
 
@@ -18,6 +21,8 @@ namespace Tests;
 /// <summary>Verifies EF retries cannot replay a reserved inbox attempt against real relational storage.</summary>
 public abstract class TransactionalInboxRetryConformanceTests : TestBase
 {
+    private const string _BatchFlushMessageName = "tests.inbox-batch-flush";
+
     protected abstract void ConfigureContext(DbContextOptionsBuilder options);
 
     protected abstract void ConfigureStorage(MessagingSetupBuilder setup);
@@ -669,6 +674,72 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         renewedUntil.Should().HaveCount(3).And.OnlyContain(until => _Near(until, afterRenew + TimeSpan.FromMinutes(7)));
     }
 
+    [Fact]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_hand_a_batch_back_uncharged_while_its_writes_fail_to_flush_and_charge_it_past_the_pre_entry_bound()
+    {
+        // given: the batch handler's writes fail to flush with a transient fault on every pass, and a charged attempt
+        // waits for its delayed retry. The hand-backs allowed before the attempt is charged are the host's resolved
+        // bound, so the test walks it to its end.
+        var flushFault = new TransientFlushFault();
+        var state = new BatchFlushState();
+        await using var provider = await _BuildBatchExecutorProviderAsync(flushFault, state);
+        var bound = provider.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy.MaxPreEntryFailures;
+        bound.Should().BePositive("a bound of zero charges the first pass and leaves no hand-back to prove");
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var descriptor = _BatchDescriptor(provider);
+        var ids = new List<Guid>();
+        var rows = new List<MediumMessage>();
+        for (var i = 0; i < 3; i++)
+        {
+            var id = Guid.NewGuid();
+            var admission = await _AdmitBatchMemberAsync(storage, descriptor, id);
+            admission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+            ids.Add(id);
+            rows.Add(admission.Message);
+        }
+
+        for (var pass = 1; pass <= bound; pass++)
+        {
+            // when: the handler runs, and the runner's flush of its writes fails
+            await _ExecuteBatchAsync(provider, descriptor, rows);
+
+            // then: the attempt went back unspent, counted toward the bound, with no row left leased
+            state.Entries.Should().Be(pass);
+            flushFault
+                .Faults.Should()
+                .Be(pass, "every pass must reach the runner's flush, or this test proves nothing");
+            foreach (var id in ids)
+            {
+                var stored = await _StoredBatchMemberAsync(storage, descriptor, id);
+                stored.Retries.Should().Be(0, "a handed-back attempt charges no row");
+                stored.PreEntryFailures.Should().Be(pass);
+                stored.NextRetryAt.Should().NotBeNull();
+                stored.Lease.State.Should().NotBe(RowLeaseState.Active);
+            }
+
+            await _AssertNoEffectsAsync(provider, ids);
+        }
+
+        // when: the fault is still there on the pass after the bound
+        await _ExecuteBatchAsync(provider, descriptor, rows);
+
+        // then: the attempt is charged, so the rows move toward their retry budget, and none of the handler's writes
+        // ever committed
+        state.Entries.Should().Be(bound + 1);
+        flushFault.Faults.Should().Be(bound + 1);
+        foreach (var id in ids)
+        {
+            var stored = await _StoredBatchMemberAsync(storage, descriptor, id);
+            stored.Retries.Should().Be(1);
+            stored.PreEntryFailures.Should().Be(bound);
+            stored.NextRetryAt.Should().NotBeNull();
+            stored.Lease.State.Should().NotBe(RowLeaseState.Active);
+        }
+
+        await _AssertNoEffectsAsync(provider, ids);
+    }
+
     // Far tighter than the node's ten-minute skew, and loose enough for container start-up and a slow runner.
     private static bool _Near(DateTimeOffset actual, DateTimeOffset expected) =>
         (actual - expected).Duration() < TimeSpan.FromMinutes(1);
@@ -697,6 +768,115 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             .Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
 
         return provider;
+    }
+
+    // A host that runs the real batch executor over the EF runner, whose flush of the handler's writes goes through
+    // the fault.
+    private async Task<ServiceProvider> _BuildBatchExecutorProviderAsync(
+        TransientFlushFault flushFault,
+        BatchFlushState state
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(state);
+        services.AddDbContext<InboxRetryDbContext>(options =>
+        {
+            ConfigureContext(options);
+            options.AddInterceptors(flushFault);
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            ConfigureStorage(setup);
+            setup.Options.CommandTimeout = TimeSpan.FromSeconds(5);
+            setup.DefaultFailurePolicy(policy => policy.Delayed(1, TimeSpan.FromHours(1), TimeSpan.FromHours(1)));
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<InboxRetryBatchMessage>(_BatchFlushMessageName);
+            messaging.AddModule<InboxRetryBatchModule>();
+        });
+
+        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        await using var setupScope = provider.CreateAsyncScope();
+        await setupScope
+            .ServiceProvider.GetRequiredService<InboxRetryDbContext>()
+            .Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
+
+        return provider;
+    }
+
+    private static ConsumerExecutorDescriptor _BatchDescriptor(IServiceProvider provider) =>
+        provider
+            .GetRequiredService<MethodMatcherCache>()
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(static descriptors => descriptors)
+            .Single();
+
+    private static ValueTask<InboxAdmissionResult> _AdmitBatchMemberAsync(
+        IDataStorage storage,
+        ConsumerExecutorDescriptor descriptor,
+        Guid id
+    )
+    {
+        return storage.AdmitReceivedMessageAsync(
+            descriptor.MessageName,
+            descriptor.ConsumerIdentity!,
+            descriptor.MessageContractVersion!,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = new Message(
+                    new Dictionary<string, string?>(StringComparer.Ordinal)
+                    {
+                        [Headers.MessageId] = id.ToString(),
+                        [Headers.MessageName] = descriptor.MessageName,
+                        [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
+                    },
+                    new InboxRetryBatchMessage(id)
+                ),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            cancellationToken: AbortToken
+        );
+    }
+
+    // A redelivery of a row still in flight is a read: it reports the stored counters, the lease, and the due time.
+    private static async Task<MediumMessage> _StoredBatchMemberAsync(
+        IDataStorage storage,
+        ConsumerExecutorDescriptor descriptor,
+        Guid id
+    )
+    {
+        var duplicate = await _AdmitBatchMemberAsync(storage, descriptor, id);
+        duplicate.Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
+        return duplicate.Message;
+    }
+
+    private static async Task _ExecuteBatchAsync(
+        ServiceProvider provider,
+        ConsumerExecutorDescriptor descriptor,
+        List<MediumMessage> rows
+    )
+    {
+        await provider
+            .GetRequiredService<IConsumeBatchExecutor>()
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                AbortToken
+            );
+    }
+
+    private static async Task _AssertNoEffectsAsync(ServiceProvider provider, List<Guid> ids)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+        (await db.Effects.CountAsync(effect => ids.Contains(effect.Id), AbortToken))
+            .Should()
+            .Be(0, "the handler's writes never flushed, so none may commit");
     }
 
     private static async Task<List<MediumMessage>> _AdmitBatchAsync(IDataStorage storage, string name, int count)
@@ -989,5 +1169,74 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         : IExecutionStrategyFactory
     {
         public IExecutionStrategy Create() => new OneShotRetryExecutionStrategy(dependencies);
+    }
+
+    /// <summary>A fault the database reports as transient, as a dropped connection mid-flush is.</summary>
+    public sealed class TransientFlushException()
+        : DbException("Injected transient fault while flushing the handler's writes.")
+    {
+        public override bool IsTransient => true;
+    }
+
+    /// <summary>Fails every save of the context, which is how the EF runner flushes a handler's buffered writes.</summary>
+    private sealed class TransientFlushFault : SaveChangesInterceptor
+    {
+        private int _faults;
+
+        public int Faults => Volatile.Read(ref _faults);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _faults);
+            throw new TransientFlushException();
+        }
+    }
+
+    public sealed record InboxRetryBatchMessage(Guid Id);
+
+    /// <summary>How many times the batch handler was entered.</summary>
+    public sealed class BatchFlushState
+    {
+        private int _entries;
+
+        public int Entries => Volatile.Read(ref _entries);
+
+        public void RecordEntry() => Interlocked.Increment(ref _entries);
+    }
+
+    public sealed class InboxRetryBatchModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusBatchConsumer<InboxRetryBatchConsumer, InboxRetryBatchMessage>(
+                $"{_BatchFlushMessageName}.consumer",
+                everyInstance: false,
+                static (services, context, cancellationToken) =>
+                    ActivatorUtilities
+                        .CreateInstance<InboxRetryBatchConsumer>(services)
+                        .ConsumeAsync((ConsumeBatchContext<InboxRetryBatchMessage>)context, cancellationToken)
+            );
+    }
+
+    /// <summary>
+    /// Buffers one effect per member in the attempt's context and returns, leaving the runner to flush the writes.
+    /// </summary>
+    public sealed class InboxRetryBatchConsumer(InboxRetryDbContext db, BatchFlushState state)
+        : IConsumeBatch<InboxRetryBatchMessage>
+    {
+        public async ValueTask ConsumeAsync(
+            ConsumeBatchContext<InboxRetryBatchMessage> context,
+            CancellationToken cancellationToken
+        )
+        {
+            state.RecordEntry();
+            foreach (var member in context.Messages)
+            {
+                await db.Effects.AddAsync(new InboxRetryEffect { Id = member.Message.Id }, cancellationToken);
+            }
+        }
     }
 }
