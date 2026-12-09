@@ -65,4 +65,12 @@ public sealed class HeadlessApiDefaultsOptions
 
     /// <summary>Whether to add a no-cache header when the response did not set cache headers.</summary>
     public bool SetNoCacheWhenMissingCacheHeaders { get; set; } = true;
+
+    /// <summary>
+    /// Whether to add <c>X-Content-Type-Options: nosniff</c>, <c>Referrer-Policy: strict-origin-when-cross-origin</c>,
+    /// and <c>X-Frame-Options: SAMEORIGIN</c> to every response, in every environment. A header the response already
+    /// carries keeps its value. No <c>Content-Security-Policy</c> is added, because any default policy would break a
+    /// dashboard or API reference page served from the same host.
+    /// </summary>
+    public bool UseSecurityHeaders { get; set; } = true;
 }
