@@ -3,9 +3,9 @@
 using System.Runtime.CompilerServices;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Headless.Blobs.Aws;
 using Headless.Blobs.CloudflareR2;
 using Headless.Blobs.CloudflareR2.Internal;
+using Headless.Blobs.S3;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.IO;
@@ -107,9 +107,9 @@ public static class SetupCloudflareR2Blob
     {
         services.TryAddSingleton(TimeProvider.System);
 
-        // R2-safe behavior bound per-instance (named AwsBlobStorageOptions) so coexisting AWS stores are
+        // R2-safe behavior bound per-instance (named S3BlobStorageOptions) so coexisting AWS stores are
         // never affected by R2's forced defaults.
-        services.Configure<AwsBlobStorageOptions>(name, _ApplyR2ForcedDefaults);
+        services.Configure<S3BlobStorageOptions>(name, _ApplyR2ForcedDefaults);
 
         services.TryAddKeyedSingleton<R2ClientHolder>(
             name,
@@ -145,7 +145,7 @@ public static class SetupCloudflareR2Blob
         return services;
     }
 
-    private static AwsBlobStorage _CreateR2Storage(
+    private static S3BlobStorage _CreateR2Storage(
         IServiceProvider serviceProvider,
         IAmazonS3 s3Client,
         R2BlobStorageOptions r2Options
@@ -153,9 +153,9 @@ public static class SetupCloudflareR2Blob
     {
         var mimeTypeProvider = serviceProvider.GetRequiredService<IMimeTypeProvider>();
         var timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
-        var logger = serviceProvider.GetService<ILogger<AwsBlobStorage>>() ?? NullLogger<AwsBlobStorage>.Instance;
+        var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
 
-        var awsOptions = new AwsBlobStorageOptions
+        var awsOptions = new S3BlobStorageOptions
         {
             CacheControl = r2Options.CacheControl,
             PublicContainerBaseUrls = new Dictionary<string, string>(
@@ -168,12 +168,12 @@ public static class SetupCloudflareR2Blob
         var wrappedOptions = Options.Create(awsOptions);
 
         return awsOptions.PublicContainerBaseUrls.Count > 0
-            ? new AwsPublicUrlBlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, _Normalizer, logger)
+            ? new S3PublicUrlBlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, _Normalizer, logger)
             {
                 OwnsClient = false,
                 SupportsSourcePreconditions = false,
             }
-            : new AwsBlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, _Normalizer, logger)
+            : new S3BlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, _Normalizer, logger)
             {
                 OwnsClient = false,
                 SupportsSourcePreconditions = false,
@@ -270,7 +270,7 @@ public static class SetupCloudflareR2Blob
             .ConfigureAwait(false);
     }
 
-    private static void _ApplyR2ForcedDefaults(AwsBlobStorageOptions options)
+    private static void _ApplyR2ForcedDefaults(S3BlobStorageOptions options)
     {
         // R2 has no ACLs and rejects chunked/payload signing.
         options.CannedAcl = null;

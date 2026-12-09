@@ -537,23 +537,23 @@
           "Headless.Serializer.Json": "[1.0.0, )"
         }
       },
-      "headless.blobs.aws": {
-        "type": "Project",
-        "dependencies": {
-          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.4, )",
-          "AWSSDK.S3": "[4.1.4, )",
-          "Headless.Blobs": "[1.0.0, )",
-          "Headless.Blobs.Abstractions": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )"
-        }
-      },
       "headless.blobs.cloudflarer2": {
         "type": "Project",
         "dependencies": {
           "AWSSDK.S3": "[4.1.4, )",
           "Headless.Blobs": "[1.0.0, )",
           "Headless.Blobs.Abstractions": "[1.0.0, )",
-          "Headless.Blobs.Aws": "[1.0.0, )",
+          "Headless.Blobs.S3": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
+      "headless.blobs.s3": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.4, )",
+          "AWSSDK.S3": "[4.1.4, )",
+          "Headless.Blobs": "[1.0.0, )",
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )"
         }
       },
