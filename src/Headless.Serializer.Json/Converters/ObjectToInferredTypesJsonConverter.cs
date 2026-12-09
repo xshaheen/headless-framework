@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
+
 namespace Headless.Serializer.Converters;
 
 /// <summary>
@@ -56,6 +58,35 @@ public sealed class ObjectToInferredTypesJsonConverter : JsonConverter<object?>
             return;
         }
 
-        JsonSerializer.Serialize(writer, value, value.GetType(), options);
+        // Writing as object, rather than as value.GetType(), keeps System.Text.Json's polymorphic dispatch: a value whose
+        // runtime type a [JsonDerivedType] base lists is written with its type discriminator, so a reader of the base can
+        // tell the subtype apart. The options must not carry this converter, or the write would come straight back here.
+        JsonSerializer.Serialize<object>(writer, value, _WithoutInferredTypes(options));
+    }
+
+    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> _NativeObjectOptions =
+    [];
+
+    private static JsonSerializerOptions _WithoutInferredTypes(JsonSerializerOptions options)
+    {
+        return _NativeObjectOptions.GetValue(
+            options,
+            static source =>
+            {
+                var native = new JsonSerializerOptions(source);
+
+                for (var i = native.Converters.Count - 1; i >= 0; i--)
+                {
+                    if (native.Converters[i] is ObjectToInferredTypesJsonConverter)
+                    {
+                        native.Converters.RemoveAt(i);
+                    }
+                }
+
+                native.MakeReadOnly(populateMissingResolver: true);
+
+                return native;
+            }
+        );
     }
 }
