@@ -52,9 +52,9 @@ updates:
     directories:
       - "/demo/Headless.Messaging.Dashboard.Jwt.Demo"
       - "/demo/Headless.Messaging.Redis.SqlServer.Demo"
-      - "/tests/Headless.Blobs.Aws.Tests.Integration"
       - "/tests/Headless.Blobs.Azure.Tests.Integration"
       - "/tests/Headless.Blobs.Redis.Tests.Integration"
+      - "/tests/Headless.Blobs.S3.Tests.Integration"
       - "/tests/Headless.Blobs.SshNet.Tests.Integration"
       - "/tests/Headless.DistributedLocks.Redis.Tests.Integration"
       - "/tests/Headless.Tus.Azure.Tests.Integration/TestSetup"

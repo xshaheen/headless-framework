@@ -20,7 +20,7 @@ Headless tenancy keeps one canonical tenant id ambient for the current async flo
 | `Headless.EntityFramework` | Tenant query filters, `.EntityFramework(ef => ef.GuardTenantWrites().GuardTenantReads())`. |
 | `Headless.Messaging`, `Headless.Jobs` | `.Messaging(...)` and `.Jobs(...)`: capture the tenant when a message is published or a job is scheduled, restore it around the handler, and optionally require one. |
 | `Headless.Blobs.MultiTenancy` | `.Blobs(blobs => blobs.ScopeByTenant())`: tenant-scoped blob paths. |
-| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseS3`, `UseAzure`, and `UseFileSystem` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
+| `Headless.Tus` | `.Tus(tus => tus.ScopeByTenant())`: every resumable upload needs a tenant, and the `UseCloudflareR2`, `UseS3`, `UseAzure`, and `UseFileSystem` stores keep each tenant's uploads under their own path. See [TUS tenant scoping](tus.md#tenant-scoping). |
 | `Headless.Permissions` | Scopes permission grant cache keys by tenant with no setup. |
 
 Pick how HTTP requests get their tenant:

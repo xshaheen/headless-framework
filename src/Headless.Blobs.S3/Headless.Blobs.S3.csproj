@@ -1,0 +1,22 @@
+﻿<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Amazon S3 and S3-compatible integration for Headless blob storage.</Description>
+    <PackageTags>headless;blobs;s3;aws;dotnet</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Blobs.S3.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Blobs.S3.Tests.Integration" />
+    <!-- CloudflareR2 reuses the internal S3BlobStorage engine; its tests construct it directly. -->
+    <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2" />
+    <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Integration" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.Extensions.NETCore.Setup" />
+    <PackageReference Include="AWSSDK.S3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Blobs\Headless.Blobs.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+  </ItemGroup>
+</Project>

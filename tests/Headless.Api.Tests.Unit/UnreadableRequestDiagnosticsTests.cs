@@ -1,0 +1,85 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Api;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Http;
+
+namespace Tests;
+
+public sealed class UnreadableRequestDiagnosticsTests : TestBase
+{
+    [Fact]
+    public void should_suppress_an_unreadable_request_even_when_the_app_asks_to_record_every_exception()
+    {
+        // given - the app's own callback records everything, and the app's error page answered the request
+        var options = _PostConfigure(new ExceptionHandlerOptions { SuppressDiagnosticsCallback = static _ => false });
+
+        // when
+        var suppressed = options.SuppressDiagnosticsCallback!(
+            _Context(
+                new BadHttpRequestException("bad form", StatusCodes.Status400BadRequest),
+                ExceptionHandledType.ExceptionHandlingPath
+            )
+        );
+
+        // then
+        suppressed.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_defer_to_the_app_callback_for_any_other_exception(bool appDecision)
+    {
+        // given
+        var options = _PostConfigure(new ExceptionHandlerOptions { SuppressDiagnosticsCallback = _ => appDecision });
+
+        // when
+        var suppressed = options.SuppressDiagnosticsCallback!(
+            _Context(new InvalidOperationException("server fault"), ExceptionHandledType.ExceptionHandlerService)
+        );
+
+        // then
+        suppressed.Should().Be(appDecision);
+    }
+
+    [Theory]
+    [InlineData(ExceptionHandledType.ExceptionHandlerService, true)]
+    [InlineData(ExceptionHandledType.ExceptionHandlingPath, false)]
+    [InlineData(ExceptionHandledType.Unhandled, false)]
+    public void should_keep_asp_net_core_default_for_any_other_exception_when_the_app_sets_no_callback(
+        ExceptionHandledType handledBy,
+        bool expected
+    )
+    {
+        // given - ASP.NET Core suppresses only what an IExceptionHandler handled
+        var options = _PostConfigure(new ExceptionHandlerOptions());
+
+        // when
+        var suppressed = options.SuppressDiagnosticsCallback!(
+            _Context(new InvalidOperationException("server fault"), handledBy)
+        );
+
+        // then
+        suppressed.Should().Be(expected);
+    }
+
+    private static ExceptionHandlerOptions _PostConfigure(ExceptionHandlerOptions options)
+    {
+        new UnreadableRequestDiagnostics().PostConfigure(name: null, options);
+        return options;
+    }
+
+    private static ExceptionHandlerSuppressDiagnosticsContext _Context(
+        Exception exception,
+        ExceptionHandledType handledBy
+    ) =>
+        new()
+        {
+            HttpContext = new DefaultHttpContext(),
+            Exception = exception,
+            ExceptionHandledBy = handledBy,
+        };
+}

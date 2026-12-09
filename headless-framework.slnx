@@ -56,6 +56,7 @@
     <Folder Name="/Blobs.Tus/">
         <Project Path="demo\Headless.Tus.Demo\Headless.Tus.Demo.csproj" />
         <Project Path="src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />
+        <Project Path="src\Headless.Tus.CloudflareR2\Headless.Tus.CloudflareR2.csproj" />
         <Project Path="src\Headless.Tus.DistributedLocks\Headless.Tus.DistributedLocks.csproj" />
         <Project Path="src\Headless.Tus.FileSystem\Headless.Tus.FileSystem.csproj" />
         <Project Path="src\Headless.Tus.S3\Headless.Tus.S3.csproj" />
@@ -70,21 +71,19 @@
     </Folder>
     <Folder Name="/Blobs/">
         <Project Path="src\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
-        <Project Path="src\Headless.Blobs.Aws\Headless.Blobs.Aws.csproj" />
         <Project Path="src\Headless.Blobs.Azure\Headless.Blobs.Azure.csproj" />
         <Project Path="src\Headless.Blobs.CloudflareR2\Headless.Blobs.CloudflareR2.csproj" />
         <Project Path="src\Headless.Blobs\Headless.Blobs.csproj" />
         <Project Path="src\Headless.Blobs.FileSystem\Headless.Blobs.FileSystem.csproj" />
         <Project Path="src\Headless.Blobs.MultiTenancy\Headless.Blobs.MultiTenancy.csproj" />
         <Project Path="src\Headless.Blobs.Redis\Headless.Blobs.Redis.csproj" />
+        <Project Path="src\Headless.Blobs.S3\Headless.Blobs.S3.csproj" />
         <Project Path="src\Headless.Blobs.SignedUrlEndpoint\Headless.Blobs.SignedUrlEndpoint.csproj" />
         <Project Path="src\Headless.Blobs.SshNet\Headless.Blobs.SshNet.csproj" />
     </Folder>
     <Folder Name="/Blobs/Tests/">
         <Project Path="benchmarks/Headless.Blobs.Benchmarks/Headless.Blobs.Benchmarks.csproj" />
         <Project Path="tests\Headless.Blobs.Abstractions.Tests.Unit\Headless.Blobs.Abstractions.Tests.Unit.csproj" />
-        <Project Path="tests\Headless.Blobs.Aws.Tests.Integration\Headless.Blobs.Aws.Tests.Integration.csproj" />
-        <Project Path="tests\Headless.Blobs.Aws.Tests.Unit\Headless.Blobs.Aws.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Blobs.Azure.Tests.Integration\Headless.Blobs.Azure.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Blobs.Azure.Tests.Unit\Headless.Blobs.Azure.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Blobs.CloudflareR2.Tests.Integration\Headless.Blobs.CloudflareR2.Tests.Integration.csproj" />
@@ -96,6 +95,8 @@
         <Project Path="tests\Headless.Blobs.MultiTenancy.Tests.Unit\Headless.Blobs.MultiTenancy.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Blobs.Redis.Tests.Integration\Headless.Blobs.Redis.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Blobs.Redis.Tests.Unit\Headless.Blobs.Redis.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Blobs.S3.Tests.Integration\Headless.Blobs.S3.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Blobs.S3.Tests.Unit\Headless.Blobs.S3.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Blobs.SignedUrlEndpoint.Tests.Unit\Headless.Blobs.SignedUrlEndpoint.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Blobs.SshNet.Tests.Integration\Headless.Blobs.SshNet.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Blobs.SshNet.Tests.Unit\Headless.Blobs.SshNet.Tests.Unit.csproj" />

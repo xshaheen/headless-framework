@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -461,6 +462,11 @@ public static class SetupApi
         if (options.UseExceptionHandler)
         {
             _UseExceptionHandler(app, options);
+
+            // A Minimal API binding failure must reach the handler: a bare 400 hides a form over its limits. Only now can
+            // it be thrown safely, since without this middleware it reaches the server, which closes the connection.
+            // ASP.NET Core reads the option at the first Map* call, after this one.
+            app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = true;
         }
 
         if (options.UseHttpsRedirection && enforceHttps)
@@ -557,7 +563,17 @@ public static class SetupApi
         }
         else
         {
-            app.UseExceptionHandler(options.ExceptionHandlerPath, options.CreateScopeForErrors);
+            // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
+            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
+            app.UseExceptionHandler(
+                new ExceptionHandlerOptions
+                {
+                    ExceptionHandlingPath = new PathString(options.ExceptionHandlerPath),
+                    CreateScopeForErrors = options.CreateScopeForErrors,
+                    SuppressDiagnosticsCallback = configured.SuppressDiagnosticsCallback,
+                }
+            );
         }
     }
 

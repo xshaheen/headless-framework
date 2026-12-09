@@ -49,7 +49,7 @@ public sealed class MultiProviderIsolationTests : TestBase
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseFileSystem(options => options.BaseDirectoryPath = defaultDir); // default, non-presigned
-            blobs.AddNamed("s3", instance => instance.UseAws(options => { }, _DummyAwsOptions()));
+            blobs.AddNamed("s3", instance => instance.UseS3(options => { }, _DummyAwsOptions()));
             blobs.AddNamed(
                 "azure",
                 instance => instance.UseAzure(setupAction: options => { }, clientFactory: _ => _DummyAzureClient())
