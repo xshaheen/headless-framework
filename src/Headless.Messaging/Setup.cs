@@ -241,6 +241,7 @@ public static class SetupMessaging
 
         // Warning: IPublishMessageSender need to inject at extension project.
         services.TryAddSingleton<ISubscribeExecutor, SubscribeExecutor>();
+        services.TryAddSingleton<IConsumeBatchExecutor, UnavailableConsumeBatchExecutor>();
 
         // One limiter per rate-limited consumer identity, shared by its deliveries and disposed with the host.
         services.TryAddSingleton<ConsumerRateLimiters>();

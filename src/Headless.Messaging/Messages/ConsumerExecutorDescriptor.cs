@@ -119,6 +119,18 @@ public sealed class ConsumerExecutorDescriptor
     internal bool IsBatch => BatchDispatch is not null;
 
     /// <summary>
+    /// The most messages one batch of this consumer holds. Read only for a batch consumer; every descriptor of one
+    /// consumer identity carries the same value.
+    /// </summary>
+    internal int BatchMaxSize { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxSize;
+
+    /// <summary>
+    /// The longest a batch of this consumer waits for more messages, measured from its first message. Read only for a
+    /// batch consumer; every descriptor of one consumer identity carries the same value.
+    /// </summary>
+    internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
+
+    /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements
     /// the hook; <see langword="null"/> for any other consumer and for a runtime subscription.
     /// </summary>
