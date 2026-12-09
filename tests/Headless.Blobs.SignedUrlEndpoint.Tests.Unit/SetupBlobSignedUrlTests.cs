@@ -1,11 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Blobs;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
@@ -164,5 +166,50 @@ public sealed class SetupBlobSignedUrlTests : TestBase
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*UseSignedUrlEndpoint*");
+    }
+
+    [Fact]
+    public async Task should_preserve_public_url_capability_when_wrapping_non_presigning_store_and_tenancy()
+    {
+        // given — non-presigning store with IPublicUrlBlobStorage, plus a plain store without it
+        var publicInner = Substitute.For<IBlobStorage, IPublicUrlBlobStorage>();
+        var plainInner = Substitute.For<IBlobStorage>();
+        var expected = new Uri("https://cdn.example.com/assets/acme/hero.png");
+        ((IPublicUrlBlobStorage)publicInner)
+            .GetPublicUrl(new BlobLocation("assets", "acme/hero.png"))
+            .Returns(expected);
+
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddHeadlessBlobs(setup =>
+        {
+            setup.RegisterDefaultProvider(s => s.AddSingleton(publicInner));
+            setup.AddNamed(
+                "plain",
+                instance => instance.RegisterProvider(s => s.AddKeyedSingleton("plain", plainInner))
+            );
+            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
+        });
+        builder.AddHeadlessTenancy(tenancy => tenancy.Blobs(b => b.ScopeByTenant()));
+        builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var defaultStorage = provider.GetRequiredService<IBlobStorage>();
+        var plainStorage = provider.GetRequiredKeyedService<IBlobStorage>("plain");
+        var tenant = provider.GetRequiredService<ICurrentTenant>();
+
+        // then — SignedUrlEndpoint adds IPresignedUrlBlobStorage while keeping IPublicUrlBlobStorage honest
+        defaultStorage.Should().BeAssignableTo<IPresignedUrlBlobStorage>();
+        defaultStorage.Should().BeAssignableTo<IPublicUrlBlobStorage>();
+        plainStorage.Should().BeAssignableTo<IPresignedUrlBlobStorage>();
+        plainStorage.Should().NotBeAssignableTo<IPublicUrlBlobStorage>();
+
+        Uri? actual;
+
+        using (tenant.Change("acme"))
+        {
+            actual = ((IPublicUrlBlobStorage)defaultStorage).GetPublicUrl(new BlobLocation("assets", "hero.png"));
+        }
+
+        actual.Should().Be(expected);
     }
 }

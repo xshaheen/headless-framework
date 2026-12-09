@@ -78,6 +78,14 @@ public abstract class BlobStorageTestsBase : TestBase
     #region List / Round-trip
 
     [Fact]
+    public virtual async Task default_storage_without_public_base_urls_does_not_expose_public_url_capability()
+    {
+        await using var storage = GetStorage();
+
+        storage.Should().NotBeAssignableTo<IPublicUrlBlobStorage>();
+    }
+
+    [Fact]
     public virtual async Task can_get_empty_file_list_on_missing_directory()
     {
         await using var storage = GetStorage();

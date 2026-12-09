@@ -244,7 +244,7 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
 /// <see cref="TenantScopedBlobStorage"/> over a store that can presign, so <c>storage is IPresignedUrlBlobStorage</c>
 /// keeps answering the same way once the store is scoped.
 /// </summary>
-internal sealed class TenantScopedPresignedBlobStorage(IBlobStorage inner, TenantBlobScope scope)
+internal class TenantScopedPresignedBlobStorage(IBlobStorage inner, TenantBlobScope scope)
     : TenantScopedBlobStorage(inner, scope),
         IPresignedUrlBlobStorage
 {
@@ -270,6 +270,38 @@ internal sealed class TenantScopedPresignedBlobStorage(IBlobStorage inner, Tenan
     )
     {
         return PresignedInner.GetPresignedUploadUrlAsync(Scope.Apply(location), expiry, constraints, cancellationToken);
+    }
+}
+
+/// <summary>
+/// <see cref="TenantScopedBlobStorage"/> over a store that exposes public URLs (without presign), preserving
+/// <c>storage is IPublicUrlBlobStorage</c> honestly once the store is scoped.
+/// </summary>
+internal sealed class TenantScopedPublicUrlBlobStorage(IBlobStorage inner, TenantBlobScope scope)
+    : TenantScopedBlobStorage(inner, scope),
+        IPublicUrlBlobStorage
+{
+    private IPublicUrlBlobStorage PublicUrlInner => (IPublicUrlBlobStorage)Inner;
+
+    public Uri? GetPublicUrl(BlobLocation location)
+    {
+        return PublicUrlInner.GetPublicUrl(Scope.Apply(location));
+    }
+}
+
+/// <summary>
+/// <see cref="TenantScopedPresignedBlobStorage"/> over a store that exposes both presigned and public URLs,
+/// preserving both <c>storage is IPresignedUrlBlobStorage</c> and <c>storage is IPublicUrlBlobStorage</c>.
+/// </summary>
+internal sealed class TenantScopedPresignedPublicUrlBlobStorage(IBlobStorage inner, TenantBlobScope scope)
+    : TenantScopedPresignedBlobStorage(inner, scope),
+        IPublicUrlBlobStorage
+{
+    private IPublicUrlBlobStorage PublicUrlInner => (IPublicUrlBlobStorage)Inner;
+
+    public Uri? GetPublicUrl(BlobLocation location)
+    {
+        return PublicUrlInner.GetPublicUrl(Scope.Apply(location));
     }
 }
 

@@ -40,6 +40,19 @@ public sealed class S3CompatibleBlobStorageOptions
 
     /// <summary>Maximum degree of parallelism for bulk operations. Default is 10.</summary>
     public int MaxBulkParallelism { get; set; } = 10;
+
+    /// <summary>
+    /// <c>Cache-Control</c> header applied to uploaded objects. Defaults to
+    /// <c>must-revalidate, max-age=7776000</c> (90 days). Set to <see langword="null"/> or empty to omit the header.
+    /// </summary>
+    public string? CacheControl { get; set; } = "must-revalidate, max-age=7776000";
+
+    /// <summary>
+    /// Maps container names to absolute HTTPS public base URLs. When non-empty, the resolved
+    /// <see cref="IBlobStorage"/> also implements <see cref="IPublicUrlBlobStorage"/>; unmapped containers return
+    /// <see langword="null"/> from <see cref="IPublicUrlBlobStorage.GetPublicUrl"/>.
+    /// </summary>
+    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 internal sealed class S3CompatibleBlobStorageOptionsValidator : AbstractValidator<S3CompatibleBlobStorageOptions>
@@ -62,6 +75,7 @@ internal sealed class S3CompatibleBlobStorageOptionsValidator : AbstractValidato
         RuleFor(x => x.SecretAccessKey).NotEmpty();
         RuleFor(x => x.AuthenticationRegion).NotEmpty();
         RuleFor(x => x.MaxBulkParallelism).GreaterThan(0);
+        RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(new AwsBlobNamingNormalizer());
     }
 
     private static string? _TryGetScheme(string? url)
