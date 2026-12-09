@@ -146,6 +146,35 @@ public sealed class VaryByAcceptLanguageTests : TestBase
     }
 
     [Fact]
+    public async Task should_cache_one_response_per_language_when_response_caching_fronts_a_response_cache_action()
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                application.UseResponseCaching();
+                application.MapControllers();
+            },
+            services => services.AddResponseCaching()
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var arabic = await _GetAsync(client, "/vary-mvc/cached", "ar");
+        using var english = await _GetAsync(client, "/vary-mvc/cached", "en");
+        using var arabicAgain = await _GetAsync(client, "/vary-mvc/cached", "ar");
+
+        // then
+        (await english.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Be("en");
+        (await arabicAgain.Content.ReadAsStringAsync(AbortToken)).Should().Be("ar");
+        // An Age header marks a cache hit, so the cache was in play and still kept the languages apart.
+        arabicAgain.Headers.Age.Should().NotBeNull();
+        _Count(english, HeaderNames.AcceptLanguage).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_add_accept_language_to_every_action_when_map_controllers_opts_in()
     {
         // given
@@ -241,6 +270,14 @@ public sealed class VaryByAcceptLanguageController : ControllerBase
     {
         Response.Headers.Vary = HeaderNames.Origin;
         return Ok(new { Value = "test" });
+    }
+
+    [HttpGet("cached")]
+    [ResponseCache(Duration = 60)]
+    [VaryByAcceptLanguage]
+    public IActionResult Cached()
+    {
+        return Content(Request.Headers.AcceptLanguage.ToString());
     }
 
     [HttpGet("plain")]
