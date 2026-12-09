@@ -141,6 +141,9 @@ internal static class EdgeCacheDirectives
         });
     }
 
+    /// <summary>Whether <paramref name="headerValue"/> already carries a non-shareable cache directive.</summary>
+    public static bool IsRestrictiveHeaderValue(StringValues headerValue) => _ForbidsSharing(headerValue);
+
     private static bool _ForbidsSharing(StringValues cacheControl)
     {
         foreach (var value in cacheControl)

@@ -127,6 +127,52 @@ public sealed class CloudflareEdgeCacheTests : TestBase
 
         _Header(cached, CloudflareHeaders.CloudflareCdnCacheControl).Should().Be("no-store");
         _Header(cached, CloudflareHeaders.CacheTag).Should().BeNull();
+        _Header(tagged, CloudflareHeaders.CloudflareCdnCacheControl).Should().Be("no-store");
+        _Header(tagged, CloudflareHeaders.CacheTag).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_suppress_edge_cache_and_tags_when_inner_middleware_adds_set_cookie_on_starting()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareProxy());
+
+        await using var app = builder.Build();
+        app.UseCloudflareProxy();
+        // Session-style middleware: registers its OnStarting callback after CloudflareProxyMiddleware, so its
+        // callback runs after the endpoint's edge-cache callback but before CloudflareProxyMiddleware's guard.
+        app.Use(
+            (context, next) =>
+            {
+                context.Response.OnStarting(
+                    static state =>
+                    {
+                        ((HttpContext)state).Response.Cookies.Append("sid", "secret");
+                        return Task.CompletedTask;
+                    },
+                    context
+                );
+
+                return next(context);
+            }
+        );
+        app.MapGet("/cached", () => "ok")
+            .WithCdnCacheControl(_OneMinute)
+            .WithCloudflareCacheControl(_OneMinute)
+            .WithCloudflareCacheTags("t1");
+        app.MapGet("/tagged", () => "ok").WithCloudflareCacheTags("t1");
+        await app.StartAsync(AbortToken);
+
+        var client = app.GetTestClient();
+        using var cached = await client.GetAsync("/cached", AbortToken);
+        using var tagged = await client.GetAsync("/tagged", AbortToken);
+
+        _Header(cached, CloudflareHeaders.CloudflareCdnCacheControl).Should().Be("no-store");
+        _Header(cached, CdnCacheControlOptions.HeaderName).Should().Be("no-store");
+        _Header(cached, CloudflareHeaders.CacheTag).Should().BeNull();
+        _Header(tagged, CloudflareHeaders.CloudflareCdnCacheControl).Should().Be("no-store");
         _Header(tagged, CloudflareHeaders.CacheTag).Should().BeNull();
     }
 

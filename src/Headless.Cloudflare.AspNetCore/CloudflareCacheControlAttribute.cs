@@ -12,9 +12,11 @@ namespace Headless.Cloudflare;
 /// reads.
 /// </summary>
 /// <remarks>
-/// An action's attribute wins over its controller's, and either wins over a <c>WithCloudflareCacheControl()</c> or
-/// <c>WithNoCloudflareCache()</c> convention on <c>MapControllers()</c>. A call to <c>SetCloudflareCacheControl()</c>
-/// or <c>SetNoCloudflareCache()</c> during the request wins over all of them. The header follows the same rules as
+/// Applies to MVC controllers and actions; for Minimal API endpoints and route groups, use
+/// <c>WithCloudflareCacheControl()</c> or <c>WithNoCloudflareCache()</c>. An action's attribute wins over its
+/// controller's, and either wins over a <c>WithCloudflareCacheControl()</c> or <c>WithNoCloudflareCache()</c>
+/// convention on <c>MapControllers()</c>. A call to <c>SetCloudflareCacheControl()</c> or
+/// <c>SetNoCloudflareCache()</c> during the request wins over all of them. The header follows the same rules as
 /// <see cref="CdnCacheControlOptions"/>.
 /// </remarks>
 /// <param name="maxAgeSeconds">How long Cloudflare may serve the response, in seconds.</param>
@@ -71,9 +73,10 @@ public sealed class CloudflareCacheControlAttribute(int maxAgeSeconds)
 }
 
 /// <summary>
-/// Tells Cloudflare never to store the decorated controller's or action's responses, with
+/// Tells Cloudflare never to store the decorated MVC controller's or action's responses, with
 /// <c>Cloudflare-CDN-Cache-Control: no-store</c>, over a cached controller or a <c>WithCloudflareCacheControl()</c>
-/// convention on <c>MapControllers()</c>.
+/// convention on <c>MapControllers()</c>. For Minimal API endpoints and route groups, use
+/// <c>WithNoCloudflareCache()</c>.
 /// </summary>
 [PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]

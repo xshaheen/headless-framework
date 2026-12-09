@@ -122,13 +122,23 @@ internal static class CloudflareEdgeCache
                 return Task.CompletedTask;
             }
 
-            var cacheability = options?.ToHeaderValue() is not null
-                ? EdgeCacheDirectives.Write(context, CloudflareHeaders.CloudflareCdnCacheControl, options)
+            var hasOptions = options?.ToHeaderValue() is not null;
+            var cacheability = hasOptions
+                ? EdgeCacheDirectives.Write(context, CloudflareHeaders.CloudflareCdnCacheControl, options!)
                 : EdgeCacheDirectives.Evaluate(context, options?.AllowAuthenticated ?? false);
 
-            if (tags.Count > 0 && cacheability is EdgeCacheability.Shareable)
+            if (tags.Count > 0)
             {
-                headers[CloudflareHeaders.CacheTag] = tags.ToHeaderValue();
+                if (cacheability is EdgeCacheability.Shareable)
+                {
+                    headers[CloudflareHeaders.CacheTag] = tags.ToHeaderValue();
+                }
+                else if (cacheability is EdgeCacheability.Personal && !hasOptions)
+                {
+                    // A tags-only endpoint relies on a Cloudflare Cache Rule for TTL; writing no-store stops that rule
+                    // from sharing a personal response.
+                    headers[CloudflareHeaders.CloudflareCdnCacheControl] = EdgeCacheDirectives.NoStore;
+                }
             }
 
             return Task.CompletedTask;

@@ -144,12 +144,21 @@ internal sealed class CloudflareProxyOptionsValidator : AbstractValidator<Cloudf
             .WithMessage($"An origin secret must be at least {MinSecretBytes} UTF-8 bytes.");
 
         RuleForEach(x => x.ExcludedPaths)
-            .Must(path => path is ['/', _, ..])
-            .WithMessage("An excluded path must start with '/' and must not be '/' alone.");
+            .Must(_IsValidExcludedPath)
+            .WithMessage(
+                "An excluded path must start with '/', must not be '/' alone or end with '/', and must not contain '//', whitespace, '?', or '#'."
+            );
 
         _NetworkRules(RuleForEach(x => x.AdditionalTrustedProxies));
         _NetworkRules(RuleForEach(x => x.BypassNetworks));
     }
+
+    private static bool _IsValidExcludedPath(string? path) =>
+        path is ['/', _, ..]
+        && !path.EndsWith('/')
+        && !path.Contains("//", StringComparison.Ordinal)
+        && path.IndexOfAny(['?', '#']) < 0
+        && !path.Any(char.IsWhiteSpace);
 
     private static void _NetworkRules(IRuleBuilderInitialCollection<CloudflareProxyOptions, string> rule)
     {

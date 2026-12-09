@@ -146,6 +146,53 @@ public sealed class CloudflareProxySetupTests : TestBase
         ((IApplicationBuilder)app).Properties.Should().NotContainKey(HeadlessApiPipelineKeys.CloudflareProxyApplied);
     }
 
+    [Fact]
+    public async Task should_refuse_startup_when_aspnetcore_forwarded_headers_is_enabled_without_origin_secrets()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true" }
+        );
+        builder.Services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareProxy());
+
+        await using var app = builder.Build();
+        app.UseCloudflareProxy();
+        app.Run(static _ => Task.CompletedTask);
+
+        var start = () => app.StartAsync(AbortToken);
+
+        await start
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*ASPNETCORE_FORWARDEDHEADERS_ENABLED*");
+    }
+
+    [Fact]
+    public async Task should_allow_aspnetcore_forwarded_headers_when_origin_secrets_are_configured()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"] = "true" }
+        );
+        builder.Services.AddHeadlessCloudflare(cloudflare =>
+            cloudflare.UseCloudflareProxy(options =>
+            {
+                options.OriginSecretHeader = "X-Origin-Secret";
+                options.OriginSecrets = [new('s', 32)];
+            })
+        );
+
+        await using var app = builder.Build();
+        app.UseCloudflareProxy();
+        app.Run(static _ => Task.CompletedTask);
+
+        await app.StartAsync(AbortToken);
+    }
+
     private static ServiceProvider _Build(Action<HeadlessCloudflareSetupBuilder> configure)
     {
         var services = new ServiceCollection();

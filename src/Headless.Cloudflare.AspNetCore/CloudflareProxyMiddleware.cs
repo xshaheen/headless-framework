@@ -8,6 +8,7 @@ using System.Text.Json;
 using Headless.Api;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -36,7 +37,8 @@ internal sealed class CloudflareProxyMiddleware
         RequestDelegate next,
         ICloudflareIpRangeProvider ranges,
         IOptions<CloudflareProxyOptions> options,
-        ILogger<CloudflareProxyMiddleware> logger
+        ILogger<CloudflareProxyMiddleware> logger,
+        IConfiguration? configuration = null
     )
     {
         _next = next;
@@ -51,12 +53,31 @@ internal sealed class CloudflareProxyMiddleware
         [
             .. _options.OriginSecrets.Select(static secret => SHA256.HashData(Encoding.UTF8.GetBytes(secret))),
         ];
+
+        if (
+            string.Equals(
+                configuration?["ASPNETCORE_FORWARDEDHEADERS_ENABLED"],
+                "true",
+                StringComparison.OrdinalIgnoreCase
+            )
+            && _secretHashes.Length == 0
+        )
+        {
+            throw new InvalidOperationException(
+                "ASPNETCORE_FORWARDEDHEADERS_ENABLED is true while CloudflareProxyOptions.OriginSecrets is empty. "
+                    + "ASP.NET Core's startup forwarded-headers filter runs before UseCloudflareProxy() with cleared "
+                    + "KnownProxies, letting a direct client spoof a Cloudflare edge address through X-Forwarded-For. "
+                    + "Unset ASPNETCORE_FORWARDEDHEADERS_ENABLED or configure OriginSecretHeader and OriginSecrets."
+            );
+        }
     }
 
     public Task InvokeAsync(HttpContext context)
     {
         var peer = _Unwrap(context.Connection.RemoteIpAddress);
-        var verified = peer is not null && _IsTrustedPeer(peer) && _HasValidSecret(context.Request.Headers);
+        var trustedPeer = peer is not null && _IsTrustedPeer(peer);
+        var validSecret = trustedPeer && _HasValidSecret(context.Request.Headers);
+        var verified = trustedPeer && validSecret;
 
         if (_options.OriginSecretHeader is { } secretHeader)
         {
@@ -64,9 +85,18 @@ internal sealed class CloudflareProxyMiddleware
             context.Request.Headers.Remove(secretHeader);
         }
 
+        if (trustedPeer && !validSecret && _logger.IsEnabled(LogLevel.Warning))
+        {
+            _logger.LogOriginSecretRejected(
+                peer!.ToString(),
+                LogSanitizer.Sanitize(context.Request.Path.Value, _MaxForwardedValueLength) ?? string.Empty
+            );
+        }
+
         if (verified)
         {
             context.Features.Set<ICloudflareRequestFeature>(_Apply(context));
+            _RegisterSetCookieGuard(context);
 
             return _next(context);
         }
@@ -79,7 +109,7 @@ internal sealed class CloudflareProxyMiddleware
             && !(peer is not null && _InAny(_bypassNetworks, peer))
         )
         {
-            if (_logger.IsEnabled(LogLevel.Information))
+            if (!trustedPeer && _logger.IsEnabled(LogLevel.Information))
             {
                 _logger.LogUnverifiedRequestRejected(
                     peer?.ToString() ?? "unknown",
@@ -90,6 +120,8 @@ internal sealed class CloudflareProxyMiddleware
 
             return _RejectAsync(context);
         }
+
+        _RegisterSetCookieGuard(context);
 
         return _next(context);
     }
@@ -152,7 +184,8 @@ internal sealed class CloudflareProxyMiddleware
             context.Request.Scheme = scheme;
         }
 
-        var (rayId, colo) = _SplitRay(_Single(headers, CloudflareHeaders.Ray));
+        var sanitizedRay = LogSanitizer.Sanitize(_Single(headers, CloudflareHeaders.Ray), 64);
+        var (rayId, colo) = _SplitRay(sanitizedRay);
         var country = _Single(headers, CloudflareHeaders.IpCountry);
 
         if (Activity.Current is { } activity && rayId is not null)
@@ -240,15 +273,10 @@ internal sealed class CloudflareProxyMiddleware
             : null;
     }
 
-    private static string? _ParseScheme(IHeaderDictionary headers)
-    {
-        if (_Single(headers, CloudflareHeaders.Visitor) is { } visitor)
-        {
-            return _NormalizeScheme(_ReadVisitorScheme(visitor));
-        }
-
-        return _NormalizeScheme(_Single(headers, "X-Forwarded-Proto"));
-    }
+    private static string? _ParseScheme(IHeaderDictionary headers) =>
+        _Single(headers, CloudflareHeaders.Visitor) is { } visitor
+            ? _NormalizeScheme(_ReadVisitorScheme(visitor))
+            : null;
 
     private static string? _NormalizeScheme(string? scheme)
     {
@@ -297,6 +325,47 @@ internal sealed class CloudflareProxyMiddleware
         return dash <= 0 || dash == ray.Length - 1 ? (ray, null) : (ray[..dash], ray[(dash + 1)..]);
     }
 
+    // Registered first (outermost middleware), so this OnStarting callback runs last and catches any Set-Cookie
+    // added by inner middleware (such as session) during Response.OnStarting.
+    private static void _RegisterSetCookieGuard(HttpContext context) =>
+        context.Response.OnStarting(static state => _GuardSetCookieHeaders((HttpContext)state), context);
+
+    private static Task _GuardSetCookieHeaders(HttpContext context)
+    {
+        var headers = context.Response.Headers;
+
+        if (headers.SetCookie.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (
+            headers.TryGetValue(CloudflareHeaders.CloudflareCdnCacheControl, out var cfCdn)
+            && !EdgeCacheDirectives.IsRestrictiveHeaderValue(cfCdn)
+        )
+        {
+            headers[CloudflareHeaders.CloudflareCdnCacheControl] = EdgeCacheDirectives.NoStore;
+        }
+
+        if (
+            headers.Remove(CloudflareHeaders.CacheTag)
+            && !headers.ContainsKey(CloudflareHeaders.CloudflareCdnCacheControl)
+        )
+        {
+            headers[CloudflareHeaders.CloudflareCdnCacheControl] = EdgeCacheDirectives.NoStore;
+        }
+
+        if (
+            headers.TryGetValue(CdnCacheControlOptions.HeaderName, out var cdn)
+            && !EdgeCacheDirectives.IsRestrictiveHeaderValue(cdn)
+        )
+        {
+            headers[CdnCacheControlOptions.HeaderName] = EdgeCacheDirectives.NoStore;
+        }
+
+        return Task.CompletedTask;
+    }
+
     private static double? _ParseDouble(string? value) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var result)
         && double.IsFinite(result)
@@ -315,4 +384,13 @@ internal static partial class CloudflareProxyLoggerExtensions
         Message = "[Cloudflare] Rejected a request to {Path} from {PeerAddress}: it did not come through Cloudflare"
     )]
     internal static partial void LogUnverifiedRequestRejected(this ILogger logger, string peerAddress, string path);
+
+    [LoggerMessage(
+        EventId = 2,
+        EventName = "CloudflareOriginSecretRejected",
+        // Warning: a trusted Cloudflare edge arrived with a missing or mismatched secret, usually a broken secret rotation.
+        Level = LogLevel.Warning,
+        Message = "[Cloudflare] Rejected origin secret on {Path} from trusted peer {PeerAddress}: header missing or did not match any configured secret"
+    )]
+    internal static partial void LogOriginSecretRejected(this ILogger logger, string peerAddress, string path);
 }

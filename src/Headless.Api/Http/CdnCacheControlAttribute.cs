@@ -10,10 +10,11 @@ namespace Headless.Api;
 /// <paramref name="maxAgeSeconds"/>, through the RFC 9213 <c>CDN-Cache-Control</c> header.
 /// </summary>
 /// <remarks>
-/// An action's attribute wins over its controller's, and either wins over a <c>WithCdnCacheControl()</c> or
-/// <c>WithNoCdnCache()</c> convention on <c>MapControllers()</c>. A call to <c>SetCdnCacheControl()</c> or
-/// <c>SetNoCdnCache()</c> during the request wins over all of them. See <see cref="CdnCacheControlOptions"/> for when
-/// the header is written.
+/// Applies to MVC controllers and actions; for Minimal API endpoints and route groups, use
+/// <c>WithCdnCacheControl()</c> or <c>WithNoCdnCache()</c>. An action's attribute wins over its controller's, and
+/// either wins over a <c>WithCdnCacheControl()</c> or <c>WithNoCdnCache()</c> convention on <c>MapControllers()</c>.
+/// A call to <c>SetCdnCacheControl()</c> or <c>SetNoCdnCache()</c> during the request wins over all of them. See
+/// <see cref="CdnCacheControlOptions"/> for when the header is written.
 /// </remarks>
 /// <param name="maxAgeSeconds">How long the CDN may serve the response, in seconds.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAgeSeconds"/> is negative.</exception>
@@ -66,8 +67,9 @@ public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICd
 }
 
 /// <summary>
-/// Tells CDNs never to store the decorated controller's or action's responses, with <c>CDN-Cache-Control: no-store</c>,
-/// over a cached controller or a <c>WithCdnCacheControl()</c> convention on <c>MapControllers()</c>.
+/// Tells CDNs never to store the decorated MVC controller's or action's responses, with
+/// <c>CDN-Cache-Control: no-store</c>, over a cached controller or a <c>WithCdnCacheControl()</c> convention on
+/// <c>MapControllers()</c>. For Minimal API endpoints and route groups, use <c>WithNoCdnCache()</c>.
 /// </summary>
 [PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]

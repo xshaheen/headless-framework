@@ -271,6 +271,38 @@ public sealed class CdnCacheControlTests : TestBase
     }
 
     [Fact]
+    public async Task should_replace_cdn_lifetime_with_no_store_when_inner_middleware_adds_set_cookie_on_starting()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+
+        await using var app = builder.Build();
+        app.UseNoCacheWhenMissingCacheHeaders();
+        app.Use(
+            (context, next) =>
+            {
+                context.Response.OnStarting(
+                    static state =>
+                    {
+                        ((HttpContext)state).Response.Cookies.Append("sid", "secret");
+                        return Task.CompletedTask;
+                    },
+                    context
+                );
+
+                return next(context);
+            }
+        );
+        app.MapGet("/cached", () => "ok").WithCdnCacheControl(_OneMinute);
+        await app.StartAsync(AbortToken);
+
+        using var response = await app.GetTestClient().GetAsync("/cached", AbortToken);
+
+        _CdnHeader(response).Should().Be("no-store");
+    }
+
+    [Fact]
     public void should_reject_a_negative_lifetime()
     {
         var maxAge = () => new CdnCacheControlOptions { MaxAge = TimeSpan.FromSeconds(-1) };

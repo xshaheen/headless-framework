@@ -87,7 +87,13 @@ public sealed class CloudflareProxyOptionsValidatorTests : TestBase
     [InlineData("health")]
     [InlineData("/")]
     [InlineData("")]
-    public void should_reject_an_excluded_path_without_a_leading_slash_or_the_root(string path)
+    [InlineData("/health/")]
+    [InlineData("//")]
+    [InlineData("/health//live")]
+    [InlineData("/health?probe=1")]
+    [InlineData("/health#top")]
+    [InlineData("/health live")]
+    public void should_reject_an_invalid_excluded_path(string path)
     {
         _Errors(new CloudflareProxyOptions { ExcludedPaths = [path] })
             .Should()

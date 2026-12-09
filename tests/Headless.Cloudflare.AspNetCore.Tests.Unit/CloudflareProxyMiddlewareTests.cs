@@ -9,6 +9,7 @@ using Headless.Context;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using static Tests.CloudflareProxyTestHost;
@@ -210,7 +211,7 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
     }
 
     [Fact]
-    public async Task should_ignore_an_oversized_cf_visitor_and_fall_back_to_x_forwarded_proto()
+    public async Task should_keep_scheme_when_cf_visitor_is_oversized_or_absent_even_with_x_forwarded_proto()
     {
         await using var app = await StartAsync(cancellationToken: AbortToken);
 
@@ -227,7 +228,56 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
         );
 
         oversized.Request.Scheme.Should().Be("http");
-        forwarded.Request.Scheme.Should().Be("https");
+        forwarded.Request.Scheme.Should().Be("http");
+    }
+
+    [Fact]
+    public async Task should_verify_topology_b_when_load_balancer_forwarded_headers_precede_cloudflare_proxy()
+    {
+        var lbIp = IPAddress.Parse("10.0.0.10");
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareProxy());
+
+        await using var app = builder.Build();
+        app.UseForwardedHeaders(
+            new ForwardedHeadersOptions
+            {
+                ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor,
+                ForwardLimit = 1,
+                KnownProxies = { lbIp },
+            }
+        );
+        app.UseCloudflareProxy();
+        app.Run(static _ => Task.CompletedTask);
+        await app.StartAsync(AbortToken);
+
+        var verified = await app.GetTestServer()
+            .SendAsync(
+                context =>
+                {
+                    context.Connection.RemoteIpAddress = lbIp;
+                    context.Request.Headers["X-Forwarded-For"] = $"203.0.113.10, {EdgeIpv4}";
+                    context.Request.Headers[CloudflareHeaders.ConnectingIp] = "203.0.113.10";
+                },
+                AbortToken
+            );
+        var spoofed = await app.GetTestServer()
+            .SendAsync(
+                context =>
+                {
+                    context.Connection.RemoteIpAddress = lbIp;
+                    context.Request.Headers["X-Forwarded-For"] = "203.0.113.10, 198.51.100.20";
+                    context.Request.Headers[CloudflareHeaders.ConnectingIp] = "203.0.113.10";
+                },
+                AbortToken
+            );
+
+        verified.GetCloudflareRequest()!.IsFromCloudflare.Should().BeTrue();
+        verified.Connection.RemoteIpAddress.Should().Be(IPAddress.Parse("203.0.113.10"));
+        spoofed.GetCloudflareRequest()!.IsFromCloudflare.Should().BeFalse();
+        spoofed.Connection.RemoteIpAddress.Should().Be(IPAddress.Parse("198.51.100.20"));
     }
 
     [Fact]
@@ -428,10 +478,74 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
         context.Items["colo"].Should().Be("CDG");
     }
 
+    [Fact]
+    public async Task should_sanitize_and_cap_cf_ray_before_stamping_feature_and_span_tags()
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source =>
+                string.Equals(source.Name, "Microsoft.AspNetCore", StringComparison.Ordinal),
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        await using var app = await StartAsync(
+            map: static app =>
+                app.Run(static context =>
+                {
+                    context.Items["ray"] = Activity.Current?.GetTagItem(CloudflareTelemetry.RayIdTag);
+
+                    return Task.CompletedTask;
+                }),
+            cancellationToken: AbortToken
+        );
+
+        var longRay = new string('a', 120);
+        var context = await app.SendAsync(
+            EdgeIpv4,
+            request => request.Headers[CloudflareHeaders.Ray] = longRay,
+            cancellationToken: AbortToken
+        );
+
+        context.GetCloudflareRequest()!.RayId.Should().HaveLength(64);
+        context.Items["ray"].Should().BeOfType<string>().Which.Should().HaveLength(64);
+    }
+
+    [Fact]
+    public async Task should_log_a_warning_when_a_trusted_peer_fails_the_origin_secret_check()
+    {
+        using var logs = new CapturingLoggerProvider();
+        await using var app = await StartAsync(
+            options =>
+            {
+                options.RejectUnverifiedRequests = true;
+                options.OriginSecretHeader = _SecretHeader;
+                options.OriginSecrets = [_Secret];
+            },
+            logs: logs,
+            cancellationToken: AbortToken
+        );
+
+        var response = await app.SendAsync(
+            EdgeIpv4,
+            request => request.Headers[_SecretHeader] = _Secret[..^1] + "X",
+            cancellationToken: AbortToken
+        );
+
+        response.Response.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        logs.Entries.Should()
+            .ContainSingle(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.Message.Contains("origin secret", StringComparison.OrdinalIgnoreCase)
+            );
+        logs.Messages.Should().NotContain(message => message.Contains(_Secret, StringComparison.Ordinal));
+    }
+
     private sealed class CapturingLoggerProvider : ILoggerProvider
     {
         private readonly Lock _lock = new();
-        private readonly List<string> _messages = [];
+        private readonly List<(LogLevel Level, string Message)> _entries = [];
 
         public IReadOnlyList<string> Messages
         {
@@ -439,7 +553,18 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
             {
                 lock (_lock)
                 {
-                    return [.. _messages];
+                    return [.. _entries.Select(static e => e.Message)];
+                }
+            }
+        }
+
+        public IReadOnlyList<(LogLevel Level, string Message)> Entries
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _entries];
                 }
             }
         }
@@ -468,7 +593,7 @@ public sealed class CloudflareProxyMiddlewareTests : TestBase
             {
                 lock (owner._lock)
                 {
-                    owner._messages.Add(formatter(state, exception));
+                    owner._entries.Add((logLevel, formatter(state, exception)));
                 }
             }
         }
