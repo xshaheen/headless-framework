@@ -14,7 +14,7 @@ A messaging change is confirmed in seconds by the fast tier, and the slower tier
 |---|---|---|---|
 | Fast | `Headless.Messaging.Tests.Unit`, `Headless.Messaging.InMemory.Tests.Unit`, `Headless.Messaging.Storage.InMemory.Tests.Unit` | `make test-affected`, `make verify-affected`, CI | The real pipeline against the simulated broker and fault-injecting store (`Simulation/`), on a fake clock: retry, settlement order, shutdown drain, circuit pause and resume, request/reply, and every contract suite the simulator supports |
 | Real broker | `Headless.Messaging.<Broker>.Tests.Integration` | `make test-affected-integration` before a PR; every suite on a pull request or merge that reaches one, and weekly | Protocol behavior the simulator only models: settlement, redelivery, restart and network-fault recovery, ordering, size limits |
-| Real database | `Headless.Messaging.Storage.<Db>.Tests.Integration` | as above | Store-clock leases, clock skew, racing claimants, lost commit replies, fault classification |
+| Real database | `Headless.Messaging.Storage.<Db>.Tests.Integration`, `Headless.Messaging.Testing.Tests.Integration` | as above | Store-clock leases, clock skew, racing claimants, lost commit replies, fault classification; the test harness's reset waiting on in-flight and transaction-held rows on PostgreSQL and SQL Server |
 | End to end | `Headless.Messaging.<Broker><Store>.Tests.Integration` | as above | Outbox to broker to consumer to inbox through the real host |
 | Scheduled | `Headless.Messaging.Tests.Chaos` | `make test-messaging-chaos`; weekly (full sizes) or on dispatch | Several hosts under broker, storage, and network faults, checked by a message ledger; never selected by an affected run |
 
