@@ -46,6 +46,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - Read `OldValues` and `NewValues` values as `JsonElement` after a round trip (`GetDecimal()`, `GetBoolean()`). Keys keep the captured property names, so `NewValues[ChangedFields[0]]` works. Enums are stored by camelCase name (`"active"`). The stored format ignores the host's JSON options. To reproduce the stored text, for example for an integrity hash, serialize with `AuditLogJson.SerializerOptions` (`Headless.AuditLog`).
 - `CaptureErrorStrategy` defaults to `Continue`: a capture failure logs an error and the save proceeds. A failure for one entity skips that entity's row. A failure of the whole capture skips the batch. Set `Throw` to abort the save instead.
 - `MissingTransactionStrategy` defaults to `Continue`: when raw storage cannot join the caller's transaction, it writes on its own connection and logs a warning. Set `Throw` when rows for rolled-back work are unacceptable. EF storage ignores the setting. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
+- Count committed audit rows with the `headless.audit_log.rows.written` counter. Begin transactions through `IUnitOfWorkFactory`, not `db.Database.BeginTransactionAsync()`, or their rows are not counted. See [Metrics](#metrics).
 
 ## Core Concepts
 
@@ -328,6 +329,25 @@ public sealed class AuditLogPartitionsJob(IAuditLogPartitions<AppDbContext> part
 
 **Verify:** on raw storage, `dotnet app.dll resources verify` reports the `AuditLogPartitions` resource `Ok`. On either storage, a test that calls `EnsureAsync` twice gets 0 from the second call.
 
+### Metrics
+
+Every storage records the rows it committed under the `Headless.AuditLog` meter (`AuditLogDiagnostics.MeterName`). Subscribe with `metrics.AddAuditLogInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.audit_log.rows.written` | Counter | `{row}` | `headless.audit_log.storage` (`postgresql`, `sqlserver`, `entity_framework`) | Audit rows whose transaction committed: automatic entity rows, `LogAsync` events, and `WriteAsync` events alike. |
+
+A row counts when its transaction commits, never when it is written, so a rollback adds nothing:
+
+- A write that commits on its own counts at once: `IAuditLogWriter<TContext>.WriteAsync`, a `MissingTransactionStrategy.Continue` fallback, and a save with no transaction open.
+- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)` and `BeginAsync(db)`, and the transaction a `HeadlessDbContext` save begins for itself.
+- A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, begin the transaction with `IUnitOfWorkFactory.BeginAsync(db)` or `RunAsync(db, …)` instead.
+- With EF storage, a `LogAsync` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
+
+No measurement carries a user id, a tenant id, an action, or an entity key. For per-tenant or per-action numbers, query the table through `IReadAuditLog<TContext>`.
+
+**Verify:** run the host with `metrics.AddAuditLogInstrumentation()` and the console or OTLP exporter, call `IAuditLogWriter<TContext>.WriteAsync` once, and read one `headless.audit_log.rows.written` point of `1` with your storage's `headless.audit_log.storage` value. In a test, record the meter with `TelemetryRecorder(AuditLogDiagnostics.MeterName)` from `Headless.Testing`, log two events inside `IUnitOfWorkFactory.RunAsync(db, …)`, and assert that the counter sums to `2` after the call returns.
+
 ### Schema setup
 
 Raw storage contributes the table, its indexes, and, when enabled, the append-only trigger, the owner purge function, and the partition functions, as schema steps. Run `resources provision` (or `deploy`) in the deployment to create them. A host start only verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning) and the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts).
@@ -444,6 +464,7 @@ The registration, the options, and the storage options.
 - `AddHeadlessAuditLog(setup => setup.Use...)` (namespace `Headless.AuditLog`) is the only entry point. It requires exactly one storage registration.
 - The setup builder exposes `ConfigureOptions(...)` for `AuditLogOptions` and `ConfigureStorage(...)` for `AuditLogStorageOptions`. `ConfigureStorage` also accepts the `Headless:AuditLog:Storage` configuration section.
 - `AuditLogJson.SerializerOptions` is the fixed format of the JSON columns. Use it only to reproduce stored text.
+- `AuditLogDiagnostics.MeterName` names the meter of the committed-row counter, and `metrics.AddAuditLogInstrumentation()` subscribes to it. See [Metrics](#metrics).
 
 ### Install
 

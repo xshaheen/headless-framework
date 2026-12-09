@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.AuditLog;
 
@@ -21,6 +22,8 @@ public static class SetupAuditLog
         internal IServiceCollection AddHeadlessAuditLog(Action<AuditLogOptions>? configure = null)
         {
             services.AddOptions<AuditLogOptions, AuditLogOptionsValidator>();
+            services.AddMetrics();
+            services.TryAddSingleton<AuditLogMetrics>();
 
             if (configure is not null)
             {
