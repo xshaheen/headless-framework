@@ -14,8 +14,8 @@ public sealed class VodafoneSetupTests
     public void action_overload_configures_options()
     {
         var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseVodafone(options =>
+        services.AddHeadlessSms(static setup =>
+            setup.UseVodafone(static options =>
             {
                 options.Sender = "SENDER";
                 options.AccountId = "account";
@@ -23,11 +23,9 @@ public sealed class VodafoneSetupTests
                 options.SecureHash = "secure-hash";
             })
         );
-
         using var provider = services.BuildServiceProvider();
 
         var options = provider.GetRequiredService<IOptionsMonitor<VodafoneSmsOptions>>().CurrentValue;
-
         options.Sender.Should().Be("SENDER");
         options.AccountId.Should().Be("account");
         options.Password.Should().Be("password");
@@ -37,31 +35,23 @@ public sealed class VodafoneSetupTests
     [Fact]
     public void should_register_bulk_sender_through_setup()
     {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["SendSmsEndpoint"] = "https://example.test/sms",
+                    ["Sender"] = "SENDER",
+                    ["AccountId"] = "account",
+                    ["Password"] = "password",
+                    ["SecureHash"] = "secure-hash",
+                }
+            )
+            .Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessSms(setup =>
-            setup.UseVodafone(
-                _Config(
-                    ("SendSmsEndpoint", "https://example.test/sms"),
-                    ("Sender", "SENDER"),
-                    ("AccountId", "account"),
-                    ("Password", "password"),
-                    ("SecureHash", "secure-hash")
-                )
-            )
-        );
-
+        services.AddHeadlessSms(setup => setup.UseVodafone(config));
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IBulkSmsSender>().Should().BeSameAs(provider.GetRequiredService<ISmsSender>());
-    }
-
-    private static IConfiguration _Config(params (string Key, string Value)[] values)
-    {
-        return new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                values.Select(static item => new KeyValuePair<string, string?>(item.Key, item.Value))
-            )
-            .Build();
     }
 }

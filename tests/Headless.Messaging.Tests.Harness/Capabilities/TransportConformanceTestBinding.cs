@@ -2,6 +2,10 @@
 
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using Tests.RequestReply;
+using static Tests.Capabilities.TransportConformanceScenario;
+using ConsumerBase = Tests.TransportConsumerConformanceTestsBase;
+using RequestReplyBase = Tests.RequestReply.TransportRequestReplyConformanceTestsBase;
 
 namespace Tests.Capabilities;
 
@@ -17,6 +21,123 @@ public sealed record TransportConformanceTestBinding(
 [PublicAPI]
 public static class TransportConformanceTestBindings
 {
+    /// <summary>Creates scenario bindings targeting test methods declared on <typeparamref name="TTest"/>.</summary>
+    public static IReadOnlyList<TransportConformanceTestBinding> For<TTest>(
+        params (TransportConformanceScenario Scenario, string Method)[] entries
+    ) => [.. entries.Select(entry => new TransportConformanceTestBinding(entry.Scenario, typeof(TTest), entry.Method))];
+
+    /// <summary>Creates bindings for shared <see cref="TransportConsumerConformanceTestsBase"/> scenarios.</summary>
+    public static IReadOnlyList<TransportConformanceTestBinding> ForConsumer<TTest>(
+        params TransportConformanceScenario[] scenarios
+    )
+        where TTest : TransportConsumerConformanceTestsBase =>
+        [
+            .. scenarios.Select(scenario => new TransportConformanceTestBinding(
+                scenario,
+                typeof(TTest),
+                scenario switch
+                {
+                    QueueRoundTrip or HeaderRoundTrip => nameof(
+                        ConsumerBase.should_round_trip_queue_message_body_and_headers
+                    ),
+                    EmptyBodyDispatch => nameof(ConsumerBase.should_dispatch_empty_message_body),
+                    CommitSettlement => nameof(ConsumerBase.should_commit_real_delivery_and_prevent_redelivery),
+                    RejectRedelivery => nameof(ConsumerBase.should_reject_real_delivery_and_observe_redelivery),
+                    StaleSettlement => nameof(
+                        ConsumerBase.should_not_settle_another_delivery_when_a_settled_value_is_used_again
+                    ),
+                    HandlerFailureRedelivery => nameof(
+                        ConsumerBase.should_keep_the_delivery_and_the_listener_when_the_callback_throws
+                    ),
+                    BoundedGracefulShutdown => nameof(ConsumerBase.should_shutdown_idle_consumer_within_bound),
+                    HeaderBuilderFailureRedelivery => nameof(
+                        ConsumerBase.should_redeliver_then_give_up_when_the_header_builder_fails_transiently
+                    ),
+                    DeadLetterSingleCopy => nameof(
+                        ConsumerBase.should_keep_one_dead_letter_copy_and_settle_the_original_once
+                    ),
+                    StandardHeaderRoundTrip => nameof(ConsumerBase.should_round_trip_every_standard_header_unchanged),
+                    HandlerConcurrencyCap => nameof(
+                        ConsumerBase.should_never_hand_over_more_deliveries_at_once_than_the_requested_concurrency
+                    ),
+                    PerKeyOrdering => nameof(ConsumerBase.should_deliver_the_messages_of_one_key_in_publish_order),
+                    BodySizeLimit => nameof(
+                        ConsumerBase.should_round_trip_a_body_at_the_size_limit_and_refuse_one_byte_more
+                    ),
+                    MessageExpiry => nameof(
+                        ConsumerBase.should_not_deliver_a_message_that_expired_before_it_was_consumed
+                    ),
+                    _ => throw new ArgumentOutOfRangeException(
+                        nameof(scenarios),
+                        scenario,
+                        $"{scenario} is not a shared {nameof(TransportConsumerConformanceTestsBase)} scenario."
+                    ),
+                }
+            )),
+        ];
+
+    /// <summary>Creates bindings for shared <see cref="BrokerFaultTestsBase"/> scenarios.</summary>
+    public static IReadOnlyList<TransportConformanceTestBinding> ForBrokerFaults<TTest>(
+        params TransportConformanceScenario[] scenarios
+    )
+        where TTest : BrokerFaultTestsBase =>
+        [
+            .. scenarios.Select(scenario => new TransportConformanceTestBinding(
+                scenario,
+                typeof(TTest),
+                scenario switch
+                {
+                    ConsumerPauseRecovery => nameof(
+                        BrokerFaultTestsBase.should_resume_delivery_once_after_consumer_pause
+                    ),
+                    BrokerInterruptionRecovery => nameof(
+                        BrokerFaultTestsBase.should_resume_delivery_once_after_broker_restart
+                    ),
+                    ReadFaultEndsListening => nameof(
+                        BrokerFaultTestsBase.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription
+                    ),
+                    _ => throw new ArgumentOutOfRangeException(
+                        nameof(scenarios),
+                        scenario,
+                        $"{scenario} is not a shared {nameof(BrokerFaultTestsBase)} scenario."
+                    ),
+                }
+            )),
+        ];
+
+    /// <summary>Creates bindings for shared <see cref="NetworkFaultTestsBase"/> scenarios plus any provider-specific ones.</summary>
+    public static IReadOnlyList<TransportConformanceTestBinding> ForNetworkFaults<TTest>(
+        params (TransportConformanceScenario Scenario, string Method)[] extra
+    )
+        where TTest : NetworkFaultTestsBase =>
+        [
+            .. For<TTest>(
+                (
+                    ConnectionDropRecovery,
+                    nameof(NetworkFaultTestsBase.should_resume_delivery_once_after_the_connection_is_dropped)
+                ),
+                (
+                    PublishDuringOutage,
+                    nameof(NetworkFaultTestsBase.should_keep_consuming_after_publishes_during_an_outage)
+                )
+            ),
+            .. For<TTest>(extra),
+        ];
+
+    /// <summary>Creates bindings for the full <see cref="TransportRequestReplyConformanceTestsBase"/> suite.</summary>
+    public static IReadOnlyList<TransportConformanceTestBinding> ForRequestReply<TTest>()
+        where TTest : TransportRequestReplyConformanceTestsBase =>
+        For<TTest>(
+            (RequestReplyRoundTrip, nameof(RequestReplyBase.should_return_the_typed_response_of_a_request)),
+            (RequestReplyCallerIsolation, nameof(RequestReplyBase.should_give_each_caller_only_its_own_replies)),
+            (RequestReplyCallerIsolation, nameof(RequestReplyBase.should_never_deliver_a_reply_to_a_restarted_caller)),
+            (
+                RequestReplyForeignAddressRefusal,
+                nameof(RequestReplyBase.should_never_write_a_reply_to_a_foreign_reply_address)
+            ),
+            (RequestReplyCallerCleanup, nameof(RequestReplyBase.should_leave_no_reply_objects_after_the_caller_stops))
+        );
+
     public static async Task ExecuteSupportedScenariosAsync(
         TransportConformanceProfile profile,
         IEnumerable<TransportConformanceTestBinding> bindings,

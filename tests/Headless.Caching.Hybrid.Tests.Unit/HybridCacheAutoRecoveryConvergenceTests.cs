@@ -9,11 +9,8 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests;
 
 /// <summary>
-/// Two-instance auto-recovery convergence suite (FusionCache
-/// CanHandleIssuesWithBothDistributedCacheAndBackplaneAsync /
-/// CanHandleReconnectedBackplaneWithoutReconnectedDistributedCacheAsync analogs). Two
-/// <see cref="HybridCache"/> nodes share one L2 backend (each behind its own faultable facade so outages can be
-/// per-instance) and one synchronous in-memory backplane bus, all driven by a single
+/// Two-instance auto-recovery convergence suite. Two <see cref="HybridCache"/> nodes share one L2 backend
+/// (each behind its own faultable facade) and one synchronous in-memory backplane bus, all driven by a single
 /// <see cref="FakeTimeProvider"/> so every replay pass is deterministic.
 /// </summary>
 public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
@@ -24,23 +21,14 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
     [Fact]
     public async Task should_converge_on_last_writer_value_when_full_outage_writes_replay_oldest_writer_first()
     {
-        // given — L2 and the backplane are both down for both nodes
+        // given — L2 and backplane both down for both nodes; A writes v-a, then B writes v-b 1s later
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
-        harness.Bus.State = FakeBackplaneState.Down;
-        a.L2.FailWrites = true;
-        b.L2.FailWrites = true;
-
+        harness.SetOutage(FakeBackplaneState.Down, l2FailWrites: true);
         var key = Faker.Random.AlphaNumeric(10);
+        await harness.SeedDivergentWritesAsync(key, "v-a", "v-b", _Ttl, AbortToken);
 
-        // when — A writes v-a, then B writes v-b one second later (distinct conflict timestamps)
-        await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await b.Cache.UpsertAsync(key, "v-b", _Ttl, AbortToken);
-
-        // then — each caller succeeded against its own L1 and queued exactly one recovery item, and it is the
-        // VALUE write that survives: the failed publish never displaces a queued value op (the value op
-        // subsumes it because its replay publishes the key invalidation itself).
+        // then — each node holds its own L1 value and queued a SetEntry (failed publish never displaces value op)
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
         b.Cache.RecoveryQueue!.Count.Should().Be(1);
         a.Cache.RecoveryQueue.GetKind(key).Should().Be(HybridCacheRecoveryKind.SetEntry);
@@ -48,15 +36,11 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         (await a.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
 
-        // when — both dependencies recover and the replay loops run, the older writer (A) first
-        harness.Bus.State = FakeBackplaneState.Up;
-        a.L2.FailWrites = false;
-        b.L2.FailWrites = false;
+        // when — both recover and the older writer (A) replays first
+        harness.SetOutage(FakeBackplaneState.Up, l2FailWrites: false);
         await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
 
-        // then — A's replayed Set landed in L2 and republished its invalidation stamped with A's ORIGINAL write
-        // time, so B (whose queued write is newer) ignores it instead of wiping its L1: B's pending value and
-        // its local copy both survive the older writer's replay.
+        // then — A's older invalidation must not conflict-drop B's newer pending write or wipe B's L1
         (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
             .Value.Should()
             .Be("v-a");
@@ -65,8 +49,7 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
 
         await b.Cache.RecoveryQueue.ProcessAsync(AbortToken);
 
-        // then — the LAST WRITER wins by the conflict/timestamp rules: B's replayed Set overwrites L2 and its
-        // republished (newer) invalidation clears A's L1, so every tier converges on v-b.
+        // then — last writer wins: B overwrites L2 and clears A's L1, so every tier converges on v-b
         a.Cache.RecoveryQueue.Count.Should().Be(0);
         b.Cache.RecoveryQueue.Count.Should().Be(0);
         a.L2.UpsertAttempts.Should().Be(1, "only the initial live write goes through the plain upsert");
@@ -74,77 +57,55 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         a.L2.SetEntryAttempts.Should().Be(1, "the replay carries the original write stamps through SetEntry");
         b.L2.SetEntryAttempts.Should().Be(1, "the replay carries the original write stamps through SetEntry");
         (await a.L1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse("B's republish cleared A's L1");
-        (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
-        (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
+        await harness.AssertConvergedAsync(key, "v-b", AbortToken);
     }
 
     [Fact]
     public async Task should_converge_on_last_writer_value_when_full_outage_writes_replay_newest_writer_first()
     {
-        // given — the same full-outage divergence as the oldest-first test
+        // given — same full-outage divergence as the oldest-first test
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
-        harness.Bus.State = FakeBackplaneState.Down;
-        a.L2.FailWrites = true;
-        b.L2.FailWrites = true;
-
+        harness.SetOutage(FakeBackplaneState.Down, l2FailWrites: true);
         var key = Faker.Random.AlphaNumeric(10);
-        await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await b.Cache.UpsertAsync(key, "v-b", _Ttl, AbortToken);
+        await harness.SeedDivergentWritesAsync(key, "v-a", "v-b", _Ttl, AbortToken);
 
-        // when — both dependencies recover but the NEWER writer (B) replays first
-        harness.Bus.State = FakeBackplaneState.Up;
-        a.L2.FailWrites = false;
-        b.L2.FailWrites = false;
+        // when — both recover and the newer writer (B) replays first
+        harness.SetOutage(FakeBackplaneState.Up, l2FailWrites: false);
         await b.Cache.RecoveryQueue!.ProcessAsync(AbortToken);
 
-        // then — B's replayed Set landed in L2 and its republished invalidation (newer timestamp)
-        // conflict-drops A's older queued write and clears A's L1: A has nothing left to replay.
+        // then — B's newer invalidation conflict-drops A's older queued write and clears A's L1
         a.Cache.RecoveryQueue!.Count.Should().Be(0, "A's older queued write lost the timestamp conflict check");
         (await a.L1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
 
         await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
 
-        // then — the winner is the same as in the oldest-first ordering: convergence is replay-order
-        // independent, and v-a is never resurrected against L2.
+        // then — convergence is replay-order independent and v-a is never resurrected
         a.L2.UpsertAttempts.Should().Be(1, "the conflict-dropped write must never be replayed");
         a.L2.SetEntryAttempts.Should().Be(0, "the conflict-dropped write must never be replayed");
-        (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
-        (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
+        await harness.AssertConvergedAsync(key, "v-b", AbortToken);
     }
 
     [Fact]
     public async Task should_stay_diverged_while_l2_down_after_backplane_restore_then_converge_on_last_recovered_writer()
     {
-        // given — L2 is down for both nodes and the backplane is PARTITIONED (publishes are accepted but never
-        // delivered). Unlike a throwing backplane (where the failed publish is subsumed by the queued value
-        // op), a lossy partition queues no publish at all — the SetEntry is the only pending item either way.
+        // given — L2 down for both nodes and backplane partitioned (Lossy)
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
-        harness.Bus.State = FakeBackplaneState.Lossy;
-        a.L2.FailWrites = true;
-        b.L2.FailWrites = true;
-
+        harness.SetOutage(FakeBackplaneState.Lossy, l2FailWrites: true);
         var key = Faker.Random.AlphaNumeric(10);
-        await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await b.Cache.UpsertAsync(key, "v-b", _Ttl, AbortToken);
+        await harness.SeedDivergentWritesAsync(key, "v-a", "v-b", _Ttl, AbortToken);
 
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
         b.Cache.RecoveryQueue!.Count.Should().Be(1);
         a.L2.UpsertAttempts.Should().Be(1);
         b.L2.UpsertAttempts.Should().Be(1);
 
-        // when — only the backplane recovers; the replay cadence elapses (the timer drives one pass per node)
+        // when — only backplane recovers and one cadence elapses
         harness.Bus.State = FakeBackplaneState.Up;
         harness.Time.Advance(_Delay);
 
-        // then — the queued SetEntry replays keep failing and stay queued (retry count advanced by exactly one
-        // attempt per pass), and a recovered backplane alone does not converge values: nothing replayed yet,
-        // so nothing is republished and each node keeps serving its own value.
+        // then — replays keep failing and each node still serves its own value
         a.Cache.RecoveryQueue.Count.Should().Be(1);
         b.Cache.RecoveryQueue.Count.Should().Be(1);
         a.L2.SetEntryAttempts.Should().Be(1, "exactly one failed replay attempt ran");
@@ -152,19 +113,17 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
 
-        // and — the failure barrier is honored: another pass before the cadence elapses attempts nothing
+        // and — failure barrier is honored before the next cadence elapses
         await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
         await b.Cache.RecoveryQueue.ProcessAsync(AbortToken);
         a.L2.SetEntryAttempts.Should().Be(1, "no replay attempt is allowed before the barrier elapses");
         b.L2.SetEntryAttempts.Should().Be(1, "no replay attempt is allowed before the barrier elapses");
 
-        // when — A's L2 connection recovers first and a cadence elapses
+        // when — A's L2 recovers first
         a.L2.FailWrites = false;
         harness.Time.Advance(_Delay);
 
-        // then — A's value lands in L2 and its replayed Set republishes the invalidation stamped with A's
-        // original write time, so B (whose pending write is newer) ignores it and keeps both its queued item
-        // and its L1 copy; B's own replay is still failing
+        // then — A lands in L2 while B keeps its newer pending write and L1 copy
         (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
             .Value.Should()
             .Be("v-a");
@@ -173,24 +132,14 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         b.L2.SetEntryAttempts.Should().Be(2);
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
 
-        // when — B's L2 connection recovers last
+        // when — B's L2 recovers last
         b.L2.FailWrites = false;
         harness.Time.Advance(_Delay);
 
-        // then — the last writer to recover its L2 connection wins the shared tier
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("v-b");
+        // then — B wins L2 and clears A's stale L1 so both converge immediately
         b.Cache.RecoveryQueue.Count.Should().Be(0);
-
-        // and — B's replayed Set republishes its (newer) invalidation, which clears A's stale L1 copy
-        // immediately: the loser converges on the winner's value via the next L2 read instead of waiting for
-        // its local TTL to expire.
-        (await a.L1.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
-        (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
-        (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
+        (await a.L1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        await harness.AssertConvergedAsync(key, "v-b", AbortToken);
     }
 
     [Fact]
@@ -200,26 +149,23 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
         a.L2.FailWrites = true;
-
         var key = Faker.Random.AlphaNumeric(10);
         await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
         a.L2.UpsertAttempts.Should().Be(1);
 
-        // when — B successfully writes the same key before A's replay; B's invalidation reaches A
+        // when — B writes the same key before A's replay; B's invalidation reaches A
         harness.Time.Advance(TimeSpan.FromSeconds(1));
         await b.Cache.UpsertAsync(key, "v-b", _Ttl, AbortToken);
 
-        // then — the newer foreign write wins: A's queued item is conflict-dropped and its L1 copy invalidated
+        // then — A's queued item is conflict-dropped and its L1 invalidated
         a.Cache.RecoveryQueue.Count.Should().Be(0);
         (await a.L1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
 
-        // when — A's L2 recovers and the replay cadence elapses
-        a.L2.FailWrites = false;
-        harness.Time.Advance(_Delay);
-        await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
+        // when — A's L2 recovers and replays
+        await harness.RecoverAndReplayAsync(a, _Delay, AbortToken);
 
-        // then — nothing is replayed (v-a is never resurrected) and A converges on B's value via an L2 read
+        // then — v-a is never resurrected and A converges on v-b
         a.L2.UpsertAttempts.Should().Be(1, "the conflict-dropped write must never be replayed");
         (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
         (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
@@ -232,22 +178,17 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
         a.L2.FailWrites = true;
-
         var key = Faker.Random.AlphaNumeric(10);
         await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
 
-        // when — B clears the cache after A's write; the clear reaches A and invalidates its L1 copy
+        // when — B clears after A's write; A's L1 is invalidated, then A's L2 recovers and replays
         harness.Time.Advance(TimeSpan.FromSeconds(1));
         await b.Cache.ClearAsync(AbortToken);
         (await a.Cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        await harness.RecoverAndReplayAsync(a, _Delay, AbortToken);
 
-        // and — A's L2 recovers and the replay runs
-        a.L2.FailWrites = false;
-        harness.Time.Advance(_Delay);
-        await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
-
-        // then — the write the clear superseded is not replayed, so the clear holds on every node
+        // then — cleared write is not replayed and the clear holds everywhere
         a.L2.UpsertAttempts.Should().Be(1, "the cleared write must not be replayed");
         a.L2.SetEntryAttempts.Should().Be(0, "the cleared write must not be replayed");
         (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
@@ -255,62 +196,52 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         (await b.Cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_keep_a_clear_this_node_never_saw_winning_over_a_replayed_upsert_written_before_it()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_order_replayed_upsert_against_unseen_l2_clear_by_original_write_time(bool clearAfterWrite)
     {
-        // given — only A's L2 connection is down; A writes a value that queues for replay
+        // given — shared L2 clear happens directly on L2 (no broadcast to A) either after or before A's queued write
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
-        a.L2.FailWrites = true;
-
         var key = Faker.Random.AlphaNumeric(10);
+
+        if (!clearAfterWrite)
+        {
+            await harness.SharedL2Backend.ClearAsync(AbortToken);
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        a.L2.FailWrites = true;
         await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
 
-        // when — the shared L2 is cleared after A's write by a node whose broadcast A never received (the clear
-        // lands on the shared tier directly), so A's L1 still holds the entry and its replay guard lets it through
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await harness.SharedL2Backend.ClearAsync(AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
+        if (clearAfterWrite)
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+            await harness.SharedL2Backend.ClearAsync(AbortToken);
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+        }
 
-        // and — A's L2 recovers and the replay runs after the clear
-        a.L2.FailWrites = false;
-        harness.Time.Advance(_Delay);
-        await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
+        // when — A's L2 recovers and replays
+        await harness.RecoverAndReplayAsync(a, _Delay, AbortToken);
 
-        // then — the replay carried A's original write time, which predates the clear marker, so the clear still
-        // wins on the shared tier and on the peer that reads through it
+        // then — original write time decides whether the clear or the replayed value wins
         a.Cache.RecoveryQueue.Count.Should().Be(0);
         a.L2.SetEntryAttempts.Should().Be(1, "the queued write replayed once, through SetEntry");
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse("the clear was issued after the original write");
-        (await b.Cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
-    }
 
-    [Fact]
-    public async Task should_keep_a_replayed_upsert_written_after_a_clear_visible()
-    {
-        // given — the shared L2 was cleared before A writes; A's L2 connection is down for the write
-        await using var harness = new TwoNodeConvergenceHarness();
-        var (a, b) = (harness.A, harness.B);
-        await harness.SharedL2Backend.ClearAsync(AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        a.L2.FailWrites = true;
-
-        var key = Faker.Random.AlphaNumeric(10);
-        await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
-        a.Cache.RecoveryQueue!.Count.Should().Be(1);
-
-        // when — A's L2 recovers and the replay runs
-        a.L2.FailWrites = false;
-        harness.Time.Advance(_Delay);
-        await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
-
-        // then — the original write time is newer than the clear, so the replayed value is visible everywhere
-        a.Cache.RecoveryQueue.Count.Should().Be(0);
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
-        (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
+        if (clearAfterWrite)
+        {
+            (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
+                .HasValue.Should()
+                .BeFalse("the clear was issued after the original write");
+            (await b.Cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        }
+        else
+        {
+            (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
+            (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
+        }
     }
 
     [Fact]
@@ -319,62 +250,50 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         // given — every dependency healthy; B holds a stale L1-only copy of the key
         await using var harness = new TwoNodeConvergenceHarness();
         var (a, b) = (harness.A, harness.B);
-
         var key = Faker.Random.AlphaNumeric(10);
         await b.L1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
 
-        // when — A produces the fresh value through the factory path (factory writes publish invalidations)
+        // when — A produces the fresh value through the factory path
         var result = await a.Cache.GetOrAddAsync(key, _ => new ValueTask<string?>("fresh"), _Ttl, AbortToken);
 
-        // then — the factory write published a key invalidation that dropped B's stale copy
+        // then — B's stale L1 copy is dropped and B's next read converges and re-fills L1
         result.Value.Should().Be("fresh");
         b.Cache.InvalidateCacheCalls.Should().Be(1);
         (await b.L1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
-
-        // and — B's next read serves A's fresh value from the shared L2 and re-fills its L1 with it
-        (await b.Cache.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("fresh");
+        (await b.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("fresh");
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("fresh");
     }
 
     [Fact]
     public async Task should_give_up_loudly_after_max_retries_with_bounded_attempts_and_leave_instances_divergent()
     {
-        // given — A's L2 stays down past the retry budget; the backplane is healthy
+        // given — A's L2 stays down past the retry budget; backplane is healthy
         await using var harness = new TwoNodeConvergenceHarness(static o => o.AutoRecoveryMaxRetries = 2);
         var (a, b) = (harness.A, harness.B);
         a.L2.FailWrites = true;
-
         var key = Faker.Random.AlphaNumeric(10);
         await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
         a.L2.UpsertAttempts.Should().Be(1);
         a.Cache.RecoveryQueue!.Count.Should().Be(1);
 
-        // when — the first replay pass fails, the item survives (one retry left)
+        // when — first failed replay pass leaves one retry; second exhausts the budget
         harness.Time.Advance(_Delay);
         a.L2.SetEntryAttempts.Should().Be(1);
         a.Cache.RecoveryQueue.Count.Should().Be(1);
 
-        // and — the second failed pass exhausts the budget
         harness.Time.Advance(_Delay);
 
-        // then — the item is dropped loudly (warning log event) instead of retrying forever
+        // then — item dropped loudly with bounded attempts and permanent divergence
         a.L2.SetEntryAttempts.Should().Be(2);
         a.Cache.RecoveryQueue.Count.Should().Be(0);
         a.Logs.Entries.Should()
             .ContainSingle(e => e.Level == LogLevel.Warning && e.EventId.Name == "AutoRecoveryItemDroppedAfterRetries");
 
-        // and — further cadences attempt nothing: the total L2 attempts stay bounded at initial + MaxRetries
         harness.Time.Advance(_Delay);
         harness.Time.Advance(_Delay);
         a.L2.UpsertAttempts.Should().Be(1, "only the initial live write goes through the plain upsert");
         a.L2.SetEntryAttempts.Should().Be(2, "auto-recovery gave up; no further replay attempts are made");
-
-        // and — the divergence is permanent: A serves its local copy while B and L2 never see the value
-        (await a.Cache.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("v-a");
+        (await a.Cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         (await b.Cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
@@ -382,42 +301,29 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
     [Fact]
     public async Task should_stay_divergent_when_auto_recovery_disabled_and_backplane_recovers_after_outage()
     {
-        // given — the negative control for the convergence suite (FusionCache CanBeDisabled analog): auto-recovery
-        // is OFF on both nodes and the backplane is down. With L2 healthy, each write lands in the shared L2, but
-        // the publish that would drop the peer's stale L1 copy is lost.
+        // given — negative control: auto-recovery OFF on both nodes, backplane down, L2 healthy
         await using var harness = new TwoNodeConvergenceHarness(static o => o.EnableAutoRecovery = false);
         var (a, b) = (harness.A, harness.B);
         harness.Bus.State = FakeBackplaneState.Down;
-
         var key = Faker.Random.AlphaNumeric(10);
 
-        // seed both nodes' L1 with an initial shared value so each holds a copy that a lost publish should evict
         await a.Cache.UpsertAsync(key, "v-seed", _Ttl, AbortToken);
         await b.Cache.GetOrAddAsync(key, _ => new ValueTask<string?>("v-seed"), _Ttl, AbortToken);
         (await a.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-seed");
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-seed");
 
-        // when — A writes v-a then B writes v-b while the backplane is down; both L2 writes succeed (shared tier),
-        // but neither invalidation reaches the peer, and with auto-recovery off nothing is queued for replay.
-        await a.Cache.UpsertAsync(key, "v-a", _Ttl, AbortToken);
-        harness.Time.Advance(TimeSpan.FromSeconds(1));
-        await b.Cache.UpsertAsync(key, "v-b", _Ttl, AbortToken);
-
-        // then — no recovery queue exists at all (auto-recovery disabled), and each node serves its own stale L1
-        // copy: A still sees v-a (it never received B's invalidation), B still sees v-b.
+        // when — divergent writes during backplane outage, then backplane recovers and time advances
+        await harness.SeedDivergentWritesAsync(key, "v-a", "v-b", _Ttl, AbortToken);
         a.Cache.RecoveryQueue.Should().BeNull("auto-recovery is disabled, so no replay machinery exists");
         b.Cache.RecoveryQueue.Should().BeNull();
         (await a.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
 
-        // when — the backplane comes back up and time advances well past any replay cadence
         harness.Bus.State = FakeBackplaneState.Up;
         harness.Time.Advance(_Delay);
         harness.Time.Advance(_Delay);
 
-        // then — PINNED: disabled auto-recovery does NOT replay or republish, so the instances stay DIVERGENT.
-        // A keeps serving its stale L1 v-a, B keeps serving v-b, and the shared L2 holds only the last writer's
-        // value (v-b) — but no convergence is forced onto the divergent L1 copies.
+        // then — disabled auto-recovery does not replay or republish; instances stay divergent
         a.Cache.RecoveryQueue.Should().BeNull();
         b.Cache.RecoveryQueue.Should().BeNull();
         (await a.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a", "no republish ever evicted A's L1");
@@ -429,20 +335,16 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
 }
 
 /// <summary>One node of the two-instance harness: the cache, its private L1, its L2 facade, and its log capture.</summary>
-internal sealed class ConvergenceNode
-{
-    public required HybridCache Cache { get; init; }
-
-    public required InMemoryCache L1 { get; init; }
-
-    public required TogglableRemoteCache L2 { get; init; }
-
-    public required RecordingLoggerProvider Logs { get; init; }
-}
+internal sealed record ConvergenceNode(
+    HybridCache Cache,
+    InMemoryCache L1,
+    TogglableRemoteCache L2,
+    RecordingLoggerProvider Logs
+);
 
 /// <summary>
 /// Deterministic two-instance harness: nodes A and B with auto-recovery enabled, each with its own L1, both
-/// behind per-instance faultable facades over one SHARED L2 backend, one shared synchronous backplane bus, and
+/// behind per-instance faultable facades over one shared L2 backend, one shared synchronous backplane bus, and
 /// one shared <see cref="FakeTimeProvider"/> driving both recovery timer loops.
 /// </summary>
 internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
@@ -466,23 +368,56 @@ internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
 
     public ConvergenceNode B { get; }
 
+    public void SetOutage(FakeBackplaneState busState, bool l2FailWrites)
+    {
+        Bus.State = busState;
+        A.L2.FailWrites = l2FailWrites;
+        B.L2.FailWrites = l2FailWrites;
+    }
+
+    public async ValueTask SeedDivergentWritesAsync(
+        string key,
+        string valueA,
+        string valueB,
+        TimeSpan ttl,
+        CancellationToken cancellationToken
+    )
+    {
+        await A.Cache.UpsertAsync(key, valueA, ttl, cancellationToken);
+        Time.Advance(TimeSpan.FromSeconds(1));
+        await B.Cache.UpsertAsync(key, valueB, ttl, cancellationToken);
+    }
+
+    public async ValueTask RecoverAndReplayAsync(
+        ConvergenceNode node,
+        TimeSpan delay,
+        CancellationToken cancellationToken
+    )
+    {
+        node.L2.FailWrites = false;
+        Time.Advance(delay);
+        await node.Cache.RecoveryQueue!.ProcessAsync(cancellationToken);
+    }
+
+    public async ValueTask AssertConvergedAsync(string key, string expected, CancellationToken cancellationToken)
+    {
+        (await A.Cache.GetAsync<string>(key, cancellationToken)).Value.Should().Be(expected);
+        (await B.Cache.GetAsync<string>(key, cancellationToken)).Value.Should().Be(expected);
+        (await SharedL2Backend.GetAsync<string>(key, cancellationToken)).Value.Should().Be(expected);
+    }
+
     private ConvergenceNode _CreateNode(string instanceId, Action<HybridCacheOptions>? configure)
     {
         var options = new HybridCacheOptions { EnableAutoRecovery = true, InstanceId = instanceId };
         configure?.Invoke(options);
 
+#pragma warning disable CA2000 // Ownership transfers to ConvergenceNode and is disposed in TwoNodeConvergenceHarness.DisposeAsync.
         var l1 = new InMemoryCache(Time, new InMemoryCacheOptions { CloneValues = true });
         var l2 = new TogglableRemoteCache(SharedL2Backend);
         var logs = new RecordingLoggerProvider();
         var cache = new HybridCache(l1, l2, Bus, options, logs.CreateLogger<HybridCache>(), Time);
-
-        return new ConvergenceNode
-        {
-            Cache = cache,
-            L1 = l1,
-            L2 = l2,
-            Logs = logs,
-        };
+#pragma warning restore CA2000
+        return new ConvergenceNode(cache, l1, l2, logs);
     }
 
     public async ValueTask DisposeAsync()
@@ -493,6 +428,8 @@ internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
         B.L1.Dispose();
         A.L2.Dispose();
         B.L2.Dispose();
+        A.Logs.Dispose();
+        B.Logs.Dispose();
         SharedL2Backend.Dispose();
     }
 }
