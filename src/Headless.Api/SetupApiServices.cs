@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Api;
 
@@ -89,10 +90,16 @@ public static class SetupApiServices
         /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, without <c>Retry-After</c></description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
-        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one)</description></item>
+        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
+        /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>
         /// <item><description>Client-cancelled (<see cref="OperationCanceledException"/> with <c>RequestAborted</c>) → 499</description></item>
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
+        /// <para>
+        /// It also turns on <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API
+        /// binding failure reaches the handler instead of ending as a bare 400. Set it back to <see langword="false"/>
+        /// after this call to keep ASP.NET Core's bare status codes.
+        /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessProblemDetails()
@@ -136,6 +143,15 @@ public static class SetupApiServices
             // handler placed first re-applies the request culture for the app's own handlers, wherever they were
             // registered.
             RequestCultureSeedExceptionHandler.Register(services);
+
+            // A Minimal API binding failure must reach the handler above: a bare 400 hides a form over its limits.
+            // TryAddEnumerable keeps a repeated call from re-enabling an option the application turned off in between.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IConfigureOptions<RouteHandlerOptions>,
+                    ThrowOnBadRequestRouteHandlerOptions
+                >()
+            );
 
             return services;
         }

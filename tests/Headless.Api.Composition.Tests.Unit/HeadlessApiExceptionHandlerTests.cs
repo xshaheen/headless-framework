@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -567,6 +568,92 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 && e.Exception is BadHttpRequestException
                 && string.Equals(e.Exception.Message, sentinel, StringComparison.Ordinal)
             );
+    }
+
+    [Theory]
+    [InlineData("unwrapped")]
+    [InlineData("wrapped-by-minimal-api")]
+    public async Task should_map_a_form_over_its_limits_to_413_without_the_exception_message(string scenario)
+    {
+        // given - the form reader's own limit error, thrown directly or wrapped in the 400 a Minimal API throws
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        var formLimit = _CreateFormLimitException();
+        Exception exception = scenario switch
+        {
+            "unwrapped" => formLimit,
+            "wrapped-by-minimal-api" => new BadHttpRequestException(
+                "Failed to read parameter from the request body as form.",
+                StatusCodes.Status400BadRequest,
+                formLimit
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status413PayloadTooLarge);
+        problem.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+        problem.Detail.Should().Be(Messages.problem_payload_too_large);
+        harness
+            .Logger.Entries.Should()
+            .Contain(e => e.EventId.Id == 5015 && e.Level == LogLevel.Information && e.Exception == exception);
+    }
+
+    [Fact]
+    public async Task should_leave_an_invalid_data_exception_the_application_throws_to_the_next_handler()
+    {
+        // given - the same message, thrown outside the form reader
+        var harness = _CreateHarness();
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            new DefaultHttpContext(),
+            new InvalidDataException("Form value count limit 2 exceeded."),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeFalse();
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+    }
+
+    [Fact]
+    public async Task should_keep_400_for_a_bad_request_wrapping_an_invalid_data_exception_the_form_reader_did_not_throw()
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        var exception = new BadHttpRequestException(
+            "Failed to read parameter from the request body as form.",
+            StatusCodes.Status400BadRequest,
+            new InvalidDataException("Form value count limit 2 exceeded.")
+        );
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status400BadRequest);
+    }
+
+    private static InvalidDataException _CreateFormLimitException()
+    {
+        try
+        {
+            using var reader = new FormReader("a=1&b=2&c=3") { ValueCountLimit = 2 };
+            reader.ReadForm();
+        }
+        catch (InvalidDataException e)
+        {
+            return e;
+        }
+
+        throw new InvalidOperationException("The form reader accepted a form over its value count limit.");
     }
 
     [Theory]

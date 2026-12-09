@@ -275,18 +275,30 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 // A request the server could not read: a body that does not bind (malformed JSON, a missing required
                 // member), an unsupported content type, or a body over the size limit. Minimal APIs throw it when
-                // ThrowOnBadRequest is set, the default in Development; without this case it surfaced as a 500.
-                // The exception carries the status (413, 415, and so on), and Normalize fills that status's shape.
+                // ThrowOnBadRequest is set, which AddHeadlessProblemDetails turns on; without this case it surfaced as
+                // a 500. The exception carries the status (413, 415, and so on), and Normalize fills that status's
+                // shape. A form over its limits arrives as a 400 wrapping the form reader's error; the body was too
+                // large, not malformed, so it gets the 413 the limit means.
                 case BadHttpRequestException badRequest:
+                    statusCode = FormLimitExceeded.Is(badRequest.InnerException)
+                        ? StatusCodes.Status413PayloadTooLarge
+                        : badRequest.StatusCode;
                     // The reason (the parameter that failed to bind, the JSON parser's position) goes only to the log:
                     // the body keeps exception text out. ASP.NET Core records nothing for an exception an
                     // IExceptionHandler handled, so without this the reason is lost.
-                    _LogBadHttpRequest(logger, badRequest, badRequest.StatusCode);
-                    statusCode = badRequest.StatusCode;
+                    _LogBadHttpRequest(logger, badRequest, statusCode);
                     problemDetails =
                         statusCode == StatusCodes.Status400BadRequest
                             ? problemDetailsCreator.BadRequest()
                             : _CreateNormalized(statusCode);
+                    break;
+
+                // Middleware or a handler that reads the form itself gets the form reader's error unwrapped. Only
+                // that error is matched: an InvalidDataException the application throws stays its own.
+                case InvalidDataException formLimit when FormLimitExceeded.Is(formLimit):
+                    _LogBadHttpRequest(logger, formLimit, StatusCodes.Status413PayloadTooLarge);
+                    statusCode = StatusCodes.Status413PayloadTooLarge;
+                    problemDetails = _CreateNormalized(statusCode);
                     break;
 
                 // The application's own exceptions, mapped through AddHeadlessProblemDetails(problems => ...). Every
