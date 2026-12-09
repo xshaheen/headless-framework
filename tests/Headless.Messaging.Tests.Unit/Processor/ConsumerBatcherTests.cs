@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
@@ -38,7 +39,11 @@ public sealed class ConsumerBatcherTests : TestBase
 
     private readonly RecordingBatchExecutor _executor = new();
     private readonly ConcurrentQueue<(Guid[] StorageIds, TimeSpan Delay)> _deferrals = new();
+    private readonly ConcurrentQueue<Guid[]> _renewals = new();
+    private readonly ConcurrentQueue<Guid[]> _releases = new();
     private readonly Channel<bool> _deferred = Channel.CreateUnbounded<bool>();
+    private readonly Channel<bool> _renewed = Channel.CreateUnbounded<bool>();
+    private readonly Channel<bool> _released = Channel.CreateUnbounded<bool>();
     private ICircuitBreakerStateManager? _circuitBreaker;
 
     [Fact]
@@ -523,12 +528,286 @@ public sealed class ConsumerBatcherTests : TestBase
         await _StopAsync(sut);
     }
 
+    [Fact]
+    public async Task should_batch_claimed_rows_that_never_ran_with_the_rows_admitted_beside_them()
+    {
+        // given
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 3);
+        var handedOver = 0;
+        var fresh = _Message("m-1");
+        await sut.EnqueueAsync(fresh, consumer, AbortToken);
+        MediumMessage[] claimed = [_Claimed("m-2"), _Claimed("m-3")];
+
+        // when
+        var results = claimed
+            .Select(message =>
+                sut.TryEnqueueClaimed(
+                    message,
+                    consumer,
+                    () =>
+                    {
+                        handedOver++;
+                        return true;
+                    }
+                )
+            )
+            .ToArray();
+
+        // then: each claim moved to the batcher once, and the rows filled one batch
+        results.Should().AllBeEquivalentTo(ClaimedHandOver.Buffered);
+        handedOver.Should().Be(2);
+        var batch = await _executor.NextAsync();
+        batch.Messages.Should().Equal([fresh, .. claimed]);
+        batch.Completion.Should().Be(ConsumeBatchCompletion.Size);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
+    public async Task should_decline_a_claimed_row_at_once_and_leave_its_claim_when_the_buffer_is_full()
+    {
+        // given: one batch running in the only slot and one waiting for it, which fill the buffer
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1);
+        var release = new TaskCompletionSource();
+        _executor.Behavior = (_, _) => new(release.Task);
+        foreach (var id in new[] { "a-1", "a-2" })
+        {
+            await sut.EnqueueAsync(_Message(id), consumer, AbortToken);
+        }
+
+        await _executor.NextAsync();
+        foreach (var id in new[] { "b-1", "b-2" })
+        {
+            await sut.EnqueueAsync(_Message(id), consumer, AbortToken);
+        }
+
+        var asked = false;
+
+        // when
+        var result = sut.TryEnqueueClaimed(
+            _Claimed("c-1"),
+            consumer,
+            () =>
+            {
+                asked = true;
+                return true;
+            }
+        );
+
+        // then: declined without waiting for room, and the caller still owns the claim
+        result.Should().Be(ClaimedHandOver.Declined);
+        asked.Should().BeFalse();
+        release.SetResult();
+        await _StopAsync(sut);
+        _executor.Batches.SelectMany(static batch => batch.Messages).Select(_IdOf).Should().NotContain("c-1");
+    }
+
+    [Fact]
+    public async Task should_give_the_room_back_when_the_caller_cannot_hand_the_claim_over()
+    {
+        // given: room for exactly one row
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 1, concurrency: 1);
+        var release = new TaskCompletionSource();
+        _executor.Behavior = (_, _) => new(release.Task);
+
+        // when: the first caller has lost its claim, and the second still holds one
+        var refused = sut.TryEnqueueClaimed(_Claimed("m-1"), consumer, static () => false);
+        var accepted = sut.TryEnqueueClaimed(_Claimed("m-2"), consumer, static () => true);
+
+        // then: the refused offer kept no room, so the next claim got it
+        refused.Should().Be(ClaimedHandOver.NotTaken);
+        accepted.Should().Be(ClaimedHandOver.Buffered);
+        (await _executor.NextAsync()).Messages.Select(_IdOf).Should().Equal("m-2");
+        release.SetResult();
+        await _StopAsync(sut);
+    }
+
+    [Fact]
+    public async Task should_decline_a_claimed_row_once_the_batcher_stopped()
+    {
+        // given
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 3);
+        await _StopAsync(sut);
+        var asked = false;
+
+        // when
+        var result = sut.TryEnqueueClaimed(
+            _Claimed("m-1"),
+            consumer,
+            () =>
+            {
+                asked = true;
+                return true;
+            }
+        );
+
+        // then
+        result.Should().Be(ClaimedHandOver.Declined);
+        asked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_let_go_of_claimed_rows_due_at_once_when_the_shutdown_deadline_finds_them_waiting()
+    {
+        // given: one slot held by a batch that runs until the deadline, and a batch of claimed rows waiting behind it
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1, maxWait: TimeSpan.FromSeconds(3));
+        _executor.Behavior = static (_, cancellationToken) =>
+            new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
+        var running = new[] { _Message("a-1"), _Message("a-2") };
+        foreach (var message in running)
+        {
+            await sut.EnqueueAsync(message, consumer, AbortToken);
+        }
+
+        await _executor.NextAsync();
+        var claimed = new[] { _Claimed("b-1"), _Claimed("b-2") };
+        foreach (var message in claimed)
+        {
+            sut.TryEnqueueClaimed(message, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+        }
+
+        // when
+        var deadline = TimeSpan.FromSeconds(5);
+        var deadlineArmed = _clock.WatchForTimer(deadline);
+        var stopping = sut.StopAsync(deadline);
+        await deadlineArmed.Bounded();
+        _clock.Advance(deadline);
+        await stopping.Bounded();
+
+        // then: the claimed rows never ran and were let go, since the store puts off only rows no attempt holds
+        _executor.Batches.Should().ContainSingle().Which.Messages.Should().Equal(running);
+        _releases.Should().ContainSingle().Which.Should().Equal(claimed.Select(static m => m.StorageId));
+        _deferrals
+            .Should()
+            .NotContain(deferral => deferral.StorageIds.Intersect(claimed.Select(m => m.StorageId)).Any());
+    }
+
+    [Fact]
+    public async Task should_replace_an_unleased_copy_of_a_row_with_its_claimed_copy_in_one_batch()
+    {
+        // given: a row still waiting unleased in an open batch, which this host's own pickup then claims
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2);
+        var stale = _Message("m-1");
+        await sut.EnqueueAsync(stale, consumer, AbortToken);
+        var claimed = _Claimed("m-1", stale.StorageId);
+
+        // when
+        sut.TryEnqueueClaimed(claimed, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+        var next = _Message("m-2");
+        await sut.EnqueueAsync(next, consumer, AbortToken);
+
+        // then: the batch holds the row once, by its claimed copy, and closed full at two rows
+        var batch = await _executor.NextAsync();
+        batch.Messages.Should().Equal(claimed, next);
+        batch.Completion.Should().Be(ConsumeBatchCompletion.Size);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
+    public async Task should_put_back_one_copy_of_a_row_this_host_claimed_twice_across_waiting_batches()
+    {
+        // given: both slots busy past the deadline, a waiting batch holding a claim that lapsed, and the newer claim this
+        // host's own pickup then took of the same row, in a batch of its own. The running batches ignore the deadline, so
+        // no slot frees up and only the stop's one put-back per consumer handles the waiting rows.
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 2, maxWait: TimeSpan.FromSeconds(3));
+        var finish = new TaskCompletionSource();
+        _executor.Behavior = (_, _) => new(finish.Task);
+        foreach (var id in new[] { "a-1", "a-2", "b-1", "b-2" })
+        {
+            await sut.EnqueueAsync(_Message(id), consumer, AbortToken);
+        }
+
+        await _executor.NextAsync();
+        await _executor.NextAsync();
+        var lapsed = _Claimed("x");
+        var other = _Claimed("y");
+        var renewed = _Claimed("x", lapsed.StorageId);
+        renewed.Lease = renewed.Lease with { Generation = 2 };
+        foreach (var message in new[] { lapsed, other, renewed })
+        {
+            sut.TryEnqueueClaimed(message, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+        }
+
+        // when
+        var deadline = TimeSpan.FromSeconds(5);
+        var deadlineArmed = _clock.WatchForTimer(deadline);
+        var stopping = sut.StopAsync(deadline);
+        await deadlineArmed.Bounded();
+        _clock.Advance(deadline);
+        await _released.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+        finish.SetResult();
+        await stopping.Bounded();
+
+        // then: one call lets go of each row once, through its newest claim, since the store refuses a row named twice
+        _releases.Should().ContainSingle().Which.Should().BeEquivalentTo([lapsed.StorageId, other.StorageId]);
+    }
+
+    [Fact]
+    public async Task should_renew_the_claims_of_every_waiting_row_in_one_call()
+    {
+        // given: claimed rows that stay buffered past a keeper pass
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 10, maxWait: TimeSpan.FromSeconds(35));
+        var claimed = Enumerable.Range(1, 3).Select(i => _Claimed($"m-{i}")).ToArray();
+        foreach (var message in claimed)
+        {
+            sut.TryEnqueueClaimed(message, consumer, static () => true).Should().Be(ClaimedHandOver.Buffered);
+        }
+
+        await _clock.WhenTimerCreated(_Tick).Bounded();
+
+        // when: a claim of unknown age is renewed on the first pass
+        _clock.Advance(_Tick);
+        await _renewed.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+
+        // then
+        _renewals.Should().ContainSingle().Which.Should().BeEquivalentTo(claimed.Select(static m => m.StorageId));
+        _deferrals.Should().BeEmpty();
+        await _StopAsync(sut);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, 0, true)]
+    [InlineData(1, 0, 0, 0, false)]
+    [InlineData(0, 1, 0, 0, false)]
+    [InlineData(0, 0, 1, 0, false)]
+    [InlineData(0, 0, 0, 7, false)]
+    public void should_rebatch_only_a_row_no_attempt_ever_reached(
+        int retries,
+        int inlineAttempts,
+        int preEntryFailures,
+        long probeEpoch,
+        bool expected
+    )
+    {
+        // given
+        var message = _Claimed("m-1");
+        message.Retries = retries;
+        message.InlineAttempts = inlineAttempts;
+        message.PreEntryFailures = preEntryFailures;
+        message.ProbeEpoch = probeEpoch;
+
+        // when
+        var result = ConsumerBatcher.CanRebatch(message);
+
+        // then
+        result.Should().Be(expected);
+    }
+
     private ConsumerBatcher _CreateSut()
     {
         return new ConsumerBatcher(
             _executor,
             _DeferAsync,
             static (_, _, _) => ValueTask.FromResult(true),
+            _RenewAsync,
+            _ReleaseAsync,
             _Policy,
             _clock,
             TimeProvider.System,
@@ -554,6 +833,51 @@ public sealed class ConsumerBatcherTests : TestBase
             }),
         ];
         return ValueTask.FromResult(results);
+    }
+
+    private ValueTask<IReadOnlyList<ReceivedRowResult>> _RenewAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        _renewals.Enqueue([.. messages.Select(static m => m.StorageId)]);
+        _renewed.Writer.TryWrite(true);
+        return ValueTask.FromResult(_Applied(messages));
+    }
+
+    private ValueTask<IReadOnlyList<ReceivedRowResult>> _ReleaseAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    )
+    {
+        _releases.Enqueue([.. messages.Select(static m => m.StorageId)]);
+        _released.Writer.TryWrite(true);
+        return ValueTask.FromResult(_Applied(messages));
+    }
+
+    private static IReadOnlyList<ReceivedRowResult> _Applied(IReadOnlyList<MediumMessage> messages) =>
+        [
+            .. messages.Select(static m => new ReceivedRowResult
+            {
+                StorageId = m.StorageId,
+                Outcome = ReceivedRowOutcome.Applied,
+            }),
+        ];
+
+    // A row the retry pickup claimed: it holds a live lease.
+    private static MediumMessage _Claimed(string id, Guid? storageId = null)
+    {
+        var message = _Message(id);
+        message.StorageId = storageId ?? message.StorageId;
+        message.Lease = new RowLeaseSnapshot(
+            Generation: 1,
+            State: RowLeaseState.Active,
+            ExpiresAt: new DateTimeOffset(2026, 6, 1, 0, 5, 0, TimeSpan.Zero),
+            Holder: "pickup",
+            TakeoverCount: 0
+        );
+        return message;
     }
 
     // Stops with a deadline the test never reaches, so every closed batch runs.

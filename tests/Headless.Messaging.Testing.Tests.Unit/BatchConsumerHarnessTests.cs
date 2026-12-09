@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
+using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -158,11 +160,30 @@ public sealed class BatchConsumerHarnessTests : TestBase
         _clock.GetUtcNow().Should().Be(_Start);
     }
 
-    private Task<MessagingTestHarness> _CreateHarnessAsync(int maxSize)
+    [Fact]
+    public async Task should_refuse_to_flush_when_the_host_replaced_the_dispatcher()
+    {
+        // given: a host whose own dispatcher, not the framework's, owns its batches
+        await using var harness = await _CreateHarnessAsync(maxSize: 100, replaceDispatcher: true);
+
+        // when
+        var flush = () => harness.FlushBatchesAsync(cancellationToken: AbortToken);
+
+        // then: it says why at once, instead of closing nothing and waiting out its timeout
+        await flush.Should().ThrowAsync<InvalidOperationException>().WithMessage("*replaced IDispatcher*");
+    }
+
+    private Task<MessagingTestHarness> _CreateHarnessAsync(int maxSize, bool replaceDispatcher = false)
     {
         return MessagingTestHarness.CreateAsync(
             services =>
             {
+                if (replaceDispatcher)
+                {
+                    // Registered before AddHeadlessMessaging so it wins the framework's TryAdd.
+                    services.AddSingleton<IDispatcher, IdleDispatcher>();
+                }
+
                 services.AddSingleton<TimeProvider>(_clock);
                 services.AddSingleton(_log);
                 services.ConfigureMessaging(messaging =>
@@ -184,4 +205,28 @@ public sealed class BatchConsumerHarnessTests : TestBase
             AbortToken
         );
     }
+}
+
+/// <summary>A dispatcher a host put in place of the framework's; it never runs anything.</summary>
+public sealed class IdleDispatcher : IDispatcher
+{
+    public ValueTask StartAsync(CancellationToken stoppingToken) => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    public ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask EnqueueToExecute(
+        MediumMessage message,
+        ConsumerExecutorDescriptor? descriptor = null,
+        CancellationToken cancellationToken = default
+    ) => ValueTask.CompletedTask;
+
+    public Task EnqueueToScheduler(
+        MediumMessage message,
+        DateTimeOffset publishTime,
+        DbTransaction? transaction = null,
+        CancellationToken cancellationToken = default
+    ) => Task.CompletedTask;
 }

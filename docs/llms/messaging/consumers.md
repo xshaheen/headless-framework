@@ -235,15 +235,16 @@ builder.Services.AddHeadlessMessaging(setup =>
 - **Half-open probe.** While the consumer's [circuit](retries.md#circuit-breaker) is half-open, the message that carries the probe skips the wait and runs alone.
 - **Order.** Messages in a batch keep their arrival order. Closed batches take a free slot oldest first, by the arrival of their first message, so a busy tenant cannot starve a quiet one.
 - **Never empty.** A message whose body does not deserialize ends alone with `PermanentFailure`, and a message past its delivery deadline ends alone with `DeliveryDeadlineExpired`. Neither fails the batch, so `context.Messages` can hold fewer messages than the batch closed with. A batch with no message left is not run.
-- **Retries run alone.** A message that comes back from a delayed retry, or from retry pickup after a crash or a shutdown, runs as a batch of one. It never joins another batch.
+- **Retries run alone.** A message that comes back from a delayed retry runs as a batch of one. It never joins another batch, so a failure is judged on that message alone.
+- **Messages that never ran batch again.** Retry pickup takes a message the handler never ran, such as one left in a host's buffer by a shutdown or a crash, and adds it to a batch on the host that picked it up. If that consumer's buffer is full, the message runs as a batch of one instead. A message that already ran, or whose attempt a store fault handed back, still runs alone.
 
 ### Concurrency and intake
 
 - **`Concurrency(n)` counts batches.** At most `n` batches run at once on each host, so up to `n × maxSize` messages are in flight. The dashboard and the host manifest show the same count.
 - **The buffer holds at most `maxSize × n` messages** across all of the consumer's open batches. A delivery waits only while every slot is busy and closed batches fill the buffer. On Kafka that wait holds the poll loop.
 - **Intake is one write per message.** Each delivery is still admitted to the inbox with its own write before it is buffered, `n` deliveries at a time. A batch therefore fills at about `n` divided by the latency of one inbox write. If batches close by `time` with fewer than `maxSize` messages, raise `Concurrency` before you raise `maxWait`.
-- **Buffered messages are stored.** A buffered message is acknowledged and its inbox row is written. The host keeps the row out of retry pickup while it waits in the buffer. After a crash, retry pickup runs it after `RetryPolicy.InitialDispatchGrace`, as a batch of one. That is why `maxWait` must stay shorter than the grace.
-- **Shutdown.** The host runs the closed batches until `ShutdownTimeout`. Messages that have not started by then go back to retry pickup, due at once, and run on any host as batches of one.
+- **Buffered messages are stored.** A buffered message is acknowledged and its inbox row is written. The host keeps the row out of retry pickup while it waits in the buffer. After a crash, retry pickup takes it after `RetryPolicy.InitialDispatchGrace` and batches it again. That is why `maxWait` must stay shorter than the grace.
+- **Shutdown.** The host runs the closed batches until `ShutdownTimeout`. Messages that have not started by then go back to retry pickup, due at once, and any host's retry pickup batches them again.
 - **Open circuit.** A batch that closes while the circuit is open does not run. Its messages wait until the open period ends.
 - **Rate limit.** A [rate-limited](ordering.md#consumer-rate-limit) batch consumer takes one permit per message before the batch runs.
 - `EnableSubscriberParallelExecute` does not apply to a batch consumer.

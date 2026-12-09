@@ -26,6 +26,51 @@ internal static class ReceivedRowBatches
     }
 
     /// <summary>
+    /// Keeps one copy of each row for a bulk call: the one holding the newest lease generation, the later one on a tie.
+    /// A host can hold two copies of one row, such as a claim that lapsed while its batch waited and the claim its own
+    /// retry pickup took after; the store refuses a call that names a row twice, and only the newest copy can still win
+    /// a fenced write.
+    /// </summary>
+    /// <param name="rows">The rows bound for one bulk call.</param>
+    /// <param name="message">The stored row each entry carries.</param>
+    /// <param name="superseded">Receives every copy left out, when given.</param>
+    /// <returns><paramref name="rows"/> itself when no row repeats, else the kept copies in their first order.</returns>
+    public static IReadOnlyList<T> NewestCopies<T>(
+        IReadOnlyList<T> rows,
+        Func<T, MediumMessage> message,
+        List<T>? superseded = null
+    )
+    {
+        Dictionary<Guid, int>? positions = null;
+        List<T>? kept = null;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            var storageId = message(row).StorageId;
+            positions ??= new Dictionary<Guid, int>(rows.Count);
+            if (!positions.TryGetValue(storageId, out var at))
+            {
+                positions.Add(storageId, kept?.Count ?? i);
+                kept?.Add(row);
+                continue;
+            }
+
+            kept ??= [.. rows.Take(i)];
+            if (message(row).Lease.Generation >= message(kept[at]).Lease.Generation)
+            {
+                superseded?.Add(kept[at]);
+                kept[at] = row;
+            }
+            else
+            {
+                superseded?.Add(row);
+            }
+        }
+
+        return kept ?? rows;
+    }
+
+    /// <summary>
     /// Returns the positions of <paramref name="rows"/> in storage-id order, so two bulk writes over overlapping rows
     /// lock them in the same order and cannot deadlock.
     /// </summary>

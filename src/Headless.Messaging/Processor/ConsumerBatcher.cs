@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Fencing;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
@@ -32,6 +33,11 @@ namespace Headless.Messaging.Processor;
 /// not run: its rows are put back until the open period ends. When the host stops, every open batch closes and the
 /// closed batches run until the shutdown deadline; rows not yet handed to the executor by then are put back due at once.
 /// </para>
+/// <para>
+/// The retry pickup hands over the rows such a stop or a crash left behind, still holding its claim, so they batch
+/// again instead of running one by one (<see cref="TryEnqueueClaimed"/>). The batcher renews those claims while the
+/// rows wait and lets them go when it puts the rows back.
+/// </para>
 /// </remarks>
 #pragma warning disable CA1001 // Disposing would make the code worse: the token source holds no timer or handle, its deadline timer lives and dies in the stop, and a dispose would fault a batch still reading its token.
 internal sealed class ConsumerBatcher
@@ -46,6 +52,12 @@ internal sealed class ConsumerBatcher
         CancellationToken,
         ValueTask<IReadOnlyList<ReceivedRowResult>>
     > _deferMany;
+
+    private readonly Func<
+        IReadOnlyList<MediumMessage>,
+        CancellationToken,
+        ValueTask<IReadOnlyList<ReceivedRowResult>>
+    > _releaseMany;
 
     private readonly WaitingRows _waiting;
     private readonly ICircuitBreakerStateManager? _circuitBreaker;
@@ -73,12 +85,18 @@ internal sealed class ConsumerBatcher
     /// <param name="renew">
     /// Renews the claim of a waiting row that holds one; <see cref="IDataStorage.RenewReceiveLeaseAsync"/>.
     /// </param>
+    /// <param name="renewMany">
+    /// Renews the claims of many waiting rows in one call; <see cref="IDataStorage.RenewReceiveLeasesAsync"/>.
+    /// </param>
+    /// <param name="releaseMany">
+    /// Lets go of the claims of rows put back, so they fall due at once; <see cref="IDataStorage.ReleaseReceiveLeasesAsync"/>.
+    /// </param>
     /// <param name="policy">The retry policy that sets the pickup grace and the keeper's cadence.</param>
     /// <param name="clock">The app clock the batch windows, the keeper, and the shutdown deadline run on.</param>
     /// <param name="backoffClock">The clock that bounds each store call.</param>
     /// <param name="circuitBreaker">The host's circuit breaker, or <see langword="null"/> when it has none.</param>
     /// <param name="logger">The logger.</param>
-#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold eight parameters the class mostly passes on.
+#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold ten parameters the class mostly passes on.
     public ConsumerBatcher(
         IConsumeBatchExecutor executor,
         Func<
@@ -88,6 +106,13 @@ internal sealed class ConsumerBatcher
             ValueTask<IReadOnlyList<ReceivedRowResult>>
         > deferMany,
         Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        > renewMany,
+        Func<IReadOnlyList<MediumMessage>, CancellationToken, ValueTask<IReadOnlyList<ReceivedRowResult>>> releaseMany,
         RetryPolicyOptions policy,
         TimeProvider clock,
         TimeProvider backoffClock,
@@ -97,6 +122,7 @@ internal sealed class ConsumerBatcher
     {
         _executor = executor;
         _deferMany = deferMany;
+        _releaseMany = releaseMany;
         _circuitBreaker = circuitBreaker;
         _clock = clock;
         _backoffClock = backoffClock;
@@ -112,10 +138,24 @@ internal sealed class ConsumerBatcher
             clock,
             backoffClock,
             logger,
-            deferMany
+            deferMany,
+            renewMany
         );
     }
 #pragma warning restore IDE0290
+
+    /// <summary>
+    /// Whether a row the retry pickup claimed may join a batch instead of running alone: no attempt ever reached it, so
+    /// it is a row a host buffered and never ran, put back at shutdown or left behind by a crash.
+    /// </summary>
+    /// <remarks>
+    /// A row that already ran stays alone, so its failure is judged on its own: a thrown exception is pinned on a
+    /// message only in a batch of one. A row handed back by a store fault stays alone too, because the attempt that
+    /// reaches the pre-entry bound is charged to every row of its batch. A row that carries the half-open probe runs
+    /// alone, as the circuit asks.
+    /// </remarks>
+    public static bool CanRebatch(MediumMessage message) =>
+        message is { Retries: 0, InlineAttempts: 0, PreEntryFailures: 0, ProbeEpoch: 0 };
 
     /// <summary>Buffers <paramref name="message"/> for its batch consumer, waiting only while the buffer is full.</summary>
     /// <returns>
@@ -138,14 +178,7 @@ internal sealed class ConsumerBatcher
             return false;
         }
 
-        // Keyed by lane and identity, as the consumer's circuit is: every message type of the identity shares its
-        // slots and its buffer.
-        var consumer = _consumers.GetOrAdd(
-            descriptor.CircuitBreakerKey,
-            static (_, state) => new ConsumerBuffer(state.BatchMaxSize, state.BatchMaxWait, state.Concurrency),
-            descriptor
-        );
-
+        var consumer = _ConsumerOf(descriptor);
         try
         {
             await consumer.Room.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -156,16 +189,77 @@ internal sealed class ConsumerBatcher
             throw;
         }
 
+        if (_Buffer(consumer, message, descriptor))
+        {
+            return true;
+        }
+
+        _ReleaseProbe(descriptor, message);
+        return false;
+    }
+
+    /// <summary>
+    /// Buffers a row the retry pickup claimed, keeping its claim, without waiting: the pickup claims rows of many
+    /// consumers in one cycle, and one full buffer must not hold the others back.
+    /// </summary>
+    /// <param name="message">The claimed row; <see cref="CanRebatch"/> holds for it.</param>
+    /// <param name="descriptor">The row's batch consumer.</param>
+    /// <param name="takeOwnership">
+    /// Moves the claim to the batcher once there is room; <see langword="false"/> when the caller can no longer hand it
+    /// over. Called once at most, and never under a lock of the batcher.
+    /// </param>
+    /// <returns>What became of the row, and so who owns its claim.</returns>
+    public ClaimedHandOver TryEnqueueClaimed(
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        Func<bool> takeOwnership
+    )
+    {
+        if (_stopped)
+        {
+            return ClaimedHandOver.Declined;
+        }
+
+        var consumer = _ConsumerOf(descriptor);
+        if (!consumer.Room.Wait(0))
+        {
+            return ClaimedHandOver.Declined;
+        }
+
+        if (!takeOwnership())
+        {
+            consumer.Room.Release();
+            return ClaimedHandOver.NotTaken;
+        }
+
+        return _Buffer(consumer, message, descriptor) ? ClaimedHandOver.Buffered : ClaimedHandOver.Stopped;
+    }
+
+    // Keyed by lane and identity, as the consumer's circuit is: every message type of the identity shares its slots and
+    // its buffer.
+    private ConsumerBuffer _ConsumerOf(ConsumerExecutorDescriptor descriptor) =>
+        _consumers.GetOrAdd(
+            descriptor.CircuitBreakerKey,
+            static (_, state) => new ConsumerBuffer(state.BatchMaxSize, state.BatchMaxWait, state.Concurrency),
+            descriptor
+        );
+
+    /// <summary>
+    /// Puts <paramref name="message"/> in its batch, given the room it already took; <see langword="false"/> when the
+    /// batcher stopped first, with the room given back.
+    /// </summary>
+    private bool _Buffer(ConsumerBuffer consumer, MediumMessage message, ConsumerExecutorDescriptor descriptor)
+    {
         var key = new GroupKey(descriptor, TenantContextScope.ResolveTenantId(message.Origin.Headers, _logger));
         var halfOpen = _circuitBreaker?.GetState(descriptor.CircuitBreakerKey) is CircuitBreakerState.HalfOpen;
         var row = new WaitingRow(message);
+        WaitingRow? replaced = null;
         List<ClosedBatch>? starts;
         lock (consumer.Sync)
         {
             if (_stopped)
             {
                 consumer.Room.Release();
-                _ReleaseProbe(descriptor, message);
                 return false;
             }
 
@@ -195,15 +289,43 @@ internal sealed class ConsumerBatcher
                     );
                 }
 
-                group.Rows.Add(row);
+                // A row whose hold on the pickup failed can be claimed by this host's own pickup while its first
+                // delivery still waits here unleased. The claimed copy replaces it: one batch never holds a row twice,
+                // which the store refuses for the whole batch, and the unleased copy could not lease the row anyway.
+                var index =
+                    message.Lease.State is RowLeaseState.Active
+                        ? group.Rows.FindIndex(waiting => waiting.Message.StorageId == message.StorageId)
+                        : -1;
+                if (index >= 0)
+                {
+                    replaced = group.Rows[index];
+                    group.Rows[index] = row;
+                    consumer.Buffered--;
+                }
+                else
+                {
+                    group.Rows.Add(row);
+                }
+
                 if (group.Rows.Count >= consumer.MaxSize)
                 {
                     _CloseLocked(consumer, group, ConsumeBatchCompletion.Size);
                 }
             }
 
+            if (replaced is not null)
+            {
+                _waiting.Forget(replaced);
+            }
+
             _waiting.Add(row);
             starts = _PumpLocked(consumer);
+        }
+
+        if (replaced is not null)
+        {
+            consumer.Room.Release();
+            _ReleaseProbe(descriptor, replaced.Message);
         }
 
         _Start(starts);
@@ -526,7 +648,8 @@ internal sealed class ConsumerBatcher
             }
             catch (OperationCanceledException) when (_abort.IsCancellationRequested)
             {
-                // The deadline passed: rows the executor never leased fall due now; the store refuses the leased ones.
+                // The deadline passed: every row the attempt did not settle falls due now, its lease let go if it
+                // holds one, fenced so a row another attempt took since is left alone.
                 await _PutBackAsync(descriptor, messages, TimeSpan.Zero).ConfigureAwait(false);
             }
         }
@@ -564,6 +687,12 @@ internal sealed class ConsumerBatcher
         await _DeferAsync(messages, delay, descriptor).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Puts rows back for the retry pickup: an unleased row is put off by <paramref name="delay"/>, and a row that holds
+    /// a lease, a claim the pickup handed over or the lease of an attempt that stopped before it ran, is let go due at
+    /// once, because the store puts off only rows no attempt holds. A row let go while its circuit is open is put off
+    /// again by the pickup's own circuit check.
+    /// </summary>
     private async ValueTask _DeferAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan delay,
@@ -574,7 +703,28 @@ internal sealed class ConsumerBatcher
         {
             // Not cancelled by the stop: a put-back cut off by shutdown would leave the rows waiting out their grace.
             using var bound = new CancellationTokenSource(_putBackBound, _backoffClock);
-            _ = await _deferMany(messages, delay, bound.Token).ConfigureAwait(false);
+
+            // A shutdown puts back every unstarted batch of a consumer in one call, and two of them can hold copies of
+            // one row; the store refuses a call that names a row twice.
+            messages = ReceivedRowBatches.NewestCopies(messages, static message => message);
+            var leased = messages.Where(static message => message.Lease.State is RowLeaseState.Active).ToArray();
+            if (leased.Length == 0)
+            {
+                _ = await _deferMany(messages, delay, bound.Token).ConfigureAwait(false);
+                return;
+            }
+
+            if (leased.Length < messages.Count)
+            {
+                _ = await _deferMany(
+                        [.. messages.Where(static message => message.Lease.State is not RowLeaseState.Active)],
+                        delay,
+                        bound.Token
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            _ = await _releaseMany(leased, bound.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // The rows stay stored either way: the retry pickup takes them once their grace runs out.
         catch (Exception exception)
@@ -676,4 +826,20 @@ internal sealed class ConsumerBatcher
     {
         public void Fire() => batcher._OnWindowElapsed(consumer, key, generation);
     }
+}
+
+/// <summary>What became of a claimed row offered to <see cref="ConsumerBatcher.TryEnqueueClaimed"/>.</summary>
+internal enum ClaimedHandOver
+{
+    /// <summary>The row waits in its batch, and the batcher owns its claim.</summary>
+    Buffered,
+
+    /// <summary>The batcher stopped or had no room; the caller still owns the untouched claim.</summary>
+    Declined,
+
+    /// <summary>The caller could not hand the claim over; it still owns it.</summary>
+    NotTaken,
+
+    /// <summary>The batcher stopped after the caller handed the claim over; the caller lets the claim go.</summary>
+    Stopped,
 }

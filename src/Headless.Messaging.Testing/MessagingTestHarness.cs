@@ -653,8 +653,22 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <param name="timeout">How long to wait for the batches to settle; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <exception cref="TimeoutException">The batches did not settle within <paramref name="timeout"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The host replaced <see cref="IDispatcher"/>, so the harness cannot reach the batches to close them.
+    /// </exception>
     public Task FlushBatchesAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
+        // A flush that closed nothing would leave the test waiting out its own timeout with no hint why; the reset keeps
+        // its quiet path, because a host with its own dispatcher still resets.
+        if (_Dispatcher() is null)
+        {
+            throw new InvalidOperationException(
+                "FlushBatchesAsync closes batches through the messaging dispatcher, but this host replaced IDispatcher. "
+                    + "Close the batches through the replacement dispatcher, or advance the host TimeProvider past the "
+                    + "batch's maximum wait."
+            );
+        }
+
         return _FlushBatchesAsync(TimeProvider.System.GetTimestamp(), timeout ?? DefaultTimeout, cancellationToken);
     }
 

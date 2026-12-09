@@ -190,6 +190,29 @@ public sealed class BatchConsumerExecutionTests : TestBase
     }
 
     [Fact]
+    public async Task should_batch_the_rows_retry_pickup_recovers_when_no_attempt_ever_ran_them()
+    {
+        // given: rows stored and never run, as a host's buffer leaves them when it stops or crashes, so only the retry
+        // pickup can take them, once their dispatch grace runs out
+        await using var host = await _StartAsync(maxSize: 3);
+        var descriptor = _Descriptor(host);
+        foreach (var id in _Ids(3))
+        {
+            await _AdmitAsync(host, descriptor, id, new BatchExecutionOrder(id));
+        }
+
+        // when
+        await host.RunRetryPickupsUntilAsync(_Executor(host).WhenFinishedAsync(1), polls: 60, AbortToken);
+
+        // then: the handler got them together, as one full batch, and every row completed
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().BeEquivalentTo(_Ids(3));
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.StatusName == StatusName.Succeeded && row.Retries == 0);
+    }
+
+    [Fact]
     public async Task should_end_an_unreadable_row_on_its_own_and_run_the_rest()
     {
         // given: rows stored before the handover, one whose body no longer reads as the consumer's message type, as after
