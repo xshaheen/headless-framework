@@ -36,26 +36,18 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         JobStatus unfinished
     )
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync([_Occurrence(definition.Id, _Previous, unfinished)], AbortToken);
+        var (provider, definition) = await _SetupAsync(CronOverlapPolicy.Skip, previousStatus: unfinished);
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
-        var skipped = (
-            await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken)
-        ).Single(x => x.ExecutionTime == _Due);
+        var skipped = (await _OccurrencesAsync(provider, definition.Id)).Single(x => x.ExecutionTime == _Due);
         skipped.Id.Should().Be(result.OccurrenceId!.Value);
         skipped.Status.Should().Be(JobStatus.Skipped);
         skipped.SkippedReason.Should().Contain("overlap policy");
-        skipped
-            .Disposition.Should()
-            .Be(CronOccurrenceDisposition.Accounted, "the skipped instant is handled and must never be replayed");
-
-        var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        stored!.ReconciledThroughUtc.Should().Be(_Due, "the schedule moves past a skipped instant");
+        skipped.Disposition.Should().Be(CronOccurrenceDisposition.Accounted);
+        var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        stored.ReconciledThroughUtc.Should().Be(_Due);
         stored.NextDueUtc.Should().Be(_Next);
     }
 
@@ -66,30 +58,21 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     [InlineData(JobStatus.Cancelled)]
     public async Task should_materialize_normally_when_every_earlier_occurrence_is_finished(JobStatus finished)
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync([_Occurrence(definition.Id, _Previous, finished)], AbortToken);
+        var (provider, definition) = await _SetupAsync(CronOverlapPolicy.Skip, previousStatus: finished);
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceCreated);
-        var created = (
-            await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken)
-        ).Single(x => x.ExecutionTime == _Due);
-        created.Status.Should().Be(JobStatus.Idle);
+        (await _OccurrencesAsync(provider, definition.Id))
+            .Single(x => x.ExecutionTime == _Due)
+            .Status.Should()
+            .Be(JobStatus.Idle);
     }
 
     [Fact]
     public async Task should_materialize_alongside_an_unfinished_occurrence_under_allow()
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Allow);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync(
-            [_Occurrence(definition.Id, _Previous, JobStatus.InProgress)],
-            AbortToken
-        );
+        var (provider, definition) = await _SetupAsync(CronOverlapPolicy.Allow, previousStatus: JobStatus.InProgress);
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
@@ -116,41 +99,29 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     [Fact]
     public async Task should_skip_a_recovery_run_while_an_execution_from_before_the_outage_is_unfinished()
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        definition.ReconciledThroughUtc = _Previous.AddHours(-3);
-        definition.NextDueUtc = _Previous.AddHours(-2);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _SetupOutageAsync();
         var running = _Occurrence(definition.Id, definition.ReconciledThroughUtc, JobStatus.InProgress);
         await provider.InsertCronJobOccurrencesAsync([running], AbortToken);
 
         var result = await provider.ApplyCronRecoveryAsync(_Recovery(definition), AbortToken);
 
-        result.Should().NotBeNull();
-        result!.CoalescedRun.Should().BeNull("a run that would overlap the unfinished execution must not be claimable");
+        result!.CoalescedRun.Should().BeNull();
         result.OverlapSkippedRun.Should().NotBeNull();
-
-        var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken);
+        var occurrences = await _OccurrencesAsync(provider, definition.Id);
         var skippedRun = occurrences.Single(x => x.Id == result.OverlapSkippedRun!.Id);
         skippedRun.Status.Should().Be(JobStatus.Skipped);
         skippedRun.SkippedReason.Should().Contain("overlap policy");
         skippedRun.Disposition.Should().Be(CronOccurrenceDisposition.Accounted);
-        occurrences.Single(x => x.Id == running.Id).Status.Should().Be(JobStatus.InProgress, "never touched");
-
-        var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        stored!.ReconciledThroughUtc.Should().Be(_Now.UtcDateTime, "the resolved backlog is never reconsidered");
+        occurrences.Single(x => x.Id == running.Id).Status.Should().Be(JobStatus.InProgress);
+        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!
+            .ReconciledThroughUtc.Should()
+            .Be(_Now.UtcDateTime);
     }
 
     [Fact]
     public async Task should_keep_a_recovery_run_when_the_only_blockers_were_retired_by_that_recovery()
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        definition.ReconciledThroughUtc = _Previous.AddHours(-3);
-        definition.NextDueUtc = _Previous.AddHours(-2);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        // Idle rows inside the missed window are the backlog itself: recovery retires or repurposes them, so they
-        // must not also count as unfinished work the run would overlap.
+        var (provider, definition) = await _SetupOutageAsync();
         await provider.InsertCronJobOccurrencesAsync(
             [
                 _Occurrence(definition.Id, _Previous.AddHours(-2), JobStatus.Idle),
@@ -172,21 +143,16 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     public async Task should_seed_the_resolved_overlap_policy_only_when_a_definition_is_created()
     {
         var provider = _Create();
-
-        await provider.MigrateDefinedCronJobsAsync(
+        var seed = CronSeedDefinition.ForCronFunction(
             JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded",
-                    "0 * * * * *",
-                    MissedRunPolicy.Coalesce,
-                    60,
-                    CronOverlapPolicy.Skip
-                ),
-            ],
-            AbortToken
+            "seeded",
+            "0 * * * * *",
+            MissedRunPolicy.Coalesce,
+            60,
+            CronOverlapPolicy.Skip
         );
+
+        await provider.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], AbortToken);
         var created = (await provider.GetCronJobsAsync(predicate: null, AbortToken)).Single();
         created.OnOverlap.Should().Be(CronOverlapPolicy.Skip);
 
@@ -197,50 +163,27 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             _Now,
             AbortToken
         );
-        updated.Should().NotBeNull();
-        updated!
+        updated!.Single().ScheduleRevision.Should().Be(created.ScheduleRevision);
+
+        await provider.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], AbortToken);
+
+        (await provider.GetCronJobsAsync(predicate: null, AbortToken))
             .Single()
-            .ScheduleRevision.Should()
-            .Be(created.ScheduleRevision, "materialization reads the policy fresh, so no stale copy needs fencing");
-
-        await provider.MigrateDefinedCronJobsAsync(
-            JobsSeedId.DefaultOwner,
-            [
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "seeded",
-                    "0 * * * * *",
-                    MissedRunPolicy.Coalesce,
-                    60,
-                    CronOverlapPolicy.Skip
-                ),
-            ],
-            AbortToken
-        );
-
-        var afterRestart = (await provider.GetCronJobsAsync(predicate: null, AbortToken)).Single();
-        afterRestart
             .OnOverlap.Should()
-            .Be(CronOverlapPolicy.Allow, "the attribute seeds at creation only and never reverts an operator override");
+            .Be(CronOverlapPolicy.Allow);
     }
 
-    /// <summary>
-    /// A schedule edit must not pre-create its next occurrence next to a running one: the timed-out sweep would later
-    /// claim that row with no overlap check. The instant is left to materialization, which judges it when due.
-    /// </summary>
-    [Fact]
-    public async Task should_leave_an_edit_replacement_to_materialization_while_an_occurrence_is_running()
+    [Theory]
+    [InlineData(CronOverlapPolicy.Skip)]
+    [InlineData(CronOverlapPolicy.Allow)]
+    public async Task should_gate_edit_replacement_pre_creation_by_overlap_policy_while_running(
+        CronOverlapPolicy policy
+    )
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync(
-            [_Occurrence(definition.Id, _Previous, JobStatus.InProgress)],
-            AbortToken
-        );
-
+        var (provider, definition) = await _SetupAsync(policy, previousStatus: JobStatus.InProgress);
         var edited = (FakeCronJob)definition.Clone();
         edited.Expression = "0 30 * * * *";
+
         var updated = await provider.UpdateCronJobsAtomicallyAsync(
             [new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, _NextAt(definition.Id, _Next))],
             _Now,
@@ -248,46 +191,25 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         );
 
         updated.Should().NotBeNull();
-        var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken);
-        occurrences.Should().ContainSingle("only the running occurrence remains; no replacement was pre-created");
-        var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        stored!.NextDueUtc.Should().Be(_Next, "the projection still moves, so materialization creates the instant");
-    }
-
-    [Fact]
-    public async Task should_still_pre_create_an_edit_replacement_under_allow()
-    {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Allow);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync(
-            [_Occurrence(definition.Id, _Previous, JobStatus.InProgress)],
-            AbortToken
-        );
-
-        var edited = (FakeCronJob)definition.Clone();
-        edited.Expression = "0 30 * * * *";
-        await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, _NextAt(definition.Id, _Next))],
-            _Now,
-            AbortToken
-        );
-
-        (await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken))
-            .Should()
-            .Contain(x => x.ExecutionTime == _Next && x.Status == JobStatus.Idle);
+        var occurrences = await _OccurrencesAsync(provider, definition.Id);
+        if (policy == CronOverlapPolicy.Skip)
+        {
+            occurrences.Should().ContainSingle("no replacement is pre-created next to a running occurrence");
+            (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.NextDueUtc.Should().Be(_Next);
+        }
+        else
+        {
+            occurrences.Should().Contain(x => x.ExecutionTime == _Next && x.Status == JobStatus.Idle);
+        }
     }
 
     [Fact]
     public async Task should_leave_a_resume_replacement_to_materialization_while_an_occurrence_is_running()
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        definition.IsPaused = true;
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync(
-            [_Occurrence(definition.Id, _Previous, JobStatus.InProgress)],
-            AbortToken
+        var (provider, definition) = await _SetupAsync(
+            CronOverlapPolicy.Skip,
+            previousStatus: JobStatus.InProgress,
+            isPaused: true
         );
 
         var resumed = await provider.ResumeCronJobAsync(
@@ -298,36 +220,60 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             AbortToken
         );
 
-        resumed.Should().NotBeNull();
         resumed!.NextDueUtc.Should().Be(_Next);
-        (await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken))
-            .Should()
-            .ContainSingle("the resume left its next instant to materialization");
+        (await _OccurrencesAsync(provider, definition.Id)).Should().ContainSingle();
     }
 
-    /// <summary>A live row created ahead of its instant is judged when that instant falls due.</summary>
     [Fact]
     public async Task should_retire_a_pre_created_idle_occurrence_when_it_falls_due_next_to_a_running_one()
     {
-        var provider = _Create();
-        var definition = _Definition(CronOverlapPolicy.Skip);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _SetupAsync(CronOverlapPolicy.Skip, previousStatus: JobStatus.InProgress);
         var preCreated = _Occurrence(definition.Id, _Due, JobStatus.Idle);
-        await provider.InsertCronJobOccurrencesAsync(
-            [_Occurrence(definition.Id, _Previous, JobStatus.InProgress), preCreated],
-            AbortToken
-        );
+        await provider.InsertCronJobOccurrencesAsync([preCreated], AbortToken);
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap);
         result.OccurrenceId.Should().Be(preCreated.Id);
-        var stored = (
-            await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken)
-        ).Single(x => x.Id == preCreated.Id);
+        var stored = (await _OccurrencesAsync(provider, definition.Id)).Single(x => x.Id == preCreated.Id);
         stored.Status.Should().Be(JobStatus.Skipped);
         stored.SkippedReason.Should().Contain("overlap policy");
     }
+
+    private static async Task<(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        FakeCronJob Definition
+    )> _SetupAsync(CronOverlapPolicy policy, JobStatus? previousStatus = null, bool isPaused = false)
+    {
+        var provider = _Create();
+        var definition = _Definition(policy);
+        definition.IsPaused = isPaused;
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        if (previousStatus is { } status)
+        {
+            await provider.InsertCronJobOccurrencesAsync([_Occurrence(definition.Id, _Previous, status)], AbortToken);
+        }
+
+        return (provider, definition);
+    }
+
+    private static async Task<(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        FakeCronJob Definition
+    )> _SetupOutageAsync()
+    {
+        var provider = _Create();
+        var definition = _Definition(CronOverlapPolicy.Skip);
+        definition.ReconciledThroughUtc = _Previous.AddHours(-3);
+        definition.NextDueUtc = _Previous.AddHours(-2);
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        return (provider, definition);
+    }
+
+    private static Task<CronJobOccurrenceEntity<FakeCronJob>[]> _OccurrencesAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        Guid definitionId
+    ) => provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definitionId, AbortToken);
 
     private static Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?> _NextAt(Guid definitionId, DateTime at) =>
         _ => new CronJobOccurrenceEntity<FakeCronJob>

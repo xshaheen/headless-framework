@@ -36,9 +36,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_persist_the_new_position_and_return_committed_values_when_the_fence_holds()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var newProjection = _Projection.AddMinutes(1);
 
         var result = await provider.AdvanceCronScheduleAsync(
@@ -50,56 +48,42 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         result!.ReconciledThroughUtc.Should().Be(_Projection);
         result.NextDueUtc.Should().Be(newProjection);
         result.StoreUtcNow.Should().Be(_Now.UtcDateTime);
-
         var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
         stored!.ReconciledThroughUtc.Should().Be(_Projection);
         stored.NextDueUtc.Should().Be(newProjection);
     }
 
-    [Fact]
-    public async Task should_reject_the_advance_when_the_observed_watermark_no_longer_matches()
+    [Theory]
+    [InlineData("watermark")]
+    [InlineData("projection")]
+    [InlineData("revision")]
+    [InlineData("paused")]
+    public async Task should_reject_the_advance_when_any_fence_condition_fails(string brokenFence)
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        var result = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, _Projection, _Projection.AddMinutes(1)) with
-            {
-                ObservedReconciledThroughUtc = _Watermark.AddSeconds(-30),
-            },
-            AbortToken
+        var (provider, definition) = await _CreateWithDefinitionAsync(
+            isPaused: string.Equals(brokenFence, "paused", StringComparison.Ordinal),
+            revision: string.Equals(brokenFence, "revision", StringComparison.Ordinal) ? 7 : 0
         );
+        var advance = _Advance(definition, _Projection, _Projection.AddMinutes(1));
+        advance = brokenFence switch
+        {
+            "watermark" => advance with { ObservedReconciledThroughUtc = _Watermark.AddSeconds(-30) },
+            "projection" => advance with { ObservedNextDueUtc = _Projection.AddMinutes(-30) },
+            "revision" => advance with { ExpectedScheduleRevision = 6 },
+            "paused" => advance,
+            _ => throw new InvalidOperationException(brokenFence),
+        };
 
-        result.Should().BeNull("losing the watermark fence is reported by a null result, never by an exception");
-        await _AssertPositionUnchangedAsync(provider, definition.Id);
-    }
+        var result = await provider.AdvanceCronScheduleAsync(advance, AbortToken);
 
-    [Fact]
-    public async Task should_reject_the_advance_when_only_the_observed_projection_no_longer_matches()
-    {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        var result = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, _Projection, _Projection.AddMinutes(1)) with
-            {
-                ObservedNextDueUtc = _Projection.AddMinutes(-30),
-            },
-            AbortToken
-        );
-
-        result.Should().BeNull("the projection moved under a matching watermark and revision, so the read is stale");
+        result.Should().BeNull();
         await _AssertPositionUnchangedAsync(provider, definition.Id);
     }
 
     [Fact]
     public async Task should_lose_the_dispatch_materialization_when_a_rebase_moved_the_projection_after_the_read()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var dispatch = _Materialization(definition);
         var rebasedProjection = _Projection.AddSeconds(-30);
 
@@ -119,41 +103,6 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         stored!.ReconciledThroughUtc.Should().Be(_Watermark);
         stored.NextDueUtc.Should().Be(rebasedProjection);
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_reject_the_advance_when_the_observed_revision_no_longer_matches()
-    {
-        var provider = _Create();
-        var definition = _Definition(revision: 7);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        var result = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, _Projection, _Projection.AddMinutes(1)) with
-            {
-                ExpectedScheduleRevision = 6,
-            },
-            AbortToken
-        );
-
-        result.Should().BeNull("a node holding a superseded definition snapshot must not apply a derived position");
-        await _AssertPositionUnchangedAsync(provider, definition.Id);
-    }
-
-    [Fact]
-    public async Task should_reject_the_advance_when_the_definition_is_paused()
-    {
-        var provider = _Create();
-        var definition = _Definition(isPaused: true);
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        var result = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, _Projection, _Projection.AddMinutes(1)),
-            AbortToken
-        );
-
-        result.Should().BeNull("a paused definition must not advance even when its projection is past due");
-        await _AssertPositionUnchangedAsync(provider, definition.Id);
     }
 
     [Fact]
@@ -188,11 +137,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_produce_exactly_one_winner_when_advances_race_from_the_same_watermark()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-
-        // Every racer submits the SAME observed watermark, exactly as N scheduler nodes waking together would.
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var advance = _Advance(definition, _Projection, _Projection.AddMinutes(1));
 
         var results = await Task.WhenAll(
@@ -205,10 +150,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
                 })
         );
 
-        results
-            .Count(result => result is not null)
-            .Should()
-            .Be(1, "the compare-and-advance must serialize concurrent callers down to a single winner");
+        results.Count(result => result is not null).Should().Be(1);
     }
 
     [Fact]
@@ -231,9 +173,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_commit_an_idle_occurrence_and_position_as_one_materialization()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
@@ -242,20 +182,20 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         result.SchedulePosition!.ReconciledThroughUtc.Should().Be(_Projection);
         result.OccurrenceId.Should().NotBeNull();
 
-        var occurrences = await provider.GetAllCronJobOccurrencesAsync(null, AbortToken);
-        occurrences.Should().ContainSingle();
-        occurrences[0].Id.Should().Be(result.OccurrenceId!.Value);
-        occurrences[0].ExecutionTime.Should().Be(_Projection);
-        occurrences[0].Status.Should().Be(JobStatus.Idle);
-        occurrences[0].Lease.State.Should().NotBe(RowLeaseState.Active);
+        var occurrence = (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        occurrence.Id.Should().Be(result.OccurrenceId!.Value);
+        occurrence.ExecutionTime.Should().Be(_Projection);
+        occurrence.Status.Should().Be(JobStatus.Idle);
+        occurrence.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
     [Fact]
     public async Task should_create_one_occurrence_when_materializations_race_from_the_same_position()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var materialization = _Materialization(definition);
 
         var results = await Task.WhenAll(
@@ -310,46 +250,22 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         (await provider.GetCronJobByIdAsync(future.Id, AbortToken))!.NextDueUtc.Should().Be(future.NextDueUtc);
     }
 
-    [Fact]
-    public async Task should_advance_without_dispatch_when_a_terminal_occurrence_already_accounts_for_the_instant()
+    [Theory]
+    [InlineData(JobStatus.Succeeded, CronScheduleMaterializationOutcome.OccurrenceAlreadyTerminal)]
+    [InlineData(JobStatus.Idle, CronScheduleMaterializationOutcome.OccurrenceExists)]
+    public async Task should_reuse_existing_occurrence_and_advance_position_when_instant_is_occupied(
+        JobStatus status,
+        CronScheduleMaterializationOutcome expectedOutcome
+    )
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
-        var terminal = new CronJobOccurrenceEntity<FakeCronJob>
-        {
-            Id = Guid.NewGuid(),
-            CronJobId = definition.Id,
-            CronJob = definition,
-            ExecutionTime = _Projection,
-            Status = JobStatus.Succeeded,
-            OnNodeDeath = NodeDeathPolicy.Retry,
-            CreatedAt = _Now.AddMinutes(-2),
-            UpdatedAt = _Now.AddMinutes(-1),
-        };
-        await provider.InsertCronJobOccurrencesAsync([terminal], AbortToken);
-
-        var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
-
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceAlreadyTerminal);
-        result.OccurrenceId.Should().Be(terminal.Id);
-        (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().ContainSingle();
-        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.ReconciledThroughUtc.Should().Be(_Projection);
-    }
-
-    [Fact]
-    public async Task should_reuse_a_non_terminal_occurrence_and_advance_the_position()
-    {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var existing = new CronJobOccurrenceEntity<FakeCronJob>
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
             ExecutionTime = _Projection,
-            Status = JobStatus.Idle,
+            Status = status,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = _Now.AddMinutes(-2),
             UpdatedAt = _Now.AddMinutes(-1),
@@ -358,11 +274,15 @@ public sealed class CronSchedulePositionProviderTests : TestBase
 
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
 
-        result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceExists);
+        result.Outcome.Should().Be(expectedOutcome);
         result.OccurrenceId.Should().Be(existing.Id);
-        result.OccurrenceCreatedAt.Should().Be(existing.CreatedAt);
-        result.SchedulePosition!.ReconciledThroughUtc.Should().Be(_Projection);
-        result.SchedulePosition.NextDueUtc.Should().Be(_Projection.AddMinutes(1));
+        if (expectedOutcome == CronScheduleMaterializationOutcome.OccurrenceExists)
+        {
+            result.OccurrenceCreatedAt.Should().Be(existing.CreatedAt);
+            result.SchedulePosition!.ReconciledThroughUtc.Should().Be(_Projection);
+            result.SchedulePosition.NextDueUtc.Should().Be(_Projection.AddMinutes(1));
+        }
+
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().ContainSingle();
         var persisted = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
         persisted!.ReconciledThroughUtc.Should().Be(_Projection);
@@ -372,9 +292,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_leave_position_and_occurrences_unchanged_when_cancelled_before_materialization()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
 
@@ -389,9 +307,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_honor_cancellation_received_while_waiting_for_the_definition_lock()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         using var cancellation = new CancellationTokenSource();
         using var workerStarted = new ManualResetEventSlim();
         Exception? failure = null;
@@ -440,9 +356,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     [Fact]
     public async Task should_claim_the_committed_idle_occurrence_with_provider_owned_lease_time()
     {
-        var provider = _Create();
-        var definition = _Definition();
-        await provider.InsertCronJobsAsync([definition], AbortToken);
+        var (provider, definition) = await _CreateWithDefinitionAsync();
         var result = await provider.MaterializeCronScheduleOccurrenceAsync(_Materialization(definition), AbortToken);
         var context = new JobManagerDispatchContext(definition.Id)
         {
@@ -461,6 +375,17 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         claimed[0].Status.Should().Be(JobStatus.Queued);
         claimed[0].Lease.Holder.Should().Be(_Owner);
         claimed[0].Lease.ExpiresAt.Should().Be(_Now.AddMinutes(5));
+    }
+
+    private static async Task<(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        FakeCronJob Definition
+    )> _CreateWithDefinitionAsync(bool isPaused = false, long revision = 0)
+    {
+        var provider = _Create();
+        var definition = _Definition(isPaused, revision);
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+        return (provider, definition);
     }
 
     private static async Task _AssertPositionUnchangedAsync(

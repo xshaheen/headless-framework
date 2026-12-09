@@ -335,6 +335,7 @@ public sealed class RequestClientTests : TestBase
     [Theory]
     [InlineData("other.contract", null)]
     [InlineData(null, "9")]
+    [InlineData(nameof(PriceQuote), "1")]
     public async Task should_fail_with_a_contract_mismatch_when_the_reply_carries_another_response_contract(
         string? name,
         string? version
@@ -363,46 +364,12 @@ public sealed class RequestClientTests : TestBase
                     cancellationToken: AbortToken
                 );
 
-        // then
+        // then — the caller holds the reply to the contract the host declared for the response type
         var thrown = await act.Should().ThrowAsync<ResponseContractMismatchException>();
         thrown.Which.ExpectedMessageName.Should().Be(PriceQuoteContract.Name);
         thrown.Which.ExpectedContractVersion.Should().Be(PriceQuoteContract.Version);
         thrown.Which.ActualMessageName.Should().Be(name ?? PriceQuoteContract.Name);
         thrown.Which.ActualContractVersion.Should().Be(version ?? PriceQuoteContract.Version);
-    }
-
-    [Fact]
-    public async Task should_expect_the_response_contract_declared_for_the_response_type()
-    {
-        // given — a reply stamped with the type's conventional name and version, not the declared contract
-        await using var provider = await _StartHostAsync();
-        _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(9m),
-                h =>
-                {
-                    h[Headers.MessageName] = nameof(PriceQuote);
-                    h[Headers.ContractVersion] = "1";
-                }
-            )
-        );
-
-        // when
-        var act = () =>
-            _Client(provider)
-                .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                    new PriceQuoteRequest("sku-1"),
-                    cancellationToken: AbortToken
-                );
-
-        // then — the caller holds the reply to the contract the host declared for the response type
-        var thrown = await act.Should().ThrowAsync<ResponseContractMismatchException>();
-        thrown.Which.ExpectedMessageName.Should().Be(PriceQuoteContract.Name);
-        thrown.Which.ExpectedContractVersion.Should().Be(PriceQuoteContract.Version);
-        thrown.Which.ActualMessageName.Should().Be(nameof(PriceQuote));
-        thrown.Which.ActualContractVersion.Should().Be("1");
     }
 
     [Fact]
@@ -703,83 +670,37 @@ public sealed class RequestClientTests : TestBase
         quote.Should().Be(new PriceQuote(2m));
     }
 
-    [Fact]
-    public async Task should_cap_a_nested_request_timeout_at_the_inbound_request_remaining_deadline()
-    {
-        // given — the consumer answers a request that has 3 seconds left and asks for 10
-        await using var provider = await _StartHostAsync();
-        var now = _time.GetUtcNow();
-        provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
-            unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(3))
-        );
-
-        // when
-        var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                new PriceQuoteRequest("sku-1"),
-                new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
-                AbortToken
-            );
-        var sent = await _responder.NextRequestAsync(AbortToken);
-        _time.Advance(TimeSpan.FromSeconds(3));
-
-        // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(3), "the outbound deadline never passes the inbound one");
-        var thrown = await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>();
-        thrown.Which.Timeout.Should().Be(TimeSpan.FromSeconds(3));
-    }
-
-    [Fact]
-    public async Task should_cap_the_default_timeout_at_the_inbound_request_remaining_deadline()
-    {
-        // given — no per-call timeout, a 30 second default, and 5 seconds left upstream
-        await using var provider = await _StartHostAsync();
-        var now = _time.GetUtcNow();
-        provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
-            unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(5))
-        );
-
-        // when
-        var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
-        var sent = await _responder.NextRequestAsync(AbortToken);
-
-        // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(5));
-        _time.Advance(TimeSpan.FromSeconds(5));
-        (await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>())
-            .Which.Timeout.Should()
-            .Be(TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public async Task should_keep_a_requested_timeout_shorter_than_the_inbound_remaining_deadline()
+    [Theory]
+    [InlineData(3, 10, 3)] // explicit timeout capped at inbound remaining deadline
+    [InlineData(5, null, 5)] // 30s default timeout capped at inbound remaining deadline
+    [InlineData(30, 2, 2)] // shorter requested timeout kept under inbound remaining deadline
+    public async Task should_resolve_nested_request_timeout_against_the_inbound_remaining_deadline(
+        int inboundSeconds,
+        int? requestedSeconds,
+        int expectedSeconds
+    )
     {
         // given
         await using var provider = await _StartHostAsync();
         var now = _time.GetUtcNow();
         provider.GetRequiredService<IConsumeContextAccessor>().Current = _ConsumeContext(
             unitOfWork: null,
-            _InboundRequestHeaders(now.AddSeconds(30))
+            _InboundRequestHeaders(now.AddSeconds(inboundSeconds))
         );
+        var options = requestedSeconds is { } s ? new RequestOptions { Timeout = TimeSpan.FromSeconds(s) } : null;
 
         // when
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(
-                new PriceQuoteRequest("sku-1"),
-                new RequestOptions { Timeout = TimeSpan.FromSeconds(2) },
-                AbortToken
-            );
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), options, AbortToken);
         var sent = await _responder.NextRequestAsync(AbortToken);
-        _time.Advance(TimeSpan.FromSeconds(2));
+        var expectedTimeout = TimeSpan.FromSeconds(expectedSeconds);
+        _time.Advance(expectedTimeout);
 
         // then
-        _SentDeadline(sent).Should().Be(now.AddSeconds(2));
+        _SentDeadline(sent).Should().Be(now + expectedTimeout, "the outbound deadline never passes the inbound one");
         (await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>())
             .Which.Timeout.Should()
-            .Be(TimeSpan.FromSeconds(2));
+            .Be(expectedTimeout);
     }
 
     [Fact]
@@ -1008,6 +929,7 @@ public sealed class RequestClientTests : TestBase
         services ??= new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(_time);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, _time);
         services.ConfigureMessaging(m => m.Message<PriceQuote>(PriceQuoteContract.Name, PriceQuoteContract.Version));
         configureServices?.Invoke(services);
 

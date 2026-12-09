@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Tests.Capabilities;
 using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
 
@@ -25,6 +26,18 @@ public static class TransportRequestReplyConformance
 
     // Long enough for a held responder to start before the caller gives up, and short enough to keep the scenario quick.
     private static readonly RequestOptions _Impatient = new() { Timeout = TimeSpan.FromSeconds(3) };
+
+    // In-process providers (InMemory, Simulator) deliver in sub-millisecond time, so much tighter timeout windows stay
+    // deterministic while keeping the fast tier quick. Real broker leaves keep the 3-second default.
+    private static readonly RequestOptions _InProcessNoResponderTimeout = new()
+    {
+        Timeout = TimeSpan.FromMilliseconds(200),
+    };
+
+    private static readonly RequestOptions _InProcessLateReplyTimeout = new()
+    {
+        Timeout = TimeSpan.FromMilliseconds(400),
+    };
 
     /// <summary>A request reaches the responder once and its typed response completes the call.</summary>
     public static async Task AssertRoundTripAsync(
@@ -190,8 +203,15 @@ public static class TransportRequestReplyConformance
     /// A call to a destination that exists but has no running responder ends in a timeout. The responder host starts
     /// once and stops first, so brokers that refuse a send to a destination nobody provisioned still accept this one.
     /// </summary>
+    public static Task AssertTimeoutWithoutRunningResponderAsync(
+        TransportProviderConformanceDriver driver,
+        CancellationToken cancellationToken
+    ) => AssertTimeoutWithoutRunningResponderAsync(driver, impatientTimeout: null, cancellationToken);
+
+    /// <inheritdoc cref="AssertTimeoutWithoutRunningResponderAsync(TransportProviderConformanceDriver, CancellationToken)" />
     public static async Task AssertTimeoutWithoutRunningResponderAsync(
         TransportProviderConformanceDriver driver,
+        TimeSpan? impatientTimeout,
         CancellationToken cancellationToken
     )
     {
@@ -205,15 +225,23 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var act = () => caller.RequestAsync(new ConformanceQuoteRequest("sku-1"), _Impatient, cancellationToken);
+        var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessNoResponderTimeout);
+        var act = () => caller.RequestAsync(new ConformanceQuoteRequest("sku-1"), timeout, cancellationToken);
 
         await act.Should().ThrowAsync<RequestTimeoutException>();
         responder.Probe.Handled.Should().BeEmpty();
     }
 
     /// <summary>A reply arriving after its call timed out completes nothing and is dropped as late.</summary>
+    public static Task AssertLateReplyIsDroppedAsync(
+        TransportProviderConformanceDriver driver,
+        CancellationToken cancellationToken
+    ) => AssertLateReplyIsDroppedAsync(driver, impatientTimeout: null, cancellationToken);
+
+    /// <inheritdoc cref="AssertLateReplyIsDroppedAsync(TransportProviderConformanceDriver, CancellationToken)" />
     public static async Task AssertLateReplyIsDroppedAsync(
         TransportProviderConformanceDriver driver,
+        TimeSpan? impatientTimeout,
         CancellationToken cancellationToken
     )
     {
@@ -234,7 +262,8 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var act = () => caller.RequestAsync(new ConformanceHeldRequest("sku-1"), _Impatient, cancellationToken);
+        var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessLateReplyTimeout);
+        var act = () => caller.RequestAsync(new ConformanceHeldRequest("sku-1"), timeout, cancellationToken);
 
         await act.Should().ThrowAsync<RequestTimeoutException>();
         await RequestReplyConformanceWait.ForAsync(
@@ -531,6 +560,24 @@ public static class TransportRequestReplyConformance
             $"the provider holds no reply objects for '{address}'",
             cancellationToken
         );
+    }
+
+    private static RequestOptions _ImpatientOptions(
+        TransportProviderConformanceDriver driver,
+        TimeSpan? impatientTimeout,
+        RequestOptions inProcessDefault
+    )
+    {
+        if (impatientTimeout is { } explicitTimeout)
+        {
+            return new RequestOptions { Timeout = explicitTimeout };
+        }
+
+        return
+            TransportConformanceManifest.Providers.TryGetValue(driver.ProviderName, out var profile)
+            && !profile.IsRealBrokerLeafEnabled
+            ? inProcessDefault
+            : _Impatient;
     }
 
     private static void _RequireSupport(TransportProviderConformanceDriver driver)

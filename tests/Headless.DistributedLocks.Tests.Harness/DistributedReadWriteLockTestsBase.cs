@@ -10,6 +10,7 @@ namespace Tests;
 public abstract class DistributedReadWriteLockTestsBase : TestBase
 {
     private static readonly TimeSpan _WaitBound = TimeSpan.FromSeconds(30);
+    private static readonly DistributedLockAcquireOptions _NoWait = new() { AcquireTimeout = TimeSpan.Zero };
 
     protected abstract IDistributedReadWriteLock GetReaderWriterLockProvider(DistributedLockOptions? options = null);
     protected abstract TimeProvider TimeProvider { get; }
@@ -158,28 +159,13 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         await using var writer1 = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
 
-        var writer2 = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        var reader = await provider.TryAcquireReadLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-
-        writer2.Should().BeNull();
-        reader.Should().BeNull();
+        (await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken)).Should().BeNull();
+        (await provider.TryAcquireReadLockAsync(resource, _NoWait, AbortToken)).Should().BeNull();
 
         await writer1.ReleaseAsync();
 
-        await using var writer3 = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        writer3.Should().NotBeNull();
+        await using var writer2 = await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken);
+        writer2.Should().NotBeNull();
     }
 
     [Fact]
@@ -188,22 +174,13 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         var provider = GetReaderWriterLockProvider();
         var resource = Faker.Random.AlphaNumeric(10);
 
-        var reader = await provider.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
-        var writer1 = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        writer1.Should().BeNull();
+        await using var reader = await provider.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
+        (await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken)).Should().BeNull();
 
         await reader.ReleaseAsync();
 
-        await using var writer2 = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        writer2.Should().NotBeNull();
+        await using var writer = await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken);
+        writer.Should().NotBeNull();
     }
 
     [Fact]
@@ -211,7 +188,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
     {
         var provider = GetReaderWriterLockProvider();
         var resource = Faker.Random.AlphaNumeric(10);
-        var firstWriter = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
+        await using var firstWriter = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
 
         var secondWriterTask = provider.AcquireWriteLockAsync(
             resource,
@@ -222,23 +199,13 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         // A zero-timeout probe fails only while the first writer still holds the lock, so it proves the contention the
         // queued writer waits behind without a quiet window; a lock that let a second writer in would hand it a lease.
-        var probe = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        probe.Should().BeNull("the first writer still holds the lock");
+        (await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken))
+            .Should()
+            .BeNull("the first writer still holds the lock");
         secondWriterTask.IsCompleted.Should().BeFalse();
 
         await firstWriter.ReleaseAsync();
-
-        // The queued writer re-probes on the provider's TimeProvider-driven backoff, so advance the clock
-        // (fake or wall) until it observes the release; the wall-clock world simply waits real time.
-        for (var i = 0; i < 20 && !secondWriterTask.IsCompleted; i++)
-        {
-            await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
-            await Task.Yield();
-        }
+        await _AdvanceUntilCompletedAsync(secondWriterTask, TimeSpan.FromMilliseconds(200));
 
         await using var secondWriter = await secondWriterTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         secondWriter.Should().NotBeNull();
@@ -277,67 +244,37 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         await act.Should().NotThrowAsync();
     }
 
-    [Fact]
-    public virtual async Task should_throw_when_acquire_read_blocked_by_writer()
+    [Theory]
+    [InlineData(DistributedLockMode.Write, DistributedLockMode.Read, 200)]
+    [InlineData(DistributedLockMode.Read, DistributedLockMode.Write, 500)]
+    public virtual async Task should_throw_when_acquire_is_blocked_by_incompatible_holder(
+        DistributedLockMode holderMode,
+        DistributedLockMode contenderMode,
+        int timeoutMs
+    )
     {
         var provider = GetReaderWriterLockProvider();
         var resource = Faker.Random.AlphaNumeric(10);
-        var writer = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
+        var acquireTimeout = TimeSpan.FromMilliseconds(timeoutMs);
 
-        try
+        await using var holder = await _AcquireAsync(provider, resource, holderMode);
+
+        // The acquire-timeout is driven by the provider's TimeProvider, so the fake-clock world must be advanced
+        // past it for the timeout to fire; the wall-clock world fires on its own and absorbs the extra advance.
+        var acquireTask = _AcquireAsync(
+            provider,
+            resource,
+            contenderMode,
+            new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout }
+        );
+
+        var act = async () =>
         {
-            // The acquire-timeout is driven by the provider's TimeProvider, so the fake-clock world must be advanced
-            // past it for the timeout to fire; the wall-clock world fires on its own and absorbs the extra advance.
-            var acquireTask = provider.AcquireReadLockAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(200) },
-                AbortToken
-            );
+            await _AdvanceUntilCompletedAsync(acquireTask, acquireTimeout);
+            await acquireTask.Bounded();
+        };
 
-            var act = () => _AdvancePastAcquireTimeoutAsync(acquireTask, TimeSpan.FromMilliseconds(200));
-
-            await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
-        }
-        finally
-        {
-            await writer.DisposeAsync();
-        }
-    }
-
-    [Fact]
-    public virtual async Task should_throw_when_acquire_write_blocked_by_reader()
-    {
-        var provider = GetReaderWriterLockProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        var reader = await provider.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
-
-        try
-        {
-            var acquireTask = provider.AcquireWriteLockAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromMilliseconds(500) },
-                AbortToken
-            );
-
-            var act = () => _AdvancePastAcquireTimeoutAsync(acquireTask, TimeSpan.FromMilliseconds(500));
-
-            await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
-        }
-        finally
-        {
-            await reader.DisposeAsync();
-        }
-    }
-
-    private async Task _AdvancePastAcquireTimeoutAsync(Task<IDistributedLease> acquireTask, TimeSpan acquireTimeout)
-    {
-        for (var i = 0; i < 20 && !acquireTask.IsCompleted; i++)
-        {
-            await AdvanceTimeAsync(acquireTimeout, AbortToken);
-            await Task.Yield();
-        }
-
-        await acquireTask.Bounded();
+        await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
     }
 
     public virtual async Task should_prefer_queued_writer_over_new_reader()
@@ -354,18 +291,10 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         await WaitForWriterQueuedAsync(resource, AbortToken);
 
-        var blockedReader = await provider.TryAcquireReadLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
+        var blockedReader = await provider.TryAcquireReadLockAsync(resource, _NoWait, AbortToken);
         await reader.ReleaseAsync();
 
-        for (var i = 0; i < 20 && !writerTask.IsCompleted; i++)
-        {
-            await AdvanceTimeAsync(TimeSpan.FromSeconds(1), AbortToken);
-            await Task.Yield();
-        }
+        await _AdvanceUntilCompletedAsync(writerTask, TimeSpan.FromSeconds(1));
 
         await using var writer = await writerTask;
 
@@ -374,95 +303,50 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
-    [Fact]
-    public virtual async Task should_clear_writer_waiting_marker_when_try_acquire_write_times_out()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_clear_writer_waiting_marker_when_try_acquire_write_aborts(bool cancel)
     {
         var provider = GetReaderWriterLockProvider();
         var resource = Faker.Random.AlphaNumeric(10);
         await using var reader = await provider.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
 
-        var result = await provider.TryAcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
+        if (cancel)
+        {
+            using var cts = new CancellationTokenSource();
+            cts.CancelAfter(TimeSpan.FromMilliseconds(300));
 
-        result.Should().BeNull();
-        (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
-        (await provider.GetReaderCountAsync(resource, AbortToken)).Should().Be(1);
+            var act = async () =>
+                await provider.TryAcquireWriteLockAsync(
+                    resource,
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(5) },
+                    cts.Token
+                );
 
-        var secondReader = await provider.TryAcquireReadLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            var result = await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken);
+
+            result.Should().BeNull();
+            (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
+            (await provider.GetReaderCountAsync(resource, AbortToken)).Should().Be(1);
+        }
+
+        await using var secondReader = await provider.TryAcquireReadLockAsync(resource, _NoWait, AbortToken);
         secondReader.Should().NotBeNull();
-        await secondReader!.DisposeAsync();
     }
 
-    [Fact]
-    public virtual async Task should_clear_writer_waiting_marker_when_try_acquire_write_is_cancelled()
+    public virtual Task should_fire_handle_lost_token_when_read_lock_ttl_expires()
     {
-        var provider = GetReaderWriterLockProvider();
-        var resource = Faker.Random.AlphaNumeric(10);
-        await using var reader = await provider.AcquireReadLockAsync(resource, cancellationToken: AbortToken);
-        using var cts = new CancellationTokenSource();
-        cts.CancelAfter(TimeSpan.FromMilliseconds(300));
-
-        var act = async () =>
-            await provider.TryAcquireWriteLockAsync(
-                resource,
-                new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(5) },
-                cts.Token
-            );
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-
-        var secondReader = await provider.TryAcquireReadLockAsync(
-            resource,
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
-            AbortToken
-        );
-        secondReader.Should().NotBeNull();
-        await secondReader!.DisposeAsync();
+        return _AssertHandleLostOnTtlExpiryAsync(DistributedLockMode.Read);
     }
 
-    public virtual async Task should_fire_handle_lost_token_when_read_lock_ttl_expires()
+    public virtual Task should_fire_handle_lost_token_when_write_lock_ttl_expires()
     {
-        var provider = GetReaderWriterLockProvider(new DistributedLockOptions { PollingCadenceFraction = 0.1 });
-        var resource = Faker.Random.AlphaNumeric(10);
-        await using var handle = await provider.AcquireReadLockAsync(
-            resource,
-            new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = TimeSpan.FromSeconds(1),
-                Monitoring = LockMonitoringMode.Monitor,
-            },
-            AbortToken
-        );
-
-        await _AdvanceUntilLostAsync(handle.LostToken);
-
-        handle.LostToken.IsCancellationRequested.Should().BeTrue();
-    }
-
-    public virtual async Task should_fire_handle_lost_token_when_write_lock_ttl_expires()
-    {
-        var provider = GetReaderWriterLockProvider(new DistributedLockOptions { PollingCadenceFraction = 0.1 });
-        var resource = Faker.Random.AlphaNumeric(10);
-        await using var handle = await provider.AcquireWriteLockAsync(
-            resource,
-            new DistributedLockAcquireOptions
-            {
-                TimeUntilExpires = TimeSpan.FromSeconds(1),
-                Monitoring = LockMonitoringMode.Monitor,
-            },
-            AbortToken
-        );
-
-        await _AdvanceUntilLostAsync(handle.LostToken);
-
-        handle.LostToken.IsCancellationRequested.Should().BeTrue();
+        return _AssertHandleLostOnTtlExpiryAsync(DistributedLockMode.Write);
     }
 
     public virtual async Task should_auto_extend_write_lock()
@@ -497,24 +381,20 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         // Supplied out of order, and `first` is asked for in both modes. Canonicalization sorts by resource and
         // collapses the pair to a single Write child, because a write lock subsumes a read lock.
-        var handle = await provider.AcquireAllAsync(
-            [
-                new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
-                new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
-                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
-            ],
-            cancellationToken: AbortToken
-        );
-
-        try
+        await using (
+            var handle = await provider.AcquireAllAsync(
+                [
+                    new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
+                    new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
+                    new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                ],
+                cancellationToken: AbortToken
+            )
+        )
         {
             handle.Resource.Should().Be($"w:{first}+r:{second}");
             (await provider.IsWriteLockedAsync(first, AbortToken)).Should().BeTrue();
             (await provider.IsReadLockedAsync(second, AbortToken)).Should().BeTrue();
-        }
-        finally
-        {
-            await handle.DisposeAsync();
         }
 
         (await provider.IsWriteLockedAsync(first, AbortToken)).Should().BeFalse();
@@ -563,41 +443,28 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
             using var callerSource = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
             var callerToken = callerSource.Token;
 
-            var callerX = Task.Run(
-                async () =>
-                {
-                    await startLine.WaitAsync(callerToken);
+            Task<bool> RunContenderAsync(IReadOnlyList<DistributedReadWriteLockRequest> requests) =>
+                Task.Run(
+                    async () =>
+                    {
+                        await startLine.WaitAsync(callerToken);
 
-                    return await _AcquireThenReleaseAsync(
-                        provider,
-                        [
-                            new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
-                            new DistributedReadWriteLockRequest(second, DistributedLockMode.Write),
-                        ],
-                        options,
-                        callerToken
-                    );
-                },
-                callerToken
-            );
+                        await using var handle = await provider.TryAcquireAllAsync(requests, options, callerToken);
 
-            var callerY = Task.Run(
-                async () =>
-                {
-                    await startLine.WaitAsync(callerToken);
+                        return handle is not null;
+                    },
+                    callerToken
+                );
 
-                    return await _AcquireThenReleaseAsync(
-                        provider,
-                        [
-                            new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
-                            new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
-                        ],
-                        options,
-                        callerToken
-                    );
-                },
-                callerToken
-            );
+            var callerX = RunContenderAsync([
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(second, DistributedLockMode.Write),
+            ]);
+
+            var callerY = RunContenderAsync([
+                new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
+            ]);
 
             startLine.Release(2);
 
@@ -607,15 +474,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
             try
             {
-                // The blocked caller re-probes on the provider's TimeProvider-driven backoff, so advance the clock
-                // (fake or wall) until both settle. The loop exits the moment the race completes, so a wall-clock leaf
-                // pays at most one real delay. The bounded WaitAsync means a genuine deadlock FAILS rather than hangs.
-                for (var i = 0; i < 60 && !race.IsCompleted; i++)
-                {
-                    await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
-                    await Task.Yield();
-                }
-
+                await _AdvanceUntilCompletedAsync(race, TimeSpan.FromMilliseconds(200), maxSteps: 60);
                 await race.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
                 acquiredX = await callerX;
@@ -650,7 +509,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
                 new DistributedReadWriteLockRequest(second, DistributedLockMode.Write),
                 new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
             ],
-            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+            _NoWait,
             AbortToken
         );
 
@@ -666,7 +525,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         var provider = GetReaderWriterLockProvider();
         var (first, second) = CompositeTestResources.CreatePair();
 
-        var handle = await provider.AcquireAllAsync(
+        await using var handle = await provider.AcquireAllAsync(
             [
                 new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
                 new DistributedReadWriteLockRequest(second, DistributedLockMode.Write),
@@ -674,18 +533,11 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
             cancellationToken: AbortToken
         );
 
-        try
-        {
-            (await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
-            await handle.ReleaseAsync();
+        (await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
+        await handle.ReleaseAsync();
 
-            (await provider.IsReadLockedAsync(first, AbortToken)).Should().BeFalse();
-            (await provider.IsWriteLockedAsync(second, AbortToken)).Should().BeFalse();
-        }
-        finally
-        {
-            await handle.DisposeAsync();
-        }
+        (await provider.IsReadLockedAsync(first, AbortToken)).Should().BeFalse();
+        (await provider.IsWriteLockedAsync(second, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -722,49 +574,63 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         // Both entries name one resource, so the canonical set has a single item and there is no composite to build:
         // the provider's own lease is returned, keeping its real LeaseId and its bare resource name.
-        var handle = await provider.AcquireAllAsync(
-            [
-                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
-                new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
-            ],
-            cancellationToken: AbortToken
-        );
-
-        try
+        await using (
+            var handle = await provider.AcquireAllAsync(
+                [
+                    new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                    new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
+                ],
+                cancellationToken: AbortToken
+            )
+        )
         {
             handle.Resource.Should().Be(first);
             handle.LeaseId.Should().NotBeNullOrEmpty();
             (await provider.IsWriteLockedAsync(first, AbortToken)).Should().BeTrue();
         }
-        finally
-        {
-            await handle.DisposeAsync();
-        }
 
         (await provider.IsWriteLockedAsync(first, AbortToken)).Should().BeFalse();
     }
 
-    /// <summary>
-    /// Acquires the whole set and releases it immediately, so a concurrently-racing caller can make progress. Returns
-    /// whether the composite was formed.
-    /// </summary>
-    private static async Task<bool> _AcquireThenReleaseAsync(
+    private Task<IDistributedLease> _AcquireAsync(
         IDistributedReadWriteLock provider,
-        IReadOnlyList<DistributedReadWriteLockRequest> requests,
-        DistributedLockAcquireOptions options,
-        CancellationToken cancellationToken
+        string resource,
+        DistributedLockMode mode,
+        DistributedLockAcquireOptions? options = null
     )
     {
-        var handle = await provider.TryAcquireAllAsync(requests, options, cancellationToken);
+        return mode == DistributedLockMode.Read
+            ? provider.AcquireReadLockAsync(resource, options, AbortToken)
+            : provider.AcquireWriteLockAsync(resource, options, AbortToken);
+    }
 
-        if (handle is null)
+    private async Task _AssertHandleLostOnTtlExpiryAsync(DistributedLockMode mode)
+    {
+        var provider = GetReaderWriterLockProvider(new DistributedLockOptions { PollingCadenceFraction = 0.1 });
+        var resource = Faker.Random.AlphaNumeric(10);
+        await using var handle = await _AcquireAsync(
+            provider,
+            resource,
+            mode,
+            new DistributedLockAcquireOptions
+            {
+                TimeUntilExpires = TimeSpan.FromSeconds(1),
+                Monitoring = LockMonitoringMode.Monitor,
+            }
+        );
+
+        await _AdvanceUntilLostAsync(handle.LostToken);
+
+        handle.LostToken.IsCancellationRequested.Should().BeTrue();
+    }
+
+    private async Task _AdvanceUntilCompletedAsync(Task task, TimeSpan step, int maxSteps = 20)
+    {
+        for (var i = 0; i < maxSteps && !task.IsCompleted; i++)
         {
-            return false;
+            await AdvanceTimeAsync(step, AbortToken);
+            await Task.Yield();
         }
-
-        await handle.DisposeAsync();
-
-        return true;
     }
 
     /// <summary>

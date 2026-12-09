@@ -904,6 +904,33 @@ public abstract partial class DataStorageTestsBase : TestBase
     }
 
     [Fact]
+    public virtual async Task should_store_published_message_with_maximum_supported_message_id_length()
+    {
+        // given
+        var storage = GetStorage();
+        var msgId = new string('m', MessageOptions.MessageIdMaxLength);
+
+        // when
+        var stored = await storage.StoreMessageAsync(
+            "test-max-message-id",
+            CreateMessage(msgId),
+            cancellationToken: AbortToken
+        );
+
+        // then
+        stored.StorageId.Should().NotBe(Guid.Empty);
+        stored.Origin.Id.Should().Be(msgId);
+        stored.Origin.Id.Should().HaveLength(MessageOptions.MessageIdMaxLength);
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var roundTripped = await storage.GetMonitoringApi().GetPublishedMessageAsync(stored.StorageId, AbortToken);
+            roundTripped.Should().NotBeNull();
+            roundTripped!.Origin.Id.Should().Be(msgId);
+        }
+    }
+
+    [Fact]
     public virtual async Task should_store_published_message_with_intent_type()
     {
         // given
@@ -1004,8 +1031,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var messageName = $"identity-filter-{Guid.NewGuid():N}";
         var shared = CreateMessage($"identity-filter-shared-{Guid.NewGuid():N}", messageName);
-        await storage.StoreReceivedMessageAsync(messageName, "billing.invoice-projection", shared, AbortToken);
-        await storage.StoreReceivedMessageAsync(messageName, "orders.fulfillment", shared, AbortToken);
+        var first = await storage.StoreReceivedMessageAsync(
+            messageName,
+            "billing.invoice-projection",
+            shared,
+            AbortToken
+        );
+        var second = await storage.StoreReceivedMessageAsync(messageName, "orders.fulfillment", shared, AbortToken);
+        first.StorageId.Should().NotBe(second.StorageId);
         await storage.StoreReceivedMessageAsync(
             messageName,
             "orders.fulfillment",
@@ -1040,23 +1073,44 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given
         var storage = GetStorage();
         var serializer = GetSerializer();
-        const string messageName = "exception-message";
+        var messageName = $"exception-message-{Guid.NewGuid():N}";
         const string consumerIdentity = "test-group";
         // StoreReceivedExceptionMessageAsync expects serialized Message JSON with headers, not raw text
         var message = CreateMessage();
         var content = serializer.Serialize(message);
 
         // when
-        Func<Task> act = async () =>
-            _ = await storage.StoreReceivedExceptionMessageAsync(
-                messageName,
-                consumerIdentity,
-                content,
-                cancellationToken: AbortToken
-            );
+        var stored = await storage.StoreReceivedExceptionMessageAsync(
+            messageName,
+            consumerIdentity,
+            content,
+            cancellationToken: AbortToken
+        );
 
         // then
-        await act.Should().NotThrowAsync();
+        stored.Should().BeTrue();
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var page = await storage
+                .GetMonitoringApi()
+                .GetMessagesAsync(
+                    new MessageQuery
+                    {
+                        MessageType = MessageType.Subscribe,
+                        Name = messageName,
+                        ConsumerIdentity = consumerIdentity,
+                        CurrentPage = 0,
+                        PageSize = 20,
+                    },
+                    AbortToken
+                );
+            var expectedMessageId = message.Id;
+            page.Items.Should()
+                .ContainSingle(x => string.Equals(x.MessageId, expectedMessageId, StringComparison.Ordinal))
+                .Which.StatusName.Should()
+                .Be(StatusName.Failed);
+        }
     }
 
     [Theory]
@@ -1068,7 +1122,11 @@ public abstract partial class DataStorageTestsBase : TestBase
         var storage = GetStorage();
         var storedMessage = await _StoreMessageAsync(storage, published, "state-test", consumerIdentity: "group");
         var retryDelay = RetryDelay.Exactly(TimeSpan.FromMinutes(5));
-        var nextRetryAt = _Now().Add(retryDelay.Delay);
+        var now = _Now();
+        var nextRetryAt = now.Add(retryDelay.Delay);
+        var expiresAt = now.AddHours(1);
+        storedMessage.Retries = 3;
+        storedMessage.ExpiresAt = expiresAt;
 
         // when — transition to Failed with a future NextRetryAt so the row stays mutable and the
         // state transition can be read back through the monitoring API.
@@ -1087,7 +1145,13 @@ public abstract partial class DataStorageTestsBase : TestBase
         {
             var roundTripped = await _GetPersistedMessageAsync(storage, published, storedMessage.StorageId);
             roundTripped.Should().NotBeNull("the row must persist after a successful state change");
-            roundTripped!
+            roundTripped!.StatusName.Should().Be(StatusName.Failed);
+            roundTripped.Retries.Should().Be(3);
+            roundTripped
+                .ExpiresAt.Should()
+                .NotBeNull("ExpiresAt must be persisted by state transition")
+                .And.BeCloseTo(expiresAt, TimeSpan.FromSeconds(1));
+            roundTripped
                 .NextRetryAt.Should()
                 .NotBeNull("NextRetryAt must be persisted by state transition")
                 .And.BeCloseTo(nextRetryAt, TimeSpan.FromSeconds(1));
@@ -1217,17 +1281,31 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // given
         var storage = GetStorage();
-        var storedMessage = await storage.StoreMessageAsync(
-            "delayed-test",
-            CreateMessage(),
-            cancellationToken: AbortToken
-        );
+        List<MediumMessage> storedMessages = [];
+        for (var i = 0; i < 3; i++)
+        {
+            storedMessages.Add(
+                await storage.StoreMessageAsync($"delayed-test-{i}", CreateMessage(), cancellationToken: AbortToken)
+            );
+        }
 
         // when
-        var act = async () => await storage.ChangePublishStateToDelayedAsync([storedMessage], AbortToken);
+        await storage.ChangePublishStateToDelayedAsync(storedMessages, AbortToken);
+        var emptyAct = async () => await storage.ChangePublishStateToDelayedAsync([], AbortToken);
 
         // then
-        await act.Should().NotThrowAsync();
+        await emptyAct.Should().NotThrowAsync();
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var monitoring = storage.GetMonitoringApi();
+            foreach (var message in storedMessages)
+            {
+                var persisted = await monitoring.GetPublishedMessageAsync(message.StorageId, AbortToken);
+                persisted.Should().NotBeNull();
+                persisted!.StatusName.Should().Be(StatusName.Delayed);
+            }
+        }
     }
 
     [Guarantee("MSG-STORE-01")]
@@ -1436,13 +1514,55 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given
         var storage = GetStorage();
         var tableName = GetTableNames().GetPublishedTableName();
-        var timeout = _Now().AddMinutes(-10);
+        var now = _Now();
+
+        var expired = await storage.StoreMessageAsync(
+            "expired-published",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
+        expired.ExpiresAt = now.AddDays(-1);
+        (
+            await storage.ChangePublishStateAsync(
+                expired,
+                StatusName.Succeeded,
+                retryDelay: null,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        var active = await storage.StoreMessageAsync(
+            "non-expired-published",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
+        active.ExpiresAt = now.AddDays(1);
+        (
+            await storage.ChangePublishStateAsync(
+                active,
+                StatusName.Succeeded,
+                retryDelay: null,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
 
         // when
-        var deletedCount = await storage.DeleteExpiresAsync(tableName, timeout, 100, AbortToken);
+        var deletedCount = await storage.DeleteExpiresAsync(tableName, now, 100, AbortToken);
 
         // then
-        deletedCount.Should().BeGreaterThanOrEqualTo(0);
+        deletedCount.Should().Be(1);
+        (await storage.DeleteExpiresAsync(tableName, now, 100, AbortToken)).Should().Be(0);
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var monitoring = storage.GetMonitoringApi();
+            (await monitoring.GetPublishedMessageAsync(expired.StorageId, AbortToken)).Should().BeNull();
+            (await monitoring.GetPublishedMessageAsync(active.StorageId, AbortToken)).Should().NotBeNull();
+        }
     }
 
     [Guarantee("MSG-STORE-03")]
@@ -1497,6 +1617,8 @@ public abstract partial class DataStorageTestsBase : TestBase
         var deletedCount = await _DeleteMessageAsync(storage, published, storedMessage.StorageId);
 
         deletedCount.Should().Be(1);
+        (await _DeleteMessageAsync(storage, published, storedMessage.StorageId)).Should().Be(0);
+        (await _DeleteMessageAsync(storage, published, Guid.NewGuid())).Should().Be(0);
     }
 
     [Fact]
@@ -2789,9 +2911,8 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // First pickup: 3 slots for 4 due rows, so the earlier-due open rows fill the claim. The
         // healthy row's absence here is what proves starvation is possible without the fix.
-        // Scoped to this test's own rows: a sibling in this collection (PostgreSqlDeduplicationTest)
-        // leaves due rows in the collection's database, which can take claim slots. That also rules out an
-        // unfiltered HaveCount — this test cannot guarantee its rows win every slot.
+        // Scoped to this test's own rows so any unrelated due rows in a shared database cannot
+        // skew the assertion; that also rules out an unfiltered HaveCount.
         var firstClaim = (
             await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)
         ).ToList();
@@ -3811,6 +3932,10 @@ public abstract partial class DataStorageTestsBase : TestBase
             CreateMessage(),
             AbortToken
         );
+        var initialReceivedRow = await monitoring.GetReceivedMessageAsync(received.StorageId, AbortToken);
+        initialReceivedRow.Should().NotBeNull();
+        initialReceivedRow!.StatusName.Should().Be(StatusName.Scheduled);
+
         await storage.ChangeReceiveStateAsync(received, StatusName.Succeeded, cancellationToken: AbortToken);
         var receivedRow = await monitoring.GetReceivedMessageAsync(received.StorageId, AbortToken);
         receivedRow.Should().NotBeNull();

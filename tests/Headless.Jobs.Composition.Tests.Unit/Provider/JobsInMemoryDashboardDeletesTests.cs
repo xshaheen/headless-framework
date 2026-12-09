@@ -22,50 +22,37 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     private const string _Function = "billing.charge";
     private static readonly DateTimeOffset _Now = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
 
-    [Fact]
-    public async Task should_force_delete_a_running_job_with_cancel_requested()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_force_delete_a_running_job_only_when_cancel_was_requested(bool cancelRequested)
     {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-        var (job, _) = await _StartAsync(store, cancel: true);
+        var (job, _) = await _StartAsync(store, cancelRequested);
 
-        // when
         var deleted = await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken);
 
-        // then
-        deleted.Should().BeTrue();
-        (await store.GetTimeJobByIdAsync(job, AbortToken)).Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_keep_a_running_job_whose_cancel_was_not_requested()
-    {
-        // given
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-        var (job, _) = await _StartAsync(store, cancel: false);
-
-        // when
-        var deleted = await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken);
-
-        // then
-        deleted.Should().BeFalse();
-        (await store.GetJobRunAsync(job, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
+        deleted.Should().Be(cancelRequested);
+        if (cancelRequested)
+        {
+            (await store.GetTimeJobByIdAsync(job, AbortToken)).Should().BeNull();
+        }
+        else
+        {
+            (await store.GetJobRunAsync(job, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
+        }
     }
 
     [Fact]
     public async Task should_keep_a_job_that_finished_after_it_was_read_as_running_with_cancel_requested()
     {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
         var (job, lease) = await _StartAsync(store, cancel: true);
-        var read = await store.GetJobRunAsync(job, AbortToken);
-        read!.CancelRequested.Should().BeTrue();
+        (await store.GetJobRunAsync(job, AbortToken))!.CancelRequested.Should().BeTrue();
         await _CompleteAsync(store, job, lease);
 
-        // when
         var deleted = await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken);
 
-        // then
         deleted.Should().BeFalse();
         (await store.GetJobRunAsync(job, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
     }
@@ -73,66 +60,44 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     [Fact]
     public async Task should_keep_a_running_keyed_job_with_cancel_requested()
     {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-        var candidate = _Job();
         var scheduled = await store.ScheduleKeyedTimeJobAsync(
             new JobKey("invoice-42"),
-            candidate,
+            _Job(),
             cancellationToken: AbortToken
         );
         var job = scheduled.RunId!.Value;
         await _ClaimAndCancelAsync(store, job);
 
-        // when
-        var deleted = await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken);
-
-        // then
-        deleted.Should().BeFalse();
+        (await store.RemoveCancelRequestedTimeJobAsync(job, AbortToken)).Should().BeFalse();
         (await store.GetTimeJobByIdAsync(job, AbortToken)).Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task should_keep_a_running_chain_step_with_cancel_requested()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_keep_a_running_chain_member_with_cancel_requested(bool cancelRoot)
     {
-        // given: the root finished, so its step was claimed and is running
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-        var root = _Job();
-        root.Status = JobStatus.Succeeded;
-        root.ExecutedAt = _Now.AddMinutes(-1);
-        var step = _Job();
-        step.RunCondition = RunCondition.OnSuccess;
-        root.Children.Add(step);
-        await store.AddTimeJobsAsync([root], AbortToken);
-        await _ClaimAndCancelAsync(store, step.Id);
-
-        // when
-        var deleted = await store.RemoveCancelRequestedTimeJobAsync(step.Id, AbortToken);
-
-        // then
-        deleted.Should().BeFalse();
-        (await store.GetTimeJobByIdAsync(step.Id, AbortToken)).Should().NotBeNull();
-        (await store.GetTimeJobByIdAsync(root.Id, AbortToken)).Should().NotBeNull();
-    }
-
-    [Fact]
-    public async Task should_keep_a_running_root_with_cancel_requested_while_it_has_a_chain_step()
-    {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
         var root = _Job();
         var step = _Job();
-        step.ExecutionTime = null;
         step.RunCondition = RunCondition.OnSuccess;
+        if (cancelRoot)
+        {
+            step.ExecutionTime = null;
+        }
+        else
+        {
+            root.Status = JobStatus.Succeeded;
+            root.ExecutedAt = _Now.AddMinutes(-1);
+        }
+
         root.Children.Add(step);
         await store.AddTimeJobsAsync([root], AbortToken);
-        await _ClaimAndCancelAsync(store, root.Id);
+        var target = cancelRoot ? root.Id : step.Id;
+        await _ClaimAndCancelAsync(store, target);
 
-        // when
-        var deleted = await store.RemoveCancelRequestedTimeJobAsync(root.Id, AbortToken);
-
-        // then
-        deleted.Should().BeFalse();
+        (await store.RemoveCancelRequestedTimeJobAsync(target, AbortToken)).Should().BeFalse();
         (await store.GetTimeJobByIdAsync(root.Id, AbortToken)).Should().NotBeNull();
         (await store.GetTimeJobByIdAsync(step.Id, AbortToken)).Should().NotBeNull();
     }
@@ -193,70 +158,52 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_start_an_occurrence_of_a_deleted_cron_job()
+    public async Task should_delete_a_cron_job_with_its_stored_occurrences_and_not_start_deleted_occurrences()
     {
-        // given
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-        var cron = await _AddCronJobAsync(store);
-        await _AddOccurrencesAsync(store, cron, JobStatus.Idle, 1);
-        var occurrence = (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cron, AbortToken)).Single().Id;
-        (await store.RemoveIdleCronJobAsync(cron, AbortToken)).Should().Be(1);
-
-        // when
-        var started = await store.AcquireImmediateCronOccurrencesAsync([occurrence], AbortToken);
-
-        // then
-        started.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_delete_a_cron_job_with_its_stored_occurrences_and_report_how_many()
-    {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
         var cron = await _AddCronJobAsync(store);
         await _AddOccurrencesAsync(store, cron, JobStatus.Succeeded, 9);
         await _AddOccurrencesAsync(store, cron, JobStatus.Failed, 2);
         await _AddOccurrencesAsync(store, cron, JobStatus.Idle, 1);
+        var idleId = (
+            await store.GetAllCronJobOccurrencesAsync(
+                x => x.CronJobId == cron && x.Status == JobStatus.Idle,
+                AbortToken
+            )
+        )
+            .Single()
+            .Id;
 
-        // when
         var removed = await store.RemoveIdleCronJobAsync(cron, AbortToken);
 
-        // then
         removed.Should().Be(12);
         (await store.GetCronJobByIdAsync(cron, AbortToken)).Should().BeNull();
         (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cron, AbortToken)).Should().BeEmpty();
+        (await store.AcquireImmediateCronOccurrencesAsync([idleId], AbortToken)).Should().BeEmpty();
+        (await store.RemoveIdleCronJobAsync(Guid.NewGuid(), AbortToken)).Should().BeNull();
     }
 
     [Fact]
     public async Task should_keep_a_cron_job_and_its_occurrences_when_an_occurrence_started_after_the_read()
     {
-        // given
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
         var cron = await _AddCronJobAsync(store);
         await _AddOccurrencesAsync(store, cron, JobStatus.Succeeded, 3);
-        var running = await store.CountJobRunsAsync(
-            new JobRunQuery { CronJobId = cron, Statuses = [JobStatus.InProgress] },
-            cancellationToken: AbortToken
-        );
-        running.Count.Should().Be(0);
+        (
+            await store.CountJobRunsAsync(
+                new JobRunQuery { CronJobId = cron, Statuses = [JobStatus.InProgress] },
+                cancellationToken: AbortToken
+            )
+        )
+            .Count.Should()
+            .Be(0);
         await _AddOccurrencesAsync(store, cron, JobStatus.InProgress, 1);
 
-        // when
         var removed = await store.RemoveIdleCronJobAsync(cron, AbortToken);
 
-        // then
         removed.Should().BeNull();
         (await store.GetCronJobByIdAsync(cron, AbortToken)).Should().NotBeNull();
         (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cron, AbortToken)).Should().HaveCount(4);
-    }
-
-    [Fact]
-    public async Task should_answer_null_for_a_cron_job_that_does_not_exist()
-    {
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store = _Create();
-
-        (await store.RemoveIdleCronJobAsync(Guid.NewGuid(), AbortToken)).Should().BeNull();
     }
 
     private static async Task<(Guid Job, RowLeaseSnapshot Lease)> _StartAsync(
@@ -264,15 +211,7 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
         bool cancel
     )
     {
-        var job = new TimeJobEntity
-        {
-            Id = Guid.NewGuid(),
-            Function = _Function,
-            Status = JobStatus.Idle,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
-            CreatedAt = _Now.AddMinutes(-2),
-            UpdatedAt = _Now.AddMinutes(-2),
-        };
+        var job = _Job();
         await store.AddTimeJobsAsync([job], AbortToken);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([job.Id], AbortToken))
             .Should()
