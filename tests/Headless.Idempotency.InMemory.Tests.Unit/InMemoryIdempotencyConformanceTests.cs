@@ -5,108 +5,12 @@ namespace Tests;
 // Every scenario applies: a resource-less unit plays the transaction, holding each record's lock until it ends.
 [Collection<InMemoryIdempotencyConformanceFixture>]
 public sealed class InMemoryIdempotencyConformanceTests(InMemoryIdempotencyConformanceFixture fixture)
-    : IdempotencyConformanceTests<InMemoryIdempotencyConformanceFixture>(fixture)
+    : DurableIdempotencyConformanceTests<InMemoryIdempotencyConformanceFixture>(fixture)
 {
-    [Fact]
-    public override Task should_serialize_parallel_enlisted_admissions_and_replay_the_winner()
-    {
-        return base.should_serialize_parallel_enlisted_admissions_and_replay_the_winner();
-    }
-
-    [Fact]
-    public override Task should_admit_a_blocked_admission_when_the_enlisted_winner_rolls_back()
-    {
-        return base.should_admit_a_blocked_admission_when_the_enlisted_winner_rolls_back();
-    }
-
-    [Fact]
-    public override Task should_leave_no_record_when_an_enlisted_admission_rolls_back()
-    {
-        return base.should_leave_no_record_when_an_enlisted_admission_rolls_back();
-    }
-
-    [Fact]
-    public override Task should_answer_stale_to_an_older_attempt_renewing_after_a_newer_one_released()
-    {
-        return base.should_answer_stale_to_an_older_attempt_renewing_after_a_newer_one_released();
-    }
-
-    [Fact]
-    public override Task should_refuse_a_store_write_whose_lease_expired_as_a_stale_admission()
-    {
-        return base.should_refuse_a_store_write_whose_lease_expired_as_a_stale_admission();
-    }
-
-    [Fact]
-    public override Task should_refuse_a_fence_in_a_long_enlisted_unit_once_the_lease_expired()
-    {
-        return base.should_refuse_a_fence_in_a_long_enlisted_unit_once_the_lease_expired();
-    }
-
-    [Fact]
-    public override Task should_make_an_admission_wait_for_an_enlisted_fence_and_then_replay()
-    {
-        return base.should_make_an_admission_wait_for_an_enlisted_fence_and_then_replay();
-    }
-
-    [Fact]
-    public override Task should_not_deadlock_admissions_racing_an_enlisted_fence_then_complete()
-    {
-        return base.should_not_deadlock_admissions_racing_an_enlisted_fence_then_complete();
-    }
-
     [Fact]
     public override Task should_peek_without_waiting_on_an_uncommitted_write_to_the_record()
     {
         return base.should_peek_without_waiting_on_an_uncommitted_write_to_the_record();
-    }
-
-    [Fact]
-    public override Task should_purge_only_records_past_retention_whose_lease_is_not_live()
-    {
-        return base.should_purge_only_records_past_retention_whose_lease_is_not_live();
-    }
-
-    [Fact]
-    public override Task should_keep_a_live_attempt_record_past_retention_until_its_lease_expires()
-    {
-        return base.should_keep_a_live_attempt_record_past_retention_until_its_lease_expires();
-    }
-
-    [Fact]
-    public override Task should_draw_a_higher_generation_after_the_record_was_purged()
-    {
-        return base.should_draw_a_higher_generation_after_the_record_was_purged();
-    }
-
-    [Fact]
-    public override Task should_purge_records_from_the_retention_service()
-    {
-        return base.should_purge_records_from_the_retention_service();
-    }
-
-    [Fact]
-    public override Task should_hand_a_takeover_the_last_recovery_point_the_crashed_attempt_committed()
-    {
-        return base.should_hand_a_takeover_the_last_recovery_point_the_crashed_attempt_committed();
-    }
-
-    [Fact]
-    public override Task should_refuse_a_recovery_point_from_an_attempt_that_lost_the_key_and_write_nothing()
-    {
-        return base.should_refuse_a_recovery_point_from_an_attempt_that_lost_the_key_and_write_nothing();
-    }
-
-    [Fact]
-    public override Task should_not_expose_a_recovery_point_whose_unit_rolled_back()
-    {
-        return base.should_not_expose_a_recovery_point_whose_unit_rolled_back();
-    }
-
-    [Fact]
-    public override Task should_clear_the_recovery_point_when_the_operation_completes()
-    {
-        return base.should_clear_the_recovery_point_when_the_operation_completes();
     }
 
     [Fact]

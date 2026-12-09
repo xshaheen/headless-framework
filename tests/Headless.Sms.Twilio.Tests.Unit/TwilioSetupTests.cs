@@ -17,9 +17,8 @@ public sealed class TwilioSetupTests
     [Fact]
     public void action_overload_configures_options()
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        using var provider = _BuildProvider(static setup =>
+            setup.UseTwilio(static options =>
             {
                 options.Sid = _ValidSid;
                 options.AuthToken = "token";
@@ -33,10 +32,7 @@ public sealed class TwilioSetupTests
             })
         );
 
-        using var provider = services.BuildServiceProvider();
-
         var options = provider.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>().CurrentValue;
-
         options.Sid.Should().Be(_ValidSid);
         options.AuthToken.Should().Be("token");
         options.From.Should().Be("+15551234567");
@@ -52,12 +48,9 @@ public sealed class TwilioSetupTests
     [Fact]
     public void should_not_register_bulk_sender_through_setup()
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
+        using var provider = _BuildProvider(setup =>
             setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567")))
         );
-
-        using var provider = services.BuildServiceProvider();
 
         provider.GetService<IBulkSmsSender>().Should().BeNull();
     }
@@ -65,20 +58,13 @@ public sealed class TwilioSetupTests
     [Fact]
     public void should_accept_api_key_credentials_without_auth_token()
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(static options =>
             {
-                options.Sid = _ValidSid;
+                options.AuthToken = null;
                 options.ApiKeySid = _ValidApiKeySid;
                 options.ApiKeySecret = "api-key-secret";
-                options.From = "MyApp";
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().NotThrow();
     }
@@ -102,21 +88,13 @@ public sealed class TwilioSetupTests
             ? _ValidApiKeySid
             : apiKeySid;
 
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(options =>
             {
-                options.Sid = _ValidSid;
                 options.AuthToken = authToken;
                 options.ApiKeySid = resolvedKeySid;
                 options.ApiKeySecret = apiKeySecret;
-                options.From = "MyApp";
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -131,20 +109,12 @@ public sealed class TwilioSetupTests
     [InlineData("MyApp", _ValidMessagingServiceSid)]
     public void should_accept_valid_sender_configurations(string? from, string? messagingServiceSid)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(options =>
             {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
                 options.From = from;
                 options.MessagingServiceSid = messagingServiceSid;
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().NotThrow();
     }
@@ -161,20 +131,12 @@ public sealed class TwilioSetupTests
     [InlineData(null, "MGshort")]
     public void should_reject_invalid_sender_configurations(string? from, string? messagingServiceSid)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(options =>
             {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
                 options.From = from;
                 options.MessagingServiceSid = messagingServiceSid;
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -189,21 +151,12 @@ public sealed class TwilioSetupTests
     [InlineData("https://hooks.example.test/twilio/status", "")]
     public void should_reject_invalid_status_callback_configurations(string? callbackUrl, string? queryParameter)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(options =>
             {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
-                options.From = "MyApp";
                 options.StatusCallbackUrl = callbackUrl;
                 options.StatusCallbackMessageIdQueryParameter = queryParameter;
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -211,21 +164,12 @@ public sealed class TwilioSetupTests
     [Fact]
     public void should_reject_invalid_retention_enum_values()
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
+        var act = () =>
+            _ValidateOptions(static options =>
             {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
-                options.From = "MyApp";
                 options.ContentRetention = (TwilioContentRetention)99;
                 options.AddressRetention = (TwilioAddressRetention)99;
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+            });
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -238,20 +182,7 @@ public sealed class TwilioSetupTests
     [InlineData(36_001_000)]
     public void should_reject_invalid_validity_period(int milliseconds)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
-            {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
-                options.From = "MyApp";
-                options.ValidityPeriod = TimeSpan.FromMilliseconds(milliseconds);
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+        var act = () => _ValidateOptions(options => options.ValidityPeriod = TimeSpan.FromMilliseconds(milliseconds));
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -259,20 +190,7 @@ public sealed class TwilioSetupTests
     [Fact]
     public void should_reject_shorten_urls_without_messaging_service_sid()
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseTwilio(options =>
-            {
-                options.Sid = _ValidSid;
-                options.AuthToken = "token";
-                options.From = "MyApp";
-                options.ShortenUrls = true;
-            })
-        );
-
-        using var provider = services.BuildServiceProvider();
-
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+        var act = () => _ValidateOptions(static options => options.ShortenUrls = true);
 
         act.Should().Throw<OptionsValidationException>();
     }
@@ -282,23 +200,37 @@ public sealed class TwilioSetupTests
     [InlineData(null, "")]
     public void should_reject_empty_region_or_edge(string? region, string? edge)
     {
-        var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
+        var act = () =>
+            _ValidateOptions(options =>
+            {
+                options.Region = region;
+                options.Edge = edge;
+            });
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    private static void _ValidateOptions(Action<TwilioSmsOptions> configure)
+    {
+        using var provider = _BuildProvider(setup =>
             setup.UseTwilio(options =>
             {
                 options.Sid = _ValidSid;
                 options.AuthToken = "token";
                 options.From = "MyApp";
-                options.Region = region;
-                options.Edge = edge;
+                configure(options);
             })
         );
 
-        using var provider = services.BuildServiceProvider();
+        _ = provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+    }
 
-        var act = () => provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
+    private static ServiceProvider _BuildProvider(Action<HeadlessSmsSetupBuilder> configure)
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessSms(configure);
 
-        act.Should().Throw<OptionsValidationException>();
+        return services.BuildServiceProvider();
     }
 
     private static IConfiguration _Config(params (string Key, string Value)[] values)

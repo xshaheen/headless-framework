@@ -41,6 +41,10 @@ public sealed class AzureStorageTests(AzureBlobStorageFixture fixture) : BlobSto
         return new AzureBlobContainerManager(_CreateClient(), new AzureBlobNamingNormalizer(), PublicAccessType.None);
     }
 
+    // Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not
+    // observable against the emulator; AzureBlobStorageDeleteMappingTests pins the 404-to-Ok(false) mapping.
+    protected override bool SupportsBulkDeleteAbsentReporting => false;
+
     #region Azure-specific: presigned URLs
 
     [Fact]
@@ -213,16 +217,6 @@ public sealed class AzureStorageTests(AzureBlobStorageFixture fixture) : BlobSto
         }
 
         remaining.Should().Be(0);
-    }
-
-    #endregion
-
-    #region Token Paging
-
-    [Fact]
-    public override Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
-    {
-        return base.token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted();
     }
 
     #endregion

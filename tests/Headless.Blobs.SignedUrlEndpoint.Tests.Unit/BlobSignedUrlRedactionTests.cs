@@ -19,11 +19,13 @@ namespace Tests;
 public sealed class BlobSignedUrlRedactionTests : TestBase
 {
     private const string _Token = "CfDJ8live-token_value";
+    private const string _HostingCategory = "Microsoft.AspNetCore.Hosting.Diagnostics";
+    private const string _DefaultBaseUrl = "https://api.example.com";
 
     [Theory]
-    [InlineData("https://api.example.com", "/blobs", "", "/blobs/" + _Token, "/blobs/***")]
-    [InlineData("https://api.example.com", "/blobs/", "", "/BLOBS/" + _Token, "/BLOBS/***")]
-    [InlineData("https://api.example.com", "/blobs", "", "/blobs/" + _Token + "/extra", "/blobs/***")]
+    [InlineData(_DefaultBaseUrl, "/blobs", "", "/blobs/" + _Token, "/blobs/***")]
+    [InlineData(_DefaultBaseUrl, "/blobs/", "", "/BLOBS/" + _Token, "/BLOBS/***")]
+    [InlineData(_DefaultBaseUrl, "/blobs", "", "/blobs/" + _Token + "/extra", "/blobs/***")]
     [InlineData("https://example.com/app/", "/files", "", "/app/files/" + _Token, "/app/files/***")]
     [InlineData("https://example.com/app/", "/files", "/app", "/files/" + _Token, "/files/***")]
     public async Task should_log_the_path_with_the_token_replaced_when_http_logging_sees_a_signed_url(
@@ -34,14 +36,11 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         string expectedPath
     )
     {
-        // given
         await using var provider = _BuildProvider(baseUrl, routePrefix);
         var logContext = _LogContext(pathBase, path, HttpLoggingFields.All);
 
-        // when
         await _Interceptor(provider).OnRequestAsync(logContext);
 
-        // then
         logContext.IsAnyEnabled(HttpLoggingFields.RequestPath).Should().BeFalse();
         logContext
             .Parameters.Should()
@@ -60,14 +59,11 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [InlineData("/app/blobs/" + _Token)]
     public async Task should_leave_http_logging_alone_when_path_is_not_a_signed_url(string path)
     {
-        // given
-        await using var provider = _BuildProvider("https://api.example.com", "/blobs");
+        await using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs");
         var logContext = _LogContext(pathBase: "", path, HttpLoggingFields.All);
 
-        // when
         await _Interceptor(provider).OnRequestAsync(logContext);
 
-        // then
         logContext.LoggingFields.Should().Be(HttpLoggingFields.All);
         logContext.Parameters.Should().BeEmpty();
     }
@@ -75,15 +71,12 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public async Task should_add_no_path_when_http_logging_does_not_log_the_path()
     {
-        // given
-        await using var provider = _BuildProvider("https://api.example.com", "/blobs");
+        await using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs");
         var logContext = _LogContext(pathBase: "", "/blobs/" + _Token, HttpLoggingFields.RequestMethod);
 
-        // when
         await _Interceptor(provider).OnRequestAsync(logContext);
         await _Interceptor(provider).OnResponseAsync(logContext);
 
-        // then
         logContext.LoggingFields.Should().Be(HttpLoggingFields.RequestMethod);
         logContext.Parameters.Should().BeEmpty();
     }
@@ -91,41 +84,33 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public async Task should_replace_the_token_in_every_path_tag_when_the_request_activity_carries_a_signed_url()
     {
-        // given
-        await using var provider = _BuildProvider("https://api.example.com", "/blobs");
+        await using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs");
         using var serverActivity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
         serverActivity.SetTag("url.path", "/blobs/" + _Token);
         serverActivity.SetTag("http.target", "/blobs/" + _Token + "?download=1");
-        serverActivity.SetTag("url.full", "https://api.example.com/blobs/" + _Token);
+        serverActivity.SetTag("url.full", _DefaultBaseUrl + "/blobs/" + _Token);
         serverActivity.SetTag("http.request.method", "GET");
-        var context = _HttpContext(pathBase: "", "/blobs/" + _Token, serverActivity);
 
-        // when
-        await _RunPipelineAsync(provider, context);
+        await _RunPipelineAsync(provider, _HttpContext(pathBase: "", "/blobs/" + _Token, serverActivity));
 
-        // then
         serverActivity.GetTagItem("url.path").Should().Be("/blobs/***");
         serverActivity.GetTagItem("http.target").Should().Be("/blobs/***?download=1");
-        serverActivity.GetTagItem("url.full").Should().Be("https://api.example.com/blobs/***");
+        serverActivity.GetTagItem("url.full").Should().Be(_DefaultBaseUrl + "/blobs/***");
         serverActivity.GetTagItem("http.request.method").Should().Be("GET");
     }
 
     [Fact]
     public async Task should_replace_the_token_on_the_current_activity_when_instrumentation_started_a_sibling()
     {
-        // given
         await using var provider = _BuildProvider("https://example.com/app", "/blobs");
         using var serverActivity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
         serverActivity.SetTag("url.path", "/app/blobs/" + _Token);
         using var sibling = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
         sibling.Start();
         sibling.SetTag("url.path", "/app/blobs/" + _Token);
-        var context = _HttpContext(pathBase: "/app", "/blobs/" + _Token, serverActivity);
 
-        // when
-        await _RunPipelineAsync(provider, context);
+        await _RunPipelineAsync(provider, _HttpContext(pathBase: "/app", "/blobs/" + _Token, serverActivity));
 
-        // then
         serverActivity.GetTagItem("url.path").Should().Be("/app/blobs/***");
         sibling.GetTagItem("url.path").Should().Be("/app/blobs/***");
     }
@@ -133,16 +118,15 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public async Task should_keep_activity_tags_and_call_the_next_middleware_when_path_is_not_a_signed_url()
     {
-        // given
-        await using var provider = _BuildProvider("https://api.example.com", "/blobs");
+        await using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs");
         using var serverActivity = new Activity("Microsoft.AspNetCore.Hosting.HttpRequestIn");
         serverActivity.SetTag("url.path", "/api/blobs/" + _Token);
-        var context = _HttpContext(pathBase: "", "/api/blobs/" + _Token, serverActivity);
 
-        // when
-        var reachedNext = await _RunPipelineAsync(provider, context);
+        var reachedNext = await _RunPipelineAsync(
+            provider,
+            _HttpContext(pathBase: "", "/api/blobs/" + _Token, serverActivity)
+        );
 
-        // then
         reachedNext.Should().BeTrue();
         serverActivity.GetTagItem("url.path").Should().Be("/api/blobs/" + _Token);
     }
@@ -150,56 +134,24 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public async Task should_skip_tags_when_the_request_has_no_activity()
     {
-        // given
-        await using var provider = _BuildProvider("https://api.example.com", "/blobs");
-        var context = _HttpContext(pathBase: "", "/blobs/" + _Token, activity: null);
+        await using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs");
 
-        // when
-        var reachedNext = await _RunPipelineAsync(provider, context);
+        var reachedNext = await _RunPipelineAsync(
+            provider,
+            _HttpContext(pathBase: "", "/blobs/" + _Token, activity: null)
+        );
 
-        // then
         reachedNext.Should().BeTrue();
     }
 
     [Fact]
-    public async Task should_register_each_redaction_hook_once_when_setup_runs_twice()
+    public async Task should_register_redaction_hooks_and_decorate_logger_factory_once_when_setup_runs_twice()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessBlobs(setup =>
-        {
-            setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-        });
-
-        // when
+        var services = _CreateServices(registerTwice: true);
         await using var provider = services.BuildServiceProvider();
 
-        // then
         provider.GetServices<IHttpLoggingInterceptor>().Should().ContainSingle();
         provider.GetServices<IStartupFilter>().Should().ContainSingle();
-    }
-
-    [Fact]
-    public async Task should_decorate_the_logger_factory_once_when_setup_runs_twice()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessBlobs(setup =>
-        {
-            setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-        });
-
-        // when
-        await using var provider = services.BuildServiceProvider();
-
-        // then: the app's factory registration stays, and one redacting registration follows it, so a hosting line is
-        // rewritten and not double-wrapped
         services
             .Where(d => d.ServiceType == typeof(ILoggerFactory))
             .Select(d => d.ImplementationFactory?.Method.ReturnType.Name ?? d.ImplementationType?.Name)
@@ -211,45 +163,25 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public async Task should_warn_at_startup_when_a_logger_factory_registered_later_replaces_the_redacting_one()
     {
-        // given - an app that registers its own logger factory after the endpoint, as a third-party logging library does
         using var logs = new RecordingLoggerProvider();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessBlobs(setup =>
-        {
-            setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-        });
+        var services = _CreateServices();
         services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([logs]));
         await using var provider = services.BuildServiceProvider();
 
-        // when
-        foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
-        {
-            await validator.ValidateAsync(AbortToken);
-        }
+        await _ValidateAllAsync(provider);
 
-        // then
         logs.Entries.Select(static e => e.EventId.Name).Should().Contain("LogRedactionFactoryReplaced");
     }
 
     [Fact]
     public async Task should_redact_again_when_log_redaction_is_added_after_the_later_logger_factory()
     {
-        // given - the documented fix: call AddHeadlessRedaction again after the factory that replaced the wrapper
         using var logs = new RecordingLoggerProvider();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddHeadlessBlobs(setup =>
-        {
-            setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
-            setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
-        });
+        var services = _CreateServices();
         services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([logs]));
         services.AddHeadlessRedaction();
         await using var provider = services.BuildServiceProvider();
 
-        // when
         provider
             .GetRequiredService<ILoggerFactory>()
             .CreateLogger(_HostingCategory)
@@ -258,15 +190,10 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
                 default,
                 new HostingState(("Path", "/blobs/" + _Token)),
                 null,
-                (st, _) => "line"
+                static (_, _) => "line"
             );
+        await _ValidateAllAsync(provider);
 
-        foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
-        {
-            await validator.ValidateAsync(AbortToken);
-        }
-
-        // then
         _Captured(logs).Should().ContainSingle().Which.Path.Should().Be("/blobs/***");
         logs.Entries.Select(static e => e.EventId.Name).Should().NotContain("LogRedactionFactoryReplaced");
     }
@@ -276,12 +203,10 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [InlineData("/BLOBS/" + _Token, "/BLOBS/***")]
     public void should_rewrite_the_path_in_the_hosting_scope_and_request_lines(string path, string expectedPath)
     {
-        // given
         using var logs = new RecordingLoggerProvider();
-        using var provider = _BuildProvider("https://api.example.com", "/blobs", logs);
+        using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs", logs);
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
 
-        // when
         using (logger.BeginScope(new HostingState(("RequestPath", path), ("RequestId", "0HN"))))
         {
             logger.Log(
@@ -289,11 +214,10 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
                 default,
                 new HostingState(("PathBase", ""), ("Path", path), ("{OriginalFormat}", "Request starting {Path}")),
                 null,
-                (state, _) => "Request starting " + state.Get("Path")
+                static (state, _) => "Request starting " + state.Get("Path")
             );
         }
 
-        // then
         _Captured(logs)
             .Should()
             .ContainSingle()
@@ -304,27 +228,31 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     [Fact]
     public void should_leave_other_categories_and_other_paths_untouched()
     {
-        // given
         using var logs = new RecordingLoggerProvider();
-        using var provider = _BuildProvider("https://api.example.com", "/blobs", logs);
+        using var provider = _BuildProvider(_DefaultBaseUrl, "/blobs", logs);
         var factory = provider.GetRequiredService<ILoggerFactory>();
-        var hosting = factory.CreateLogger(_HostingCategory);
-        var other = factory.CreateLogger("App.Orders");
 
-        // when
-        hosting.Log(LogLevel.Information, default, new HostingState(("Path", "/orders/7")), null, (s, _) => "line");
-        other.Log(LogLevel.Information, default, new HostingState(("Path", "/blobs/" + _Token)), null, (s, _) => "x");
+        factory
+            .CreateLogger(_HostingCategory)
+            .Log(LogLevel.Information, default, new HostingState(("Path", "/orders/7")), null, static (_, _) => "line");
+        factory
+            .CreateLogger("App.Orders")
+            .Log(
+                LogLevel.Information,
+                default,
+                new HostingState(("Path", "/blobs/" + _Token)),
+                null,
+                static (_, _) => "x"
+            );
 
-        // then
         _Captured(logs).Should().Equal(("line", "/orders/7", null), ("x", "/blobs/" + _Token, null));
     }
 
-    private const string _HostingCategory = "Microsoft.AspNetCore.Hosting.Diagnostics";
-
-    private static ServiceProvider _BuildProvider(
-        string baseUrl,
-        string routePrefix,
-        ILoggerProvider? loggerProvider = null
+    private static ServiceCollection _CreateServices(
+        string baseUrl = _DefaultBaseUrl,
+        string? routePrefix = null,
+        ILoggerProvider? loggerProvider = null,
+        bool registerTwice = false
     )
     {
         var services = new ServiceCollection();
@@ -338,29 +266,47 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         services.AddHeadlessBlobs(setup =>
         {
             setup.RegisterDefaultProvider(s => s.AddSingleton(Substitute.For<IBlobStorage>()));
-            setup.UseSignedUrlEndpoint(options =>
+
+            void Configure(BlobSignedUrlOptions options)
             {
                 options.BaseUrl = new Uri(baseUrl);
-                options.RoutePrefix = routePrefix;
-            });
+
+                if (routePrefix is not null)
+                {
+                    options.RoutePrefix = routePrefix;
+                }
+            }
+
+            setup.UseSignedUrlEndpoint(Configure);
+
+            if (registerTwice)
+            {
+                setup.UseSignedUrlEndpoint(Configure);
+            }
         });
 
-        return services.BuildServiceProvider();
+        return services;
     }
 
-    private static IHttpLoggingInterceptor _Interceptor(IServiceProvider provider)
-    {
-        return provider.GetServices<IHttpLoggingInterceptor>().Should().ContainSingle().Subject;
-    }
+    private static ServiceProvider _BuildProvider(
+        string baseUrl,
+        string routePrefix,
+        ILoggerProvider? loggerProvider = null
+    ) => _CreateServices(baseUrl, routePrefix, loggerProvider).BuildServiceProvider();
 
-    private static HttpLoggingInterceptorContext _LogContext(string pathBase, string path, HttpLoggingFields fields)
+    private static async Task _ValidateAllAsync(IServiceProvider provider)
     {
-        return new HttpLoggingInterceptorContext
+        foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
         {
-            HttpContext = _HttpContext(pathBase, path, activity: null),
-            LoggingFields = fields,
-        };
+            await validator.ValidateAsync(AbortToken);
+        }
     }
+
+    private static IHttpLoggingInterceptor _Interceptor(IServiceProvider provider) =>
+        provider.GetServices<IHttpLoggingInterceptor>().Should().ContainSingle().Subject;
+
+    private static HttpLoggingInterceptorContext _LogContext(string pathBase, string path, HttpLoggingFields fields) =>
+        new() { HttpContext = _HttpContext(pathBase, path, activity: null), LoggingFields = fields };
 
     private static DefaultHttpContext _HttpContext(string pathBase, string path, Activity? activity)
     {
@@ -425,8 +371,6 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
     }
 
     /// <summary>Each entry's message, its state's Path value, and the RequestPath of the scope around it.</summary>
-    private static List<(string Message, string? Path, string? ScopePath)> _Captured(RecordingLoggerProvider logs)
-    {
-        return [.. logs.Entries.Select(static e => (e.Message, e["Path"] as string, e.Scope("RequestPath") as string))];
-    }
+    private static List<(string Message, string? Path, string? ScopePath)> _Captured(RecordingLoggerProvider logs) =>
+        [.. logs.Entries.Select(static e => (e.Message, e["Path"] as string, e.Scope("RequestPath") as string))];
 }

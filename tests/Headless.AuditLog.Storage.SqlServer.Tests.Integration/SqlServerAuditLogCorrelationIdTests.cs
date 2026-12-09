@@ -5,12 +5,10 @@ using Headless.Context;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -23,6 +21,7 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
 {
     private const string _RawSchema = "audit_log_sql_correlation";
     private const string _EfSchema = "audit_log_sql_ef_correlation";
+    private static readonly DateTimeOffset _Timestamp = new(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(200, false)]
@@ -36,23 +35,13 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
     {
         // given
         var correlationId = new string('c', length);
-        var stored = correlationId[..Math.Min(length, 200)];
-        await _ExecuteAsync(
-            $"""
-            IF OBJECT_ID(N'{_RawSchema}.AuditLogEntries', N'U') IS NOT NULL DROP TABLE [{_RawSchema}].[AuditLogEntries];
-            IF OBJECT_ID(N'{_RawSchema}.headless_schema_history', N'U') IS NOT NULL DROP TABLE [{_RawSchema}].[headless_schema_history];
-            """
+        using var host = await SqlServerTestDatabase.StartHostAsync(
+            fixture.ConnectionString,
+            _RawSchema,
+            configureBuilder: builder =>
+                builder.Services.AddSingleton<ICorrelationIdProvider>(new FixedCorrelationIdProvider(correlationId)),
+            cancellationToken: AbortToken
         );
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddSingleton<ICorrelationIdProvider>(new FixedCorrelationIdProvider(correlationId));
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options => options.Schema = _RawSchema);
-            setup.UseSqlServer(fixture.ConnectionString);
-        });
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        using var host = builder.Build();
-        await host.StartAsync(AbortToken);
         await using var scope = host.Services.CreateAsyncScope();
 
         // when
@@ -72,7 +61,7 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
                         {
                             Action = "correlation.kept",
                             CorrelationId = correlationId,
-                            CreatedAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero),
+                            CreatedAt = _Timestamp,
                         },
                     ],
                     savingContext: new object(),
@@ -80,15 +69,12 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
                 );
         }
 
-        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var byStored = await reader.QueryAsync(new() { CorrelationId = stored }, cancellationToken: AbortToken);
-        // A query by the id as the caller had it finds the row only when it fit the column: a longer id is compared
-        // whole, so it never matches the row that stores its cut prefix.
-        var byFull = await reader.QueryAsync(new() { CorrelationId = correlationId }, cancellationToken: AbortToken);
-
         // then
-        byStored.Items.Should().ContainSingle().Which.CorrelationId.Should().Be(stored);
-        byFull.Items.Should().HaveCount(length > 200 ? 0 : 1);
+        await _AssertCorrelationRoundTripAsync(
+            scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>(),
+            correlationId,
+            length
+        );
     }
 
     [Theory]
@@ -103,14 +89,15 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
     {
         // given
         var correlationId = new string('c', length);
-        var stored = correlationId[..Math.Min(length, 200)];
         await using var services = _CreateEfServices(correlationId);
         var factory = services.GetRequiredService<IDbContextFactory<CorrelationAuditDbContext>>();
-        await _ExecuteAsync(
+        await SqlServerTestDatabase.ExecuteAsync(
+            fixture.ConnectionString,
             $"""
             IF OBJECT_ID(N'{_EfSchema}.AuditLogEntries', N'U') IS NOT NULL DROP TABLE [{_EfSchema}].[AuditLogEntries];
             IF SCHEMA_ID(N'{_EfSchema}') IS NULL EXEC(N'CREATE SCHEMA [{_EfSchema}]');
-            """
+            """,
+            AbortToken
         );
 
         await using (var context = await factory.CreateDbContextAsync(AbortToken))
@@ -138,7 +125,7 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
                             {
                                 Action = "correlation.kept",
                                 CorrelationId = correlationId,
-                                CreatedAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero),
+                                CreatedAt = _Timestamp,
                             },
                         ],
                         savingContext: context,
@@ -148,13 +135,25 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
             }
         }
 
-        var reader = services.GetRequiredService<IReadAuditLog<CorrelationAuditDbContext>>();
+        // then
+        await _AssertCorrelationRoundTripAsync(
+            services.GetRequiredService<IReadAuditLog<CorrelationAuditDbContext>>(),
+            correlationId,
+            length
+        );
+    }
+
+    private static async Task _AssertCorrelationRoundTripAsync<TContext>(
+        IReadAuditLog<TContext> reader,
+        string correlationId,
+        int length
+    )
+    {
+        var stored = correlationId[..Math.Min(length, 200)];
         var byStored = await reader.QueryAsync(new() { CorrelationId = stored }, cancellationToken: AbortToken);
-        // A query by the id as the caller had it finds the row only when it fit the column: a longer id is compared
-        // whole, so it never matches the row that stores its cut prefix.
+        // A query by the full id matches only when it fit the column; a longer id never matches its cut prefix.
         var byFull = await reader.QueryAsync(new() { CorrelationId = correlationId }, cancellationToken: AbortToken);
 
-        // then
         byStored.Items.Should().ContainSingle().Which.CorrelationId.Should().Be(stored);
         byFull.Items.Should().HaveCount(length > 200 ? 0 : 1);
     }
@@ -177,14 +176,6 @@ public sealed class SqlServerAuditLogCorrelationIdTests(SqlServerAuditLogFixture
         });
 
         return services.BuildServiceProvider();
-    }
-
-    private async Task _ExecuteAsync(string sql)
-    {
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
     }
 
     private sealed class FixedCorrelationIdProvider(string correlationId) : ICorrelationIdProvider

@@ -1,8 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Tests;
@@ -19,13 +23,16 @@ namespace Tests;
 public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IUnitOfWorkResourceFixture
 {
+    private const string _FactoryCategory = "Headless.UnitOfWork.UnitOfWorkFactory";
+
     [Fact]
     public virtual async Task should_commit_probe_row_and_drain_on_completed_in_order_when_owned_unit_completes()
     {
         await fixture.ResetAsync(AbortToken);
-        await using var session = fixture.CreateSession();
+        using var logs = new CapturingLoggerProvider();
+        await using var session = fixture.CreateSession(logs);
         await using var handle = await fixture.BeginOwnedAsync(session.Factory, AbortToken);
-        var order = new List<int>();
+        List<int> order = [];
 
         handle.UnitOfWork.OnCompleted(() =>
         {
@@ -43,9 +50,13 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
         await fixture.InsertProbeRowAsync(handle.UnitOfWork, "owned-complete", AbortToken);
         await handle.UnitOfWork.CompleteAsync(AbortToken);
 
-        order.Should().Equal(1, 2);
         handle.UnitOfWork.State.Should().Be(UnitOfWorkState.Completed);
+        await handle.DisposeUnitOfWorkAsync();
+
+        order.Should().Equal(1, 2);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1, "the committed probe row must be durable");
+        handle.Connection.State.Should().Be(ConnectionState.Closed, "the provider closes a connection it opened");
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
     }
 
     [Fact]
@@ -316,23 +327,35 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
         await fixture.ResetAsync(AbortToken);
         using var logs = new CapturingLoggerProvider();
         await using var session = fixture.CreateSession(logs);
+        var calls = 0;
         IUnitOfWork unit;
 
         await using (var handle = await fixture.EnlistObservedAsync(session.Factory, AbortToken))
         {
             unit = handle.UnitOfWork;
+            handle.UnitOfWork.OnCompleted(() =>
+            {
+                calls++;
+
+                return ValueTask.CompletedTask;
+            });
             await fixture.InsertProbeRowAsync(handle.UnitOfWork, "observed-forgotten", AbortToken);
             await handle.CommitTransactionAsync(AbortToken);
             // Forgotten completion: disposed without CompleteAsync or RollbackAsync after the caller's own commit.
         }
 
+        calls.Should().Be(0);
         unit.State.Should().Be(UnitOfWorkState.Failed);
         (await fixture.CountProbeRowsAsync(AbortToken))
             .Should()
             .Be(1, "the caller's own commit already made the row durable");
 
-        var warning = logs.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Subject;
-        warning.Message.Should().Contain("disposed without CompleteAsync or RollbackAsync");
+        logs.Entries.Should()
+            .ContainSingle(e =>
+                e.Level == LogLevel.Warning && string.Equals(e.Category, _FactoryCategory, StringComparison.Ordinal)
+            )
+            .Which.Message.Should()
+            .Contain("disposed without CompleteAsync or RollbackAsync");
     }
 
     [Fact]
@@ -358,5 +381,274 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
         failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0, "the caller's own rollback discarded the row");
         logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public virtual async Task should_not_warn_when_an_observed_unit_is_disposed_before_the_transaction_completes()
+    {
+        await fixture.ResetAsync(AbortToken);
+        using var logs = new CapturingLoggerProvider();
+        await using var session = fixture.CreateSession(logs);
+        await using var handle = await fixture.EnlistObservedAsync(session.Factory, AbortToken);
+
+        await fixture.InsertProbeRowAsync(handle.UnitOfWork, "observed-open-dispose", AbortToken);
+        // The operation failed: the unit is disposed while the transaction is still open.
+        await handle.DisposeUnitOfWorkAsync();
+        await handle.RollbackTransactionAsync(AbortToken);
+
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
+    }
+}
+
+/// <summary>
+/// The mixed-stack join: EF Core owns the unit of work, and a raw-ADO helper handed the context's connection —
+/// a Dapper repository, a bulk insert — wraps its own work in the provider's <c>RunAsync(connection, …)</c> and
+/// joins that unit through the connection binding. The reverse (an EF begin or <c>RunAsync(db, …)</c> over a
+/// connection an ADO unit already owns) is refused rather than joined.
+/// </summary>
+public abstract class UnitOfWorkCrossProviderJoinConformanceTests<TFixture>(
+    TFixture fixture,
+    Action<DbContextOptionsBuilder> useProvider
+) : TestBase
+    where TFixture : IUnitOfWorkResourceFixture
+{
+    /// <summary>
+    /// Whether an independent connection can count uncommitted rows without blocking on the active transaction's lock.
+    /// </summary>
+    protected virtual bool SupportsMidTransactionCount => false;
+
+    [Fact]
+    public virtual async Task should_join_an_ef_owned_unit_from_the_ado_run_async_on_the_contexts_connection()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = _BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var db = scope.ServiceProvider.GetRequiredService<ReplayProbeDbContext>();
+        var connection = db.Database.GetDbConnection();
+        IUnitOfWork? joined = null;
+
+        await using (var owner = await factory.BeginAsync(db, AbortToken))
+        {
+            await fixture.RunOnAsync(
+                factory,
+                connection,
+                async (unit, ct) =>
+                {
+                    joined = unit;
+                    await fixture.InsertProbeRowAsync(unit, "dapper-row", ct);
+                },
+                AbortToken
+            );
+
+            joined.Should().BeSameAs(owner);
+            owner.State.Should().Be(UnitOfWorkState.Active, "the ADO block commits nothing on its own");
+
+            if (SupportsMidTransactionCount)
+            {
+                (await fixture.CountProbeRowsAsync(AbortToken))
+                    .Should()
+                    .Be(0, "the ADO block commits nothing on its own");
+            }
+
+            await owner.CompleteAsync(AbortToken);
+        }
+
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
+        connection.UnitOfWork().Should().BeNull();
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_an_ef_begin_over_a_connection_an_ado_unit_already_owns()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = _BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var db = scope.ServiceProvider.GetRequiredService<ReplayProbeDbContext>();
+        var connection = db.Database.GetDbConnection();
+
+        await using var adoOwner = await fixture.BeginOwnedOnAsync(factory, connection, AbortToken);
+
+        var act = () => factory.BeginAsync(db, AbortToken).AsTask();
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage(
+                "*connection beneath this DbContext already carries an active unit of work*Begin the EF unit of work first*RunAsync(connection*"
+            );
+        adoOwner.State.Should().Be(UnitOfWorkState.Active, "the refused begin leaves the owner untouched");
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_an_ef_run_async_over_a_connection_an_ado_unit_already_owns()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = _BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var db = scope.ServiceProvider.GetRequiredService<ReplayProbeDbContext>();
+        var connection = db.Database.GetDbConnection();
+        var ran = false;
+
+        await using var adoOwner = await fixture.BeginOwnedOnAsync(factory, connection, AbortToken);
+
+        var act = async () =>
+            await factory.RunAsync(
+                db,
+                (_, _) =>
+                {
+                    ran = true;
+
+                    return Task.CompletedTask;
+                },
+                cancellationToken: AbortToken
+            );
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage(
+                "*connection beneath this DbContext already carries an active unit of work*Begin the EF unit of work first*RunAsync(connection*"
+            );
+        ran.Should().BeFalse("the block never runs over a transaction it cannot join");
+        adoOwner.State.Should().Be(UnitOfWorkState.Active);
+        connection.UnitOfWork().Should().BeSameAs(adoOwner);
+        db.Database.CurrentTransaction.Should().BeNull("the refused run begins no EF transaction");
+    }
+
+    private ServiceProvider _BuildProvider()
+    {
+        return RelationalUnitOfWorkFixtureSupport.BuildProvider(configure: services =>
+        {
+            services.AddEntityFrameworkUnitOfWork();
+            services.AddDbContext<ReplayProbeDbContext>(useProvider);
+        });
+    }
+}
+
+/// <summary>
+/// Two <see cref="DbContext" /> types over one relational database, the second built over the first one's
+/// connection: the second joins the first one's unit by adopting its transaction, so both contexts' writes commit
+/// or roll back together.
+/// </summary>
+public abstract class UnitOfWorkSharedConnectionJoinConformanceTests<TFixture>(
+    TFixture fixture,
+    Action<DbContextOptionsBuilder> useProvider,
+    Action<DbContextOptionsBuilder, DbConnection> useConnection
+) : TestBase
+    where TFixture : IUnitOfWorkResourceFixture
+{
+    /// <summary>
+    /// Whether an independent connection can count uncommitted rows without blocking on the active transaction's lock.
+    /// </summary>
+    protected virtual bool SupportsMidTransactionCount => false;
+
+    [Fact]
+    public virtual async Task should_commit_both_contexts_writes_in_one_transaction_when_the_sibling_joins()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = _BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var owner = scope.ServiceProvider.GetRequiredService<ReplayProbeDbContext>();
+        await using var sibling = _CreateSibling(owner.Database.GetDbConnection());
+
+        await using (var unit = await factory.BeginAsync(owner, AbortToken))
+        {
+            owner.Probes.Add(new ReplayProbeRow { Name = "owner" });
+            await owner.SaveChangesAsync(AbortToken);
+
+            await factory.RunAsync(
+                sibling,
+                async (joined, ct) =>
+                {
+                    joined.Should().BeSameAs(unit);
+                    sibling.Rows.Add(new SiblingProbeRow { Name = "sibling" });
+                    await sibling.SaveChangesAsync(ct);
+                },
+                cancellationToken: AbortToken
+            );
+
+            sibling
+                .Database.CurrentTransaction!.GetDbTransaction()
+                .Should()
+                .BeSameAs(owner.Database.CurrentTransaction!.GetDbTransaction());
+            unit.State.Should().Be(UnitOfWorkState.Active, "the joined block commits nothing on its own");
+
+            if (SupportsMidTransactionCount)
+            {
+                (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0, "nothing is visible before the commit");
+            }
+
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(2);
+        sibling.Database.CurrentTransaction.Should().BeNull("the unit released the adopted transaction");
+    }
+
+    [Fact]
+    public virtual async Task should_roll_back_the_sibling_writes_with_the_owner()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var provider = _BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var owner = scope.ServiceProvider.GetRequiredService<ReplayProbeDbContext>();
+        await using var sibling = _CreateSibling(owner.Database.GetDbConnection());
+
+        await using (var unit = await factory.BeginAsync(owner, AbortToken))
+        {
+            // A plain save on the sibling, after reading the unit the way a repository would.
+            sibling.UnitOfWork().Should().BeSameAs(unit);
+            sibling.Rows.Add(new SiblingProbeRow { Name = "sibling" });
+            await sibling.SaveChangesAsync(AbortToken);
+
+            await unit.RollbackAsync();
+        }
+
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+        sibling.Database.CurrentTransaction.Should().BeNull();
+    }
+
+    private ServiceProvider _BuildProvider()
+    {
+        return RelationalUnitOfWorkFixtureSupport.BuildProvider(configure: services =>
+        {
+            services.AddEntityFrameworkUnitOfWork();
+            services.AddDbContext<ReplayProbeDbContext>(useProvider);
+        });
+    }
+
+    private SiblingProbeDbContext _CreateSibling(DbConnection connection)
+    {
+        var builder = new DbContextOptionsBuilder<SiblingProbeDbContext>();
+        useConnection(builder, connection);
+
+        return new SiblingProbeDbContext(builder.Options);
+    }
+
+    /// <summary>A second context type over the same table, standing in for another module's context.</summary>
+    private sealed class SiblingProbeDbContext(DbContextOptions<SiblingProbeDbContext> options) : DbContext(options)
+    {
+        public DbSet<SiblingProbeRow> Rows => Set<SiblingProbeRow>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<SiblingProbeRow>(entity =>
+            {
+                entity.ToTable("probe_rows");
+                entity.HasKey(row => row.Id);
+                entity.Property(row => row.Id).HasColumnName("id");
+                entity.Property(row => row.Name).HasColumnName("name");
+            });
+        }
+    }
+
+    private sealed class SiblingProbeRow
+    {
+        public int Id { get; init; }
+
+        public string? Name { get; init; }
     }
 }

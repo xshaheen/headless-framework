@@ -2,6 +2,11 @@
 
 using Headless.Testing.Tests;
 using Tests.Capabilities;
+using static Tests.Capabilities.TransportConformanceScenario;
+using BrokerFaults = Tests.Contracts.SimulatorBrokerFaultTests;
+using Consumer = Tests.Contracts.SimulatorConsumerConformanceTests;
+using NetworkFaults = Tests.Contracts.SimulatorNetworkFaultTests;
+using RequestReplySuite = Tests.Contracts.SimulatorRequestReplyConformanceTests;
 
 namespace Tests.Contracts;
 
@@ -13,142 +18,78 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
     {
         TransportConformanceTestBinding[] bindings =
         [
-            _Consumer(
-                TransportConformanceScenario.StartupRejectionBeforeSideEffects,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_reject_a_route_requiring_routing_affinity_at_startup_before_any_side_effect
+            .. _For<Consumer>(
+                (
+                    StartupRejectionBeforeSideEffects,
+                    nameof(Consumer.should_reject_a_route_requiring_routing_affinity_at_startup_before_any_side_effect)
+                ),
+                (RoutingAffinityMappingOrHeader, nameof(Consumer.should_prove_routing_affinity_mapping_or_header)),
+                (KeySequencing, nameof(Consumer.should_run_one_key_at_a_time_on_a_sequential_consumer)),
+                (QueueRoundTrip, nameof(Consumer.should_round_trip_queue_message_body_and_headers)),
+                (
+                    BusRoundTrip,
+                    nameof(Consumer.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete)
+                ),
+                (HeaderRoundTrip, nameof(Consumer.should_round_trip_queue_message_body_and_headers)),
+                (EmptyBodyDispatch, nameof(Consumer.should_dispatch_empty_message_body)),
+                (CommitSettlement, nameof(Consumer.should_commit_real_delivery_and_prevent_redelivery)),
+                (RejectRedelivery, nameof(Consumer.should_reject_real_delivery_and_observe_redelivery)),
+                (
+                    StaleSettlement,
+                    nameof(Consumer.should_not_settle_another_delivery_when_a_settled_value_is_used_again)
+                ),
+                (
+                    HandlerFailureRedelivery,
+                    nameof(Consumer.should_keep_the_delivery_and_the_listener_when_the_callback_throws)
+                ),
+                (BoundedGracefulShutdown, nameof(Consumer.should_bound_shutdown_while_handler_is_active)),
+                (
+                    BusConsumerIdentityFanOut,
+                    nameof(Consumer.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete)
+                ),
+                (
+                    BusReplicaCompetition,
+                    nameof(Consumer.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete)
+                ),
+                (QueueOwnership, nameof(Consumer.should_deliver_one_owned_queue_copy_across_replicas)),
+                (SameNameLaneIsolation, nameof(Consumer.should_isolate_same_logical_name_between_bus_and_queue)),
+                (DeadLetterSingleCopy, nameof(Consumer.should_keep_one_dead_letter_copy_and_settle_the_original_once)),
+                (StandardHeaderRoundTrip, nameof(Consumer.should_round_trip_every_standard_header_unchanged)),
+                (
+                    HandlerConcurrencyCap,
+                    nameof(Consumer.should_never_hand_over_more_deliveries_at_once_than_the_requested_concurrency)
                 )
             ),
-            _Consumer(
-                TransportConformanceScenario.RoutingAffinityMappingOrHeader,
-                nameof(SimulatorConsumerConformanceTests.should_prove_routing_affinity_mapping_or_header)
-            ),
-            _Consumer(
-                TransportConformanceScenario.KeySequencing,
-                nameof(SimulatorConsumerConformanceTests.should_run_one_key_at_a_time_on_a_sequential_consumer)
-            ),
-            _Consumer(
-                TransportConformanceScenario.QueueRoundTrip,
-                nameof(SimulatorConsumerConformanceTests.should_round_trip_queue_message_body_and_headers)
-            ),
-            _Consumer(
-                TransportConformanceScenario.BusRoundTrip,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete
+            .. _For<BrokerFaults>(
+                (ConsumerPauseRecovery, nameof(BrokerFaults.should_resume_delivery_once_after_consumer_pause)),
+                (BrokerInterruptionRecovery, nameof(BrokerFaults.should_resume_delivery_once_after_broker_restart)),
+                (
+                    ReadFaultEndsListening,
+                    nameof(BrokerFaults.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription)
                 )
             ),
-            _Consumer(
-                TransportConformanceScenario.HeaderRoundTrip,
-                nameof(SimulatorConsumerConformanceTests.should_round_trip_queue_message_body_and_headers)
+            .. _For<NetworkFaults>(
+                (
+                    ConnectionDropRecovery,
+                    nameof(NetworkFaults.should_resume_delivery_once_after_the_connection_is_dropped)
+                ),
+                (PublishDuringOutage, nameof(NetworkFaults.should_keep_consuming_after_publishes_during_an_outage))
             ),
-            _Consumer(
-                TransportConformanceScenario.EmptyBodyDispatch,
-                nameof(SimulatorConsumerConformanceTests.should_dispatch_empty_message_body)
-            ),
-            _Consumer(
-                TransportConformanceScenario.CommitSettlement,
-                nameof(SimulatorConsumerConformanceTests.should_commit_real_delivery_and_prevent_redelivery)
-            ),
-            _Consumer(
-                TransportConformanceScenario.RejectRedelivery,
-                nameof(SimulatorConsumerConformanceTests.should_reject_real_delivery_and_observe_redelivery)
-            ),
-            new(
-                TransportConformanceScenario.ConsumerPauseRecovery,
-                typeof(SimulatorBrokerFaultTests),
-                nameof(SimulatorBrokerFaultTests.should_resume_delivery_once_after_consumer_pause)
-            ),
-            new(
-                TransportConformanceScenario.BrokerInterruptionRecovery,
-                typeof(SimulatorBrokerFaultTests),
-                nameof(SimulatorBrokerFaultTests.should_resume_delivery_once_after_broker_restart)
-            ),
-            new(
-                TransportConformanceScenario.ReadFaultEndsListening,
-                typeof(SimulatorBrokerFaultTests),
-                nameof(
-                    SimulatorBrokerFaultTests.should_end_listening_on_a_read_fault_and_resume_on_a_rebuilt_subscription
+            .. _For<RequestReplySuite>(
+                (RequestReplyRoundTrip, nameof(RequestReplySuite.should_return_the_typed_response_of_a_request)),
+                (RequestReplyCallerIsolation, nameof(RequestReplySuite.should_give_each_caller_only_its_own_replies)),
+                (
+                    RequestReplyCallerIsolation,
+                    nameof(RequestReplySuite.should_never_deliver_a_reply_to_a_restarted_caller)
+                ),
+                (
+                    RequestReplyForeignAddressRefusal,
+                    nameof(RequestReplySuite.should_never_write_a_reply_to_a_foreign_reply_address)
+                ),
+                (
+                    RequestReplyCallerCleanup,
+                    nameof(RequestReplySuite.should_leave_no_reply_objects_after_the_caller_stops)
                 )
-            ),
-            new(
-                TransportConformanceScenario.ConnectionDropRecovery,
-                typeof(SimulatorNetworkFaultTests),
-                nameof(SimulatorNetworkFaultTests.should_resume_delivery_once_after_the_connection_is_dropped)
-            ),
-            new(
-                TransportConformanceScenario.PublishDuringOutage,
-                typeof(SimulatorNetworkFaultTests),
-                nameof(SimulatorNetworkFaultTests.should_keep_consuming_after_publishes_during_an_outage)
-            ),
-            _Consumer(
-                TransportConformanceScenario.StaleSettlement,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_not_settle_another_delivery_when_a_settled_value_is_used_again
-                )
-            ),
-            _Consumer(
-                TransportConformanceScenario.HandlerFailureRedelivery,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_keep_the_delivery_and_the_listener_when_the_callback_throws
-                )
-            ),
-            _Consumer(
-                TransportConformanceScenario.BoundedGracefulShutdown,
-                nameof(SimulatorConsumerConformanceTests.should_bound_shutdown_while_handler_is_active)
-            ),
-            _Consumer(
-                TransportConformanceScenario.BusConsumerIdentityFanOut,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete
-                )
-            ),
-            _Consumer(
-                TransportConformanceScenario.BusReplicaCompetition,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_deliver_one_bus_copy_per_consumer_identity_while_replicas_compete
-                )
-            ),
-            _Consumer(
-                TransportConformanceScenario.QueueOwnership,
-                nameof(SimulatorConsumerConformanceTests.should_deliver_one_owned_queue_copy_across_replicas)
-            ),
-            _Consumer(
-                TransportConformanceScenario.SameNameLaneIsolation,
-                nameof(SimulatorConsumerConformanceTests.should_isolate_same_logical_name_between_bus_and_queue)
-            ),
-            _Consumer(
-                TransportConformanceScenario.DeadLetterSingleCopy,
-                nameof(SimulatorConsumerConformanceTests.should_keep_one_dead_letter_copy_and_settle_the_original_once)
-            ),
-            _Consumer(
-                TransportConformanceScenario.StandardHeaderRoundTrip,
-                nameof(SimulatorConsumerConformanceTests.should_round_trip_every_standard_header_unchanged)
-            ),
-            _Consumer(
-                TransportConformanceScenario.HandlerConcurrencyCap,
-                nameof(
-                    SimulatorConsumerConformanceTests.should_never_hand_over_more_deliveries_at_once_than_the_requested_concurrency
-                )
-            ),
-            _RequestReply(
-                TransportConformanceScenario.RequestReplyRoundTrip,
-                nameof(SimulatorRequestReplyConformanceTests.should_return_the_typed_response_of_a_request)
-            ),
-            _RequestReply(
-                TransportConformanceScenario.RequestReplyCallerIsolation,
-                nameof(SimulatorRequestReplyConformanceTests.should_give_each_caller_only_its_own_replies)
-            ),
-            _RequestReply(
-                TransportConformanceScenario.RequestReplyCallerIsolation,
-                nameof(SimulatorRequestReplyConformanceTests.should_never_deliver_a_reply_to_a_restarted_caller)
-            ),
-            _RequestReply(
-                TransportConformanceScenario.RequestReplyForeignAddressRefusal,
-                nameof(SimulatorRequestReplyConformanceTests.should_never_write_a_reply_to_a_foreign_reply_address)
-            ),
-            _RequestReply(
-                TransportConformanceScenario.RequestReplyCallerCleanup,
-                nameof(SimulatorRequestReplyConformanceTests.should_leave_no_reply_objects_after_the_caller_stops)
             ),
         ];
 
@@ -160,11 +101,7 @@ public sealed class ProviderConformanceEvidenceTests : TestBase
             .BeEmpty();
     }
 
-    private static TransportConformanceTestBinding _Consumer(TransportConformanceScenario scenario, string method) =>
-        new(scenario, typeof(SimulatorConsumerConformanceTests), method);
-
-    private static TransportConformanceTestBinding _RequestReply(
-        TransportConformanceScenario scenario,
-        string method
-    ) => new(scenario, typeof(SimulatorRequestReplyConformanceTests), method);
+    private static TransportConformanceTestBinding[] _For<TTest>(
+        params (TransportConformanceScenario Scenario, string Method)[] entries
+    ) => [.. entries.Select(e => new TransportConformanceTestBinding(e.Scenario, typeof(TTest), e.Method))];
 }

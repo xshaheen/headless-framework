@@ -1,72 +1,32 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using FluentValidation.TestHelper;
 
 namespace Tests;
 
 public sealed class CollectionValidatorsUniqueElementsWithSelectorTests
 {
-    private sealed class TestElement(string value)
-    {
-        public string Value { get; } = value;
-    }
+    private sealed record TestElement(string Value);
 
-    private sealed class TestModel(IEnumerable<TestElement>? elements)
-    {
-        public IEnumerable<TestElement>? Elements { get; } = elements;
-    }
+    private static readonly InlineValidator<Box<IEnumerable<TestElement>?>> _Default =
+        ValidatorAssert.Rule<IEnumerable<TestElement>?>(r => r.UniqueElements(x => x.Value));
 
-    private sealed class TestModelValidator : AbstractValidator<TestModel>
-    {
-        public TestModelValidator(Func<TestElement, string> selector, IEqualityComparer<string>? comparer = null)
-        {
-            RuleFor(x => x.Elements).UniqueElements(selector, comparer);
-        }
-    }
+    private static readonly InlineValidator<Box<IEnumerable<TestElement>?>> _IgnoreCase =
+        ValidatorAssert.Rule<IEnumerable<TestElement>?>(r =>
+            r.UniqueElements(x => x.Value, StringComparer.OrdinalIgnoreCase)
+        );
 
-    [Fact]
-    public void should_not_have_error_when_elements_is_null()
+    [Theory]
+    [InlineData(false, null, true)]
+    [InlineData(false, new[] { "a", "b", "c" }, true)]
+    [InlineData(false, new[] { "a", "b", "a" }, false)]
+    [InlineData(true, new[] { "a", "b", "c" }, true)]
+    [InlineData(true, new[] { "a", "b", "A" }, false)]
+    public void should_validate_unique_elements_with_selector(bool ignoreCase, string[]? values, bool isValid)
     {
-        var sut = new TestModelValidator(x => x.Value);
-        var model = new TestModel(elements: null);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
+        var validator = ignoreCase ? _IgnoreCase : _Default;
+        var elements = values?.Select(v => new TestElement(v));
 
-    [Fact]
-    public void should_not_have_error_when_elements_are_unique()
-    {
-        var sut = new TestModelValidator(x => x.Value);
-        var model = new TestModel([new TestElement("a"), new TestElement("b"), new TestElement("c")]);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_have_error_when_elements_are_not_unique()
-    {
-        var sut = new TestModelValidator(x => x.Value);
-        var model = new TestModel([new TestElement("a"), new TestElement("b"), new TestElement("a")]);
-        var result = sut.TestValidate(model);
-        result.ShouldHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_not_have_error_when_elements_are_unique_with_custom_comparer()
-    {
-        var sut = new TestModelValidator(x => x.Value, StringComparer.OrdinalIgnoreCase);
-        var model = new TestModel([new TestElement("a"), new TestElement("b"), new TestElement("c")]);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_have_error_when_elements_are_not_unique_with_custom_comparer()
-    {
-        var sut = new TestModelValidator(x => x.Value, StringComparer.OrdinalIgnoreCase);
-        var model = new TestModel([new TestElement("a"), new TestElement("b"), new TestElement("A")]);
-        var result = sut.TestValidate(model);
-        result.ShouldHaveValidationErrorFor(x => x.Elements);
+        validator.AssertValid(elements, isValid);
     }
 }

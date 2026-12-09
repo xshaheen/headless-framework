@@ -19,6 +19,8 @@ namespace Tests;
 [Collection<RedisMessagingFixture>]
 public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBase
 {
+    private static readonly TimeSpan _DeliveryTimeout = TimeSpan.FromSeconds(15);
+
     [Fact]
     public async Task should_consume_a_headerless_entry_once_and_poison_a_malformed_body()
     {
@@ -27,21 +29,17 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
         var stream = RedisPhysicalAddress.QueueStream("", name);
         var database = (await fixture.GetAdminConnectionAsync()).GetDatabase();
         await using var provider = await _StartHostAsync(name);
-        var recorder = provider.GetRequiredService<RawProbeRecorder>();
+        var consumer = provider.GetRequiredService<RawProbeConsumer>();
         var group = await _WaitForConsumerGroupAsync(database, stream);
 
         // when: a foreign producer appends an entry with no headers field
         var entryId = (await database.StreamAddAsync(stream, "body", """{"value":"from-python"}""")).ToString();
-        var received = await recorder.NextAsync(TimeSpan.FromSeconds(15), AbortToken);
+        var received = await consumer.NextAsync(_DeliveryTimeout, AbortToken);
 
         // then
         received.Value.Should().Be("from-python");
         received.MessageId.Should().Be($"redis:{stream}:{entryId}");
-        await Eventually.UntilAsync(
-            _ => database.StreamPendingAsync(stream, group),
-            p => p.PendingMessageCount == 0,
-            cancellationToken: AbortToken
-        );
+        await _WaitForEmptyPendingAsync(database, stream, group);
 
         // when: the group is rewound, so Redis delivers the same entry again
         await database.ExecuteAsync("XGROUP", "SETID", stream, group, "0");
@@ -56,11 +54,10 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
             cancellationToken: AbortToken
         );
 
-        // then: the inbox recognizes the message id and the handler does not run again. A sentinel appended behind the
-        // rewound entry is read after it, so its delivery marks the point a second run would already have shown.
+        // then: the inbox recognizes the message id and a sentinel appended behind it proves no second run happened
         await database.StreamAddAsync(stream, "body", """{"value":"sentinel-after-redelivery"}""");
-        (await recorder.NextAsync(TimeSpan.FromSeconds(15), AbortToken)).Value.Should().Be("sentinel-after-redelivery");
-        recorder.Count.Should().Be(2);
+        (await consumer.NextAsync(_DeliveryTimeout, AbortToken)).Value.Should().Be("sentinel-after-redelivery");
+        consumer.Count.Should().Be(2);
 
         // when: a foreign producer appends an entry whose body is not JSON
         var malformedId = (await database.StreamAddAsync(stream, "body", "not-json")).ToString();
@@ -72,14 +69,10 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
             count => count == 1,
             cancellationToken: AbortToken
         );
-        await Eventually.UntilAsync(
-            _ => database.StreamPendingAsync(stream, group),
-            p => p.PendingMessageCount == 0,
-            cancellationToken: AbortToken
-        );
+        await _WaitForEmptyPendingAsync(database, stream, group);
         await database.StreamAddAsync(stream, "body", """{"value":"sentinel-after-poison"}""");
-        (await recorder.NextAsync(TimeSpan.FromSeconds(15), AbortToken)).Value.Should().Be("sentinel-after-poison");
-        recorder.Count.Should().Be(3);
+        (await consumer.NextAsync(_DeliveryTimeout, AbortToken)).Value.Should().Be("sentinel-after-poison");
+        consumer.Count.Should().Be(3);
         (await _CountFailedAsync(storage, name)).Should().Be(1);
         malformedId.Should().NotBe(entryId);
     }
@@ -88,17 +81,12 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton<RawProbeRecorder>();
         services.AddSingleton<RawProbeConsumer>();
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseRedis(fixture.ConnectionString);
             setup.UseInMemoryStorage();
-
-            // In-memory storage deduplicates within the process, which is all one host in a test needs.
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-
-            // The foreign producer writes camelCase JSON; the default options match property names exactly.
             setup.Options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;
         });
         services.ConfigureMessaging(messaging =>
@@ -109,11 +97,17 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
 
         var provider = services.BuildServiceProvider();
         await provider.SetupResourcesAndBootstrapAsync(AbortToken);
-
         return provider;
     }
 
-    private async Task<string> _WaitForConsumerGroupAsync(IDatabase database, string stream)
+    private static Task _WaitForEmptyPendingAsync(IDatabase database, string stream, string group) =>
+        Eventually.UntilAsync(
+            _ => database.StreamPendingAsync(stream, group),
+            p => p.PendingMessageCount == 0,
+            cancellationToken: AbortToken
+        );
+
+    private static async Task<string> _WaitForConsumerGroupAsync(IDatabase database, string stream)
     {
         var group = await Eventually.UntilAsync(
             async _ =>
@@ -139,7 +133,8 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
                     StatusName = StatusName.Failed,
                     CurrentPage = 0,
                     PageSize = 10,
-                }
+                },
+                AbortToken
             );
 
         return page.TotalItems;
@@ -149,7 +144,7 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
 
     public sealed record RawDelivery(string Value, string MessageId);
 
-    public sealed class RawProbeRecorder : IDisposable
+    public sealed class RawProbeConsumer : IConsume<RawProbe>, IDisposable
     {
         private readonly ConcurrentQueue<RawDelivery> _deliveries = new();
         private readonly SemaphoreSlim _arrived = new(0);
@@ -158,25 +153,17 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
 
         public void Dispose() => _arrived.Dispose();
 
-        public void Record(RawDelivery delivery)
+        public ValueTask ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
-            _deliveries.Enqueue(delivery);
+            _deliveries.Enqueue(new RawDelivery(context.Message.Value, context.MessageId));
             _arrived.Release();
+            return ValueTask.CompletedTask;
         }
 
         public async Task<RawDelivery> NextAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             (await _arrived.WaitAsync(timeout, cancellationToken)).Should().BeTrue("the raw entry should be consumed");
             return _deliveries.Last();
-        }
-    }
-
-    public sealed class RawProbeConsumer(RawProbeRecorder recorder) : IConsume<RawProbe>
-    {
-        public ValueTask ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
-        {
-            recorder.Record(new RawDelivery(context.Message.Value, context.MessageId));
-            return ValueTask.CompletedTask;
         }
     }
 

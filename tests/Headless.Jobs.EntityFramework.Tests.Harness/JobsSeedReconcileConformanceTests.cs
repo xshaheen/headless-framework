@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -29,10 +28,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task seed_leaves_a_runtime_row_of_an_attributed_function_unchanged()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-runtime-row");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-runtime-row", ct);
+        var persistence = host.Persistence;
         var runtimeId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(runtimeId, _Function, _RuntimeExpression, NodeDeathPolicy.Retry, ct);
 
@@ -53,10 +50,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task removing_a_function_deletes_only_this_owners_seeded_row()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-owner-scope");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-owner-scope", ct);
+        var persistence = host.Persistence;
 
         await _SeedAsync(persistence, _OtherOwner, [(_Function, _SeededExpression)], ct);
         await _SeedAsync(persistence, _Owner, [(_Function, _SeededExpression), ("seed.kept", _SeededExpression)], ct);
@@ -75,10 +70,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task seed_keeps_the_rows_of_an_owner_that_differs_only_by_case()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-owner-case");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-owner-case", ct);
+        var persistence = host.Persistence;
         var upperOwner = _Owner.ToUpperInvariant();
 
         await _SeedAsync(persistence, upperOwner, [(_Function, _SeededExpression)], ct);
@@ -97,12 +90,12 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task concurrent_seeds_of_one_set_leave_one_row_per_function()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("seed-converge-a");
-        using var secondHost = fixture.BuildHost("seed-converge-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        var first = _Persistence(firstHost);
-        var second = _Persistence(secondHost);
+        await using var firstHost = await _PrepareAsync("seed-converge-a", ct);
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "seed-converge-b",
+            start: false,
+            cancellationToken: ct
+        );
         (string, string)[] declared =
         [
             ("seed.alpha", _SeededExpression),
@@ -112,10 +105,13 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
 
         for (var round = 0; round < 3; round++)
         {
-            await Task.WhenAll(_SeedAsync(first, _Owner, declared, ct), _SeedAsync(second, _Owner, declared, ct));
+            await Task.WhenAll(
+                _SeedAsync(firstHost.Persistence, _Owner, declared, ct),
+                _SeedAsync(secondHost.Persistence, _Owner, declared, ct)
+            );
         }
 
-        var rows = await first.GetCronJobsAsync(predicate: null, ct);
+        var rows = await firstHost.Persistence.GetCronJobsAsync(predicate: null, ct);
         rows.Select(x => x.Function).Should().BeEquivalentTo(["seed.alpha", "seed.beta", "seed.gamma"]);
     }
 
@@ -123,10 +119,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task seed_restores_the_expression_of_a_paused_row_and_keeps_it_paused()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-paused-row");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-paused-row", ct);
+        var persistence = host.Persistence;
         await _SeedAsync(persistence, _Owner, [(_Function, _RuntimeExpression)], ct);
         var created = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
         (await persistence.PauseCronJobAsync(created.Id, DateTimeOffset.UtcNow, ct)).Should().NotBeNull();
@@ -144,12 +138,9 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task declarations_of_one_function_seed_one_row_each_with_their_declared_values()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declarations");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-declarations", ct);
+        var persistence = host.Persistence;
         byte[] euRequest = [.. "{\"region\":\"eu\"}"u8];
-        byte[] usRequest = [.. "{\"region\":\"us\"}"u8];
         CronSeedDefinition[] declared =
         [
             _Declaration(
@@ -163,7 +154,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
                 causationId: "cause-eu",
                 contractVersion: "2"
             ),
-            _Declaration(_Owner, "daily-us", "America/New_York", usRequest),
+            _Declaration(_Owner, "daily-us", "America/New_York", _UsRequest),
         ];
 
         await persistence.MigrateDefinedCronJobsAsync(_Owner, declared, ct);
@@ -182,7 +173,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         eu.ContractVersion.Should().Be("2");
         var us = rows.Should().ContainSingle(x => x.TimeZoneId == "America/New_York").Subject;
         us.InitIdentifier.Should().Be("headless.jobs.seed:billing_app:decl:daily-us");
-        us.Request.Should().Equal(usRequest);
+        us.Request.Should().Equal(_UsRequest);
         us.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
     }
 
@@ -190,15 +181,13 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task removing_a_declaration_with_a_running_occurrence_retires_it_and_deletes_pending_occurrences()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-retire-running");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-retire-running", ct);
+        var persistence = host.Persistence;
         var declared = _Declaration(_Owner, "daily-us");
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
         var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
-        var statuses = new[] { JobStatus.Idle, JobStatus.Queued, JobStatus.InProgress, JobStatus.Succeeded };
-        var ids = statuses.Select(_ => Guid.NewGuid()).ToArray();
+        JobStatus[] statuses = [JobStatus.Idle, JobStatus.Queued, JobStatus.InProgress, JobStatus.Succeeded];
+        Guid[] ids = [.. statuses.Select(_ => Guid.NewGuid())];
         var executionTime = DateTime.UtcNow;
         for (var index = 0; index < statuses.Length; index++)
         {
@@ -231,24 +220,10 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task the_next_seed_deletes_a_retired_declaration_after_its_running_occurrence_completes()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-retired-completed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-retired-completed", ct);
+        var persistence = host.Persistence;
         var declared = _Declaration(_Owner, "daily-us");
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var occurrenceId = Guid.NewGuid();
-        await fixture.SeedCronOccurrenceAsync(
-            occurrenceId,
-            declared.Id,
-            (int)JobStatus.InProgress,
-            "seed-worker",
-            NodeDeathPolicy.Retry,
-            DateTime.UtcNow.AddMinutes(10),
-            DateTime.UtcNow,
-            ct
-        );
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [], ct);
+        var occurrenceId = await _SeedAndRetireRunningDeclarationAsync(persistence, declared, ct);
         var completed = new JobExecutionState
         {
             JobId = occurrenceId,
@@ -272,25 +247,10 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task redeclaring_a_retired_row_restores_and_unpauses_it_even_when_its_schedule_has_not_changed()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-retired-redeclared");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-retired-redeclared", ct);
+        var persistence = host.Persistence;
         var declared = _Declaration(_Owner, "daily-us");
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var executionTime = DateTime.UtcNow;
-        await fixture.SeedCronOccurrenceAsync(
-            Guid.NewGuid(),
-            declared.Id,
-            (int)JobStatus.InProgress,
-            "seed-worker",
-            NodeDeathPolicy.Retry,
-            executionTime.AddMinutes(10),
-            executionTime,
-            ct
-        );
-        // Removing the declaration while its run is in progress retires the row.
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [], ct);
+        await _SeedAndRetireRunningDeclarationAsync(persistence, declared, ct);
         var retired = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         retired.InitIdentifier.Should().Be("headless.jobs.seed:billing_app:retired:decl:daily-us");
         retired.IsPaused.Should().BeTrue();
@@ -311,10 +271,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task removing_a_declaration_deletes_its_row_and_occurrences_and_nothing_else()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-removed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-declaration-removed", ct);
+        var persistence = host.Persistence;
         var runtimeId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(runtimeId, _Function, _RuntimeExpression, NodeDeathPolicy.Retry, ct);
         await persistence.MigrateDefinedCronJobsAsync(_OtherOwner, [_Declaration(_OtherOwner, "daily-eu")], ct);
@@ -352,10 +310,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task an_attribute_cron_and_a_declaration_of_one_function_keep_both_rows()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-attribute-and-declaration");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-attribute-and-declaration", ct);
+        var persistence = host.Persistence;
         CronSeedDefinition[] declared =
         [
             CronSeedDefinition.ForCronFunction(
@@ -388,10 +344,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task renaming_a_declaration_key_replaces_its_row()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-renamed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-declaration-renamed", ct);
+        var persistence = host.Persistence;
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [_Declaration(_Owner, "daily-eu")], ct);
 
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [_Declaration(_Owner, "daily-europe")], ct);
@@ -406,27 +360,13 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task seed_restores_a_declarations_zone_an_operator_changed()
     {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-zone");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var declared = _Declaration(
-            _Owner,
-            "daily-us",
-            timeZoneId: "America/New_York",
-            request: _UsRequest,
-            requestHash: _UsHash
+        var declared = _UsDeclaration(timeZoneId: "America/New_York");
+        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync(
+            "seed-declaration-zone",
+            declared,
+            x => x.TimeZoneId = "Europe/Berlin"
         );
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var edited = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
-        edited.TimeZoneId = "Europe/Berlin";
-        (await persistence.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
-        var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
 
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-
-        var reseeded = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         reseeded.TimeZoneId.Should().Be("America/New_York", "code wins on the zone");
         reseeded.Expression.Should().Be(_SeededExpression);
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
@@ -435,22 +375,13 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task seed_restores_the_declared_job_and_arguments_of_a_repointed_row()
     {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-repointed");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var declared = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var edited = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
-        edited.Function = "seed.other";
-        (await persistence.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
-        var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
+        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync(
+            "seed-declaration-repointed",
+            _UsDeclaration(),
+            x => x.Function = "seed.other"
+        );
+
         beforeSeed.Function.Should().Be("seed.other");
-
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-
-        var reseeded = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         reseeded.Function.Should().Be(_Function, "code wins on the job a declaration names");
         reseeded.Request.Should().Equal(_UsRequest, "the declared arguments come back with the declared job");
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
@@ -460,19 +391,18 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task concurrent_seeds_restore_a_drifted_declaration_once_and_delete_a_removed_one()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("seed-converge-drift-a");
-        using var secondHost = fixture.BuildHost("seed-converge-drift-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        var first = _Persistence(firstHost);
-        var second = _Persistence(secondHost);
-        var kept = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
+        await using var firstHost = await _PrepareAsync("seed-converge-drift-a", ct);
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "seed-converge-drift-b",
+            start: false,
+            cancellationToken: ct
+        );
+        var first = firstHost.Persistence;
+        var second = secondHost.Persistence;
+        var kept = _UsDeclaration();
         var removed = _Declaration(_Owner, "daily-eu", request: _UsRequest, requestHash: _UsHash);
         await first.MigrateDefinedCronJobsAsync(_Owner, [kept, removed], ct);
-        var edited = (await first.GetCronJobByIdAsync(kept.Id, ct))!;
-        edited.Expression = _RuntimeExpression;
-        (await first.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
-        var beforeSeed = (await first.GetCronJobByIdAsync(kept.Id, ct))!;
+        var beforeSeed = await _EditAndReloadAsync(first, kept.Id, x => x.Expression = _RuntimeExpression, ct);
 
         for (var round = 0; round < 3; round++)
         {
@@ -493,22 +423,18 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task a_runtime_update_without_the_seed_marker_keeps_the_row_seeded()
     {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-runtime-update-marker");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var declared = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var edited = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
+        var declared = _UsDeclaration();
         // A dashboard form posts the definition without the seed marker.
-        edited.InitIdentifier = null;
-        edited.Retries = 4;
-        (await persistence.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
+        var (_, reseeded) = await _ReseedAfterEditAsync(
+            "seed-runtime-update-marker",
+            declared,
+            edited =>
+            {
+                edited.InitIdentifier = null;
+                edited.Retries = 4;
+            }
+        );
 
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-
-        var reseeded = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         reseeded.InitIdentifier.Should().Be(declared.Marker, "the seed marker belongs to the seed");
         reseeded.Retries.Should().Be(4, "the operator's edit still applies");
     }
@@ -516,24 +442,19 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task seed_restores_a_declarations_expression_and_keeps_the_operators_retries_and_pause()
     {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-operator-edit");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var declared = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        (await persistence.PauseCronJobAsync(declared.Id, DateTimeOffset.UtcNow, ct)).Should().NotBeNull();
-        var edited = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
-        edited.Expression = _RuntimeExpression;
-        edited.Retries = 7;
-        edited.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
-        (await persistence.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
-        var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
+        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync(
+            "seed-declaration-operator-edit",
+            _UsDeclaration(),
+            edited =>
+            {
+                edited.Expression = _RuntimeExpression;
+                edited.Retries = 7;
+                edited.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
+            },
+            beforeEdit: async (persistence, id, ct) =>
+                (await persistence.PauseCronJobAsync(id, DateTimeOffset.UtcNow, ct)).Should().NotBeNull()
+        );
 
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-
-        var reseeded = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         reseeded.Expression.Should().Be(_SeededExpression, "code wins on the expression");
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
         reseeded.Retries.Should().Be(7, "retries are written only when the definition is created");
@@ -546,11 +467,9 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task changed_declared_arguments_rewrite_the_payload_and_version_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-arguments");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var original = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
+        await using var host = await _PrepareAsync("seed-declaration-arguments", ct);
+        var persistence = host.Persistence;
+        var original = _UsDeclaration();
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [original], ct);
         var created = (await persistence.GetCronJobByIdAsync(original.Id, ct))!;
         byte[] eastRequest = [.. "{\"region\":\"us-east\"}"u8];
@@ -583,10 +502,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task the_same_arguments_written_compressed_and_reordered_are_not_rewritten()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-canonical");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-declaration-canonical", ct);
+        var persistence = host.Persistence;
         // Another host's writer: indented, members in another order, then compressed.
         var compressed = JobsHelper.CreateJobRequest<byte[]>(
             [.. "{\n  \"zone\": \"America/New_York\",\n  \"region\": \"us\"\n}"u8],
@@ -613,14 +530,12 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task a_changed_contract_version_with_unchanged_arguments_is_rewritten_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-version");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var original = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
+        await using var host = await _PrepareAsync("seed-declaration-version", ct);
+        var persistence = host.Persistence;
+        var original = _UsDeclaration();
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [original], ct);
         var created = (await persistence.GetCronJobByIdAsync(original.Id, ct))!;
-        var bumped = _Declaration(_Owner, "daily-us", request: _UsRequest, contractVersion: "2", requestHash: _UsHash);
+        var bumped = _UsDeclaration(contractVersion: "2");
 
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [bumped], ct);
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [bumped], ct);
@@ -634,21 +549,12 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task a_stored_payload_that_is_not_json_is_overwritten_without_failing_the_seed()
     {
-        var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-declaration-corrupt");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
-        var declared = _Declaration(_Owner, "daily-us", request: _UsRequest, requestHash: _UsHash);
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-        var corrupted = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
-        corrupted.Request = [0x7b, 0xff, 0x00];
-        (await persistence.UpdateCronJobsAsync([corrupted], ct)).Should().Be(1);
-        var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
+        var (beforeSeed, restored) = await _ReseedAfterEditAsync(
+            "seed-declaration-corrupt",
+            _UsDeclaration(),
+            x => x.Request = [0x7b, 0xff, 0x00]
+        );
 
-        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
-
-        var restored = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         restored.Request.Should().Equal(_UsRequest);
         restored.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
     }
@@ -657,32 +563,108 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task an_attribute_cron_rows_payload_and_version_are_never_rewritten()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("seed-attribute-payload");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var persistence = _Persistence(host);
+        await using var host = await _PrepareAsync("seed-attribute-payload", ct);
+        var persistence = host.Persistence;
         await _SeedAsync(persistence, _Owner, [(_Function, _SeededExpression)], ct);
         var row = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
-        var edited = (await persistence.GetCronJobByIdAsync(row.Id, ct))!;
-        edited.Request = [.. "{\"edited\":true}"u8];
-        edited.ContractVersion = "9";
-        (await persistence.UpdateCronJobsAsync([edited], ct)).Should().Be(1);
-        var beforeSeed = (await persistence.GetCronJobByIdAsync(row.Id, ct))!;
+        byte[] editedRequest = [.. "{\"edited\":true}"u8];
+        var beforeSeed = await _EditAndReloadAsync(
+            persistence,
+            row.Id,
+            edited =>
+            {
+                edited.Request = editedRequest;
+                edited.ContractVersion = "9";
+            },
+            ct
+        );
 
         await _SeedAsync(persistence, _Owner, [(_Function, _SeededExpression)], ct);
 
         var reseeded = (await persistence.GetCronJobByIdAsync(row.Id, ct))!;
-        reseeded.Request.Should().Equal(edited.Request, "an attribute cron declares no arguments to restore");
+        reseeded.Request.Should().Equal(editedRequest, "an attribute cron declares no arguments to restore");
         reseeded.ContractVersion.Should().Be("9");
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision);
     }
 
+    private Task<StartedJobsHost> _PrepareAsync(string nodeId, CancellationToken cancellationToken) =>
+        fixture.StartHostAsync(nodeId, start: false, cancellationToken: cancellationToken);
+
+    private async Task<(CronJobEntity BeforeSeed, CronJobEntity Reseeded)> _ReseedAfterEditAsync(
+        string nodeId,
+        CronSeedDefinition declared,
+        Action<CronJobEntity> mutate,
+        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, Guid, CancellationToken, Task>? beforeEdit = null
+    )
+    {
+        var ct = AbortToken;
+        await using var host = await _PrepareAsync(nodeId, ct);
+        var persistence = host.Persistence;
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
+        if (beforeEdit is not null)
+        {
+            await beforeEdit(persistence, declared.Id, ct);
+        }
+
+        var beforeSeed = await _EditAndReloadAsync(persistence, declared.Id, mutate, ct);
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], ct);
+        return (beforeSeed, (await persistence.GetCronJobByIdAsync(declared.Id, ct))!);
+    }
+
+    private async Task<Guid> _SeedAndRetireRunningDeclarationAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        CronSeedDefinition declared,
+        CancellationToken cancellationToken
+    )
+    {
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], cancellationToken);
+        var occurrenceId = Guid.NewGuid();
+        var executionTime = DateTime.UtcNow;
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            declared.Id,
+            (int)JobStatus.InProgress,
+            "seed-worker",
+            NodeDeathPolicy.Retry,
+            executionTime.AddMinutes(10),
+            executionTime,
+            cancellationToken
+        );
+        // Removing the declaration while its run is in progress retires the row.
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [], cancellationToken);
+        return occurrenceId;
+    }
+
+    private static async Task<CronJobEntity> _EditAndReloadAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        Guid id,
+        Action<CronJobEntity> mutate,
+        CancellationToken cancellationToken
+    )
+    {
+        var edited = (await persistence.GetCronJobByIdAsync(id, cancellationToken))!;
+        mutate(edited);
+        (await persistence.UpdateCronJobsAsync([edited], cancellationToken)).Should().Be(1);
+        return (await persistence.GetCronJobByIdAsync(id, cancellationToken))!;
+    }
+
     // The canonical-hash contract of a seed entry, computed here from hand-written canonical JSON rather than by the
     // code under test.
-    private static string _CanonicalHash(string canonicalJson)
-    {
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson)));
-    }
+    private static string _CanonicalHash(string canonicalJson) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson)));
+
+    private static CronSeedDefinition _UsDeclaration(
+        string? timeZoneId = null,
+        string contractVersion = JobContract.InitialVersion
+    ) =>
+        _Declaration(
+            _Owner,
+            "daily-us",
+            timeZoneId: timeZoneId,
+            request: _UsRequest,
+            contractVersion: contractVersion,
+            requestHash: _UsHash
+        );
 
     private static CronSeedDefinition _Declaration(
         string owner,
@@ -695,9 +677,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         string? causationId = null,
         string contractVersion = JobContract.InitialVersion,
         string? requestHash = null
-    )
-    {
-        return CronSeedDefinition.ForDeclaration(
+    ) =>
+        CronSeedDefinition.ForDeclaration(
             owner,
             key,
             _Function,
@@ -714,23 +695,14 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             correlationId: correlationId,
             causationId: causationId
         );
-    }
-
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Persistence(
-        Microsoft.Extensions.Hosting.IHost host
-    )
-    {
-        return host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-    }
 
     private static Task _SeedAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
         string owner,
         (string Function, string Expression)[] declared,
         CancellationToken cancellationToken
-    )
-    {
-        return persistence.MigrateDefinedCronJobsAsync(
+    ) =>
+        persistence.MigrateDefinedCronJobsAsync(
             owner,
             [
                 .. declared.Select(x =>
@@ -746,5 +718,4 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             ],
             cancellationToken
         );
-    }
 }

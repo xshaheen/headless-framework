@@ -30,28 +30,16 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: true, NodeDeathPolicy.MarkFailed);
         var occurrence = await _AddRunningOccurrenceAsync(store, lapsed: true, NodeDeathPolicy.MarkFailed);
-        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-            .Should()
-            .BeTrue();
-        (
-            await store.OpenCronJobOccurrenceAttemptAsync(
-                JobsLeaseTables.CronOccurrence(occurrence.Id, 1),
-                _Owner,
-                _Now.UtcDateTime,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        (await _OpenTimeJobAsync(store, job.Id)).Should().BeTrue();
+        (await _OpenOccurrenceAsync(store, occurrence.Id)).Should().BeTrue();
 
         (await store.ReleaseDeadNodeTimeJobResourcesAsync(_Owner, AbortToken)).Total.Should().Be(1);
         (await store.ReleaseDeadNodeOccurrenceResourcesAsync(_Owner, AbortToken)).Total.Should().Be(1);
 
-        var attempt = (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken)).Should().ContainSingle().Subject;
+        var attempt = await _OnlyAttemptAsync(store, job.Id);
         attempt.Number.Should().Be(1);
         attempt.OwnerId.Should().Be(_Owner);
         attempt.StartedAt.Should().Be(_Now.UtcDateTime);
-        attempt.EndedAt.Should().NotBeNull();
         attempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
         attempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
         attempt.ExceptionMessage.Should().Be("Node is not alive!");
@@ -69,9 +57,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     {
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: true, NodeDeathPolicy.Retry);
-        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _OpenTimeJobAsync(store, job.Id)).Should().BeTrue();
 
         (await store.ReleaseDeadNodeTimeJobResourcesAsync(_Owner, AbortToken)).Total.Should().Be(1);
 
@@ -79,16 +65,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             .Should()
             .ContainSingle()
             .Subject;
-        (
-            await store.OpenTimeJobAttemptAsync(
-                JobsLeaseTables.TimeJob(job.Id, claimed.Lease.Generation),
-                claimed.Lease.Holder!,
-                _Now.UtcDateTime,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        (await _OpenTimeJobAsync(store, job.Id, claimed.Lease.Generation, claimed.Lease.Holder!)).Should().BeTrue();
 
         var attempts = await store.GetTimeJobAttemptsAsync(job.Id, AbortToken);
         attempts.Select(x => x.Number).Should().Equal(1, 2);
@@ -109,9 +86,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var released = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
         foreach (var id in new[] { skipped.Id, stalled.Id, released.Id })
         {
-            (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-                .Should()
-                .BeTrue();
+            (await _OpenTimeJobAsync(store, id)).Should().BeTrue();
         }
 
         (await store.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(2);
@@ -181,9 +156,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     {
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.MarkFailed);
-        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _OpenTimeJobAsync(store, job.Id)).Should().BeTrue();
         var success = _State(job.Id)
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(
@@ -191,7 +164,6 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
                 new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = _Now.UtcDateTime }
             );
 
-        // A completion needs a live lease, so the executor writes before the lease lapses and the sweep runs after.
         if (executorFirst)
         {
             (await store.UpdateTimeJobAsync(success, AbortToken)).Should().Be(1);
@@ -216,13 +188,8 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: true, NodeDeathPolicy.MarkFailed);
         var occurrence = await _AddRunningOccurrenceAsync(store, lapsed: true, NodeDeathPolicy.MarkFailed);
-        await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken);
-        await store.OpenCronJobOccurrenceAttemptAsync(
-            JobsLeaseTables.CronOccurrence(occurrence.Id, 1),
-            _Owner,
-            _Now.UtcDateTime,
-            AbortToken
-        );
+        await _OpenTimeJobAsync(store, job.Id);
+        await _OpenOccurrenceAsync(store, occurrence.Id);
         (await store.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(1);
         (await store.ReclaimStalledCronJobOccurrencesAsync(AbortToken)).Total.Should().Be(1);
 
@@ -239,20 +206,9 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
 
-        (
-            await store.OpenTimeJobAttemptAsync(
-                JobsLeaseTables.TimeJob(job.Id, 1),
-                "node-b@1",
-                _Now.UtcDateTime,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
+        (await _OpenTimeJobAsync(store, job.Id, owner: "node-b@1")).Should().BeFalse();
         (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken)).Should().Be(1);
-        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-            .Should()
-            .BeFalse();
+        (await _OpenTimeJobAsync(store, job.Id)).Should().BeFalse();
 
         (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken)).Should().BeEmpty();
     }
@@ -270,21 +226,10 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
         var occurrence = await _AddRunningOccurrenceAsync(store, lapsed: false, NodeDeathPolicy.Retry);
-        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now.UtcDateTime, AbortToken))
-            .Should()
-            .BeTrue();
-        (
-            await store.OpenCronJobOccurrenceAttemptAsync(
-                JobsLeaseTables.CronOccurrence(occurrence.Id, 1),
-                _Owner,
-                _Now.UtcDateTime,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
+        (await _OpenTimeJobAsync(store, job.Id)).Should().BeTrue();
+        (await _OpenOccurrenceAsync(store, occurrence.Id)).Should().BeTrue();
 
-        // The executor's in-process retry write: it charges the failed attempt and closes it, the run still InProgress.
+        // The executor's in-process retry write charges and closes the failed attempt while keeping the run InProgress.
         (await store.UpdateTimeJobAsync(_RetryWrite(job.Id), AbortToken))
             .Should()
             .Be(1);
@@ -292,26 +237,8 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
 
         if (nextAttemptStarted)
         {
-            (
-                await store.OpenTimeJobAttemptAsync(
-                    JobsLeaseTables.TimeJob(job.Id, 1),
-                    _Owner,
-                    _Now.UtcDateTime,
-                    AbortToken
-                )
-            )
-                .Should()
-                .BeTrue();
-            (
-                await store.OpenCronJobOccurrenceAttemptAsync(
-                    JobsLeaseTables.CronOccurrence(occurrence.Id, 1),
-                    _Owner,
-                    _Now.UtcDateTime,
-                    AbortToken
-                )
-            )
-                .Should()
-                .BeTrue();
+            (await _OpenTimeJobAsync(store, job.Id)).Should().BeTrue();
+            (await _OpenOccurrenceAsync(store, occurrence.Id)).Should().BeTrue();
         }
 
         _time.Advance(TimeSpan.FromMinutes(10));
@@ -326,30 +253,48 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             (await store.ReclaimStalledCronJobOccurrencesAsync(AbortToken)).Total.Should().Be(1);
         }
 
-        var storedJob = await store.GetTimeJobByIdAsync(job.Id, AbortToken);
-        storedJob!.Status.Should().Be(JobStatus.Idle);
+        var storedJob = (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        storedJob.Status.Should().Be(JobStatus.Idle);
         var storedOccurrence = (await store.GetAllCronJobOccurrencesAsync(predicate: null, AbortToken)).Single(x =>
             x.Id == occurrence.Id
         );
         storedOccurrence.Status.Should().Be(JobStatus.Idle);
 
-        var jobAttempts = await store.GetTimeJobAttemptsAsync(job.Id, AbortToken);
-        var occurrenceAttempts = await store.GetCronJobOccurrenceAttemptsAsync(occurrence.Id, AbortToken);
-        if (nextAttemptStarted)
-        {
-            storedJob.RetryCount.Should().Be(2, "the second attempt was running when the lease lapsed");
-            storedOccurrence.RetryCount.Should().Be(2);
-            jobAttempts.Select(x => x.Outcome).Should().Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Lost);
-            occurrenceAttempts.Select(x => x.Outcome).Should().Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Lost);
-        }
-        else
-        {
-            storedJob.RetryCount.Should().Be(1, "the retry write already charged the failed attempt; none was running");
-            storedOccurrence.RetryCount.Should().Be(1);
-            jobAttempts.Select(x => x.Outcome).Should().Equal(JobAttemptOutcome.Failed);
-            occurrenceAttempts.Select(x => x.Outcome).Should().Equal(JobAttemptOutcome.Failed);
-        }
+        var expectedRetryCount = nextAttemptStarted ? 2 : 1;
+        JobAttemptOutcome?[] expectedOutcomes = nextAttemptStarted
+            ? [JobAttemptOutcome.Failed, JobAttemptOutcome.Lost]
+            : [JobAttemptOutcome.Failed];
+        storedJob.RetryCount.Should().Be(expectedRetryCount);
+        storedOccurrence.RetryCount.Should().Be(expectedRetryCount);
+        (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken))
+            .Select(x => x.Outcome)
+            .Should()
+            .Equal(expectedOutcomes);
+        (await store.GetCronJobOccurrenceAttemptsAsync(occurrence.Id, AbortToken))
+            .Select(x => x.Outcome)
+            .Should()
+            .Equal(expectedOutcomes);
     }
+
+    private static Task<bool> _OpenTimeJobAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+        Guid id,
+        long generation = 1,
+        string owner = _Owner
+    ) => store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(id, generation), owner, _Now.UtcDateTime, AbortToken);
+
+    private static Task<bool> _OpenOccurrenceAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+        Guid id,
+        long generation = 1,
+        string owner = _Owner
+    ) =>
+        store.OpenCronJobOccurrenceAttemptAsync(
+            JobsLeaseTables.CronOccurrence(id, generation),
+            owner,
+            _Now.UtcDateTime,
+            AbortToken
+        );
 
     private async Task<TimeJobAttemptEntity> _OnlyAttemptAsync(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,

@@ -11,7 +11,6 @@ using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -29,7 +28,6 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task reseeding_after_restart_preserves_the_stored_payload_contract(bool changeExpression)
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var seed = CronSeedDefinition.ForCronFunction(
             JobsSeedId.DefaultOwner,
             "seeded.contract",
@@ -40,21 +38,17 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             contractVersion: "1"
         );
         Guid definitionId;
-        using (var host = fixture.BuildHost("seed-v1"))
+        await using (var host = await fixture.StartHostAsync("seed-v1", start: false, cancellationToken: ct))
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            var provider = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            await provider.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
-            definitionId = (await provider.GetAllCronJobExpressionsAsync(ct)).Single().Id;
-            var definition = (await provider.GetCronJobByIdAsync(definitionId, ct))!;
+            await host.Persistence.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], ct);
+            definitionId = (await host.Persistence.GetAllCronJobExpressionsAsync(ct)).Single().Id;
+            var definition = (await host.Persistence.GetCronJobByIdAsync(definitionId, ct))!;
             definition.Request = [1, 2, 3];
-            await provider.UpdateCronJobsAsync([definition], ct);
+            await host.Persistence.UpdateCronJobsAsync([definition], ct);
         }
 
-        using var restarted = fixture.BuildHost("seed-v2");
-        var restartedProvider = restarted.Services.GetRequiredService<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-        >();
+        await using var restarted = await fixture.StartPeerHostAsync("seed-v2", start: false, cancellationToken: ct);
+        var restartedProvider = restarted.Persistence;
         var upgradedSeed = seed with
         {
             ContractVersion = "2",
@@ -108,10 +102,8 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task ordinary_job_edits_preserve_captured_lineage(string? incomingLineage)
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("lineage-edits");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var provider = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await fixture.StartHostAsync("lineage-edits", start: false, cancellationToken: ct);
+        var provider = host.Persistence;
         var timeJob = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
@@ -203,7 +195,6 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task cron_materialization_ignores_stale_caller_tuple_and_restart_claims_its_snapshot()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var definition = new CronJobEntity
         {
             Id = Guid.NewGuid(),
@@ -223,239 +214,204 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             Request = [9],
             ExecutionTime = DateTime.UtcNow.AddMinutes(30),
         };
-        using (var host = fixture.BuildHost("tuple-before-restart", fastMembership: true))
+        await using (
+            var host = await fixture.StartHostAsync("tuple-before-restart", fastMembership: true, cancellationToken: ct)
+        )
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
-            try
-            {
-                var provider = host.Services.GetRequiredService<
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-                >();
-                await provider.InsertCronJobsAsync([definition], ct);
-                await provider.InsertCronJobOccurrencesAsync([occurrence], ct);
-                occurrence.Function.Should().Be("snapshot.v1");
-                occurrence.ContractVersion.Should().Be("1");
-                occurrence.Request.Should().Equal(1, 2, 3);
+            await host.Persistence.InsertCronJobsAsync([definition], ct);
+            await host.Persistence.InsertCronJobOccurrencesAsync([occurrence], ct);
+            occurrence.Function.Should().Be("snapshot.v1");
+            occurrence.ContractVersion.Should().Be("1");
+            occurrence.Request.Should().Equal(1, 2, 3);
 
-                definition.Function = "snapshot.v2";
-                definition.ContractVersion = "2";
-                definition.Request = [4, 5, 6];
-                definition.CorrelationId = "later-root";
-                await provider.UpdateCronJobsAsync([definition], ct);
-            }
-            finally
-            {
-                await host.StopAsync(ct);
-            }
+            definition.Function = "snapshot.v2";
+            definition.ContractVersion = "2";
+            definition.Request = [4, 5, 6];
+            definition.CorrelationId = "later-root";
+            await host.Persistence.UpdateCronJobsAsync([definition], ct);
         }
 
-        using var restarted = fixture.BuildHost("tuple-after-restart", fastMembership: true);
-        await restarted.StartAsync(ct);
-        try
+        await using var restarted = await fixture.StartPeerHostAsync(
+            "tuple-after-restart",
+            fastMembership: true,
+            cancellationToken: ct
+        );
+        var provider = restarted.Persistence;
+        var dispatch = new JobManagerDispatchContext(definition.Id)
         {
-            var provider = restarted.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-            var dispatch = new JobManagerDispatchContext(definition.Id)
-            {
-                FunctionName = definition.Function,
-                Expression = definition.Expression,
-                ScheduleRevision = definition.ScheduleRevision,
-                NextCronOccurrence = new NextCronOccurrence(occurrence.Id, occurrence.CreatedAt),
-            };
-            var queued = (
-                await provider.QueueCronJobOccurrencesAsync((occurrence.ExecutionTime, [dispatch]), ct).ToArrayAsync(ct)
-            )
-                .Should()
-                .ContainSingle()
-                .Subject;
-            queued.Function.Should().Be("snapshot.v1");
-            queued.ContractVersion.Should().Be("1");
-            queued.Request.Should().Equal(1, 2, 3);
-            var acquired = (await provider.AcquireImmediateCronOccurrencesAsync([occurrence.Id], ct))
-                .Should()
-                .ContainSingle()
-                .Subject;
-            acquired.Function.Should().Be("snapshot.v1");
-            acquired.ContractVersion.Should().Be("1");
-            acquired.Request.Should().Equal(1, 2, 3);
-            acquired.CorrelationId.Should().Be("business-root");
-            acquired.CausationId.Should().Be("business-cause");
-            acquired.TenantId.Should().BeNull();
-            acquired.CronJob.Function.Should().Be("snapshot.v2");
-            (await provider.GetCronJobOccurrenceRequestAsync(occurrence.Id, ct)).Should().Equal(1, 2, 3);
+            FunctionName = definition.Function,
+            Expression = definition.Expression,
+            ScheduleRevision = definition.ScheduleRevision,
+            NextCronOccurrence = new NextCronOccurrence(occurrence.Id, occurrence.CreatedAt),
+        };
+        var queued = (
+            await provider.QueueCronJobOccurrencesAsync((occurrence.ExecutionTime, [dispatch]), ct).ToArrayAsync(ct)
+        )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        queued.Function.Should().Be("snapshot.v1");
+        queued.ContractVersion.Should().Be("1");
+        queued.Request.Should().Equal(1, 2, 3);
 
-            // Simulate a started attempt lost with the prior host. The recovered row must keep its original
-            // executable tuple while the independently persisted retry budget advances.
-            await using (
-                var context = await restarted
-                    .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                    .CreateDbContextAsync(ct)
-            )
-            {
-                await context
-                    .Set<CronJobOccurrenceEntity<CronJobEntity>>()
-                    .Where(x => x.Id == occurrence.Id)
-                    .ExecuteUpdateAsync(
-                        setters =>
-                            setters
-                                .SetProperty(x => x.Lease.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-5))
-                                .SetProperty(x => x.ExecutionTime, DateTime.UtcNow.AddMinutes(-10))
-                                .SetProperty(x => x.RetryCount, 2),
-                        ct
-                    );
-            }
+        var acquired = (await provider.AcquireImmediateCronOccurrencesAsync([occurrence.Id], ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        acquired.Function.Should().Be("snapshot.v1");
+        acquired.ContractVersion.Should().Be("1");
+        acquired.Request.Should().Equal(1, 2, 3);
+        acquired.CorrelationId.Should().Be("business-root");
+        acquired.CausationId.Should().Be("business-cause");
+        acquired.TenantId.Should().BeNull();
+        acquired.CronJob.Function.Should().Be("snapshot.v2");
+        (await provider.GetCronJobOccurrenceRequestAsync(occurrence.Id, ct)).Should().Equal(1, 2, 3);
 
-            (await provider.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
-            var retry = (await provider.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct))
-                .Should()
-                .ContainSingle()
-                .Subject;
-            retry.Function.Should().Be("snapshot.v1");
-            retry.ContractVersion.Should().Be("1");
-            retry.Request.Should().Equal(1, 2, 3);
-            retry.RetryCount.Should().Be(3);
-            retry.CorrelationId.Should().Be("business-root");
-            retry.CausationId.Should().Be("business-cause");
-        }
-        finally
+        // Simulate a started attempt lost with the prior host. The recovered row must keep its original
+        // executable tuple while the independently persisted retry budget advances.
+        await using (
+            var context = await restarted
+                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                .CreateDbContextAsync(ct)
+        )
         {
-            await restarted.StopAsync(ct);
+            await context
+                .Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                .Where(x => x.Id == occurrence.Id)
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(x => x.Lease.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-5))
+                            .SetProperty(x => x.ExecutionTime, DateTime.UtcNow.AddMinutes(-10))
+                            .SetProperty(x => x.RetryCount, 2),
+                    ct
+                );
         }
+
+        (await provider.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
+        var retry = (await provider.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        retry.Function.Should().Be("snapshot.v1");
+        retry.ContractVersion.Should().Be("1");
+        retry.Request.Should().Equal(1, 2, 3);
+        retry.RetryCount.Should().Be(3);
+        retry.CorrelationId.Should().Be("business-root");
+        retry.CausationId.Should().Be("business-cause");
     }
 
     [Fact]
     public virtual async Task contract_columns_preserve_ordinal_case_and_reject_invalid_new_writes()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("contract-columns");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-        try
+        await using var host = await fixture.StartHostAsync("contract-columns", ct);
+        var provider = host.Persistence;
+        var lower = new TimeJobEntity
         {
-            var provider = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var lower = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "case.name",
-                ContractVersion = "vOne",
-            };
-            var upper = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "Case.Name",
-                ContractVersion = "VOne",
-            };
-            var supplementary = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = string.Concat(Enumerable.Repeat("🚀", Headless.Jobs.JobContract.NameMaxLength / 2)),
-                ContractVersion = Headless.Jobs.JobContract.InitialVersion,
-            };
-            await provider.AddTimeJobsAsync([lower, upper, supplementary], ct);
-            var roundTrip = await provider.GetTimeJobByIdAsync(supplementary.Id, ct);
-            roundTrip.Should().NotBeNull();
-            roundTrip!.Function.Should().Be(supplementary.Function);
-            roundTrip.Request.Should().BeNull();
-            (await provider.GetTimeJobsAsync(x => x.Function == "case.name", ct))
-                .Should()
-                .ContainSingle()
-                .Which.Id.Should()
-                .Be(lower.Id);
-            (await provider.GetTimeJobsAsync(x => x.ContractVersion == "VOne", ct))
-                .Should()
-                .ContainSingle()
-                .Which.Id.Should()
-                .Be(upper.Id);
-            await using var context = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(ct);
-            foreach (
-                var type in new[]
-                {
-                    typeof(TimeJobEntity),
-                    typeof(CronJobEntity),
-                    typeof(CronJobOccurrenceEntity<CronJobEntity>),
-                }
-            )
-            {
-                var entity = context.Model.FindEntityType(type)!;
-                entity.FindProperty("Function")!.GetMaxLength().Should().Be(Headless.Jobs.JobContract.NameMaxLength);
-                entity
-                    .FindProperty("ContractVersion")!
-                    .GetMaxLength()
-                    .Should()
-                    .Be(Headless.Jobs.JobContract.VersionMaxLength);
-                var version = entity.FindProperty("ContractVersion")!;
-                version.IsNullable.Should().BeFalse();
-                version.GetDefaultValue().Should().BeNull();
-                version.GetDefaultValueSql().Should().BeNull();
-            }
+            Id = Guid.NewGuid(),
+            Function = "case.name",
+            ContractVersion = "vOne",
+        };
+        var upper = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "Case.Name",
+            ContractVersion = "VOne",
+        };
+        var supplementary = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = string.Concat(Enumerable.Repeat("🚀", JobContract.NameMaxLength / 2)),
+            ContractVersion = JobContract.InitialVersion,
+        };
+        await provider.AddTimeJobsAsync([lower, upper, supplementary], ct);
+        var roundTrip = await provider.GetTimeJobByIdAsync(supplementary.Id, ct);
+        roundTrip.Should().NotBeNull();
+        roundTrip!.Function.Should().Be(supplementary.Function);
+        roundTrip.Request.Should().BeNull();
+        (await provider.GetTimeJobsAsync(x => x.Function == "case.name", ct))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(lower.Id);
+        (await provider.GetTimeJobsAsync(x => x.ContractVersion == "VOne", ct))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(upper.Id);
 
-            // Inspect and exercise the real EF-created table without the writer's value converter.
-            var timeJob = context.Model.FindEntityType(typeof(TimeJobEntity))!;
-            var table = StoreObjectIdentifier.Table(timeJob.GetTableName()!, timeJob.GetSchema());
-            var sql = context.GetService<ISqlGenerationHelper>();
-            var copiedColumns = timeJob
-                .GetProperties()
-                .Where(property =>
-                    property.Name is not (nameof(TimeJobEntity.Id) or nameof(TimeJobEntity.ContractVersion))
-                )
-                .Select(property => sql.DelimitIdentifier(property.GetColumnName(table)!))
-                .ToArray();
-            await using var connection = fixture.CreateConnection();
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            var sourceId = command.CreateParameter();
-            sourceId.ParameterName = "@sourceId";
-            sourceId.Value = lower.Id;
-            command.Parameters.Add(sourceId);
-            var targetId = command.CreateParameter();
-            targetId.ParameterName = "@targetId";
-            targetId.Value = Guid.NewGuid();
-            command.Parameters.Add(targetId);
-            var idColumn = sql.DelimitIdentifier(nameof(TimeJobEntity.Id));
-            command.CommandText =
-                $"INSERT INTO {fixture.QualifiedTimeJobsTable} ({idColumn}, {string.Join(", ", copiedColumns)}) "
-                + $"SELECT @targetId, {string.Join(", ", copiedColumns)} FROM {fixture.QualifiedTimeJobsTable} WHERE {idColumn} = @sourceId";
-            var omittedVersion = () => command.ExecuteNonQueryAsync(ct);
-            await omittedVersion.Should().ThrowAsync<DbException>();
-            command.CommandText =
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET {sql.DelimitIdentifier(nameof(TimeJobEntity.ContractVersion))} = NULL WHERE {idColumn} = @sourceId";
-            var nullVersion = () => command.ExecuteNonQueryAsync(ct);
-            await nullVersion.Should().ThrowAsync<DbException>();
-
-            foreach (
-                var invalid in new[] { "", " ", "v1 ", new string('x', Headless.Jobs.JobContract.VersionMaxLength + 1) }
-            )
+        await using var context = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        foreach (
+            var type in new[]
             {
-                var rejectedId = Guid.NewGuid();
-                var write = () =>
-                    provider.AddTimeJobsAsync(
-                        [
-                            new TimeJobEntity
-                            {
-                                Id = rejectedId,
-                                Function = "invalid",
-                                ContractVersion = invalid,
-                            },
-                        ],
-                        ct
-                    );
-                var failure = await write.Should().ThrowAsync<DbUpdateException>();
-                failure
-                    .Which.InnerException.Should()
-                    .BeOfType<ArgumentException>()
-                    .Which.Message.Should()
-                    .Contain("Job contract identities");
-                (await provider.GetTimeJobByIdAsync(rejectedId, ct)).Should().BeNull();
+                typeof(TimeJobEntity),
+                typeof(CronJobEntity),
+                typeof(CronJobOccurrenceEntity<CronJobEntity>),
             }
+        )
+        {
+            var entity = context.Model.FindEntityType(type)!;
+            entity.FindProperty("Function")!.GetMaxLength().Should().Be(JobContract.NameMaxLength);
+            var version = entity.FindProperty("ContractVersion")!;
+            version.GetMaxLength().Should().Be(JobContract.VersionMaxLength);
+            version.IsNullable.Should().BeFalse();
+            version.GetDefaultValue().Should().BeNull();
+            version.GetDefaultValueSql().Should().BeNull();
         }
-        finally
+
+        // Inspect and exercise the real EF-created table without the writer's value converter.
+        var timeJob = context.Model.FindEntityType(typeof(TimeJobEntity))!;
+        var table = StoreObjectIdentifier.Table(timeJob.GetTableName()!, timeJob.GetSchema());
+        var sql = context.GetService<ISqlGenerationHelper>();
+        var copiedColumns = timeJob
+            .GetProperties()
+            .Where(property => property.Name is not (nameof(TimeJobEntity.Id) or nameof(TimeJobEntity.ContractVersion)))
+            .Select(property => sql.DelimitIdentifier(property.GetColumnName(table)!))
+            .ToArray();
+        var idColumn = sql.DelimitIdentifier(nameof(TimeJobEntity.Id));
+        var omittedVersion = () =>
+            fixture.ExecuteSqlAsync(
+                $"INSERT INTO {fixture.QualifiedTimeJobsTable} ({idColumn}, {string.Join(", ", copiedColumns)}) "
+                    + $"SELECT @targetId, {string.Join(", ", copiedColumns)} FROM {fixture.QualifiedTimeJobsTable} WHERE {idColumn} = @sourceId",
+                ct,
+                ("@sourceId", lower.Id),
+                ("@targetId", Guid.NewGuid())
+            );
+        await omittedVersion.Should().ThrowAsync<DbException>();
+
+        var nullVersion = () =>
+            fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET {sql.DelimitIdentifier(nameof(TimeJobEntity.ContractVersion))} = NULL WHERE {idColumn} = @sourceId",
+                ct,
+                ("@sourceId", lower.Id)
+            );
+        await nullVersion.Should().ThrowAsync<DbException>();
+
+        foreach (var invalid in new[] { "", " ", "v1 ", new string('x', JobContract.VersionMaxLength + 1) })
         {
-            await host.StopAsync(ct);
+            var rejectedId = Guid.NewGuid();
+            var write = () =>
+                provider.AddTimeJobsAsync(
+                    [
+                        new TimeJobEntity
+                        {
+                            Id = rejectedId,
+                            Function = "invalid",
+                            ContractVersion = invalid,
+                        },
+                    ],
+                    ct
+                );
+            var failure = await write.Should().ThrowAsync<DbUpdateException>();
+            failure
+                .Which.InnerException.Should()
+                .BeOfType<ArgumentException>()
+                .Which.Message.Should()
+                .Contain("Job contract identities");
+            (await provider.GetTimeJobByIdAsync(rejectedId, ct)).Should().BeNull();
         }
     }
 
@@ -463,153 +419,101 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task materialized_cron_request_survives_parent_payload_edit_and_provider_restart()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
         var cronId = Guid.NewGuid();
         byte[] originalRequest = [123, 34, 118, 34, 58, 49, 125];
         byte[] replacementRequest = [123, 34, 118, 34, 58, 50, 125];
         Guid occurrenceId;
 
-        using (var host = fixture.BuildHost("snapshot-before-restart"))
+        await using (var host = await fixture.StartHostAsync("snapshot-before-restart", ct))
         {
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
-            try
-            {
-                await fixture.SeedCronJobAsync(cronId, "snapshot", "* * * * *", NodeDeathPolicy.Retry, ct);
-                await SetParentRequestAsync(originalRequest);
-                var persistence = host.Services.GetRequiredService<
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-                >();
-                var context = new JobManagerDispatchContext(cronId)
-                {
-                    FunctionName = "snapshot",
-                    Expression = "* * * * *",
-                };
-                var occurrences = await persistence
-                    .QueueCronJobOccurrencesAsync((DateTime.UtcNow.AddMinutes(30), [context]), ct)
-                    .ToArrayAsync(ct);
-                occurrenceId = occurrences.Should().ContainSingle().Subject.Id;
-                (await persistence.GetCronJobOccurrenceRequestAsync(occurrenceId, ct)).Should().Equal(originalRequest);
-            }
-            finally
-            {
-                await host.StopAsync(ct);
-            }
+            await fixture.SeedCronJobAsync(cronId, "snapshot", "* * * * *", NodeDeathPolicy.Retry, ct);
+            (
+                await fixture.ExecuteSqlAsync(
+                    $"UPDATE {fixture.QualifiedCronJobsTable} SET \"Request\" = @request WHERE \"Id\" = @id",
+                    ct,
+                    ("@request", originalRequest),
+                    ("@id", cronId)
+                )
+            )
+                .Should()
+                .Be(1);
+            var context = new JobManagerDispatchContext(cronId) { FunctionName = "snapshot", Expression = "* * * * *" };
+            var occurrences = await host
+                .Persistence.QueueCronJobOccurrencesAsync((DateTime.UtcNow.AddMinutes(30), [context]), ct)
+                .ToArrayAsync(ct);
+            occurrenceId = occurrences.Should().ContainSingle().Subject.Id;
+            (await host.Persistence.GetCronJobOccurrenceRequestAsync(occurrenceId, ct)).Should().Equal(originalRequest);
         }
 
         // Change only the persisted parent payload after materialization; no identity or version edit can
         // explain a different pending execution request, and a fresh host cannot hide it in an identity map.
-        await SetParentRequestAsync(replacementRequest);
-        using var restartedHost = fixture.BuildHost("snapshot-after-restart");
-        await restartedHost.StartAsync(ct);
-        try
-        {
-            var restarted = restartedHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-            (await restarted.GetCronJobOccurrenceRequestAsync(occurrenceId, ct)).Should().Equal(originalRequest);
-        }
-        finally
-        {
-            await restartedHost.StopAsync(ct);
-        }
-
-        async Task SetParentRequestAsync(byte[] request)
-        {
-            await using var connection = fixture.CreateConnection();
-            await connection.OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = fixture.Sql(
-                $"UPDATE {fixture.QualifiedCronJobsTable} SET \"Request\" = @request WHERE \"Id\" = @id"
-            );
-            var payload = command.CreateParameter();
-            payload.ParameterName = "request";
-            payload.Value = request;
-            command.Parameters.Add(payload);
-            var id = command.CreateParameter();
-            id.ParameterName = "id";
-            id.Value = cronId;
-            command.Parameters.Add(id);
-            (await command.ExecuteNonQueryAsync(ct)).Should().Be(1);
-        }
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedCronJobsTable} SET \"Request\" = @request WHERE \"Id\" = @id",
+                ct,
+                ("@request", replacementRequest),
+                ("@id", cronId)
+            )
+        )
+            .Should()
+            .Be(1);
+        await using var restartedHost = await fixture.StartPeerHostAsync("snapshot-after-restart", ct);
+        (await restartedHost.Persistence.GetCronJobOccurrenceRequestAsync(occurrenceId, ct))
+            .Should()
+            .Equal(originalRequest);
     }
 
     [Fact]
     public virtual async Task synchronized_workers_claim_disjoint_time_job_roots_and_complete_descendant_stamps()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("claim-a");
-        using var secondHost = fixture.BuildHost("claim-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        await firstHost.StartAsync(ct);
-        await secondHost.StartAsync(ct);
+        await using var firstHost = await fixture.StartHostAsync("claim-a", ct);
+        await using var secondHost = await fixture.StartPeerHostAsync("claim-b", ct);
+        var (first, second) = (firstHost.Persistence, secondHost.Persistence);
 
-        try
+        // Inserted in the future, then made due in one statement on the store's clock: the peek drops a row more
+        // than one second past due, and inserting 101 trees can take longer than that on a loaded machine.
+        var executionTime = DateTime.UtcNow.AddSeconds(30);
+        var roots = Enumerable.Range(0, 101).Select(_ => _CreateJobTree(executionTime)).ToArray();
+        await first.AddTimeJobsAsync(roots, ct);
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(0)} WHERE \"ExecutionTime\" IS NOT NULL;",
+            ct
+        );
+
+        // Each node peeks concurrently through its own provider so both cover the same snapshot without sharing objects.
+        var candidateSnapshots = await Task.WhenAll(
+            first.GetEarliestTimeJobsAsync(ct),
+            second.GetEarliestTimeJobsAsync(ct)
+        );
+        var (firstCandidates, secondCandidates) = (candidateSnapshots[0].Jobs, candidateSnapshots[1].Jobs);
+        firstCandidates.Should().HaveCount(101);
+        secondCandidates.Select(x => x.Id).Should().BeEquivalentTo(firstCandidates.Select(x => x.Id));
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstClaim = _AfterGateAsync(
+            gate.Task,
+            () => first.QueueTimeJobsAsync(firstCandidates, ct).ToArrayAsync(ct)
+        );
+        var secondClaim = _AfterGateAsync(
+            gate.Task,
+            () => second.QueueTimeJobsAsync(secondCandidates, ct).ToArrayAsync(ct)
+        );
+        gate.SetResult();
+        var claims = await Task.WhenAll(firstClaim, secondClaim);
+
+        claims.Should().Contain(x => x.Length > 0);
+        var initiallyClaimedIds = claims.SelectMany(x => x).Select(x => x.Id).ToHashSet();
+        // Sweeps the tail neither worker attempted (the claim batch is capped below the candidate count).
+        var remainingCandidates = firstCandidates.Where(x => !initiallyClaimedIds.Contains(x.Id)).ToArray();
+        var followUp = await first.QueueTimeJobsAsync(remainingCandidates, ct).ToArrayAsync(ct);
+        var claimedRoots = claims.SelectMany(x => x).Concat(followUp).ToArray();
+        claimedRoots.Should().OnlyHaveUniqueItems(x => x.Id);
+        claimedRoots.Should().HaveCount(101);
+        var claimedRootIds = claimedRoots.Select(x => x.Id).ToHashSet();
+        foreach (var root in roots.Where(x => claimedRootIds.Contains(x.Id)))
         {
-            var first = firstHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var second = secondHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-            // Inserted in the future, then made due in one statement on the store's clock: the peek drops a row more
-            // than one second past due, and inserting 101 trees can take longer than that on a loaded machine, which
-            // left the peek empty. A claim takes only a due row, so the roots cannot stay in the future.
-            var executionTime = DateTime.UtcNow.AddSeconds(30);
-            var roots = Enumerable.Range(0, 101).Select(_ => _CreateJobTree(executionTime)).ToArray();
-            await first.AddTimeJobsAsync(roots, ct);
-            await _ExecuteSqlAsync(
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(0)} WHERE \"ExecutionTime\" IS NOT NULL;",
-                ct
-            );
-
-            // Each node peeks through its OWN provider, exactly as two real nodes do. Handing both workers one
-            // array would not test contention at all: a won claim mutates the caller's entities in place — owner,
-            // lease, status, and UpdatedAt, which IS the optimistic-concurrency token — so the loser would rebuild
-            // its candidate predicate from the winner's already-advanced token and re-match the row just claimed.
-            // Peeked concurrently, not one after the other: the peek window only reaches back one second from the
-            // seeded execution time, so a second serial round trip would spend that budget instead of testing it.
-            var candidateSnapshots = await Task.WhenAll(
-                first.GetEarliestTimeJobsAsync(ct),
-                second.GetEarliestTimeJobsAsync(ct)
-            );
-            var (firstCandidates, secondCandidates) = (candidateSnapshots[0].Jobs, candidateSnapshots[1].Jobs);
-            firstCandidates.Should().HaveCount(101);
-            // Both snapshots must cover the same rows, or the disjointness assertion below would be vacuous.
-            secondCandidates.Select(x => x.Id).Should().BeEquivalentTo(firstCandidates.Select(x => x.Id));
-
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var firstClaim = _ClaimTimeJobsAsync(first, firstCandidates, gate.Task, ct);
-            var secondClaim = _ClaimTimeJobsAsync(second, secondCandidates, gate.Task, ct);
-            gate.SetResult();
-            var claims = await Task.WhenAll(firstClaim, secondClaim);
-
-            claims.Should().Contain(x => x.Length > 0);
-            var initiallyClaimedIds = claims.SelectMany(x => x).Select(x => x.Id).ToHashSet();
-            // Sweeps the tail neither worker attempted (the claim batch is capped below the candidate count) through
-            // this node's own snapshot; those rows were never claimed, so their peeked tokens are still current.
-            var remainingCandidates = firstCandidates.Where(x => !initiallyClaimedIds.Contains(x.Id)).ToArray();
-            var followUp = await first.QueueTimeJobsAsync(remainingCandidates, ct).ToArrayAsync(ct);
-            var claimedRoots = claims.SelectMany(x => x).Concat(followUp).ToArray();
-            claimedRoots.Should().OnlyHaveUniqueItems(x => x.Id);
-            claimedRoots.Should().HaveCount(101);
-            var claimedRootIds = claimedRoots.Select(x => x.Id).ToHashSet();
-            foreach (var root in roots.Where(x => claimedRootIds.Contains(x.Id)))
-            {
-                var rootLease = (await fixture.ReadTimeJobDetailAsync(root.Id, ct)).Lease;
-                JobsCoordinationFixtureExtensions.ActiveHolder(rootLease).Should().NotBeNullOrWhiteSpace();
-                rootLease.ExpiresAt.Should().NotBeNull();
-
-                foreach (var descendant in root.Children.SelectMany(x => x.Children.Prepend(x)))
-                {
-                    var descendantLease = (await fixture.ReadTimeJobDetailAsync(descendant.Id, ct)).Lease;
-                    JobsCoordinationFixtureExtensions.ActiveHolder(descendantLease).Should().Be(rootLease.Holder);
-                    descendantLease.ExpiresAt.Should().Be(rootLease.ExpiresAt);
-                }
-            }
-        }
-        finally
-        {
-            await Task.WhenAll(firstHost.StopAsync(ct), secondHost.StopAsync(ct));
+            await _AssertDescendantsShareLeaseAsync(root, ct);
         }
     }
 
@@ -623,278 +527,182 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     {
         const int batchSize = 1100;
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("immediate-batch");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("immediate-batch", ct);
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var timeJobs = Enumerable
+            .Range(0, batchSize)
+            .Select(_ => new TimeJobEntity { Id = Guid.NewGuid(), Function = "immediate-batch" })
+            .ToArray();
+        await persistence.AddTimeJobsAsync(timeJobs, ct);
 
-            var timeJobs = Enumerable
-                .Range(0, batchSize)
-                .Select(_ => new TimeJobEntity { Id = Guid.NewGuid(), Function = "immediate-batch" })
-                .ToArray();
-            await persistence.AddTimeJobsAsync(timeJobs, ct);
+        var acquiredTimeJobs = await persistence.AcquireImmediateTimeJobsAsync([.. timeJobs.Select(x => x.Id)], ct);
+        acquiredTimeJobs.Select(x => x.Id).Should().BeEquivalentTo(timeJobs.Select(x => x.Id));
+        acquiredTimeJobs.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
 
-            var acquiredTimeJobs = await persistence.AcquireImmediateTimeJobsAsync([.. timeJobs.Select(x => x.Id)], ct);
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "immediate-batch", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var occurrenceIds = await _SeedIdleCronOccurrencesAsync(cronId, batchSize, DateTime.UtcNow.AddMinutes(-2), ct);
 
-            acquiredTimeJobs.Select(x => x.Id).Should().BeEquivalentTo(timeJobs.Select(x => x.Id));
-            acquiredTimeJobs.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
-
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "immediate-batch", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var executionTime = DateTime.UtcNow.AddMinutes(-2);
-            var occurrenceIds = new Guid[batchSize];
-            var occurrences = new (Guid Id, DateTime ExecutionTime)[batchSize];
-
-            for (var index = 0; index < batchSize; index++)
-            {
-                occurrenceIds[index] = Guid.NewGuid();
-                occurrences[index] = (occurrenceIds[index], executionTime.AddMilliseconds(index));
-            }
-
-            // The acquire is the subject, so the rows go in over one connection and one transaction.
-            await fixture.SeedIdleCronOccurrencesAsync(cronId, NodeDeathPolicy.Retry, occurrences, ct);
-
-            var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
-
-            acquiredOccurrences.Select(x => x.Id).Should().BeEquivalentTo(occurrenceIds);
-            acquiredOccurrences.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
+        acquiredOccurrences.Select(x => x.Id).Should().BeEquivalentTo(occurrenceIds);
+        acquiredOccurrences.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
     }
 
     [Fact]
     public virtual async Task synchronized_workers_claim_disjoint_fallback_cron_occurrences()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("cron-a");
-        using var secondHost = fixture.BuildHost("cron-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        await firstHost.StartAsync(ct);
-        await secondHost.StartAsync(ct);
+        await using var firstHost = await fixture.StartHostAsync("cron-a", ct);
+        await using var secondHost = await fixture.StartPeerHostAsync("cron-b", ct);
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "fallback", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await _SeedIdleCronOccurrencesAsync(cronId, 101, DateTime.UtcNow.AddMinutes(-2), ct);
 
-        try
-        {
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "fallback", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var executionTime = DateTime.UtcNow.AddMinutes(-2);
-            foreach (var index in Enumerable.Range(0, 101))
-            {
-                await fixture.SeedCronOccurrenceAsync(
-                    Guid.NewGuid(),
-                    cronId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime.AddMilliseconds(index),
-                    ct
-                );
-            }
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstClaim = _AfterGateAsync(
+            gate.Task,
+            () => firstHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+        );
+        var secondClaim = _AfterGateAsync(
+            gate.Task,
+            () => secondHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+        );
+        gate.SetResult();
+        var claims = await Task.WhenAll(firstClaim, secondClaim);
 
-            var first = firstHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var second = secondHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var firstClaim = _ClaimFallbackCronAsync(first, gate.Task, ct);
-            var secondClaim = _ClaimFallbackCronAsync(second, gate.Task, ct);
-            gate.SetResult();
-            var claims = await Task.WhenAll(firstClaim, secondClaim);
-
-            claims.Should().Contain(x => x.Length > 0);
-            var initiallyClaimedIds = claims.SelectMany(x => x).Select(x => x.Id).ToHashSet();
-            var followUp = await first.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-            var claimedOccurrences = claims.SelectMany(x => x).Concat(followUp).ToArray();
-            claimedOccurrences.Should().OnlyHaveUniqueItems(x => x.Id);
-            claimedOccurrences.Should().HaveCount(101);
-        }
-        finally
-        {
-            await Task.WhenAll(firstHost.StopAsync(ct), secondHost.StopAsync(ct));
-        }
+        claims.Should().Contain(x => x.Length > 0);
+        var followUp = await firstHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var claimedOccurrences = claims.SelectMany(x => x).Concat(followUp).ToArray();
+        claimedOccurrences.Should().OnlyHaveUniqueItems(x => x.Id);
+        claimedOccurrences.Should().HaveCount(101);
     }
 
     [Fact]
     public virtual async Task expired_existing_cron_claim_reclaims_under_every_node_death_policy()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("policy-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await fixture.StartHostAsync("policy-a", ct);
+        var executionTime = DateTime.UtcNow.AddMinutes(1);
+        var expired = DateTime.UtcNow.AddMinutes(-1);
+        var results = new Dictionary<NodeDeathPolicy, int>();
+        foreach (var policy in Enum.GetValues<NodeDeathPolicy>())
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var executionTime = DateTime.UtcNow.AddMinutes(1);
-            var expired = DateTime.UtcNow.AddMinutes(-1);
-            var results = new Dictionary<NodeDeathPolicy, int>();
-            foreach (var policy in Enum.GetValues<NodeDeathPolicy>())
+            var (cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
+            await fixture.SeedCronJobAsync(cronId, policy.ToString(), "* * * * *", policy, ct);
+            await fixture.SeedCronOccurrenceAsync(
+                occurrenceId,
+                cronId,
+                (int)JobStatus.Queued,
+                "old@1",
+                policy,
+                expired,
+                executionTime.AddSeconds((int)policy),
+                ct
+            );
+            var context = new JobManagerDispatchContext(cronId)
             {
-                var cronId = Guid.NewGuid();
-                var occurrenceId = Guid.NewGuid();
-                await fixture.SeedCronJobAsync(cronId, policy.ToString(), "* * * * *", policy, ct);
-                await fixture.SeedCronOccurrenceAsync(
+                FunctionName = policy.ToString(),
+                Expression = "* * * * *",
+                OnNodeDeath = policy,
+                NextCronOccurrence = new NextCronOccurrence(
                     occurrenceId,
-                    cronId,
-                    (int)JobStatus.Queued,
-                    "old@1",
-                    policy,
-                    expired,
-                    executionTime.AddSeconds((int)policy),
-                    ct
-                );
-                var context = new JobManagerDispatchContext(cronId)
-                {
-                    FunctionName = policy.ToString(),
-                    Expression = "* * * * *",
-                    OnNodeDeath = policy,
-                    NextCronOccurrence = new NextCronOccurrence(
-                        occurrenceId,
-                        TimeProvider.System.GetUtcNow().AddMinutes(-5)
-                    ),
-                };
-                results[policy] = await persistence
-                    .QueueCronJobOccurrencesAsync((executionTime.AddSeconds((int)policy), [context]), ct)
-                    .CountAsync(ct);
-            }
+                    TimeProvider.System.GetUtcNow().AddMinutes(-5)
+                ),
+            };
+            results[policy] = await host
+                .Persistence.QueueCronJobOccurrencesAsync((executionTime.AddSeconds((int)policy), [context]), ct)
+                .CountAsync(ct);
+        }
 
-            // The occurrence never started, so its policy cannot make a reclaim run it twice.
-            results.Should().AllSatisfy(result => result.Value.Should().Be(1, $"{result.Key} must be reclaimable"));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        // The occurrence never started, so its policy cannot make a reclaim run it twice.
+        results.Should().AllSatisfy(result => result.Value.Should().Be(1, $"{result.Key} must be reclaimable"));
     }
 
     [Fact]
     public virtual async Task direct_cron_claim_applies_the_full_acquire_predicate_matrix()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("direct-matrix-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("direct-matrix-a", ct);
+        var persistence = host.Persistence;
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-
-            var now = TimeProvider.System.GetUtcNow();
-            var executionTime = now.UtcDateTime.AddMinutes(1);
-            var expired = now.UtcDateTime.AddMinutes(-1);
-            var live = now.UtcDateTime.AddMinutes(5);
-            var ownerProbeCronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(ownerProbeCronId, "owner_probe", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var ownerProbe = await persistence
-                .QueueCronJobOccurrencesAsync(
-                    (
-                        executionTime,
-                        [
-                            new JobManagerDispatchContext(ownerProbeCronId)
-                            {
-                                FunctionName = "owner_probe",
-                                Expression = "* * * * *",
-                            },
-                        ]
-                    ),
-                    ct
-                )
-                .ToArrayAsync(ct);
-            var currentOwner = ownerProbe.Should().ContainSingle().Which.Lease.Holder;
-            currentOwner.Should().NotBeNullOrWhiteSpace();
-
-            var cases = new[]
-            {
-                new DirectClaimCase("idle_unleased", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, true),
-                new DirectClaimCase("queued_unleased", JobStatus.Queued, "old@1", NodeDeathPolicy.Retry, null, true),
-                new DirectClaimCase("expired_retry", JobStatus.Queued, "old@2", NodeDeathPolicy.Retry, expired, true),
-                new DirectClaimCase(
-                    "same_owner_live",
-                    JobStatus.Queued,
-                    currentOwner,
-                    NodeDeathPolicy.Skip,
-                    live,
-                    true
-                ),
-                new DirectClaimCase("foreign_live", JobStatus.Queued, "foreign@1", NodeDeathPolicy.Retry, live, false),
-                new DirectClaimCase(
-                    "expired_mark_failed",
-                    JobStatus.Queued,
-                    "old@3",
-                    NodeDeathPolicy.MarkFailed,
-                    expired,
-                    true
-                ),
-                new DirectClaimCase("expired_skip", JobStatus.Queued, "old@4", NodeDeathPolicy.Skip, expired, true),
-                new DirectClaimCase(
-                    "in_progress_unleased",
-                    JobStatus.InProgress,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    false
-                ),
-            };
-
-            var contexts = new List<JobManagerDispatchContext>();
-            var expectedIds = new HashSet<Guid>();
-            foreach (var testCase in cases)
-            {
-                var cronId = Guid.NewGuid();
-                var occurrenceId = Guid.NewGuid();
-                await fixture.SeedCronJobAsync(cronId, testCase.Function, "* * * * *", testCase.Policy, ct);
-                await fixture.SeedCronOccurrenceAsync(
-                    occurrenceId,
-                    cronId,
-                    (int)testCase.Status,
-                    testCase.OwnerId,
-                    testCase.Policy,
-                    testCase.LockedUntil,
+        var now = TimeProvider.System.GetUtcNow();
+        var executionTime = now.UtcDateTime.AddMinutes(1);
+        var expired = now.UtcDateTime.AddMinutes(-1);
+        var live = now.UtcDateTime.AddMinutes(5);
+        var ownerProbeCronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(ownerProbeCronId, "owner_probe", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var ownerProbe = await persistence
+            .QueueCronJobOccurrencesAsync(
+                (
                     executionTime,
-                    ct
-                );
+                    [
+                        new JobManagerDispatchContext(ownerProbeCronId)
+                        {
+                            FunctionName = "owner_probe",
+                            Expression = "* * * * *",
+                        },
+                    ]
+                ),
+                ct
+            )
+            .ToArrayAsync(ct);
+        var currentOwner = ownerProbe.Should().ContainSingle().Which.Lease.Holder;
+        currentOwner.Should().NotBeNullOrWhiteSpace();
 
-                contexts.Add(
-                    new JobManagerDispatchContext(cronId)
-                    {
-                        FunctionName = testCase.Function,
-                        Expression = "* * * * *",
-                        OnNodeDeath = testCase.Policy,
-                        NextCronOccurrence = new NextCronOccurrence(occurrenceId, now.AddMinutes(-5)),
-                    }
-                );
+        DirectClaimCase[] cases =
+        [
+            new("idle_unleased", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, true),
+            new("queued_unleased", JobStatus.Queued, "old@1", NodeDeathPolicy.Retry, null, true),
+            new("expired_retry", JobStatus.Queued, "old@2", NodeDeathPolicy.Retry, expired, true),
+            new("same_owner_live", JobStatus.Queued, currentOwner, NodeDeathPolicy.Skip, live, true),
+            new("foreign_live", JobStatus.Queued, "foreign@1", NodeDeathPolicy.Retry, live, false),
+            new("expired_mark_failed", JobStatus.Queued, "old@3", NodeDeathPolicy.MarkFailed, expired, true),
+            new("expired_skip", JobStatus.Queued, "old@4", NodeDeathPolicy.Skip, expired, true),
+            new("in_progress_unleased", JobStatus.InProgress, null, NodeDeathPolicy.Retry, null, false),
+        ];
 
-                if (testCase.ShouldClaim)
+        var contexts = new List<JobManagerDispatchContext>();
+        var expectedIds = new HashSet<Guid>();
+        foreach (var testCase in cases)
+        {
+            var (cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
+            await fixture.SeedCronJobAsync(cronId, testCase.Function, "* * * * *", testCase.Policy, ct);
+            await fixture.SeedCronOccurrenceAsync(
+                occurrenceId,
+                cronId,
+                (int)testCase.Status,
+                testCase.OwnerId,
+                testCase.Policy,
+                testCase.LockedUntil,
+                executionTime,
+                ct
+            );
+            contexts.Add(
+                new JobManagerDispatchContext(cronId)
                 {
-                    expectedIds.Add(occurrenceId);
+                    FunctionName = testCase.Function,
+                    Expression = "* * * * *",
+                    OnNodeDeath = testCase.Policy,
+                    NextCronOccurrence = new NextCronOccurrence(occurrenceId, now.AddMinutes(-5)),
                 }
-            }
-
-            var claims = await persistence
-                .QueueCronJobOccurrencesAsync((executionTime, [.. contexts]), ct)
-                .ToArrayAsync(ct);
-
-            claims.Select(x => x.Id).Should().BeEquivalentTo(expectedIds);
-            foreach (var claim in claims)
+            );
+            if (testCase.ShouldClaim)
             {
-                claim.Lease.State.Should().Be(RowLeaseState.Active);
-                claim.Lease.Holder.Should().Be(currentOwner);
-                claim.Lease.ExpiresAt.Should().BeAfter(now);
+                expectedIds.Add(occurrenceId);
             }
         }
-        finally
+
+        var claims = await persistence
+            .QueueCronJobOccurrencesAsync((executionTime, [.. contexts]), ct)
+            .ToArrayAsync(ct);
+
+        claims.Select(x => x.Id).Should().BeEquivalentTo(expectedIds);
+        foreach (var claim in claims)
         {
-            await host.StopAsync(ct);
+            claim.Lease.State.Should().Be(RowLeaseState.Active);
+            claim.Lease.Holder.Should().Be(currentOwner);
+            claim.Lease.ExpiresAt.Should().BeAfter(now);
         }
     }
 
@@ -911,165 +719,119 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task direct_time_job_claim_applies_the_full_acquire_predicate_matrix(bool useNativeClaims)
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(
+        await using var host = await fixture.StartHostAsync(
             "direct-tj-matrix",
             timeProvider: new AheadTimeProvider(TimeSpan.FromSeconds(5)),
-            useNativeClaims: useNativeClaims
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
         );
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        var persistence = host.Persistence;
+        var probe = new TimeJobEntity { Id = Guid.NewGuid(), Function = "owner_probe" };
+        await persistence.AddTimeJobsAsync([probe], ct);
+        var currentOwner = (await persistence.QueueTimeJobsAsync([probe], ct).ToArrayAsync(ct))
+            .Should()
+            .ContainSingle()
+            .Which.Lease.Holder;
+        currentOwner.Should().NotBeNullOrWhiteSpace();
 
-        try
+        var now = DateTime.UtcNow;
+        var expired = now.AddMinutes(-1);
+        var live = now.AddMinutes(5);
+        // Due times sit on the store's clock. The refused rows keep at least three seconds of margin, so the
+        // seeding below cannot make them due before the claim runs.
+        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
+        DirectClaimCase[] cases =
+        [
+            new("idle_unleased", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, true),
+            new("overdue", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, true, storeNow.AddMinutes(-1)),
+            new(
+                "due_within_slack",
+                JobStatus.Idle,
+                null,
+                NodeDeathPolicy.Retry,
+                null,
+                true,
+                storeNow.AddMilliseconds(500)
+            ),
+            new(
+                "due_by_node_clock_only",
+                JobStatus.Idle,
+                null,
+                NodeDeathPolicy.Retry,
+                null,
+                false,
+                storeNow.AddSeconds(4)
+            ),
+            new("not_yet_due", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, false, storeNow.AddMinutes(10)),
+            new(
+                "same_owner_live_due",
+                JobStatus.Queued,
+                currentOwner,
+                NodeDeathPolicy.Skip,
+                live,
+                true,
+                storeNow.AddMinutes(-1)
+            ),
+            new("queued_unleased", JobStatus.Queued, "old@1", NodeDeathPolicy.Retry, null, true),
+            new("expired_retry", JobStatus.Queued, "old@2", NodeDeathPolicy.Retry, expired, true),
+            new("same_owner_live", JobStatus.Queued, currentOwner, NodeDeathPolicy.Skip, live, true),
+            new("in_progress_foreign", JobStatus.InProgress, "foreign@1", NodeDeathPolicy.Retry, live, false),
+            new("foreign_live", JobStatus.Queued, "foreign@2", NodeDeathPolicy.Retry, live, false),
+            new("expired_mark_failed", JobStatus.Queued, "old@3", NodeDeathPolicy.MarkFailed, expired, true),
+            new("expired_skip", JobStatus.Queued, "old@4", NodeDeathPolicy.Skip, expired, true),
+            new("succeeded", JobStatus.Succeeded, "foreign@3", NodeDeathPolicy.Retry, null, false),
+        ];
+
+        var candidates = new List<TimeJobEntity>();
+        var expectedIds = new HashSet<Guid>();
+        var refusedBefore = new Dictionary<Guid, (int Status, RowLeaseSnapshot Lease)>();
+        foreach (var testCase in cases)
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var probe = new TimeJobEntity { Id = Guid.NewGuid(), Function = "owner_probe" };
-            await persistence.AddTimeJobsAsync([probe], ct);
-            var probeClaim = await persistence.QueueTimeJobsAsync([probe], ct).ToArrayAsync(ct);
-            var currentOwner = probeClaim.Should().ContainSingle().Which.Lease.Holder;
-            currentOwner.Should().NotBeNullOrWhiteSpace();
-
-            var now = DateTime.UtcNow;
-            var expired = now.AddMinutes(-1);
-            var live = now.AddMinutes(5);
-            // Due times sit on the store's clock. The refused rows keep at least three seconds of margin, so the
-            // seeding below cannot make them due before the claim runs.
-            var storeNow = await _ReadStoreUtcNowAsync(ct);
-            var cases = new[]
-            {
-                new DirectClaimCase("idle_unleased", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, true),
-                new DirectClaimCase(
-                    "overdue",
-                    JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    true,
-                    storeNow.AddMinutes(-1)
-                ),
-                new DirectClaimCase(
-                    "due_within_slack",
-                    JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    true,
-                    storeNow.AddMilliseconds(500)
-                ),
-                new DirectClaimCase(
-                    "due_by_node_clock_only",
-                    JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    false,
-                    storeNow.AddSeconds(4)
-                ),
-                new DirectClaimCase(
-                    "not_yet_due",
-                    JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    false,
-                    storeNow.AddMinutes(10)
-                ),
-                new DirectClaimCase(
-                    "same_owner_live_due",
-                    JobStatus.Queued,
-                    currentOwner,
-                    NodeDeathPolicy.Skip,
-                    live,
-                    true,
-                    storeNow.AddMinutes(-1)
-                ),
-                new DirectClaimCase("queued_unleased", JobStatus.Queued, "old@1", NodeDeathPolicy.Retry, null, true),
-                new DirectClaimCase("expired_retry", JobStatus.Queued, "old@2", NodeDeathPolicy.Retry, expired, true),
-                new DirectClaimCase(
-                    "same_owner_live",
-                    JobStatus.Queued,
-                    currentOwner,
-                    NodeDeathPolicy.Skip,
-                    live,
-                    true
-                ),
-                new DirectClaimCase(
-                    "in_progress_foreign",
-                    JobStatus.InProgress,
-                    "foreign@1",
-                    NodeDeathPolicy.Retry,
-                    live,
-                    false
-                ),
-                new DirectClaimCase("foreign_live", JobStatus.Queued, "foreign@2", NodeDeathPolicy.Retry, live, false),
-                new DirectClaimCase(
-                    "expired_mark_failed",
-                    JobStatus.Queued,
-                    "old@3",
-                    NodeDeathPolicy.MarkFailed,
-                    expired,
-                    true
-                ),
-                new DirectClaimCase("expired_skip", JobStatus.Queued, "old@4", NodeDeathPolicy.Skip, expired, true),
-                new DirectClaimCase("succeeded", JobStatus.Succeeded, "foreign@3", NodeDeathPolicy.Retry, null, false),
-            };
-
-            var candidates = new List<TimeJobEntity>();
-            var expectedIds = new HashSet<Guid>();
-            var refusedBefore = new Dictionary<Guid, (int Status, RowLeaseSnapshot Lease)>();
-            foreach (var testCase in cases)
-            {
-                var id = Guid.NewGuid();
-                await fixture.SeedTimeJobAsync(
-                    id,
-                    testCase.Function,
-                    (int)testCase.Status,
-                    testCase.OwnerId,
-                    ct,
-                    testCase.Policy,
-                    testCase.LockedUntil,
-                    testCase.ExecutionTime
-                );
-                var (_, storedToken) = await fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
-                candidates.Add(
-                    new TimeJobEntity
-                    {
-                        Id = id,
-                        Function = testCase.Function,
-                        UpdatedAt = storedToken,
-                    }
-                );
-
-                if (testCase.ShouldClaim)
+            var id = Guid.NewGuid();
+            await fixture.SeedTimeJobAsync(
+                id,
+                testCase.Function,
+                (int)testCase.Status,
+                testCase.OwnerId,
+                ct,
+                testCase.Policy,
+                testCase.LockedUntil,
+                testCase.ExecutionTime
+            );
+            var (_, storedToken) = await fixture.ReadTimeJobClaimTimestampsAsync(id, ct);
+            candidates.Add(
+                new TimeJobEntity
                 {
-                    expectedIds.Add(id);
+                    Id = id,
+                    Function = testCase.Function,
+                    UpdatedAt = storedToken,
                 }
-                else
-                {
-                    var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
-                    refusedBefore[id] = (status, lease);
-                }
-            }
-
-            var claims = await persistence.QueueTimeJobsAsync([.. candidates], ct).ToArrayAsync(ct);
-
-            claims.Select(x => x.Id).Should().BeEquivalentTo(expectedIds);
-            foreach (var claim in claims)
+            );
+            if (testCase.ShouldClaim)
             {
-                claim.Lease.State.Should().Be(RowLeaseState.Active);
-                claim.Lease.Holder.Should().Be(currentOwner);
-                claim.Status.Should().Be(JobStatus.Queued);
+                expectedIds.Add(id);
             }
-
-            foreach (var (id, before) in refusedBefore)
+            else
             {
                 var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
-                (status, lease).Should().Be(before);
+                refusedBefore[id] = (status, lease);
             }
         }
-        finally
+
+        var claims = await persistence.QueueTimeJobsAsync([.. candidates], ct).ToArrayAsync(ct);
+
+        claims.Select(x => x.Id).Should().BeEquivalentTo(expectedIds);
+        foreach (var claim in claims)
         {
-            await host.StopAsync(ct);
+            claim.Lease.State.Should().Be(RowLeaseState.Active);
+            claim.Lease.Holder.Should().Be(currentOwner);
+            claim.Status.Should().Be(JobStatus.Queued);
+        }
+
+        foreach (var (id, before) in refusedBefore)
+        {
+            var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+            (status, lease).Should().Be(before);
         }
     }
 
@@ -1086,16 +848,18 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task cas_fallback_does_not_claim_a_root_rescheduled_after_the_peek(bool lowerStamp)
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("cas-fallback-reschedule", useNativeClaims: false, fastMembership: true);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-
-        var rescheduledId = Guid.NewGuid();
-        var untouchedId = Guid.NewGuid();
+        await using var host = await fixture.StartHostAsync(
+            "cas-fallback-reschedule",
+            start: false,
+            useNativeClaims: false,
+            fastMembership: true,
+            cancellationToken: ct
+        );
+        var (rescheduledId, untouchedId) = (Guid.NewGuid(), Guid.NewGuid());
         foreach (var id in new[] { rescheduledId, untouchedId })
         {
             await fixture.SeedTimeJobAsync(id, "fallback-reschedule", (int)JobStatus.Idle, null, ct);
-            await _ExecuteSqlAsync(
+            await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
                 ct,
                 ("@id", id)
@@ -1107,7 +871,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
             host.Services.GetRequiredService<TimeProvider>(),
             host.Services.GetRequiredService<IGuidGenerator>(),
-            new FixedOwnerIdentity("cas-fallback@1"),
+            new HarnessFixedOwnerIdentity("cas-fallback@1"),
             host.Services.GetRequiredService<SchedulerOptionsBuilder>()
         )
         {
@@ -1119,7 +883,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
                     return;
                 }
 
-                await _ExecuteSqlAsync(
+                await fixture.ExecuteSqlAsync(
                     $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(3600)}, \"UpdatedAt\" = @updatedAt WHERE \"Id\" = @id;",
                     ct,
                     ("@id", job.Id),
@@ -1132,356 +896,258 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
 
         seamCalls.Should().Be(2, "both due roots were peeked before either was claimed");
         claimed.Select(x => x.Id).Should().Equal(untouchedId);
-        var (status, activeHolder) = await fixture.ReadTimeJobAsync(rescheduledId, ct);
-        status.Should().Be((int)JobStatus.Idle);
-        activeHolder.Should().BeNull();
+        (await fixture.ReadTimeJobAsync(rescheduledId, ct)).Should().Be(((int)JobStatus.Idle, null));
     }
 
-    [Fact]
-    public virtual async Task expired_fallback_claim_reclaims_an_unstarted_row_under_every_node_death_policy()
+    // Native and portable CAS claims must agree: a Queued row whose lease lapsed never started, so the fallback
+    // reclaims it whatever its policy (a MarkFailed or Skip row whose admission write failed is otherwise stuck).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task expired_fallback_claim_reclaims_an_unstarted_row_under_every_node_death_policy(
+        bool useNativeClaims
+    )
     {
         var ct = AbortToken;
-
-        // Native and portable CAS claims must agree: a Queued row whose lease lapsed never started, so the fallback
-        // reclaims it whatever its policy (a MarkFailed or Skip row whose admission write failed is otherwise stuck).
-        foreach (var useNativeClaims in new[] { true, false })
+        var strategy = useNativeClaims ? "native" : "portable CAS";
+        await using var host = await fixture.StartHostAsync(
+            $"fallback-policy-{(useNativeClaims ? "native" : "cas")}",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
+        );
+        var expired = DateTime.UtcNow.AddMinutes(-1);
+        var executionTime = DateTime.UtcNow.AddMinutes(-2);
+        var policies = Enum.GetValues<NodeDeathPolicy>();
+        foreach (var policy in policies)
         {
-            var strategy = useNativeClaims ? "native" : "portable CAS";
-            await fixture.ResetDatabaseAsync(ct);
-            using var host = fixture.BuildHost(
-                $"fallback-policy-{(useNativeClaims ? "native" : "cas")}",
-                useNativeClaims: useNativeClaims
+            var cronId = Guid.NewGuid();
+            await fixture.SeedCronJobAsync(cronId, policy.ToString(), "* * * * *", policy, ct);
+            await fixture.SeedCronOccurrenceAsync(
+                Guid.NewGuid(),
+                cronId,
+                (int)JobStatus.Queued,
+                "old@1",
+                policy,
+                expired,
+                executionTime.AddSeconds((int)policy),
+                ct
             );
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
-
-            try
-            {
-                var persistence = host.Services.GetRequiredService<
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-                >();
-                var expired = DateTime.UtcNow.AddMinutes(-1);
-                var executionTime = DateTime.UtcNow.AddMinutes(-2);
-                var policies = Enum.GetValues<NodeDeathPolicy>();
-                foreach (var policy in policies)
-                {
-                    var cronId = Guid.NewGuid();
-                    await fixture.SeedCronJobAsync(cronId, policy.ToString(), "* * * * *", policy, ct);
-                    await fixture.SeedCronOccurrenceAsync(
-                        Guid.NewGuid(),
-                        cronId,
-                        (int)JobStatus.Queued,
-                        "old@1",
-                        policy,
-                        expired,
-                        executionTime.AddSeconds((int)policy),
-                        ct
-                    );
-                    await fixture.SeedTimeJobAsync(
-                        Guid.NewGuid(),
-                        policy.ToString(),
-                        (int)JobStatus.Queued,
-                        "old@1",
-                        ct,
-                        policy,
-                        expired,
-                        executionTime.AddSeconds((int)policy)
-                    );
-                }
-
-                var occurrences = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-                var timeJobs = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-
-                occurrences
-                    .Select(x => x.OnNodeDeath)
-                    .Should()
-                    .BeEquivalentTo(policies, $"the {strategy} fallback reclaims every unstarted occurrence");
-                timeJobs
-                    .Select(x => x.OnNodeDeath)
-                    .Should()
-                    .BeEquivalentTo(policies, $"the {strategy} fallback reclaims every unstarted time job");
-            }
-            finally
-            {
-                await host.StopAsync(ct);
-            }
+            await fixture.SeedTimeJobAsync(
+                Guid.NewGuid(),
+                policy.ToString(),
+                (int)JobStatus.Queued,
+                "old@1",
+                ct,
+                policy,
+                expired,
+                executionTime.AddSeconds((int)policy)
+            );
         }
+
+        var occurrences = await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var timeJobs = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+
+        occurrences
+            .Select(x => x.OnNodeDeath)
+            .Should()
+            .BeEquivalentTo(policies, $"the {strategy} fallback reclaims every unstarted occurrence");
+        timeJobs
+            .Select(x => x.OnNodeDeath)
+            .Should()
+            .BeEquivalentTo(policies, $"the {strategy} fallback reclaims every unstarted time job");
     }
 
-    [Fact]
-    public virtual async Task fallback_cron_sweep_leaves_occurrences_of_a_paused_definition_untouched()
+    // An occurrence reclaimed to Idle after its definition was paused, and a lapsed Queued lease of one, are both
+    // fallback candidates by status; native and portable CAS sweeps must agree that a paused definition's
+    // occurrences stay where they are until it resumes.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task fallback_cron_sweep_leaves_occurrences_of_a_paused_definition_untouched(
+        bool useNativeClaims
+    )
     {
         var ct = AbortToken;
+        var strategy = useNativeClaims ? "native" : "portable CAS";
+        await using var host = await fixture.StartHostAsync(
+            $"fallback-paused-{(useNativeClaims ? "native" : "cas")}",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
+        );
+        var executionTime = DateTime.UtcNow.AddMinutes(-2);
+        var (pausedId, activeId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronJobAsync(pausedId, "paused", "* * * * *", NodeDeathPolicy.Retry, ct, isPaused: true);
+        await fixture.SeedCronJobAsync(activeId, "active", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var (pausedIdle, pausedLapsed, activeIdle) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronOccurrenceAsync(
+            pausedIdle,
+            pausedId,
+            (int)JobStatus.Idle,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            executionTime,
+            ct
+        );
+        await fixture.SeedCronOccurrenceAsync(
+            pausedLapsed,
+            pausedId,
+            (int)JobStatus.Queued,
+            "old@1",
+            NodeDeathPolicy.Retry,
+            DateTime.UtcNow.AddMinutes(-1),
+            executionTime.AddSeconds(1),
+            ct
+        );
+        await fixture.SeedCronOccurrenceAsync(
+            activeIdle,
+            activeId,
+            (int)JobStatus.Idle,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            executionTime,
+            ct
+        );
 
-        // An occurrence reclaimed to Idle after its definition was paused, and a lapsed Queued lease of one, are both
-        // fallback candidates by status; native and portable CAS sweeps must agree that a paused definition's
-        // occurrences stay where they are until it resumes.
-        foreach (var useNativeClaims in new[] { true, false })
-        {
-            var strategy = useNativeClaims ? "native" : "portable CAS";
-            await fixture.ResetDatabaseAsync(ct);
-            using var host = fixture.BuildHost(
-                $"fallback-paused-{(useNativeClaims ? "native" : "cas")}",
-                useNativeClaims: useNativeClaims
-            );
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
+        var occurrences = await host.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
 
-            try
-            {
-                var persistence = host.Services.GetRequiredService<
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-                >();
-                var executionTime = DateTime.UtcNow.AddMinutes(-2);
-                var pausedId = Guid.NewGuid();
-                var activeId = Guid.NewGuid();
-                await fixture.SeedCronJobAsync(
-                    pausedId,
-                    "paused",
-                    "* * * * *",
-                    NodeDeathPolicy.Retry,
-                    ct,
-                    isPaused: true
-                );
-                await fixture.SeedCronJobAsync(activeId, "active", "* * * * *", NodeDeathPolicy.Retry, ct);
-                var pausedIdle = Guid.NewGuid();
-                var pausedLapsed = Guid.NewGuid();
-                var activeIdle = Guid.NewGuid();
-                await fixture.SeedCronOccurrenceAsync(
-                    pausedIdle,
-                    pausedId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime,
-                    ct
-                );
-                await fixture.SeedCronOccurrenceAsync(
-                    pausedLapsed,
-                    pausedId,
-                    (int)JobStatus.Queued,
-                    "old@1",
-                    NodeDeathPolicy.Retry,
-                    DateTime.UtcNow.AddMinutes(-1),
-                    executionTime.AddSeconds(1),
-                    ct
-                );
-                await fixture.SeedCronOccurrenceAsync(
-                    activeIdle,
-                    activeId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime,
-                    ct
-                );
-
-                var occurrences = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-
-                occurrences
-                    .Select(x => x.Id)
-                    .Should()
-                    .Equal([activeIdle], $"the {strategy} fallback skips a paused definition's occurrences");
-                (await fixture.ReadCronOccurrenceAsync(pausedIdle, ct))
-                    .Should()
-                    .Be(((int)JobStatus.Idle, (string?)null), $"the {strategy} fallback leaves the Idle row alone");
-                (await fixture.ReadCronOccurrenceAsync(pausedLapsed, ct))
-                    .Should()
-                    .Be(((int)JobStatus.Queued, "old@1"), $"the {strategy} fallback leaves the lapsed row alone");
-            }
-            finally
-            {
-                await host.StopAsync(ct);
-            }
-        }
+        occurrences
+            .Select(x => x.Id)
+            .Should()
+            .Equal([activeIdle], $"the {strategy} fallback skips a paused definition's occurrences");
+        (await fixture.ReadCronOccurrenceAsync(pausedIdle, ct))
+            .Should()
+            .Be(((int)JobStatus.Idle, (string?)null), $"the {strategy} fallback leaves the Idle row alone");
+        (await fixture.ReadCronOccurrenceAsync(pausedLapsed, ct))
+            .Should()
+            .Be(((int)JobStatus.Queued, "old@1"), $"the {strategy} fallback leaves the lapsed row alone");
     }
 
     [Fact]
     public virtual async Task many_synchronized_workers_claim_each_fallback_cron_occurrence_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("fallback-contention-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("fallback-contention-a", ct);
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "fallback-contention", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await _SeedIdleCronOccurrencesAsync(cronId, 100, DateTime.UtcNow.AddMinutes(-2), ct);
 
-        try
-        {
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "fallback-contention", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var executionTime = DateTime.UtcNow.AddMinutes(-2);
-            foreach (var index in Enumerable.Range(0, 100))
-            {
-                await fixture.SeedCronOccurrenceAsync(
-                    Guid.NewGuid(),
-                    cronId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime.AddMilliseconds(index),
-                    ct
-                );
-            }
+        var persistence = host.Persistence;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workers = Enumerable
+            .Range(0, 100)
+            .Select(_ =>
+                _AfterGateAsync(gate.Task, () => persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct))
+            );
+        var claimsTask = Task.WhenAll(workers);
 
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var workers = Enumerable.Range(0, 100).Select(_ => _ClaimFallbackCronAsync(persistence, gate.Task, ct));
-            var claimsTask = Task.WhenAll(workers);
+        gate.SetResult();
+        var claims = (await claimsTask).SelectMany(x => x).ToArray();
 
-            gate.SetResult();
-            var claims = (await claimsTask).SelectMany(x => x).ToArray();
-
-            claims.Should().OnlyHaveUniqueItems(x => x.Id);
-            claims.Should().HaveCount(100);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        claims.Should().OnlyHaveUniqueItems(x => x.Id);
+        claims.Should().HaveCount(100);
     }
 
     [Fact]
     public virtual async Task incompatible_native_model_falls_back_to_ef_cas_through_production_registration()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildMappedHost<FilteredJobsDbContext>("cas-filter-a", HeadlessStorageDefaults.Schema);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<FilteredJobsDbContext>(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await fixture.StartMappedHostAsync<FilteredJobsDbContext>(
+            "cas-filter-a",
+            HeadlessStorageDefaults.Schema,
+            ct
+        );
+        var visible = new TimeJobEntity
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var visible = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "visible",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
-            };
-            var hidden = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = FilteredJobsDbContext.HiddenFunction,
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
-            };
-            await persistence.AddTimeJobsAsync([visible, hidden], ct);
-
-            var claims = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-
-            claims.Should().ContainSingle().Which.Id.Should().Be(visible.Id);
-            (await fixture.ReadTimeJobAsync(visible.Id, ct)).ActiveHolder.Should().NotBeNullOrWhiteSpace();
-            (await fixture.ReadTimeJobAsync(hidden.Id, ct)).ActiveHolder.Should().BeNull();
-        }
-        finally
+            Id = Guid.NewGuid(),
+            Function = "visible",
+            ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+        };
+        var hidden = new TimeJobEntity
         {
-            await host.StopAsync(ct);
-        }
+            Id = Guid.NewGuid(),
+            Function = FilteredJobsDbContext.HiddenFunction,
+            ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+        };
+        await host.Persistence.AddTimeJobsAsync([visible, hidden], ct);
+
+        var claims = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+
+        claims.Should().ContainSingle().Which.Id.Should().Be(visible.Id);
+        (await fixture.ReadTimeJobAsync(visible.Id, ct)).ActiveHolder.Should().NotBeNullOrWhiteSpace();
+        (await fixture.ReadTimeJobAsync(hidden.Id, ct)).ActiveHolder.Should().BeNull();
     }
 
     [Fact]
     public virtual async Task compatibility_fallback_claims_at_most_one_native_sized_batch_per_sweep()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildMappedHost<FilteredJobsDbContext>(
+        await using var host = await fixture.StartMappedHostAsync<FilteredJobsDbContext>(
             "cas-bounded-a",
-            HeadlessStorageDefaults.Schema
+            HeadlessStorageDefaults.Schema,
+            ct
         );
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<FilteredJobsDbContext>(host, ct);
-        await host.StartAsync(ct);
+        var persistence = host.Persistence;
+        var executionTime = DateTime.UtcNow.AddMinutes(-5);
+        var visibleRoots = Enumerable
+            .Range(0, 101)
+            .Select(index => _CreateJobTree(executionTime.AddMilliseconds(index)))
+            .ToArray();
+        var hiddenRoot = _CreateJobTree(executionTime.AddSeconds(-1));
+        hiddenRoot.Function = FilteredJobsDbContext.HiddenFunction;
+        await persistence.AddTimeJobsAsync([hiddenRoot, .. visibleRoots], ct);
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var executionTime = DateTime.UtcNow.AddMinutes(-5);
-            var visibleRoots = Enumerable
-                .Range(0, 101)
-                .Select(index => _CreateJobTree(executionTime.AddMilliseconds(index)))
-                .ToArray();
-            var hiddenRoot = _CreateJobTree(executionTime.AddSeconds(-1));
-            hiddenRoot.Function = FilteredJobsDbContext.HiddenFunction;
-            await persistence.AddTimeJobsAsync([hiddenRoot, .. visibleRoots], ct);
+        var firstSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        var secondSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        var thirdSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
 
-            var firstSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-            var secondSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-            var thirdSweep = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-
-            firstSweep.Should().HaveCount(100); // Matches the native and compatibility strategy batch ceiling.
+        firstSweep.Should().HaveCount(100); // Matches the native and compatibility strategy batch ceiling.
 #pragma warning disable FAA0001 // This already uses ordered Equal; the analyzer misidentifies the projected identifier assertion.
-            firstSweep.Select(x => x.Id).Should().Equal(visibleRoots.Take(100).Select(x => x.Id));
+        firstSweep.Select(x => x.Id).Should().Equal(visibleRoots.Take(100).Select(x => x.Id));
 #pragma warning restore FAA0001
-            secondSweep.Should().ContainSingle().Which.Id.Should().Be(visibleRoots[^1].Id);
-            thirdSweep.Should().BeEmpty();
-            (await fixture.ReadTimeJobAsync(hiddenRoot.Id, ct)).ActiveHolder.Should().BeNull();
-            var claimedLease = (await fixture.ReadTimeJobDetailAsync(visibleRoots[0].Id, ct)).Lease;
-            var claimedOwner = JobsCoordinationFixtureExtensions.ActiveHolder(claimedLease);
-            foreach (var descendant in visibleRoots[0].Children.SelectMany(x => x.Children.Prepend(x)))
-            {
-                var descendantLease = (await fixture.ReadTimeJobDetailAsync(descendant.Id, ct)).Lease;
-                JobsCoordinationFixtureExtensions.ActiveHolder(descendantLease).Should().Be(claimedOwner);
-                descendantLease.ExpiresAt.Should().Be(claimedLease.ExpiresAt);
-            }
+        secondSweep.Should().ContainSingle().Which.Id.Should().Be(visibleRoots[^1].Id);
+        thirdSweep.Should().BeEmpty();
+        (await fixture.ReadTimeJobAsync(hiddenRoot.Id, ct)).ActiveHolder.Should().BeNull();
+        await _AssertDescendantsShareLeaseAsync(visibleRoots[0], ct);
 
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "cas-bounded-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var occurrenceIds = new List<Guid>(101);
-            foreach (var index in Enumerable.Range(0, 101))
-            {
-                var occurrenceId = Guid.NewGuid();
-                occurrenceIds.Add(occurrenceId);
-                await fixture.SeedCronOccurrenceAsync(
-                    occurrenceId,
-                    cronId,
-                    (int)JobStatus.Idle,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    executionTime.AddMilliseconds(index),
-                    ct
-                );
-            }
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "cas-bounded-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var occurrenceIds = await _SeedIdleCronOccurrencesAsync(cronId, 101, executionTime, ct);
 
-            var firstCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-            var secondCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-            var thirdCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var firstCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var secondCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var thirdCronSweep = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
 
-            firstCronSweep.Should().HaveCount(100);
-            firstCronSweep.Select(x => x.Id).Should().Equal(occurrenceIds.Take(100));
-            secondCronSweep.Should().ContainSingle().Which.Id.Should().Be(occurrenceIds[^1]);
-            thirdCronSweep.Should().BeEmpty();
+        firstCronSweep.Should().HaveCount(100);
+        firstCronSweep.Select(x => x.Id).Should().Equal(occurrenceIds.Take(100));
+        secondCronSweep.Should().ContainSingle().Which.Id.Should().Be(occurrenceIds[^1]);
+        thirdCronSweep.Should().BeEmpty();
 
-            var cancellableRoots = new[]
-            {
-                _CreateJobTree(executionTime.AddMinutes(-2)),
-                _CreateJobTree(executionTime.AddMinutes(-1)),
-            };
-            await persistence.AddTimeJobsAsync(cancellableRoots, ct);
-            using var cancellation = new CancellationTokenSource();
-            await using (
-                var enumerator = persistence
-                    .QueueTimedOutTimeJobsAsync(cancellation.Token)
-                    .GetAsyncEnumerator(cancellation.Token)
-            )
-            {
-                (await enumerator.MoveNextAsync()).Should().BeTrue();
-                await cancellation.CancelAsync();
-                var moveNext = async () =>
-                {
-                    await enumerator.MoveNextAsync();
-                };
-                await moveNext.Should().ThrowAsync<OperationCanceledException>();
-            }
-
-            var afterCancellation = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-            afterCancellation.Should().ContainSingle().Which.Id.Should().Be(cancellableRoots[^1].Id);
-        }
-        finally
+        TimeJobEntity[] cancellableRoots =
+        [
+            _CreateJobTree(executionTime.AddMinutes(-2)),
+            _CreateJobTree(executionTime.AddMinutes(-1)),
+        ];
+        await persistence.AddTimeJobsAsync(cancellableRoots, ct);
+        using var cancellation = new CancellationTokenSource();
+        await using (
+            var enumerator = persistence
+                .QueueTimedOutTimeJobsAsync(cancellation.Token)
+                .GetAsyncEnumerator(cancellation.Token)
+        )
         {
-            await host.StopAsync(ct);
+            (await enumerator.MoveNextAsync()).Should().BeTrue();
+            await cancellation.CancelAsync();
+            var moveNext = async () =>
+            {
+                await enumerator.MoveNextAsync();
+            };
+            await moveNext.Should().ThrowAsync<OperationCanceledException>();
         }
+
+        var afterCancellation = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        afterCancellation.Should().ContainSingle().Which.Id.Should().Be(cancellableRoots[^1].Id);
     }
 
     [Fact]
@@ -1489,71 +1155,62 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildInterceptedHost("dashboard-projection-a", capture, TimeSpan.FromMinutes(5));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartInterceptedHostAsync(
+            "dashboard-projection-a",
+            capture,
+            TimeSpan.FromMinutes(5),
+            cancellationToken: ct
+        );
+        var cronId = Guid.NewGuid();
+        var today = DateTime.UtcNow.Date;
+        await fixture.SeedCronJobAsync(cronId, "dashboard", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            Guid.NewGuid(),
+            cronId,
+            (int)JobStatus.Succeeded,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            today.AddDays(-20),
+            ct
+        );
+        await fixture.SeedCronOccurrenceAsync(
+            Guid.NewGuid(),
+            cronId,
+            (int)JobStatus.Succeeded,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            today.AddHours(1),
+            ct
+        );
+        await fixture.SeedCronOccurrenceAsync(
+            Guid.NewGuid(),
+            cronId,
+            (int)JobStatus.Failed,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            today,
+            ct
+        );
+        capture.Clear();
 
-        try
-        {
-            var cronId = Guid.NewGuid();
-            var today = DateTime.UtcNow.Date;
-            await fixture.SeedCronJobAsync(cronId, "dashboard", "* * * * *", NodeDeathPolicy.Retry, ct);
-            await fixture.SeedCronOccurrenceAsync(
-                Guid.NewGuid(),
-                cronId,
-                (int)JobStatus.Succeeded,
-                null,
-                NodeDeathPolicy.Retry,
-                null,
-                today.AddDays(-20),
-                ct
-            );
-            await fixture.SeedCronOccurrenceAsync(
-                Guid.NewGuid(),
-                cronId,
-                (int)JobStatus.Succeeded,
-                null,
-                NodeDeathPolicy.Retry,
-                null,
-                today.AddHours(1),
-                ct
-            );
-            await fixture.SeedCronOccurrenceAsync(
-                Guid.NewGuid(),
-                cronId,
-                (int)JobStatus.Failed,
-                null,
-                NodeDeathPolicy.Retry,
-                null,
-                today,
-                ct
-            );
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            capture.Clear();
+        var projection = await host.Persistence.GetCronOccurrenceGraphStatusCountsAsync(cronId, today, ct);
 
-            var projection = await persistence.GetCronOccurrenceGraphStatusCountsAsync(cronId, today, ct);
-
-            projection.Where(x => !x.IsRangeBoundary).Sum(x => x.Count).Should().Be(3);
-            // The host's background services may issue unrelated Jobs maintenance queries after Clear(); scope the
-            // assertion to the dashboard projection's CronJobOccurrences commands.
-            var statements = capture
-                .Statements.Where(sql =>
-                    sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal)
-                )
-                .ToArray();
-            statements.Should().HaveCount(2);
-            statements.Should().Contain(sql => sql.Contains("DISTINCT", StringComparison.OrdinalIgnoreCase));
-            statements.Should().Contain(sql => sql.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase));
-            statements.Should().Contain(sql => sql.Contains("COUNT", StringComparison.OrdinalIgnoreCase));
-            statements.Should().NotContain(sql => sql.Contains(" JOIN ", StringComparison.OrdinalIgnoreCase));
-            statements.Should().NotContain(sql => sql.Contains("request", StringComparison.OrdinalIgnoreCase));
-            statements.Should().NotContain(sql => sql.Contains("exception", StringComparison.OrdinalIgnoreCase));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        projection.Where(x => !x.IsRangeBoundary).Sum(x => x.Count).Should().Be(3);
+        // The host's background services may issue unrelated Jobs maintenance queries after Clear(); scope the
+        // assertion to the dashboard projection's CronJobOccurrences commands.
+        var statements = capture
+            .Statements.Where(sql => sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal))
+            .ToArray();
+        statements.Should().HaveCount(2);
+        statements.Should().Contain(sql => sql.Contains("DISTINCT", StringComparison.OrdinalIgnoreCase));
+        statements.Should().Contain(sql => sql.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase));
+        statements.Should().Contain(sql => sql.Contains("COUNT", StringComparison.OrdinalIgnoreCase));
+        statements.Should().NotContain(sql => sql.Contains(" JOIN ", StringComparison.OrdinalIgnoreCase));
+        statements.Should().NotContain(sql => sql.Contains("request", StringComparison.OrdinalIgnoreCase));
+        statements.Should().NotContain(sql => sql.Contains("exception", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -1565,220 +1222,195 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         var capture = new DbCommandRecorderInterceptor(matchKinds: DbCommandKinds.Reader);
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildInterceptedHost("dashboard-daily-counts", capture, TimeSpan.FromMinutes(5));
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await fixture.StartInterceptedHostAsync(
+            "dashboard-daily-counts",
+            capture,
+            TimeSpan.FromMinutes(5),
+            cancellationToken: ct
+        );
+        var (cronA, cronB) = (Guid.NewGuid(), Guid.NewGuid());
+        var today = DateTime.UtcNow.Date;
+        await fixture.SeedCronJobAsync(cronA, "daily-a", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronJobAsync(cronB, "daily-b", "* * * * *", NodeDeathPolicy.Retry, ct);
+        (Guid CronId, JobStatus Status, DateTime At)[] seeded =
+        [
+            (cronA, JobStatus.Succeeded, today.AddHours(1)),
+            (cronA, JobStatus.Succeeded, today.AddHours(2)),
+            (cronA, JobStatus.Failed, today.AddDays(1).AddHours(23)),
+            // Past the inclusive end day, so neither overload counts it.
+            (cronA, JobStatus.Failed, today.AddDays(2)),
+            (cronB, JobStatus.Failed, today.AddHours(3)),
+        ];
+        foreach (var (cronId, status, at) in seeded)
         {
-            var cronA = Guid.NewGuid();
-            var cronB = Guid.NewGuid();
-            var today = DateTime.UtcNow.Date;
-            await fixture.SeedCronJobAsync(cronA, "daily-a", "* * * * *", NodeDeathPolicy.Retry, ct);
-            await fixture.SeedCronJobAsync(cronB, "daily-b", "* * * * *", NodeDeathPolicy.Retry, ct);
-            (Guid CronId, JobStatus Status, DateTime At)[] seeded =
-            [
-                (cronA, JobStatus.Succeeded, today.AddHours(1)),
-                (cronA, JobStatus.Succeeded, today.AddHours(2)),
-                (cronA, JobStatus.Failed, today.AddDays(1).AddHours(23)),
-                // Past the inclusive end day, so neither overload counts it.
-                (cronA, JobStatus.Failed, today.AddDays(2)),
-                (cronB, JobStatus.Failed, today.AddHours(3)),
-            ];
-            foreach (var (cronId, status, at) in seeded)
-            {
-                await fixture.SeedCronOccurrenceAsync(
-                    Guid.NewGuid(),
-                    cronId,
-                    (int)status,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    at,
-                    ct
-                );
-            }
-
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            capture.Clear();
-
-            var forDefinition = await persistence.GetCronOccurrenceDailyStatusCountsAsync(
-                cronA,
-                today,
-                today.AddDays(1),
+            await fixture.SeedCronOccurrenceAsync(
+                Guid.NewGuid(),
+                cronId,
+                (int)status,
+                null,
+                NodeDeathPolicy.Retry,
+                null,
+                at,
                 ct
             );
-            var forAll = await persistence.GetCronOccurrenceDailyStatusCountsAsync(today, today.AddDays(1), ct);
-
-            // The running host may materialize unleased occurrences of these definitions; it never settles them, so
-            // only the seeded terminal statuses are compared.
-            static bool seededStatus((DateTime Date, JobStatus Status, int Count) row) =>
-                row.Status is JobStatus.Succeeded or JobStatus.Failed;
-
-            forDefinition
-                .Where(seededStatus)
-                .Should()
-                .BeEquivalentTo([(today, JobStatus.Succeeded, 2), (today.AddDays(1), JobStatus.Failed, 1)]);
-            forAll
-                .Where(seededStatus)
-                .Should()
-                .BeEquivalentTo([
-                    (today, JobStatus.Succeeded, 2),
-                    (today, JobStatus.Failed, 1),
-                    (today.AddDays(1), JobStatus.Failed, 1),
-                ]);
-
-            // The host's background services may issue unrelated Jobs maintenance queries after Clear(); scope the
-            // assertion to the CronJobOccurrences aggregates.
-            var statements = capture
-                .Statements.Where(sql =>
-                    sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal)
-                    && sql.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase)
-                )
-                .ToArray();
-            statements.Should().NotBeEmpty();
-            statements.Should().NotContain(sql => sql.Contains(" JOIN ", StringComparison.OrdinalIgnoreCase));
-            statements.Should().NotContain(sql => sql.Contains("request", StringComparison.OrdinalIgnoreCase));
         }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+
+        capture.Clear();
+        var forDefinition = await host.Persistence.GetCronOccurrenceDailyStatusCountsAsync(
+            cronA,
+            today,
+            today.AddDays(1),
+            ct
+        );
+        var forAll = await host.Persistence.GetCronOccurrenceDailyStatusCountsAsync(today, today.AddDays(1), ct);
+
+        // The running host may materialize unleased occurrences of these definitions; it never settles them, so
+        // only the seeded terminal statuses are compared.
+        static bool seededStatus((DateTime Date, JobStatus Status, int Count) row) =>
+            row.Status is JobStatus.Succeeded or JobStatus.Failed;
+
+        forDefinition
+            .Where(seededStatus)
+            .Should()
+            .BeEquivalentTo([(today, JobStatus.Succeeded, 2), (today.AddDays(1), JobStatus.Failed, 1)]);
+        forAll
+            .Where(seededStatus)
+            .Should()
+            .BeEquivalentTo([
+                (today, JobStatus.Succeeded, 2),
+                (today, JobStatus.Failed, 1),
+                (today.AddDays(1), JobStatus.Failed, 1),
+            ]);
+
+        // Scope the assertion to the CronJobOccurrences aggregates.
+        var statements = capture
+            .Statements.Where(sql =>
+                sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal)
+                && sql.Contains("GROUP BY", StringComparison.OrdinalIgnoreCase)
+            )
+            .ToArray();
+        statements.Should().NotBeEmpty();
+        statements.Should().NotContain(sql => sql.Contains(" JOIN ", StringComparison.OrdinalIgnoreCase));
+        statements.Should().NotContain(sql => sql.Contains("request", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
     public virtual async Task concurrent_missing_cron_occurrence_creation_is_deduplicated()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("create-a");
-        using var secondHost = fixture.BuildHost("create-b");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        await firstHost.StartAsync(ct);
-        await secondHost.StartAsync(ct);
+        await using var firstHost = await fixture.StartHostAsync("create-a", ct);
+        await using var secondHost = await fixture.StartPeerHostAsync("create-b", ct);
+        var cronId = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(cronId, "create", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var executionTime = DateTime.UtcNow.AddMinutes(1);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        try
-        {
-            var cronId = Guid.NewGuid();
-            await fixture.SeedCronJobAsync(cronId, "create", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var executionTime = DateTime.UtcNow.AddMinutes(1);
-            var first = firstHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var second = secondHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var firstClaim = _CreateCronAsync(first, cronId, executionTime, gate.Task, ct);
-            var secondClaim = _CreateCronAsync(second, cronId, executionTime, gate.Task, ct);
-            gate.SetResult();
-            var claims = await Task.WhenAll(firstClaim, secondClaim);
+        Task<CronJobOccurrenceEntity<CronJobEntity>[]> createAsync(
+            IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence
+        ) =>
+            _AfterGateAsync(
+                gate.Task,
+                () =>
+                    persistence
+                        .QueueCronJobOccurrencesAsync(
+                            (
+                                executionTime,
+                                [
+                                    new JobManagerDispatchContext(cronId)
+                                    {
+                                        FunctionName = "create",
+                                        Expression = "* * * * *",
+                                    },
+                                ]
+                            ),
+                            ct
+                        )
+                        .ToArrayAsync(ct)
+            );
 
-            claims.SelectMany(x => x).Should().ContainSingle();
-            (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(1);
-        }
-        finally
-        {
-            await Task.WhenAll(firstHost.StopAsync(ct), secondHost.StopAsync(ct));
-        }
+        var firstClaim = createAsync(firstHost.Persistence);
+        var secondClaim = createAsync(secondHost.Persistence);
+        gate.SetResult();
+        var claims = await Task.WhenAll(firstClaim, secondClaim);
+
+        claims.SelectMany(x => x).Should().ContainSingle();
+        (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(1);
     }
 
     [Fact]
     public virtual async Task deleting_a_chain_root_removes_the_whole_descendant_tree()
     {
-        // The self-referential parent FK is DeleteBehavior.NoAction, so the previous root-only RemoveRange threw
-        // DbUpdateException (surfacing as a 500 through the dashboard's never-throws delete API) for ANY chain
-        // root with live descendants. Deletion must remove the whole subtree, deepest level first.
+        // The self-referential parent FK is DeleteBehavior.NoAction, so deletion must remove the whole subtree,
+        // deepest level first.
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("chain-delete");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("chain-delete", ct);
+        var root = _CreateJobTree(DateTime.UtcNow.AddMinutes(5));
+        await host.Persistence.AddTimeJobsAsync([root], ct);
+        var totalNodes = await fixture.CountTimeJobsAsync(ct);
+        totalNodes.Should().BeGreaterThan(1, "the seeded tree must actually have descendants");
 
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var root = _CreateJobTree(DateTime.UtcNow.AddMinutes(5));
-            await persistence.AddTimeJobsAsync([root], ct);
-            var totalNodes = await fixture.CountTimeJobsAsync(ct);
-            totalNodes.Should().BeGreaterThan(1, "the seeded tree must actually have descendants");
+        var removed = await host.Persistence.RemoveTimeJobsAsync([root.Id], ct);
 
-            var removed = await persistence.RemoveTimeJobsAsync([root.Id], ct);
-
-            removed.Should().Be(totalNodes, "every node of the tree is deleted, not just the root");
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        removed.Should().Be(totalNodes, "every node of the tree is deleted, not just the root");
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
     }
 
     [Fact]
     public virtual async Task concurrent_cas_claims_of_one_row_have_exactly_one_winner()
     {
-        // Adversarial repro for the portable CAS strategy: its optimistic gate is expressed as a subquery over the
-        // root row rather than a predicate on the updated row itself. Under READ COMMITTED, two claimants racing
-        // the SAME row must still resolve to exactly one winner (the loser's re-evaluated gate must fail after it
-        // unblocks on the winner's committed write). Round-loops because the interleaving is probabilistic — a
-        // single shot can trivially pass even when the gate is unsound.
+        // Adversarial repro for the portable CAS strategy: under READ COMMITTED, two claimants racing the SAME row
+        // must still resolve to exactly one winner. Round-loops because the interleaving is probabilistic.
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("cas-race-a", useNativeClaims: false);
-        using var secondHost = fixture.BuildHost("cas-race-b", useNativeClaims: false);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        await firstHost.StartAsync(ct);
-        await secondHost.StartAsync(ct);
+        await using var firstHost = await fixture.StartHostAsync(
+            "cas-race-a",
+            useNativeClaims: false,
+            cancellationToken: ct
+        );
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "cas-race-b",
+            useNativeClaims: false,
+            cancellationToken: ct
+        );
+        var (first, second) = (firstHost.Persistence, secondHost.Persistence);
 
-        try
+        for (var round = 0; round < 30; round++)
         {
-            var first = firstHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var second = secondHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-
-            for (var round = 0; round < 30; round++)
+            var job = new TimeJobEntity
             {
-                var job = new TimeJobEntity
-                {
-                    Id = Guid.NewGuid(),
-                    Function = "cas-race",
-                    ExecutionTime = DateTime.UtcNow,
-                };
-                await first.AddTimeJobsAsync([job], ct);
-                var stored = await first.GetTimeJobByIdAsync(job.Id, ct);
-                // Deliberately ONE shared instance here, unlike the disjoint-roots scenario above: the winner's
-                // in-place write pre-refreshes the loser's CAS token, so only the acquire predicate's foreign-live-
-                // lease arm can reject it. That is exactly the same-clock-tick token residue the strategy documents
-                // (JobsClaimStrategy.ClaimTimeJobsAsync), and sharing is how this test reaches it. Do not "fix".
-                var peeked = new TimeJobEntity { Id = job.Id, UpdatedAt = stored!.UpdatedAt };
+                Id = Guid.NewGuid(),
+                Function = "cas-race",
+                ExecutionTime = DateTime.UtcNow,
+            };
+            await first.AddTimeJobsAsync([job], ct);
+            var stored = await first.GetTimeJobByIdAsync(job.Id, ct);
+            // Deliberately ONE shared instance here, unlike the disjoint-roots scenario above: the winner's
+            // in-place write pre-refreshes the loser's CAS token, so only the acquire predicate's foreign-live-
+            // lease arm can reject it. Do not "fix".
+            var peeked = new TimeJobEntity { Id = job.Id, UpdatedAt = stored!.UpdatedAt };
 
-                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                async Task<TimeJobEntity[]> claimAsync(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> p)
-                {
-                    await gate.Task.Bounded();
-                    return await p.QueueTimeJobsAsync([peeked], ct).ToArrayAsync(ct);
-                }
-
-                var firstClaim = claimAsync(first);
-                var secondClaim = claimAsync(second);
-                gate.SetResult();
-                var claims = await Task.WhenAll(firstClaim, secondClaim);
-
-                var winners = claims.SelectMany(x => x).Count(x => x.Id == job.Id);
-                winners
-                    .Should()
-                    .Be(
-                        1,
-                        "round {0}: exactly one claimant may win a single-row CAS race — two winners means the "
-                            + "optimistic gate is not re-evaluated against the committed row",
-                        round
-                    );
+            async Task<TimeJobEntity[]> claimAsync(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> p)
+            {
+                await gate.Task.Bounded();
+                return await p.QueueTimeJobsAsync([peeked], ct).ToArrayAsync(ct);
             }
-        }
-        finally
-        {
-            await Task.WhenAll(firstHost.StopAsync(ct), secondHost.StopAsync(ct));
+
+            var firstClaim = claimAsync(first);
+            var secondClaim = claimAsync(second);
+            gate.SetResult();
+            var claims = await Task.WhenAll(firstClaim, secondClaim);
+
+            claims
+                .SelectMany(x => x)
+                .Count(x => x.Id == job.Id)
+                .Should()
+                .Be(
+                    1,
+                    "round {0}: exactly one claimant may win a single-row CAS race — two winners means the "
+                        + "optimistic gate is not re-evaluated against the committed row",
+                    round
+                );
         }
     }
 
@@ -1793,64 +1425,57 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     )
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var firstHost = fixture.BuildHost("conflict-race-a", useNativeClaims: useNativeClaims);
-        using var secondHost = fixture.BuildHost("conflict-race-b", useNativeClaims: useNativeClaims);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(firstHost, ct);
-        await firstHost.StartAsync(ct);
-        await secondHost.StartAsync(ct);
+        await using var firstHost = await fixture.StartHostAsync(
+            "conflict-race-a",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
+        );
+        await using var secondHost = await fixture.StartPeerHostAsync(
+            "conflict-race-b",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
+        );
         using var conflicts = new ClaimConflictRecorder();
+        var (first, second) = (firstHost.Persistence, secondHost.Persistence);
 
-        try
+        for (var round = 0; round < 5; round++)
         {
-            var first = firstHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var second = secondHost.Services.GetRequiredService<
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-            >();
-
-            for (var round = 0; round < 5; round++)
+            conflicts.Clear();
+            var job = new TimeJobEntity
             {
-                conflicts.Clear();
-                var job = new TimeJobEntity
-                {
-                    Id = Guid.NewGuid(),
-                    Function = "conflict-race",
-                    ExecutionTime = DateTime.UtcNow,
-                };
-                await first.AddTimeJobsAsync([job], ct);
+                Id = Guid.NewGuid(),
+                Function = "conflict-race",
+                ExecutionTime = DateTime.UtcNow,
+            };
+            await first.AddTimeJobsAsync([job], ct);
 
-                // Each node claims from its own peek of the row, as two schedulers polling the same store do.
-                var firstPeek = (await first.GetTimeJobByIdAsync(job.Id, ct))!;
-                var secondPeek = (await second.GetTimeJobByIdAsync(job.Id, ct))!;
-                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Each node claims from its own peek of the row, as two schedulers polling the same store do.
+            var firstPeek = (await first.GetTimeJobByIdAsync(job.Id, ct))!;
+            var secondPeek = (await second.GetTimeJobByIdAsync(job.Id, ct))!;
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                async Task<int> claimAsync(
-                    string node,
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
-                    TimeJobEntity peek
-                )
-                {
-                    conflicts.Claimant.Value = node;
-                    await gate.Task.Bounded();
-                    return (await persistence.QueueTimeJobsAsync([peek], ct).ToArrayAsync(ct)).Length;
-                }
-
-                var firstClaim = claimAsync("a", first, firstPeek);
-                var secondClaim = claimAsync("b", second, secondPeek);
-                gate.SetResult();
-                var claimed = await Task.WhenAll(firstClaim, secondClaim);
-
-                claimed.Sum().Should().Be(1, "round {0}: exactly one node wins the row", round);
-                var loser = claimed[0] == 0 ? "a" : "b";
-                var recorded = conflicts.Recorded.Should().ContainSingle("round {0}: only the loser lost a row", round);
-                recorded.Subject.Claimant.Should().Be(loser);
-                recorded.Subject.Value.Should().Be(1);
-                recorded.Subject.Strategy.Should().Be(strategy);
+            async Task<int> claimAsync(
+                string node,
+                IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+                TimeJobEntity peek
+            )
+            {
+                conflicts.Claimant.Value = node;
+                await gate.Task.Bounded();
+                return (await persistence.QueueTimeJobsAsync([peek], ct).ToArrayAsync(ct)).Length;
             }
-        }
-        finally
-        {
-            await Task.WhenAll(firstHost.StopAsync(ct), secondHost.StopAsync(ct));
+
+            var firstClaim = claimAsync("a", first, firstPeek);
+            var secondClaim = claimAsync("b", second, secondPeek);
+            gate.SetResult();
+            var claimed = await Task.WhenAll(firstClaim, secondClaim);
+
+            claimed.Sum().Should().Be(1, "round {0}: exactly one node wins the row", round);
+            var loser = claimed[0] == 0 ? "a" : "b";
+            var recorded = conflicts.Recorded.Should().ContainSingle("round {0}: only the loser lost a row", round);
+            recorded.Subject.Claimant.Should().Be(loser);
+            recorded.Subject.Value.Should().Be(1);
+            recorded.Subject.Strategy.Should().Be(strategy);
         }
     }
 
@@ -1858,131 +1483,97 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     /// The migration-replacement contract, and the pair of producers that makes it need a typed column. Both write
     /// <c>Skipped</c> with the identical <c>SkippedReason</c> "Cron definition updated" and owe OPPOSITE answers: the
     /// startup seeding migration retires the row without creating a replacement, so its fire is still owed, while a
-    /// runtime schedule edit creates its own replacement and would double-run if the old instant re-fired. Seeding a
-    /// bare <c>Skipped</c> row with a null reason — as this test once did — cannot tell them apart and so proved
-    /// neither.
+    /// runtime schedule edit creates its own replacement and would double-run if the old instant re-fired.
     /// </summary>
-    /// <remarks>
-    /// Runs on BOTH claim strategies. The guard lives in different code in each (raw <c>INSERT … WHERE NOT EXISTS</c>
-    /// in the natives, a batched projection probe in the portable CAS path), and only the natives used to override
-    /// this scenario — so the portable path violated the contract silently for as long as it has existed.
-    /// </remarks>
-    [Fact]
-    public virtual async Task a_migration_retired_occurrence_re_fires_while_an_edit_replaced_one_does_not()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task a_migration_retired_occurrence_re_fires_while_an_edit_replaced_one_does_not(
+        bool useNativeClaims
+    )
     {
         var ct = AbortToken;
+        var strategy = useNativeClaims ? "native" : "portable CAS";
+        await using var host = await fixture.StartHostAsync(
+            $"terminal-dedup-{(useNativeClaims ? "native" : "cas")}",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: ct
+        );
+        var persistence = host.Persistence;
 
-        foreach (var useNativeClaims in new[] { true, false })
-        {
-            await fixture.ResetDatabaseAsync(ct);
-            using var host = fixture.BuildHost(
-                $"terminal-dedup-{(useNativeClaims ? "native" : "cas")}",
-                useNativeClaims: useNativeClaims
+        // Whole seconds: PostgreSQL stores DateTime at microsecond granularity.
+        var now = DateTime.UtcNow;
+        var baseInstant = new DateTime(
+            now.Year,
+            now.Month,
+            now.Day,
+            now.Hour,
+            now.Minute,
+            now.Second,
+            DateTimeKind.Utc
+        );
+        var targetInstant = baseInstant.AddMinutes(1);
+
+        // Two definitions rather than two instants on one, so neither verdict can be an artefact of the other.
+        var (owedCronId, replacedCronId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronJobAsync(owedCronId, "terminal-dedup", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronJobAsync(replacedCronId, "terminal-dedup", "* * * * *", NodeDeathPolicy.Retry, ct);
+
+        var (owedSkippedId, replacedSkippedId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronOccurrenceAsync(
+            owedSkippedId,
+            owedCronId,
+            (int)JobStatus.Skipped,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            targetInstant,
+            ct,
+            "Cron definition updated",
+            CronOccurrenceDisposition.ReplacementOwed
+        );
+        await fixture.SeedCronOccurrenceAsync(
+            replacedSkippedId,
+            replacedCronId,
+            (int)JobStatus.Skipped,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            targetInstant,
+            ct,
+            "Cron definition updated",
+            CronOccurrenceDisposition.Superseded
+        );
+
+        // NextCronOccurrence is null (the earliest-available read skips terminal rows), so dispatch takes the insert path.
+        var owedClaim = await persistence
+            .QueueCronJobOccurrencesAsync((targetInstant, [_DedupContext(owedCronId)]), ct)
+            .ToArrayAsync(ct);
+        var replacedClaim = await persistence
+            .QueueCronJobOccurrencesAsync((targetInstant, [_DedupContext(replacedCronId)]), ct)
+            .ToArrayAsync(ct);
+
+        var occurrence = owedClaim
+            .Should()
+            .ContainSingle("on the {0} strategy the seeding migration left this instant unaccounted for", strategy)
+            .Subject;
+        occurrence.Id.Should().NotBe(owedSkippedId);
+        occurrence.Status.Should().Be(JobStatus.Queued);
+        occurrence.ExecutionTime.Should().BeCloseTo(targetInstant, TimeSpan.FromMicroseconds(1));
+
+        replacedClaim
+            .Should()
+            .BeEmpty(
+                "on the {0} strategy the runtime edit already issued this instant's replacement — re-firing "
+                    + "would double-run the edit",
+                strategy
             );
-            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-            await host.StartAsync(ct);
 
-            try
-            {
-                var strategy = useNativeClaims ? "native" : "portable CAS";
-                var persistence = host.Services.GetRequiredService<
-                    IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-                >();
-
-                // Whole seconds: PostgreSQL stores DateTime at microsecond granularity, so a tick-precision
-                // execution time would never match the dedup predicate and the test would pass for the wrong reason.
-                var now = DateTime.UtcNow;
-                var baseInstant = new DateTime(
-                    now.Year,
-                    now.Month,
-                    now.Day,
-                    now.Hour,
-                    now.Minute,
-                    now.Second,
-                    DateTimeKind.Utc
-                );
-
-                // Two definitions rather than two instants on one, so neither verdict can be an artefact of the
-                // other's row sitting in the same window.
-                var owedCronId = Guid.NewGuid();
-                var replacedCronId = Guid.NewGuid();
-                await fixture.SeedCronJobAsync(owedCronId, "terminal-dedup", "* * * * *", NodeDeathPolicy.Retry, ct);
-                await fixture.SeedCronJobAsync(
-                    replacedCronId,
-                    "terminal-dedup",
-                    "* * * * *",
-                    NodeDeathPolicy.Retry,
-                    ct
-                );
-
-                var owedSkippedId = Guid.NewGuid();
-                await fixture.SeedCronOccurrenceAsync(
-                    owedSkippedId,
-                    owedCronId,
-                    (int)JobStatus.Skipped,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    baseInstant.AddMinutes(1),
-                    ct,
-                    "Cron definition updated",
-                    CronOccurrenceDisposition.ReplacementOwed
-                );
-                var replacedSkippedId = Guid.NewGuid();
-                await fixture.SeedCronOccurrenceAsync(
-                    replacedSkippedId,
-                    replacedCronId,
-                    (int)JobStatus.Skipped,
-                    null,
-                    NodeDeathPolicy.Retry,
-                    null,
-                    baseInstant.AddMinutes(1),
-                    ct,
-                    "Cron definition updated",
-                    CronOccurrenceDisposition.Superseded
-                );
-
-                // NextCronOccurrence is null (the earliest-available read skips terminal rows), so dispatch takes the
-                // insert path — exactly the state the scheduler reaches after a cron-expression change.
-                var owedClaim = await persistence
-                    .QueueCronJobOccurrencesAsync((baseInstant.AddMinutes(1), [_DedupContext(owedCronId)]), ct)
-                    .ToArrayAsync(ct);
-                var replacedClaim = await persistence
-                    .QueueCronJobOccurrencesAsync((baseInstant.AddMinutes(1), [_DedupContext(replacedCronId)]), ct)
-                    .ToArrayAsync(ct);
-
-                var occurrence = owedClaim
-                    .Should()
-                    .ContainSingle(
-                        "on the {0} strategy the seeding migration left this instant unaccounted for",
-                        strategy
-                    )
-                    .Subject;
-                occurrence.Id.Should().NotBe(owedSkippedId);
-                occurrence.Status.Should().Be(JobStatus.Queued);
-                occurrence.ExecutionTime.Should().BeCloseTo(baseInstant.AddMinutes(1), TimeSpan.FromMicroseconds(1));
-
-                replacedClaim
-                    .Should()
-                    .BeEmpty(
-                        "on the {0} strategy the runtime edit already issued this instant's replacement — re-firing "
-                            + "would double-run the edit",
-                        strategy
-                    );
-
-                (await fixture.CountCronOccurrencesAsync(ct))
-                    .Should()
-                    .Be(3, "on the {0} strategy exactly one of the two retired instants owed a fire", strategy);
-                (await fixture.ReadCronOccurrenceAsync(owedSkippedId, ct)).Status.Should().Be((int)JobStatus.Skipped);
-                (await fixture.ReadCronOccurrenceAsync(replacedSkippedId, ct))
-                    .Status.Should()
-                    .Be((int)JobStatus.Skipped);
-            }
-            finally
-            {
-                await host.StopAsync(ct);
-            }
-        }
+        (await fixture.CountCronOccurrencesAsync(ct))
+            .Should()
+            .Be(3, "on the {0} strategy exactly one of the two retired instants owed a fire", strategy);
+        (await fixture.ReadCronOccurrenceAsync(owedSkippedId, ct)).Status.Should().Be((int)JobStatus.Skipped);
+        (await fixture.ReadCronOccurrenceAsync(replacedSkippedId, ct)).Status.Should().Be((int)JobStatus.Skipped);
     }
 
     private static JobManagerDispatchContext _DedupContext(Guid cronJobId) =>
@@ -2000,40 +1591,32 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var leaseDuration = TimeSpan.FromSeconds(2);
         var transactionStartedAt = new DateTimeOffset(2026, 7, 12, 12, 0, 0, TimeSpan.Zero);
         var committedAt = transactionStartedAt.Add(leaseDuration).AddMilliseconds(500);
-        var timeProvider = new TransactionElapsedTimeProvider(transactionStartedAt, committedAt);
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("long-claim-a", timeProvider: timeProvider, leaseDuration: leaseDuration);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await fixture.StartHostAsync(
+            "long-claim-a",
+            timeProvider: new TransactionElapsedTimeProvider(transactionStartedAt, committedAt),
+            leaseDuration: leaseDuration,
+            cancellationToken: ct
+        );
+        var cronId = Guid.NewGuid();
+        var executionTime = transactionStartedAt.UtcDateTime.AddMinutes(1);
+        await fixture.SeedCronJobAsync(cronId, "long-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
+        var context = new JobManagerDispatchContext(cronId)
         {
-            var cronId = Guid.NewGuid();
-            var executionTime = transactionStartedAt.UtcDateTime.AddMinutes(1);
-            await fixture.SeedCronJobAsync(cronId, "long-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var context = new JobManagerDispatchContext(cronId)
-            {
-                FunctionName = "long-claim",
-                Expression = "* * * * *",
-                OnNodeDeath = NodeDeathPolicy.Retry,
-            };
+            FunctionName = "long-claim",
+            Expression = "* * * * *",
+            OnNodeDeath = NodeDeathPolicy.Retry,
+        };
 
-            var claimed = await persistence
-                .QueueCronJobOccurrencesAsync((executionTime, [context]), ct)
-                .ToArrayAsync(ct);
+        var claimed = await host
+            .Persistence.QueueCronJobOccurrencesAsync((executionTime, [context]), ct)
+            .ToArrayAsync(ct);
 
-            claimed.Should().ContainSingle();
-            claimed[0].Lease.ExpiresAt.Should().BeAfter(committedAt);
-            claimed[0].Lease.ExpiresAt.Should().Be(claimed[0].UpdatedAt.Add(leaseDuration));
-
-            var storedLease = await fixture.ReadCronOccurrenceClaimAsync(claimed[0].Id, ct);
-            storedLease.ExpiresAt.Should().Be(claimed[0].Lease.ExpiresAt);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        claimed.Should().ContainSingle();
+        claimed[0].Lease.ExpiresAt.Should().BeAfter(committedAt);
+        claimed[0].Lease.ExpiresAt.Should().Be(claimed[0].UpdatedAt.Add(leaseDuration));
+        (await fixture.ReadCronOccurrenceClaimAsync(claimed[0].Id, ct))
+            .ExpiresAt.Should()
+            .Be(claimed[0].Lease.ExpiresAt);
     }
 
     /// <summary>
@@ -2045,111 +1628,72 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task direct_claim_of_a_full_candidate_page_claims_every_job_once()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        // Seeding and claiming a full page can stall a heartbeat past the fixture's second-scale dead threshold on a
-        // loaded run; the dead-owner reclaim would then hand this live node's own claims back to Idle.
-        using var host = fixture.BuildHost("page-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        // Seeding and claiming a full page runs on the steady membership profile so a stalled heartbeat never reclaims.
+        await using var host = await fixture.StartHostAsync("page-a", ct);
+        var persistence = host.Persistence;
+        var jobs = Enumerable
+            .Range(0, JobsClaimStrategyDefaults.MaxCandidatePageSize)
+            .Select(i => new TimeJobEntity { Id = Guid.NewGuid(), Function = $"page-{i}" })
+            .ToArray();
+        await persistence.AddTimeJobsAsync(jobs, ct);
+        var ids = jobs.Select(x => x.Id).ToHashSet();
 
-        try
+        var claimedIds = new List<Guid>();
+        var firstClaim = true;
+        while (claimedIds.Count < jobs.Length)
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var jobs = Enumerable
-                .Range(0, JobsClaimStrategyDefaults.MaxCandidatePageSize)
-                .Select(i => new TimeJobEntity { Id = Guid.NewGuid(), Function = $"page-{i}" })
-                .ToArray();
-            await persistence.AddTimeJobsAsync(jobs, ct);
-            var ids = jobs.Select(x => x.Id).ToHashSet();
-
-            var claimedIds = new List<Guid>();
-            var firstClaim = true;
-            while (claimedIds.Count < jobs.Length)
+            var candidates = await persistence.GetTimeJobsAsync(
+                x => ids.Contains(x.Id) && x.Status == JobStatus.Idle,
+                ct
+            );
+            if (firstClaim)
             {
-                var candidates = await persistence.GetTimeJobsAsync(
-                    x => ids.Contains(x.Id) && x.Status == JobStatus.Idle,
-                    ct
-                );
-                if (firstClaim)
-                {
-                    candidates.Should().HaveCount(JobsClaimStrategyDefaults.MaxCandidatePageSize);
-                    firstClaim = false;
-                }
-
-                var claimed = await persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct);
-                claimed.Should().HaveCount(Math.Min(JobsClaimStrategyDefaults.MaxClaimBatchSize, candidates.Length));
-                claimedIds.AddRange(claimed.Select(x => x.Id));
+                candidates.Should().HaveCount(JobsClaimStrategyDefaults.MaxCandidatePageSize);
+                firstClaim = false;
             }
 
-            claimedIds.Should().OnlyHaveUniqueItems().And.BeEquivalentTo(ids);
-            var stored = await persistence.GetTimeJobsAsync(x => ids.Contains(x.Id), ct);
-            stored.Should().OnlyContain(x => x.Status == JobStatus.Queued && x.Lease.State == RowLeaseState.Active);
+            var claimed = await persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct);
+            claimed.Should().HaveCount(Math.Min(JobsClaimStrategyDefaults.MaxClaimBatchSize, candidates.Length));
+            claimedIds.AddRange(claimed.Select(x => x.Id));
         }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+
+        claimedIds.Should().OnlyHaveUniqueItems().And.BeEquivalentTo(ids);
+        var stored = await persistence.GetTimeJobsAsync(x => ids.Contains(x.Id), ct);
+        stored.Should().OnlyContain(x => x.Status == JobStatus.Queued && x.Lease.State == RowLeaseState.Active);
     }
 
     /// <summary>
     /// The peek reads at most one claim candidate page, the same rows the native claim keeps: the first page in the
-    /// store's (ExecutionTime, Id) order.
-    /// The expected order is read back with the store's own ORDER BY because each engine sorts its uuid type
-    /// differently from <see cref="Guid" />.
+    /// store's (ExecutionTime, Id) order. The expected order is read back with the store's own ORDER BY because each
+    /// engine sorts its uuid type differently from <see cref="Guid" />.
     /// </summary>
     [Fact]
     public virtual async Task peek_returns_at_most_one_candidate_page_in_store_order()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("peek-page-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
-        {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            // Ahead of now, so the rows stay inside the peek's window however long the seeding takes; spread across
-            // one second so the execution time, not only the id, decides the page.
-            var now = DateTime.UtcNow.AddSeconds(30);
-            var second = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
-            var jobs = Enumerable
-                .Range(0, JobsClaimStrategyDefaults.MaxCandidatePageSize + 1)
-                .Select(i => new TimeJobEntity
-                {
-                    Id = Guid.NewGuid(),
-                    Function = "peek-page",
-                    ExecutionTime = second.AddMilliseconds(i % 4 * 100),
-                })
-                .ToArray();
-            await persistence.AddTimeJobsAsync(jobs, ct);
-
-            var storeOrder = new List<Guid>(jobs.Length);
-            await using (var connection = fixture.CreateConnection())
+        await using var host = await fixture.StartHostAsync("peek-page-a", ct);
+        var now = DateTime.UtcNow.AddSeconds(30);
+        var second = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+        var jobs = Enumerable
+            .Range(0, JobsClaimStrategyDefaults.MaxCandidatePageSize + 1)
+            .Select(i => new TimeJobEntity
             {
-                await connection.OpenAsync(ct);
-                await using var command = connection.CreateCommand();
-                command.CommandText = fixture.Sql(
-                    $"SELECT \"Id\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Function\" = 'peek-page' "
-                        + "ORDER BY \"ExecutionTime\", \"Id\";"
-                );
-                await using var reader = await command.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    storeOrder.Add(reader.GetGuid(0));
-                }
-            }
+                Id = Guid.NewGuid(),
+                Function = "peek-page",
+                ExecutionTime = second.AddMilliseconds(i % 4 * 100),
+            })
+            .ToArray();
+        await host.Persistence.AddTimeJobsAsync(jobs, ct);
 
-            storeOrder.Should().HaveCount(jobs.Length);
+        var storeOrder = await fixture.QueryRowsAsync(
+            $"SELECT \"Id\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Function\" = 'peek-page' ORDER BY \"ExecutionTime\", \"Id\";",
+            static (reader, _) => Task.FromResult(reader.GetGuid(0)),
+            ct
+        );
+        storeOrder.Should().HaveCount(jobs.Length);
 
-            var page = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
-
-            page.Select(x => x.Id).Should().Equal(storeOrder.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize));
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        var page = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        page.Select(x => x.Id).Should().Equal(storeOrder.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize));
     }
 
     /// <summary>
@@ -2161,51 +1705,38 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task direct_claim_does_not_match_a_stamp_from_another_candidate()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("pairs-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
+        await using var host = await fixture.StartHostAsync("pairs-a", ct);
+        var persistence = host.Persistence;
+        Guid[] ids = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        // Whole-second stamps, so every engine stores them unchanged and each row carries its own.
+        var stampBase = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await persistence.AddTimeJobsAsync(
+            [
+                .. ids.Select(
+                    (id, i) =>
+                        new TimeJobEntity
+                        {
+                            Id = id,
+                            Function = "pairs",
+                            UpdatedAt = stampBase.AddSeconds(i),
+                        }
+                ),
+            ],
+            ct
+        );
 
-        try
+        var first = (await persistence.GetTimeJobsAsync(x => x.Id == ids[0], ct)).Single();
+        var second = (await persistence.GetTimeJobsAsync(x => x.Id == ids[1], ct)).Single();
+        var matching = (await persistence.GetTimeJobsAsync(x => x.Id == ids[2], ct)).Single();
+        first.UpdatedAt.Should().NotBe(second.UpdatedAt);
+        (first.UpdatedAt, second.UpdatedAt) = (second.UpdatedAt, first.UpdatedAt);
+
+        var claimed = await persistence.QueueTimeJobsAsync([first, second, matching], ct).ToArrayAsync(ct);
+
+        claimed.Select(x => x.Id).Should().Equal(matching.Id);
+        foreach (var refused in new[] { ids[0], ids[1] })
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            Guid[] ids = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
-            // Whole-second stamps, so every engine stores them unchanged and each row carries its own.
-            var stampBase = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-            await persistence.AddTimeJobsAsync(
-                [
-                    .. ids.Select(
-                        (id, i) =>
-                            new TimeJobEntity
-                            {
-                                Id = id,
-                                Function = "pairs",
-                                UpdatedAt = stampBase.AddSeconds(i),
-                            }
-                    ),
-                ],
-                ct
-            );
-
-            var first = (await persistence.GetTimeJobsAsync(x => x.Id == ids[0], ct)).Single();
-            var second = (await persistence.GetTimeJobsAsync(x => x.Id == ids[1], ct)).Single();
-            var matching = (await persistence.GetTimeJobsAsync(x => x.Id == ids[2], ct)).Single();
-            first.UpdatedAt.Should().NotBe(second.UpdatedAt);
-            (first.UpdatedAt, second.UpdatedAt) = (second.UpdatedAt, first.UpdatedAt);
-
-            var claimed = await persistence.QueueTimeJobsAsync([first, second, matching], ct).ToArrayAsync(ct);
-
-            claimed.Select(x => x.Id).Should().Equal(matching.Id);
-            foreach (var refused in new[] { ids[0], ids[1] })
-            {
-                var (status, activeHolder) = await fixture.ReadTimeJobAsync(refused, ct);
-                status.Should().Be((int)JobStatus.Idle);
-                activeHolder.Should().BeNull();
-            }
-        }
-        finally
-        {
-            await host.StopAsync(ct);
+            (await fixture.ReadTimeJobAsync(refused, ct)).Should().Be(((int)JobStatus.Idle, null));
         }
     }
 
@@ -2214,10 +1745,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     {
         private int _reads;
 
-        public override DateTimeOffset GetUtcNow()
-        {
-            return Interlocked.Increment(ref _reads) == 1 ? startedAt : committedAt;
-        }
+        public override DateTimeOffset GetUtcNow() => Interlocked.Increment(ref _reads) == 1 ? startedAt : committedAt;
     }
 
     private sealed record DirectClaimCase(
@@ -2233,25 +1761,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
     // A node clock deliberately ahead of the store, so a due test that read the node clock would claim early.
     private sealed class AheadTimeProvider(TimeSpan offset) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow()
-        {
-            return DateTimeOffset.UtcNow.Add(offset);
-        }
-    }
-
-    private async Task<DateTime> _ReadStoreUtcNowAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {fixture.UtcNowSqlExpression};";
-        var value = await command.ExecuteScalarAsync(cancellationToken);
-        return value switch
-        {
-            DateTimeOffset instant => instant.UtcDateTime,
-            DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
-            _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
-        };
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
     }
 
     private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options)
@@ -2290,71 +1800,44 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         };
     }
 
-    private async Task _ExecuteSqlAsync(
-        string sql,
-        CancellationToken ct,
-        params (string Name, object Value)[] parameters
-    )
-    {
-        await using var connection = fixture.CreateConnection();
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = fixture.Sql(sql);
-        foreach (var (name, value) in parameters)
-        {
-            JobsCoordinationFixtureExtensions.AddParameter(command, name, value);
-        }
-
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    // A stable owner with never-lost membership, so a strategy built outside the host claims without waiting for the
-    // coordination-backed identity.
-    private sealed class FixedOwnerIdentity(string owner) : IJobsOwnerIdentity
-    {
-        public string DisplayOwner => owner;
-
-        public bool TryGetStampOwner([NotNullWhen(true)] out string? stampOwner)
-        {
-            stampOwner = owner;
-            return true;
-        }
-
-        public CancellationToken MembershipLostToken => CancellationToken.None;
-    }
-
-    private static async Task<TimeJobEntity[]> _ClaimTimeJobsAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
-        TimeJobEntity[] candidates,
-        Task gate,
-        CancellationToken ct
-    )
-    {
-        await gate;
-        return await persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct);
-    }
-
-    private static async Task<CronJobOccurrenceEntity<CronJobEntity>[]> _ClaimFallbackCronAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
-        Task gate,
-        CancellationToken ct
-    )
-    {
-        await gate;
-        return await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
-    }
-
-    private static async Task<CronJobOccurrenceEntity<CronJobEntity>[]> _CreateCronAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+    private async Task<Guid[]> _SeedIdleCronOccurrencesAsync(
         Guid cronId,
+        int count,
         DateTime executionTime,
-        Task gate,
         CancellationToken ct
     )
     {
+        var ids = new Guid[count];
+        var occurrences = new (Guid Id, DateTime ExecutionTime)[count];
+        for (var index = 0; index < count; index++)
+        {
+            ids[index] = Guid.NewGuid();
+            occurrences[index] = (ids[index], executionTime.AddMilliseconds(index));
+        }
+
+        await fixture.SeedIdleCronOccurrencesAsync(cronId, NodeDeathPolicy.Retry, occurrences, ct);
+        return ids;
+    }
+
+    private async Task _AssertDescendantsShareLeaseAsync(TimeJobEntity root, CancellationToken ct)
+    {
+        var rootLease = (await fixture.ReadTimeJobDetailAsync(root.Id, ct)).Lease;
+        var rootOwner = JobsCoordinationFixtureExtensions.ActiveHolder(rootLease);
+        rootOwner.Should().NotBeNullOrWhiteSpace();
+        rootLease.ExpiresAt.Should().NotBeNull();
+
+        foreach (var descendant in root.Children.SelectMany(x => x.Children.Prepend(x)))
+        {
+            var descendantLease = (await fixture.ReadTimeJobDetailAsync(descendant.Id, ct)).Lease;
+            JobsCoordinationFixtureExtensions.ActiveHolder(descendantLease).Should().Be(rootOwner);
+            descendantLease.ExpiresAt.Should().Be(rootLease.ExpiresAt);
+        }
+    }
+
+    private static async Task<T> _AfterGateAsync<T>(Task gate, Func<ValueTask<T>> action)
+    {
         await gate;
-        var context = new JobManagerDispatchContext(cronId) { FunctionName = "create", Expression = "* * * * *" };
-        return await persistence.QueueCronJobOccurrencesAsync((executionTime, [context]), ct).ToArrayAsync(ct);
+        return await action();
     }
 
     /// <summary>

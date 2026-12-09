@@ -27,15 +27,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
     {
         using var fixture = new Fixture();
         var provider = fixture.Provider;
-        var seed = CronSeedDefinition.ForCronFunction(
-            JobsSeedId.DefaultOwner,
-            "seeded.contract",
-            "* * * * *",
-            MissedRunPolicy.Skip,
-            60,
-            CronOverlapPolicy.Allow,
-            contractVersion: "1"
-        );
+        var seed = _CronSeed("seeded.contract", "* * * * *", "1");
         await provider.MigrateDefinedCronJobsAsync(JobsSeedId.DefaultOwner, [seed], AbortToken);
         var definitionId = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single().Id;
         var definition = (await provider.GetCronJobByIdAsync(definitionId, AbortToken))!;
@@ -49,18 +41,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         };
         await provider.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
-            [
-                upgradedSeed,
-                CronSeedDefinition.ForCronFunction(
-                    JobsSeedId.DefaultOwner,
-                    "new.contract",
-                    upgradedSeed.Expression,
-                    MissedRunPolicy.Skip,
-                    60,
-                    CronOverlapPolicy.Allow,
-                    contractVersion: "2"
-                ),
-            ],
+            [upgradedSeed, _CronSeed("new.contract", upgradedSeed.Expression, "2")],
             AbortToken
         );
 
@@ -270,35 +251,24 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         var cron = fixture.CronJob(isPaused: false);
         await fixture.Provider.InsertCronJobsAsync([cron], AbortToken);
 
+        var lapsed = _Now.AddSeconds(-1).UtcDateTime;
         var queued = fixture.Occurrence(cron, JobStatus.Queued, ownerId: _NodeA, retryCount: 2);
         var retry = fixture.Occurrence(
             cron,
             JobStatus.InProgress,
-            policy: NodeDeathPolicy.Retry,
-            ownerId: _NodeA,
-            lockedUntil: _Now.AddSeconds(-1).UtcDateTime,
+            NodeDeathPolicy.Retry,
+            _NodeA,
+            lapsed,
             retryCount: 2
         );
-        var markFailed = fixture.Occurrence(
-            cron,
-            JobStatus.InProgress,
-            policy: NodeDeathPolicy.MarkFailed,
-            ownerId: _NodeA,
-            lockedUntil: _Now.AddSeconds(-1).UtcDateTime
-        );
-        var skip = fixture.Occurrence(
-            cron,
-            JobStatus.InProgress,
-            policy: NodeDeathPolicy.Skip,
-            ownerId: _NodeA,
-            lockedUntil: _Now.AddSeconds(-1).UtcDateTime
-        );
+        var markFailed = fixture.Occurrence(cron, JobStatus.InProgress, NodeDeathPolicy.MarkFailed, _NodeA, lapsed);
+        var skip = fixture.Occurrence(cron, JobStatus.InProgress, NodeDeathPolicy.Skip, _NodeA, lapsed);
         var healthy = fixture.Occurrence(
             cron,
             JobStatus.InProgress,
-            policy: NodeDeathPolicy.Retry,
-            ownerId: _NodeA,
-            lockedUntil: _Now.AddMinutes(1).UtcDateTime
+            NodeDeathPolicy.Retry,
+            _NodeA,
+            _Now.AddMinutes(1).UtcDateTime
         );
         var otherOwner = fixture.Occurrence(cron, JobStatus.Idle, ownerId: _NodeB);
         await fixture.Provider.InsertCronJobOccurrencesAsync(
@@ -319,43 +289,42 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
                 }
             );
         var stored = (await fixture.Provider.GetAllCronJobOccurrencesAsync(predicate: null, AbortToken)).ToDictionary(
-            occurrence => occurrence.Id
+            x => x.Id
         );
 
-        stored[queued.Id]
-            .Should()
-            .Match<CronJobOccurrenceEntity<CronJobEntity>>(occurrence =>
-                occurrence.Status == JobStatus.Idle
-                && occurrence.Lease.State != RowLeaseState.Active
-                && occurrence.RetryCount == 2
-            );
-        stored[retry.Id]
-            .Should()
-            .Match<CronJobOccurrenceEntity<CronJobEntity>>(occurrence =>
-                occurrence.Status == JobStatus.Idle
-                && occurrence.Lease.State != RowLeaseState.Active
-                && occurrence.RetryCount == 3
-            );
-        stored[markFailed.Id]
-            .Should()
-            .Match<CronJobOccurrenceEntity<CronJobEntity>>(occurrence =>
-                occurrence.Status == JobStatus.Failed
-                && occurrence.Lease.State != RowLeaseState.Active
-                && occurrence.ExceptionMessage == "Node is not alive!"
-                && occurrence.ExecutedAt == _Now
-            );
-        stored[skip.Id]
-            .Should()
-            .Match<CronJobOccurrenceEntity<CronJobEntity>>(occurrence =>
-                occurrence.Status == JobStatus.Skipped
-                && occurrence.Lease.State != RowLeaseState.Active
-                && occurrence.SkippedReason == "Node is not alive!"
-                && occurrence.ExecutedAt == _Now
-            );
+        stored[queued.Id].Status.Should().Be(JobStatus.Idle);
+        stored[queued.Id].Lease.State.Should().NotBe(RowLeaseState.Active);
+        stored[queued.Id].RetryCount.Should().Be(2);
+
+        stored[retry.Id].Status.Should().Be(JobStatus.Idle);
+        stored[retry.Id].Lease.State.Should().NotBe(RowLeaseState.Active);
+        stored[retry.Id].RetryCount.Should().Be(3);
+
+        stored[markFailed.Id].Status.Should().Be(JobStatus.Failed);
+        stored[markFailed.Id].Lease.State.Should().NotBe(RowLeaseState.Active);
+        stored[markFailed.Id].ExceptionMessage.Should().Be("Node is not alive!");
+        stored[markFailed.Id].ExecutedAt.Should().Be(_Now);
+
+        stored[skip.Id].Status.Should().Be(JobStatus.Skipped);
+        stored[skip.Id].Lease.State.Should().NotBe(RowLeaseState.Active);
+        stored[skip.Id].SkippedReason.Should().Be("Node is not alive!");
+        stored[skip.Id].ExecutedAt.Should().Be(_Now);
+
         stored[healthy.Id].Status.Should().Be(JobStatus.InProgress);
         stored[healthy.Id].Lease.Holder.Should().Be(_NodeA);
         stored[otherOwner.Id].Lease.Holder.Should().Be(_NodeB);
     }
+
+    private static CronSeedDefinition _CronSeed(string function, string expression, string contractVersion) =>
+        CronSeedDefinition.ForCronFunction(
+            JobsSeedId.DefaultOwner,
+            function,
+            expression,
+            MissedRunPolicy.Skip,
+            60,
+            CronOverlapPolicy.Allow,
+            contractVersion: contractVersion
+        );
 
     private sealed class Fixture : IDisposable
     {

@@ -13,7 +13,6 @@ namespace Tests;
 
 public sealed class SetupAzureNamedEmailTests
 {
-    // Well-formed but non-functional connection strings; EmailClient parses them without contacting ACS.
     private const string _ConnectionString1 =
         "endpoint=https://res1.communication.azure.com/;accesskey=bm90LWEtcmVhbC1rZXk=";
 
@@ -21,47 +20,23 @@ public sealed class SetupAzureNamedEmailTests
         "endpoint=https://res2.communication.azure.com/;accesskey=YW5vdGhlci1mYWtlLWtleQ==";
 
     [Fact]
-    public void should_resolve_named_azure_sender_alongside_default_noop()
+    public void should_isolate_named_azure_clients_and_options_alongside_default_noop()
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
+        using var provider = _BuildProvider(static setup =>
         {
             setup.UseNoop();
-            setup.AddNamed("acs", instance => instance.UseAzure(o => o.ConnectionString = _ConnectionString1));
+            setup.AddNamed("acs1", static i => i.UseAzure(static o => o.ConnectionString = _ConnectionString1));
+            setup.AddNamed("acs2", static i => i.UseAzure(static o => o.ConnectionString = _ConnectionString2));
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<NoopEmailSender>();
-        provider.GetRequiredKeyedService<IEmailSender>("acs").Should().BeOfType<AzureCommunicationEmailSender>();
+        provider.GetRequiredKeyedService<IEmailSender>("acs1").Should().BeOfType<AzureCommunicationEmailSender>();
         provider
             .GetRequiredService<IEmailSenderProvider>()
-            .GetSender("acs")
+            .GetSender("acs1")
             .Should()
             .BeOfType<AzureCommunicationEmailSender>();
-    }
 
-    [Fact]
-    public void should_isolate_email_clients_and_options_across_two_named_instances()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-
-        // when
-        services.AddHeadlessEmails(setup =>
-        {
-            setup.UseNoop();
-            setup.AddNamed("acs1", instance => instance.UseAzure(o => o.ConnectionString = _ConnectionString1));
-            setup.AddNamed("acs2", instance => instance.UseAzure(o => o.ConnectionString = _ConnectionString2));
-        });
-        using var provider = services.BuildServiceProvider();
-
-        // then - distinct keyed clients, each driven by its own named options snapshot.
         var client1 = provider.GetRequiredKeyedService<EmailClient>("acs1");
         var client2 = provider.GetRequiredKeyedService<EmailClient>("acs2");
         client1.Should().NotBeSameAs(client2);
@@ -71,69 +46,58 @@ public sealed class SetupAzureNamedEmailTests
         monitor.Get("acs2").ConnectionString.Should().Be(_ConnectionString2);
     }
 
-    [Fact]
-    public void should_resolve_named_azure_for_configuration_and_service_provider_overloads()
+    [Theory]
+    [InlineData("config")]
+    [InlineData("factory")]
+    [InlineData("access-key")]
+    [InlineData("token-credential")]
+    public void should_resolve_named_azure_for_all_overloads_and_auth_modes(string mode)
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                new Dictionary<string, string?>(StringComparer.Ordinal) { ["ConnectionString"] = _ConnectionString1 }
-            )
-            .Build();
-
-        // when
-        services.AddHeadlessEmails(setup =>
+        using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed("fromConfig", instance => instance.UseAzure(configuration));
-            setup.AddNamed("fromSp", instance => instance.UseAzure((o, _) => o.ConnectionString = _ConnectionString2));
+            setup.AddNamed(
+                "acs",
+                instance =>
+                {
+                    _ = mode switch
+                    {
+                        "config" => instance.UseAzure(
+                            new ConfigurationBuilder()
+                                .AddInMemoryCollection(
+                                    new Dictionary<string, string?>(StringComparer.Ordinal)
+                                    {
+                                        ["ConnectionString"] = _ConnectionString1,
+                                    }
+                                )
+                                .Build()
+                        ),
+                        "factory" => instance.UseAzure(static (o, _) => o.ConnectionString = _ConnectionString2),
+                        "access-key" => instance.UseAzure(static o =>
+                        {
+                            o.Endpoint = new Uri("https://res.communication.azure.com/");
+                            o.AccessKey = Convert.ToBase64String("not-a-real-key"u8);
+                        }),
+                        "token-credential" => instance.UseAzure(static o =>
+                        {
+                            o.Endpoint = new Uri("https://res.communication.azure.com/");
+                            o.TokenCredential = Substitute.For<TokenCredential>();
+                        }),
+                        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+                    };
+                }
+            );
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then
-        provider
-            .GetRequiredKeyedService<IEmailSender>("fromConfig")
-            .Should()
-            .BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredKeyedService<IEmailSender>("fromSp").Should().BeOfType<AzureCommunicationEmailSender>();
+        provider.GetRequiredKeyedService<IEmailSender>("acs").Should().BeOfType<AzureCommunicationEmailSender>();
     }
 
-    [Fact]
-    public void should_resolve_named_azure_for_access_key_and_token_credential_modes()
+    private static ServiceProvider _BuildProvider(Action<HeadlessEmailsSetupBuilder> configure)
     {
-        // given
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddHeadlessEmails(configure);
 
-        // when
-        services.AddHeadlessEmails(setup =>
-        {
-            setup.UseNoop();
-            setup.AddNamed(
-                "accessKey",
-                instance =>
-                    instance.UseAzure(o =>
-                    {
-                        o.Endpoint = new Uri("https://res.communication.azure.com/");
-                        o.AccessKey = "bm90LWEtcmVhbC1rZXk=";
-                    })
-            );
-            setup.AddNamed(
-                "tokenCred",
-                instance =>
-                    instance.UseAzure(o =>
-                    {
-                        o.Endpoint = new Uri("https://res.communication.azure.com/");
-                        o.TokenCredential = Substitute.For<TokenCredential>();
-                    })
-            );
-        });
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider.GetRequiredKeyedService<IEmailSender>("accessKey").Should().BeOfType<AzureCommunicationEmailSender>();
-        provider.GetRequiredKeyedService<IEmailSender>("tokenCred").Should().BeOfType<AzureCommunicationEmailSender>();
+        return services.BuildServiceProvider();
     }
 }

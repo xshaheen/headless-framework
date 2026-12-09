@@ -38,58 +38,26 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         string? messageId
     )
     {
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
+        await using var coordination = new CompatibleCoordination();
         var now = new DateTimeOffset(2026, 9, 12, 12, 0, 0, TimeSpan.Zero);
-        await using var harness = _CreateHarness(new FakeTimeProvider(now), coordinationResolver: () => resolver);
-        MediumMessage? stored = null;
         var storageId = Guid.NewGuid();
-#pragma warning disable AsyncFixer04 // Substitute configuration completes before the awaited publish.
-        harness
-            .Storage.StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = storageId;
-                return ValueTask.FromResult(stored);
-            });
-        harness
-            .Storage.StoreScheduledMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<DateTimeOffset>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = storageId;
-                return ValueTask.FromResult(stored);
-            });
-#pragma warning restore AsyncFixer04
-        DateTimeOffset? scheduledAt = scheduled ? now.AddMinutes(5) : null;
-        // The publisher is the surface that carries a caller's unit of work; the registered facades are
-        // autonomous, so a coordinated publish is expressed here rather than through IBus / IQueue.
-        var receipt = await harness.Publisher.PublishAsync(
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(now),
+            coordination: coordination,
+            storageId: storageId
+        );
+
+        // The publisher is the surface that carries a caller's unit of work; the registered facades are autonomous.
+        var receipt = await harness.PublishAsync(
             lane,
-            new DeliveryMessage("receipt"),
+            "receipt",
             new PublishOptions
             {
                 DeliveryMode = mode,
                 MessageId = messageId,
-                ScheduledAt = scheduledAt,
+                ScheduledAt = scheduled ? now.AddMinutes(5) : null,
             },
-            coordinated ? fakeUnitOfWork : null,
-            requireCoordination: false,
-            AbortToken
+            coordinated ? coordination.UnitOfWork : null
         );
 
         receipt.MessageId.Should().NotBeNullOrEmpty();
@@ -100,10 +68,10 @@ public sealed class MessagePublisherDeliveryTests : TestBase
 
         if (mode != DeliveryMode.Direct)
         {
-            stored.Should().NotBeNull();
+            harness.StoredMessage.Should().NotBeNull();
             receipt.StorageId.Should().Be(storageId);
-            receipt.MessageId.Should().Be(stored!.Origin.Headers[Headers.MessageId]);
-            stored.Lane.Should().Be(lane);
+            receipt.MessageId.Should().Be(harness.StoredMessage!.Origin.Headers[Headers.MessageId]);
+            harness.StoredMessage.Lane.Should().Be(lane);
             harness.TransportMessages.Should().BeEmpty();
             harness.Storage.ReceivedCalls().Should().ContainSingle();
         }
@@ -129,28 +97,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     )
     {
         await using var harness = _CreateHarness(middleware: new ReceiptMiddleware(suppress));
-#pragma warning disable AsyncFixer04 // Substitute configuration completes before the awaited publish.
-        harness
-            .Storage.StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
-#pragma warning restore AsyncFixer04
-        var receipt = await harness.Publisher.PublishAsync(
+
+        var receipt = await harness.PublishAsync(
             lane,
-            new DeliveryMessage("middleware"),
-            new PublishOptions { DeliveryMode = mode, MessageId = "caller-id" },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "middleware",
+            new PublishOptions { DeliveryMode = mode, MessageId = "caller-id" }
         );
 
         if (suppress)
@@ -185,29 +136,19 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_store_durably_by_default_outside_coordination(MessageLane lane)
     {
         await using var harness = _CreateHarness();
-        var stored = _CaptureStoredMessage(harness.Storage);
-        var message = new DeliveryMessage("durable-default");
-        if (lane == MessageLane.Bus)
-        {
-            IBus bus = new Bus(harness.Publisher);
-            await bus.PublishAsync(message, AbortToken);
-        }
-        else
-        {
-            IQueue queue = new Queue(harness.Publisher);
-            await queue.EnqueueAsync(message, AbortToken);
-        }
+
+        await harness.PublishViaFacadeAsync(lane, "durable-default");
 
         harness.TransportMessages.Should().BeEmpty("a default publish never reaches the transport directly");
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Lane.Should().Be(lane);
-        stored.Value.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored
-            .Value.Origin.Headers[Headers.DeliveryEnlisted]
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Lane.Should().Be(lane);
+        harness.StoredMessage.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness
+            .StoredMessage.Origin.Headers[Headers.DeliveryEnlisted]
             .Should()
             .Be("false", "an autonomous publish records that the row is not inside a caller's transaction");
-        harness.Dispatcher.CommittedMessages.Should().ContainSingle().Which.Should().BeSameAs(stored.Value);
+        harness.Dispatcher.CommittedMessages.Should().ContainSingle().Which.Should().BeSameAs(harness.StoredMessage);
     }
 
     [Theory]
@@ -217,134 +158,60 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         MessageLane lane
     )
     {
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
-        await using var harness = _CreateHarness(coordinationResolver: () => resolver);
-        var stored = _CaptureStoredMessage(harness.Storage);
+        await using var coordination = new CompatibleCoordination();
+        await using var harness = _CreateHarness(coordination: coordination);
 
-        await harness.Publisher.PublishAsync(
-            lane,
-            new DeliveryMessage("coordinated-default"),
-            null,
-            fakeUnitOfWork,
-            requireCoordination: false,
-            AbortToken
-        );
+        await harness.PublishAsync(lane, "coordinated-default", unitOfWork: coordination.UnitOfWork);
 
         harness.TransportMessages.Should().BeEmpty();
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
-        await harness
-            .Storage.Received(1)
-            .StoreMessageAsync(Arg.Any<string>(), Arg.Any<MediumMessage>(), transaction, Arg.Any<CancellationToken>());
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
+        await harness.AssertStoredWithTransactionAsync(coordination.Transaction);
         // Dispatch waits for the caller's commit; nothing is handed to the dispatcher while the scope is open.
         harness.Dispatcher.CommittedMessages.Should().BeEmpty();
     }
 
     [Theory]
-    [InlineData(MessageLane.Bus)]
-    [InlineData(MessageLane.Queue)]
-    public async Task should_ignore_a_type_registered_direct_mode_on_an_enlisted_publish(MessageLane lane)
+    [InlineData(MessageLane.Bus, "type-registered")]
+    [InlineData(MessageLane.Queue, "type-registered")]
+    [InlineData(MessageLane.Bus, "per-call")]
+    [InlineData(MessageLane.Queue, "per-call")]
+    [InlineData(MessageLane.Bus, "host-default")]
+    [InlineData(MessageLane.Queue, "host-default")]
+    public async Task should_ignore_direct_mode_on_an_enlisted_publish(MessageLane lane, string directModeSource)
     {
-        // Per-type delivery policy governs the autonomous surface only. An enlisted publish is durable by
-        // construction — durable capture is the enlistment mechanism — so a registration-time mode must not be
-        // able to reach this path and turn a coordinated publish into a refusal.
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
+        // An enlisted publish is durable by construction — durable capture is the enlistment mechanism — so neither
+        // type-registered policy, per-call Direct, nor a Direct host default may steer the coordinated path.
+        await using var coordination = new CompatibleCoordination();
         await using var harness = _CreateHarness(
-            coordinationResolver: () => resolver,
-            registrations: [_Registration(lane, DeliveryMode.Direct)]
+            coordination: coordination,
+            defaultDeliveryMode: string.Equals(directModeSource, "host-default", StringComparison.Ordinal)
+                ? DeliveryMode.Direct
+                : DeliveryMode.Durable,
+            registrations: string.Equals(directModeSource, "type-registered", StringComparison.Ordinal)
+                ? [_Registration(lane, DeliveryMode.Direct)]
+                : null
         );
-        var stored = _CaptureStoredMessage(harness.Storage);
+        var options = string.Equals(directModeSource, "per-call", StringComparison.Ordinal)
+            ? _LaneOptions(lane, DeliveryMode.Direct)
+            : null;
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             lane,
-            new DeliveryMessage("direct-registered-but-enlisted"),
-            null,
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
+            $"direct-{directModeSource}-enlisted",
+            options,
+            coordination.UnitOfWork,
+            requireCoordination: true
         );
 
         harness.TransportMessages.Should().BeEmpty("an enlisted publish never reaches the transport directly");
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
-        await harness
-            .Storage.Received(1)
-            .StoreMessageAsync(Arg.Any<string>(), Arg.Any<MediumMessage>(), transaction, Arg.Any<CancellationToken>());
-    }
-
-    [Theory]
-    [InlineData(MessageLane.Bus)]
-    [InlineData(MessageLane.Queue)]
-    public async Task should_ignore_a_per_call_direct_mode_on_an_enlisted_publish(MessageLane lane)
-    {
-        // The same boundary for a per-call mode. The enlisted option records carry none, but an autonomous
-        // record reaching this entry point must not be able to steer the coordinated path either.
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
-        await using var harness = _CreateHarness(coordinationResolver: () => resolver);
-        var stored = _CaptureStoredMessage(harness.Storage);
-        MessageOptions options =
-            lane == MessageLane.Bus
-                ? new PublishOptions { DeliveryMode = DeliveryMode.Direct }
-                : new QueueOptions { DeliveryMode = DeliveryMode.Direct };
-
-        await harness.Publisher.PublishAsync(
-            lane,
-            new DeliveryMessage("per-call-direct-but-enlisted"),
-            options,
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
-        );
-
-        harness.TransportMessages.Should().BeEmpty();
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
-    }
-
-    [Theory]
-    [InlineData(MessageLane.Bus)]
-    [InlineData(MessageLane.Queue)]
-    public async Task should_ignore_a_direct_host_default_on_an_enlisted_publish(MessageLane lane)
-    {
-        // And for the host default, which is the input a consumer is least likely to associate with a publish
-        // they made through the outbox.
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
-        await using var harness = _CreateHarness(
-            coordinationResolver: () => resolver,
-            defaultDeliveryMode: DeliveryMode.Direct
-        );
-        var stored = _CaptureStoredMessage(harness.Storage);
-
-        await harness.Publisher.PublishAsync(
-            lane,
-            new DeliveryMessage("direct-default-but-enlisted"),
-            null,
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
-        );
-
-        harness.TransportMessages.Should().BeEmpty();
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Value.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
+        await harness.AssertStoredWithTransactionAsync(coordination.Transaction);
     }
 
     [Theory]
@@ -357,29 +224,20 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         bool expectRetryPrevented
     )
     {
-        // Replay re-runs the block that owns the unit. An owned unit (BeginAsync / RunAsync) is the caller's own
-        // block, which re-runs this publish, so it stays replayable. An observed unit belongs to someone else's
-        // commit edge — the EF save pipeline's own save — which replays without re-running the handler that
-        // published, so the write must end replay; the pipeline's own retained integration events are exempt.
-        var resource = Substitute.For<IRelationalUnitOfWorkResource>();
-        resource.IsOwned.Returns(owned);
-        await using var fakeUnitOfWork = new FakeUnitOfWork { Resource = resource };
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
-        await using var harness = _CreateHarness(coordinationResolver: () => resolver);
-        _CaptureStoredMessage(harness.Storage);
+        // An owned unit (BeginAsync/RunAsync) re-runs the caller's block so it stays replayable; an observed unit
+        // replays without re-running the handler, so the write ends replay unless marked retained for replay.
+        await using var coordination = new CompatibleCoordination(resourceOwned: owned);
+        await using var harness = _CreateHarness(coordination: coordination);
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("replay"),
+            "replay",
             new OutboxOptions { IsRetainedForTransactionReplay = retainedForReplay },
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
+            coordination.UnitOfWork,
+            requireCoordination: true
         );
 
-        fakeUnitOfWork.IsRetryPrevented.Should().Be(expectRetryPrevented);
+        coordination.UnitOfWork.IsRetryPrevented.Should().Be(expectRetryPrevented);
     }
 
     [Theory]
@@ -387,42 +245,19 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     [InlineData(MessageLane.Queue)]
     public async Task should_coordinate_with_a_resource_less_unit_when_the_storage_joins_it(MessageLane lane)
     {
-        // The refusal is storage-decided, not publisher-decided: the in-memory storage captures rows on the unit
-        // itself, so a unit with no relational resource is still joinable and a required coordination succeeds.
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction: null));
-        await using var harness = _CreateHarness(coordinationResolver: () => resolver);
-        var capture = new StoredMessageCapture();
-#pragma warning disable AsyncFixer04 // Substitute configuration completes before the awaited publish.
-        ((ICoordinatedMessageStore)harness.Storage)
-            .StoreCoordinatedMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<DateTimeOffset?>(),
-                Arg.Any<IUnitOfWork>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                capture.Value = stored;
-                return ValueTask.FromResult(stored);
-            });
-#pragma warning restore AsyncFixer04
+        // The refusal is storage-decided: in-memory storage captures rows on the unit itself, so a resource-less unit joins.
+        await using var coordination = new CompatibleCoordination(withTransaction: false);
+        await using var harness = _CreateHarness(coordination: coordination);
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             lane,
-            new DeliveryMessage("resource-less-coordinated"),
-            null,
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
+            "resource-less-coordinated",
+            unitOfWork: coordination.UnitOfWork,
+            requireCoordination: true
         );
 
-        capture.Value.Should().NotBeNull();
-        capture.Value!.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Origin.Headers[Headers.DeliveryEnlisted].Should().Be("true");
         harness.Dispatcher.CommittedMessages.Should().BeEmpty();
     }
 
@@ -435,15 +270,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     {
         await using var harness = _CreateHarness();
 
-        var act = () =>
-            harness.Publisher.PublishAsync(
-                lane,
-                new DeliveryMessage("required"),
-                options: null,
-                unitOfWork: null,
-                requireCoordination: true,
-                AbortToken
-            );
+        var act = () => harness.PublishAsync(lane, "required", requireCoordination: true);
 
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
@@ -460,32 +287,24 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         MessageLane lane
     )
     {
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var transaction = Substitute.For<System.Data.Common.DbTransaction>();
-        var resolver = Substitute.For<IDeliveryCoordinationResolver>();
-        resolver.Resolve(fakeUnitOfWork).Returns(DeliveryCoordination.Compatible(fakeUnitOfWork, transaction));
+        await using var coordination = new CompatibleCoordination();
         await using var harness = _CreateHarness(
-            coordinationResolver: () => resolver,
+            coordination: coordination,
             registrations: [_Registration(lane, DeliveryMode.Durable)]
         );
-        var stored = _CaptureStoredMessage(harness.Storage);
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             lane,
-            new DeliveryMessage("type-coordinated"),
-            null,
-            fakeUnitOfWork,
-            requireCoordination: true,
-            AbortToken
+            "type-coordinated",
+            unitOfWork: coordination.UnitOfWork,
+            requireCoordination: true
         );
 
         harness.TransportMessages.Should().BeEmpty();
-        stored.Value.Should().NotBeNull();
-        stored.Value!.Lane.Should().Be(lane);
-        stored.Value.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        await harness
-            .Storage.Received(1)
-            .StoreMessageAsync(Arg.Any<string>(), Arg.Any<MediumMessage>(), transaction, Arg.Any<CancellationToken>());
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Lane.Should().Be(lane);
+        harness.StoredMessage.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        await harness.AssertStoredWithTransactionAsync(coordination.Transaction);
         harness.Dispatcher.CommittedMessages.Should().BeEmpty();
     }
 
@@ -494,39 +313,37 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     {
         await using var harness = _CreateHarness(registrations: [_Registration(MessageLane.Bus, DeliveryMode.Durable)]);
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("per-call-direct"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "per-call-direct",
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct }
         );
 
         harness.TransportMessages.Should().ContainSingle();
         harness.Storage.ReceivedCalls().Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_reject_a_per_call_delay_on_a_type_registered_direct_before_any_side_effect()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_reject_delayed_direct_delivery_before_any_side_effect(bool typeRegistered)
     {
-        await using var harness = _CreateHarness(registrations: [_Registration(MessageLane.Bus, DeliveryMode.Direct)]);
+        await using var harness = _CreateHarness(
+            registrations: typeRegistered ? [_Registration(MessageLane.Bus, DeliveryMode.Direct)] : null
+        );
+        var options = typeRegistered
+            ? new PublishOptions { Delay = TimeSpan.FromSeconds(30) }
+            : new PublishOptions { DeliveryMode = DeliveryMode.Direct, Delay = TimeSpan.FromMinutes(1) };
 
-        var act = () =>
-            harness.Publisher.PublishAsync(
-                MessageLane.Bus,
-                new DeliveryMessage("delayed-direct"),
-                new PublishOptions { Delay = TimeSpan.FromSeconds(30) },
-                unitOfWork: null,
-                requireCoordination: false,
-                AbortToken
-            );
+        var act = () => harness.PublishAsync(MessageLane.Bus, "delayed-direct", options);
 
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*Direct delivery cannot specify a delay*");
         harness.TransportMessages.Should().BeEmpty();
+        harness.TransportLanes.Should().BeEmpty();
         harness.Storage.ReceivedCalls().Should().BeEmpty();
+        harness.Dispatcher.SchedulerCalls.Should().Be(0);
     }
 
     [Fact]
@@ -557,7 +374,6 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_fall_back_to_the_host_default_when_the_declared_type_or_lane_has_no_policy()
     {
         await using var harness = _CreateHarness(registrations: [_Registration(MessageLane.Bus, DeliveryMode.Direct)]);
-        var stored = _CaptureStoredMessage(harness.Storage);
         object content = new DeliveryMessage("no-policy");
 
         // Same runtime type, but the declared type is object and the Queue lane has no policy: both take Durable.
@@ -569,37 +385,14 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             requireCoordination: false,
             AbortToken
         );
-        await harness.Publisher.PublishAsync(
-            MessageLane.Queue,
-            new DeliveryMessage("queue"),
-            null,
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
-        );
+        await harness.PublishAsync(MessageLane.Queue, "queue");
 
         harness.TransportMessages.Should().BeEmpty();
-        stored.Value.Should().NotBeNull();
+        harness.StoredMessage.Should().NotBeNull();
         await harness
-            .Storage.Received(2)
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            );
+            .Storage.ReceivedWithAnyArgs(2)
+            .StoreMessageAsync(default!, (MediumMessage)default!, default, AbortToken);
     }
-
-    private static Headless.Messaging.MessageRegistration _Registration(MessageLane lane, DeliveryMode deliveryMode) =>
-        new(
-            typeof(DeliveryMessage),
-            lane,
-            "delivery.message",
-            CorrelationSelector: null,
-            ProviderConfigs: new Dictionary<Type, object>(),
-            Consumers: [],
-            DeliveryMode: deliveryMode
-        );
 
     [Fact]
     public async Task should_reject_durable_delivery_through_incompatible_unit_of_work_before_any_side_effect()
@@ -611,13 +404,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
 
 #pragma warning disable CA2025 // The NSubstitute IUnitOfWork fake carries no real resource; disposal is a no-op.
         var act = () =>
-            harness.Publisher.PublishAsync(
+            harness.PublishAsync(
                 MessageLane.Bus,
-                new DeliveryMessage("coordinated"),
+                "coordinated",
                 new PublishOptions { DeliveryMode = DeliveryMode.Durable },
-                fakeUnitOfWork,
-                requireCoordination: false,
-                AbortToken
+                fakeUnitOfWork
             );
 #pragma warning restore CA2025
 
@@ -647,22 +438,13 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     )
     {
         await using var harness = _CreateHarness();
-        IBus bus = new Bus(harness.Publisher);
-        IQueue queue = new Queue(harness.Publisher);
-        var message = new DeliveryMessage("invalid");
 
         Func<Task<PublishReceipt>> publish = () =>
-            lane == MessageLane.Bus
-                ? bus.PublishAsync(
-                    message,
-                    options => options.WithHeader(name, value).WithTenantId(tenantId),
-                    AbortToken
-                )
-                : queue.EnqueueAsync(
-                    message,
-                    options => options.WithHeader(name, value).WithTenantId(tenantId),
-                    AbortToken
-                );
+            harness.PublishViaFacadeAsync(
+                lane,
+                "invalid",
+                new FacadeFluentOptions { Header = (name, value), TenantId = tenantId }
+            );
 
         await publish.Should().ThrowAsync<InvalidOperationException>();
         harness.Storage.ReceivedCalls().Should().BeEmpty();
@@ -683,70 +465,34 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     )
     {
         var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
-        await using var harness = _CreateHarness(new FakeTimeProvider(now), defaultDeliveryMode: DeliveryMode.Durable);
         using var caller = new CancellationTokenSource();
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(now),
+            defaultDeliveryMode: DeliveryMode.Durable,
+            onStore: (_, _, ct) => ct.Should().Be(caller.Token),
+            onScheduledStore: (_, publishAt, _, ct) =>
+            {
+                publishAt.Should().Be(now.AddMinutes(delayMinutes));
+                ct.Should().Be(caller.Token);
+            }
+        );
         TimeSpan? delay = delayMinutes < 0 ? null : TimeSpan.FromMinutes(delayMinutes);
-#pragma warning disable AsyncFixer04 // Substitute setup is synchronous; the publish operation is awaited before disposing the harness.
-        harness
-            .Storage.StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                call.ArgAt<CancellationToken>(3).Should().Be(caller.Token);
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
-        harness
-            .Storage.StoreScheduledMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<DateTimeOffset>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                call.ArgAt<DateTimeOffset>(2).Should().Be(now.AddMinutes(delayMinutes));
-                call.ArgAt<CancellationToken>(4).Should().Be(caller.Token);
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
-#pragma warning restore AsyncFixer04
-        IBus bus = new Bus(harness.Publisher);
-        IQueue queue = new Queue(harness.Publisher);
-        var message = new DeliveryMessage("fluent");
+
         Func<Task<PublishReceipt>> publish = () =>
-            lane == MessageLane.Bus
-                ? bus.PublishAsync(
-                    message,
-                    options =>
-                        options
-                            .WithDelay(delay)
-                            .WithHeader("source", "checkout")
-                            .WithCorrelationId("corr")
-                            .WithCausationId("cause")
-                            .WithTenantId("tenant")
-                            .WithMessageId("id"),
-                    caller.Token
-                )
-                : queue.EnqueueAsync(
-                    message,
-                    options =>
-                        options
-                            .WithDelay(delay)
-                            .WithHeader("source", "checkout")
-                            .WithCorrelationId("corr")
-                            .WithCausationId("cause")
-                            .WithTenantId("tenant")
-                            .WithMessageId("id"),
-                    caller.Token
-                );
+            harness.PublishViaFacadeWithTokenAsync(
+                lane,
+                "fluent",
+                new FacadeFluentOptions
+                {
+                    Delay = delay,
+                    Header = ("source", "checkout"),
+                    CorrelationId = "corr",
+                    CausationId = "cause",
+                    TenantId = "tenant",
+                    MessageId = "id",
+                },
+                caller.Token
+            );
 
         if (delayMinutes == 0)
         {
@@ -786,39 +532,13 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     {
         var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
         var scheduledAt = now.AddHours(offsetHours);
-        await using var harness = _CreateHarness(new FakeTimeProvider(now));
-#pragma warning disable AsyncFixer04 // Substitute setup is synchronous; the publish is awaited before disposal.
-        harness
-            .Storage.StoreScheduledMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<DateTimeOffset>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                call.ArgAt<DateTimeOffset>(2).Should().Be(scheduledAt);
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
-#pragma warning restore AsyncFixer04
-        IBus bus = new Bus(harness.Publisher);
-        IQueue queue = new Queue(harness.Publisher);
-        var message = new DeliveryMessage("absolute");
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(now),
+            onScheduledStore: (_, publishAt, _, _) => publishAt.Should().Be(scheduledAt)
+        );
 
-        if (lane == MessageLane.Bus)
-        {
-            await bus.PublishAsync(message, options => options.WithScheduledAt(scheduledAt), AbortToken);
-        }
-        else
-        {
-            await queue.EnqueueAsync(message, options => options.WithScheduledAt(scheduledAt), AbortToken);
-        }
+        await harness.PublishViaFacadeAsync(lane, "absolute", new FacadeFluentOptions { ScheduledAt = scheduledAt });
 
-        // Assert the scheduled-store call itself: ExpiresAt is stamped by the real provider, so a substituted
-        // storage never populates it and asserting on it would prove nothing here.
         await harness
             .Storage.Received(1)
             .StoreScheduledMessageAsync(
@@ -831,7 +551,6 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         var stored = harness.Dispatcher.CommittedDelayedMessages.Should().ContainSingle().Subject;
         stored.Lane.Should().Be(lane);
         stored.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        // The delay header describes a relative offset that was never supplied.
         stored.Origin.Headers.Should().NotContainKey(Headers.DelayTime);
         harness.TransportMessages.Should().BeEmpty();
     }
@@ -842,23 +561,14 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_reject_supplying_both_a_delay_and_an_absolute_schedule(MessageLane lane)
     {
         await using var harness = _CreateHarness();
-        IBus bus = new Bus(harness.Publisher);
-        IQueue queue = new Queue(harness.Publisher);
-        var message = new DeliveryMessage("both");
         var scheduledAt = DateTimeOffset.UnixEpoch.AddYears(60);
 
         Func<Task<PublishReceipt>> publish = () =>
-            lane == MessageLane.Bus
-                ? bus.PublishAsync(
-                    message,
-                    options => options.WithDelay(TimeSpan.FromMinutes(5)).WithScheduledAt(scheduledAt),
-                    AbortToken
-                )
-                : queue.EnqueueAsync(
-                    message,
-                    options => options.WithDelay(TimeSpan.FromMinutes(5)).WithScheduledAt(scheduledAt),
-                    AbortToken
-                );
+            harness.PublishViaFacadeAsync(
+                lane,
+                "both",
+                new FacadeFluentOptions { Delay = TimeSpan.FromMinutes(5), ScheduledAt = scheduledAt }
+            );
 
         await publish.Should().ThrowAsync<ArgumentException>();
         harness.Storage.ReceivedCalls().Should().BeEmpty();
@@ -872,54 +582,24 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     [InlineData(MessageLane.Queue)]
     public async Task should_preserve_same_affinity_in_direct_transport_and_committed_outbox(MessageLane lane)
     {
-        await using var harness = _CreateHarness();
         var serializer = new JsonUtf8Serializer(Options.Create(new MessagingOptions()));
-        var storage = harness.Storage;
-        storage
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
+        await using var harness = _CreateHarness(
+            onStore: (stored, _, _) =>
             {
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
                 stored.Content = serializer.Serialize(stored.Origin);
                 stored.Origin = serializer.Deserialize(stored.Content)!;
-                return ValueTask.FromResult(stored);
-            });
-        MessageOptions buildOptions(DeliveryMode mode) =>
-            lane == MessageLane.Bus
-                ? new PublishOptions
-                {
-                    MessageName = "delivery.message",
-                    RoutingAffinityKey = "order-42",
-                    DeliveryMode = mode,
-                }
-                : new QueueOptions
-                {
-                    MessageName = "delivery.message",
-                    RoutingAffinityKey = "order-42",
-                    DeliveryMode = mode,
-                };
-
-        await harness.Publisher.PublishAsync(
-            lane,
-            new DeliveryMessage("payload"),
-            buildOptions(DeliveryMode.Direct),
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            }
         );
-        await harness.Publisher.PublishAsync(
+
+        await harness.PublishAsync(
             lane,
-            new DeliveryMessage("payload"),
-            buildOptions(DeliveryMode.Durable),
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "payload",
+            _LaneOptions(lane, DeliveryMode.Direct, "delivery.message", "order-42")
+        );
+        await harness.PublishAsync(
+            lane,
+            "payload",
+            _LaneOptions(lane, DeliveryMode.Durable, "delivery.message", "order-42")
         );
 
         var sent = harness.TransportMessages.Should().ContainSingle().Subject;
@@ -931,32 +611,30 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         restored.RoutingAffinityKey.Should().Be(sent.RoutingAffinityKey);
     }
 
-    [Fact]
-    public async Task should_send_explicit_direct_without_coordination_or_storage_side_effects()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_send_explicit_direct_without_storage_side_effects(bool withIncompatibleUnitOfWork)
     {
-        await using var harness = _CreateHarness();
+        await using var fakeUnitOfWork = withIncompatibleUnitOfWork ? FakeUnitOfWorks.CreateActive() : null;
+        await using var harness = _CreateHarness(
+            coordinationResolver: withIncompatibleUnitOfWork
+                ? static () => new IncompatibleCoordinationResolver()
+                : null
+        );
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("direct"),
+            "direct",
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            fakeUnitOfWork
         );
 
         harness.TransportLanes.Should().ContainSingle().Which.Should().Be(MessageLane.Bus);
         var sent = harness.TransportMessages.Should().ContainSingle().Which;
         sent.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Direct));
         sent.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Direct));
-        await harness
-            .Storage.DidNotReceive()
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            );
+        await harness.AssertNotStoredAsync();
     }
 
     [Fact]
@@ -967,8 +645,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         var real = new JsonUtf8Serializer(Options.Create(new MessagingOptions()));
         var slowSerializer = Substitute.For<IMessageSerializer>();
         slowSerializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+            .SerializeToTransportMessageAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
             {
                 clock.Advance(TimeSpan.FromSeconds(2));
                 return real.SerializeToTransportMessageAsync(call.Arg<Message>(), call.Arg<CancellationToken>());
@@ -1005,13 +683,10 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         );
 
         // when
-        var receipt = await harness.Publisher.PublishAsync(
+        var receipt = await harness.PublishAsync(
             MessageLane.Queue,
-            new DeliveryMessage("late"),
-            new QueueOptions { DeliveryMode = DeliveryMode.Direct, DeliverWithin = TimeSpan.FromSeconds(1) },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "late",
+            new QueueOptions { DeliveryMode = DeliveryMode.Direct, DeliverWithin = TimeSpan.FromSeconds(1) }
         );
 
         // then — nobody may consume it now, so the broker never sees it; the caller still gets its identity
@@ -1022,121 +697,48 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         loggerProvider.Entries.Should().ContainSingle(x => x.EventId.Id == 4128);
     }
 
-    [Fact]
-    public async Task should_send_direct_with_deliver_by_header_when_deadline_is_still_ahead()
+    [Theory]
+    [InlineData(DeliveryMode.Direct, 30)]
+    [InlineData(DeliveryMode.Durable, 60)]
+    public async Task should_carry_deliver_by_header_for_direct_and_durable_delivery(DeliveryMode mode, int seconds)
     {
-        // given
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
         await using var harness = _CreateHarness(clock);
 
-        // when
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("on-time"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct, DeliverWithin = TimeSpan.FromSeconds(30) },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "deadline",
+            new PublishOptions { DeliveryMode = mode, DeliverWithin = TimeSpan.FromSeconds(seconds) }
         );
 
-        // then
-        var sent = harness.TransportMessages.Should().ContainSingle().Which;
-        sent.Headers[Headers.DeliverBy]
-            .Should()
-            .Be(clock.GetUtcNow().AddSeconds(30).ToString("O", CultureInfo.InvariantCulture));
-    }
-
-    [Fact]
-    public async Task should_carry_deliver_by_header_into_the_durable_row()
-    {
-        // given
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
-        await using var harness = _CreateHarness(clock);
-        var stored = _CaptureStoredMessage(harness.Storage);
-
-        // when
-        await harness.Publisher.PublishAsync(
-            MessageLane.Bus,
-            new DeliveryMessage("durable"),
-            new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(1) },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
-        );
-
-        // then — the relay reads the deadline from the stored envelope
-        stored
-            .Value!.Origin.Headers[Headers.DeliverBy]
-            .Should()
-            .Be(clock.GetUtcNow().AddMinutes(1).ToString("O", CultureInfo.InvariantCulture));
-    }
-
-    [Fact]
-    public async Task should_send_transport_direct_through_incompatible_unit_of_work_without_storage_side_effects()
-    {
-        await using var fakeUnitOfWork = FakeUnitOfWorks.CreateActive();
-        await using var harness = _CreateHarness(coordinationResolver: static () =>
-            new IncompatibleCoordinationResolver()
-        );
-
-        await harness.Publisher.PublishAsync(
-            MessageLane.Bus,
-            new DeliveryMessage("direct"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            fakeUnitOfWork,
-            requireCoordination: false,
-            AbortToken
-        );
-
-        harness.TransportLanes.Should().ContainSingle().Which.Should().Be(MessageLane.Bus);
-        var sent = harness.TransportMessages.Should().ContainSingle().Which;
-        sent.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Direct));
-        sent.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Direct));
-        await harness
-            .Storage.DidNotReceive()
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            );
+        var expected = clock.GetUtcNow().AddSeconds(seconds).ToString("O", CultureInfo.InvariantCulture);
+        if (mode == DeliveryMode.Direct)
+        {
+            harness.TransportMessages.Should().ContainSingle().Which.Headers[Headers.DeliverBy].Should().Be(expected);
+        }
+        else
+        {
+            harness.StoredMessage!.Origin.Headers[Headers.DeliverBy].Should().Be(expected);
+        }
     }
 
     [Fact]
     public async Task should_capture_durable_without_coordination_and_preserve_queue_lane()
     {
         await using var harness = _CreateHarness();
-        var storage = harness.Storage;
-        MediumMessage? stored = null;
-        storage
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
 
-        await harness.Publisher.PublishAsync(
+        await harness.PublishAsync(
             MessageLane.Queue,
-            new DeliveryMessage("durable"),
-            new QueueOptions { DeliveryMode = DeliveryMode.Durable },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "durable",
+            new QueueOptions { DeliveryMode = DeliveryMode.Durable }
         );
 
         harness.TransportLanes.Should().BeEmpty();
-        stored.Should().NotBeNull();
-        stored!.Lane.Should().Be(MessageLane.Queue);
-        stored.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        stored.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
-        harness.Dispatcher.CommittedMessages.Should().ContainSingle().Which.Should().BeSameAs(stored);
+        harness.StoredMessage.Should().NotBeNull();
+        harness.StoredMessage!.Lane.Should().Be(MessageLane.Queue);
+        harness.StoredMessage.Origin.Headers[Headers.RequestedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.StoredMessage.Origin.Headers[Headers.ResolvedDeliveryMode].Should().Be(nameof(DeliveryMode.Durable));
+        harness.Dispatcher.CommittedMessages.Should().ContainSingle().Which.Should().BeSameAs(harness.StoredMessage);
         harness.Dispatcher.PublishCalls.Should().Be(0);
     }
 
@@ -1150,50 +752,17 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         bool explicitOptions
     )
     {
-        await using var harness = _CreateHarness(defaultDeliveryMode: DeliveryMode.Durable);
         using var caller = new CancellationTokenSource();
-        var storage = harness.Storage;
-        storage
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
+        await using var harness = _CreateHarness(
+            defaultDeliveryMode: DeliveryMode.Durable,
+            onStore: (_, tx, ct) =>
             {
-                call.ArgAt<System.Data.Common.DbTransaction?>(2).Should().BeNull();
-                call.ArgAt<CancellationToken>(3).Should().Be(caller.Token);
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                return ValueTask.FromResult(stored);
-            });
-        var message = new DeliveryMessage("durable-default");
+                tx.Should().BeNull();
+                ct.Should().Be(caller.Token);
+            }
+        );
 
-        if (lane == MessageLane.Bus)
-        {
-            IBus bus = new Bus(harness.Publisher);
-            if (explicitOptions)
-            {
-                await bus.PublishAsync(message, new PublishOptions(), caller.Token);
-            }
-            else
-            {
-                await bus.PublishAsync(message, caller.Token);
-            }
-        }
-        else
-        {
-            IQueue queue = new Queue(harness.Publisher);
-            if (explicitOptions)
-            {
-                await queue.EnqueueAsync(message, new QueueOptions(), caller.Token);
-            }
-            else
-            {
-                await queue.EnqueueAsync(message, caller.Token);
-            }
-        }
+        await harness.PublishViaFacadeWithTokenAsync(lane, "durable-default", caller.Token, explicitOptions);
 
         harness.TransportMessages.Should().BeEmpty();
         var committed = harness.Dispatcher.CommittedMessages.Should().ContainSingle().Subject;
@@ -1207,26 +776,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     [InlineData(MessageLane.Queue)]
     public async Task should_forward_cancellation_from_short_overload_to_durable_storage(MessageLane lane)
     {
-        await using var harness = _CreateHarness(defaultDeliveryMode: DeliveryMode.Durable);
+        await using var harness = _CreateHarness(defaultDeliveryMode: DeliveryMode.Durable, cancelStore: true);
         using var caller = new CancellationTokenSource();
         await caller.CancelAsync();
-        var storage = harness.Storage;
-        storage
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call => ValueTask.FromCanceled<MediumMessage>(call.ArgAt<CancellationToken>(3)));
-        var message = new DeliveryMessage("canceled");
-        IBus bus = new Bus(harness.Publisher);
-        IQueue queue = new Queue(harness.Publisher);
 
-        var act = () =>
-            lane == MessageLane.Bus
-                ? bus.PublishAsync(message, caller.Token)
-                : queue.EnqueueAsync(message, caller.Token);
+        var act = () => harness.PublishViaFacadeWithTokenAsync(lane, "canceled", caller.Token);
 
         var exception = await act.Should().ThrowAsync<OperationCanceledException>();
         exception.Which.CancellationToken.Should().Be(caller.Token);
@@ -1235,75 +789,32 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_delayed_transport_direct_before_any_side_effect()
-    {
-        await using var harness = _CreateHarness();
-
-        var act = () =>
-            harness.Publisher.PublishAsync(
-                MessageLane.Bus,
-                new DeliveryMessage("invalid"),
-                new PublishOptions { DeliveryMode = DeliveryMode.Direct, Delay = TimeSpan.FromMinutes(1) },
-                unitOfWork: null,
-                requireCoordination: false,
-                AbortToken
-            );
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Direct*delay*");
-        harness.TransportLanes.Should().BeEmpty();
-        await harness
-            .Storage.DidNotReceive()
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            );
-        harness.Dispatcher.SchedulerCalls.Should().Be(0);
-    }
-
-    [Fact]
     public async Task should_schedule_a_default_mode_delay_at_the_single_resolved_timestamp()
     {
         var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
-        var timeProvider = new FakeTimeProvider(now);
-        await using var harness = _CreateHarness(timeProvider);
-        var storage = harness.Storage;
-        var stored = new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(new Dictionary<string, string?>(StringComparer.Ordinal), value: null),
-            Content = "{}",
-            Lane = MessageLane.Bus,
-        };
-        storage
-            .StoreScheduledMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                now.AddMinutes(5),
-                transaction: null,
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(stored));
-
-        await harness.Publisher.PublishAsync(
-            MessageLane.Bus,
-            new DeliveryMessage("delayed"),
-            new PublishOptions { Delay = TimeSpan.FromMinutes(5) },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(now),
+            onScheduledStore: (_, publishAt, tx, _) =>
+            {
+                publishAt.Should().Be(now.AddMinutes(5));
+                tx.Should().BeNull();
+            }
         );
 
+        await harness.PublishAsync(MessageLane.Bus, "delayed", new PublishOptions { Delay = TimeSpan.FromMinutes(5) });
+
         harness.TransportLanes.Should().BeEmpty();
-        harness.Dispatcher.CommittedDelayedMessages.Should().ContainSingle().Which.Should().BeSameAs(stored);
+        harness
+            .Dispatcher.CommittedDelayedMessages.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeSameAs(harness.StoredMessage);
         harness.Dispatcher.SchedulerCalls.Should().Be(0);
     }
 
     [Fact]
     public async Task should_cancel_direct_transport_when_publish_timeout_elapses()
     {
-        // given
         var backoffClock = new FakeTimeProvider();
         var transport = new BlockingTransport();
         var timeout = TimeSpan.FromSeconds(5);
@@ -1314,84 +825,66 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             backoffClock: backoffClock
         );
 
-        // when
-        var publishTask = harness.Publisher.PublishAsync(
+        var publishTask = harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("timeout"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "timeout",
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct }
         );
         await transport.Started.Task.Bounded();
         backoffClock.Advance(timeout);
-        var act = async () => await publishTask;
 
-        // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await FluentActions.Awaiting(() => publishTask).Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
     public async Task should_not_time_out_direct_transport_when_only_the_app_clock_advances()
     {
-        // given
         var appClock = new FakeTimeProvider();
         var backoffClock = new FakeTimeProvider();
         var transport = new BlockingTransport();
         var timeout = TimeSpan.FromSeconds(5);
         await using var harness = _CreateHarness(appClock, timeout, transport, backoffClock: backoffClock);
 
-        // when
-        var publishTask = harness.Publisher.PublishAsync(
+        var publishTask = harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("app-clock"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "app-clock",
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct }
         );
         await transport.Started.Task.Bounded();
         appClock.Advance(timeout * 2);
 
-        // then
         publishTask.IsCompleted.Should().BeFalse("the publish timeout waits on the back-off clock, not the app clock");
 
         backoffClock.Advance(timeout);
-        var act = async () => await publishTask;
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await FluentActions.Awaiting(() => publishTask).Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
     public async Task should_preserve_caller_token_when_direct_transport_is_canceled_by_caller()
     {
-        // given
-        var timeProvider = new FakeTimeProvider();
         var transport = new BlockingTransport();
-        await using var harness = _CreateHarness(timeProvider, TimeSpan.FromHours(1), transport);
+        await using var harness = _CreateHarness(new FakeTimeProvider(), TimeSpan.FromHours(1), transport);
         using var callerCts = new CancellationTokenSource();
 
-        // when
-        var publishTask = harness.Publisher.PublishAsync(
+        var publishTask = harness.PublishWithTokenAsync(
             MessageLane.Bus,
-            new DeliveryMessage("caller-canceled"),
+            "caller-canceled",
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
             callerCts.Token
         );
         await transport.Started.Task.Bounded();
         await callerCts.CancelAsync();
-        var act = async () => await publishTask;
 
-        // then
-        var exception = await act.Should().ThrowAsync<OperationCanceledException>();
+        var exception = await FluentActions
+            .Awaiting(() => publishTask)
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
         exception.Which.CancellationToken.Should().Be(callerCts.Token);
     }
 
     [Fact]
     public async Task should_start_transport_timeout_only_after_serialization_completes()
     {
-        // given
         var backoffClock = new FakeTimeProvider();
         var serializer = new BlockingTransportSerializer();
         var transport = new BlockingTransport();
@@ -1404,19 +897,14 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             backoffClock: backoffClock
         );
 
-        // when
-        var publishTask = harness.Publisher.PublishAsync(
+        var publishTask = harness.PublishAsync(
             MessageLane.Bus,
-            new DeliveryMessage("slow-serialization"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            unitOfWork: null,
-            requireCoordination: false,
-            AbortToken
+            "slow-serialization",
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct }
         );
         await serializer.Started.Task.Bounded();
         backoffClock.Advance(timeout);
 
-        // then
         publishTask.IsCompleted.Should().BeFalse("serialization uses only the caller cancellation token");
 
         serializer.Release();
@@ -1424,26 +912,60 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         publishTask.IsCompleted.Should().BeFalse("the transport receives a fresh timeout budget");
 
         backoffClock.Advance(timeout);
-        var act = async () => await publishTask;
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        await FluentActions.Awaiting(() => publishTask).Should().ThrowAsync<OperationCanceledException>();
     }
+
+    private static MessageOptions _LaneOptions(
+        MessageLane lane,
+        DeliveryMode mode,
+        string? messageName = null,
+        string? routingAffinityKey = null
+    ) =>
+        lane == MessageLane.Bus
+            ? new PublishOptions
+            {
+                DeliveryMode = mode,
+                MessageName = messageName,
+                RoutingAffinityKey = routingAffinityKey,
+            }
+            : new QueueOptions
+            {
+                DeliveryMode = mode,
+                MessageName = messageName,
+                RoutingAffinityKey = routingAffinityKey,
+            };
+
+    private static Headless.Messaging.MessageRegistration _Registration(MessageLane lane, DeliveryMode deliveryMode) =>
+        new(
+            typeof(DeliveryMessage),
+            lane,
+            "delivery.message",
+            CorrelationSelector: null,
+            ProviderConfigs: new Dictionary<Type, object>(),
+            Consumers: [],
+            DeliveryMode: deliveryMode
+        );
 
     private static MessagePublisherHarness _CreateHarness(
         TimeProvider? timeProvider = null,
         TimeSpan? transportPublishTimeout = null,
         ITransport? busTransport = null,
         IMessageSerializer? serializer = null,
+        CompatibleCoordination? coordination = null,
         Func<IDeliveryCoordinationResolver?>? coordinationResolver = null,
         DeliveryMode defaultDeliveryMode = DeliveryMode.Durable,
         IPublishMiddleware<PublishContext>? middleware = null,
         IEnumerable<Headless.Messaging.MessageRegistration>? registrations = null,
         ILogger? logger = null,
-        TimeProvider? backoffClock = null
+        TimeProvider? backoffClock = null,
+        Guid? storageId = null,
+        Action<MediumMessage, System.Data.Common.DbTransaction?, CancellationToken>? onStore = null,
+        Action<MediumMessage, DateTimeOffset, System.Data.Common.DbTransaction?, CancellationToken>? onScheduledStore =
+            null,
+        bool cancelStore = false
     )
     {
         timeProvider ??= TimeProvider.System;
-        // Both interfaces: the real in-memory storage captures rows on a resource-less unit through
-        // ICoordinatedMessageStore, and the publisher must be exercised against a storage that can.
         var storage = Substitute.For<IDataStorage, ICoordinatedMessageStore>();
 #pragma warning disable CA2000 // MessagePublisherHarness owns the dispatcher and disposes it after all publisher assertions complete.
         var dispatcher = new RecordingCommittedDispatcher();
@@ -1477,7 +999,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             registry,
             new NullCurrentTenant(),
             new MessageMetadataRegistry([
-                new Headless.Messaging.MessageRegistration(
+                new(
                     typeof(DeliveryMessage),
                     MessageLane.Bus,
                     "delivery.message",
@@ -1485,7 +1007,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
                     new Dictionary<Type, object>(),
                     []
                 ),
-                new Headless.Messaging.MessageRegistration(
+                new(
                     typeof(DeliveryMessage),
                     MessageLane.Queue,
                     "delivery.message",
@@ -1503,7 +1025,6 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         }
 
         var services = collection.BuildServiceProvider();
-        var pipeline = new PublishMiddlewarePipeline(services);
         var writer = new OutboxMessageWriter(
             storage,
             dispatcher,
@@ -1523,10 +1044,10 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             serializer ?? new JsonUtf8Serializer(options),
             lane => transports[lane],
             requestFactory,
-            pipeline,
+            new PublishMiddlewarePipeline(services),
             timeProvider,
             capabilities,
-            coordinationResolver ?? (static () => null),
+            coordinationResolver ?? coordination?.ResolverFactory ?? (static () => null),
             () => writer,
             telemetry: null,
             transportPublishTimeout,
@@ -1536,7 +1057,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             backoffClock: backoffClock
         );
 
-        return new MessagePublisherHarness(
+        var harness = new MessagePublisherHarness(
             publisher,
             storage,
             dispatcher,
@@ -1545,6 +1066,137 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             [.. transports.Values],
             services
         );
+
+        if (cancelStore)
+        {
+            storage
+                .StoreMessageAsync(default!, (MediumMessage)default!, default, AbortToken)
+                .ReturnsForAnyArgs(call => ValueTask.FromCanceled<MediumMessage>(call.ArgAt<CancellationToken>(3)));
+        }
+        else
+        {
+            storage
+                .StoreMessageAsync(default!, (MediumMessage)default!, default, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                {
+                    var stored = call.ArgAt<MediumMessage>(1);
+                    stored.StorageId = storageId ?? Guid.NewGuid();
+                    onStore?.Invoke(
+                        stored,
+                        call.ArgAt<System.Data.Common.DbTransaction?>(2),
+                        call.ArgAt<CancellationToken>(3)
+                    );
+                    harness.StoredMessage = stored;
+                    return ValueTask.FromResult(stored);
+                });
+        }
+
+        storage
+            .StoreScheduledMessageAsync(default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                var stored = call.ArgAt<MediumMessage>(1);
+                stored.StorageId = storageId ?? Guid.NewGuid();
+                onScheduledStore?.Invoke(
+                    stored,
+                    call.ArgAt<DateTimeOffset>(2),
+                    call.ArgAt<System.Data.Common.DbTransaction?>(3),
+                    call.ArgAt<CancellationToken>(4)
+                );
+                harness.StoredMessage = stored;
+                return ValueTask.FromResult(stored);
+            });
+
+        ((ICoordinatedMessageStore)storage)
+            .StoreCoordinatedMessageAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                var stored = call.ArgAt<MediumMessage>(1);
+                stored.StorageId = storageId ?? Guid.NewGuid();
+                harness.StoredMessage = stored;
+                return ValueTask.FromResult(stored);
+            });
+
+        return harness;
+    }
+
+    private sealed class CompatibleCoordination : IAsyncDisposable
+    {
+        public CompatibleCoordination(bool withTransaction = true, bool? resourceOwned = null)
+        {
+            if (resourceOwned is { } owned)
+            {
+                var resource = Substitute.For<IRelationalUnitOfWorkResource>();
+                resource.IsOwned.Returns(owned);
+                UnitOfWork = new FakeUnitOfWork { Resource = resource };
+            }
+            else
+            {
+                UnitOfWork = new FakeUnitOfWork();
+            }
+
+            Transaction = withTransaction ? Substitute.For<System.Data.Common.DbTransaction>() : null;
+            Resolver = Substitute.For<IDeliveryCoordinationResolver>();
+            Resolver.Resolve(UnitOfWork).Returns(DeliveryCoordination.Compatible(UnitOfWork, Transaction));
+        }
+
+        public FakeUnitOfWork UnitOfWork { get; }
+        public System.Data.Common.DbTransaction? Transaction { get; }
+        public IDeliveryCoordinationResolver Resolver { get; }
+        public Func<IDeliveryCoordinationResolver?> ResolverFactory => () => Resolver;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Transaction is not null)
+            {
+                await Transaction.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await UnitOfWork.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed class FacadeFluentOptions
+    {
+        public (string Name, string? Value)? Header { get; init; }
+        public TimeSpan? Delay { get; init; }
+        public DateTimeOffset? ScheduledAt { get; init; }
+        public string? CorrelationId { get; init; }
+        public string? CausationId { get; init; }
+        public string? TenantId { get; init; }
+        public string? MessageId { get; init; }
+
+        public void Apply(PublishOptionsBuilder builder)
+        {
+            if (Header is { } header)
+            {
+                builder.WithHeader(header.Name, header.Value);
+            }
+
+            builder
+                .WithDelay(Delay)
+                .WithScheduledAt(ScheduledAt)
+                .WithCorrelationId(CorrelationId)
+                .WithCausationId(CausationId)
+                .WithTenantId(TenantId)
+                .WithMessageId(MessageId);
+        }
+
+        public void Apply(QueueOptionsBuilder builder)
+        {
+            if (Header is { } header)
+            {
+                builder.WithHeader(header.Name, header.Value);
+            }
+
+            builder
+                .WithDelay(Delay)
+                .WithScheduledAt(ScheduledAt)
+                .WithCorrelationId(CorrelationId)
+                .WithCausationId(CausationId)
+                .WithTenantId(TenantId)
+                .WithMessageId(MessageId);
+        }
     }
 
     private sealed class ReceiptMiddleware(bool suppress) : IPublishMiddleware<PublishContext>
@@ -1566,35 +1218,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
 
     private sealed class IncompatibleCoordinationResolver : IDeliveryCoordinationResolver
     {
-        public DeliveryCoordination Resolve(IUnitOfWork unitOfWork)
-        {
-            return DeliveryCoordination.Incompatible(DeliveryCoordinationMismatch.MissingRelationalCapability);
-        }
-    }
-
-    private sealed class StoredMessageCapture
-    {
-        public MediumMessage? Value { get; set; }
-    }
-
-    private static StoredMessageCapture _CaptureStoredMessage(IDataStorage storage)
-    {
-        var capture = new StoredMessageCapture();
-        storage
-            .StoreMessageAsync(
-                Arg.Any<string>(),
-                Arg.Any<MediumMessage>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                var stored = call.ArgAt<MediumMessage>(1);
-                stored.StorageId = Guid.NewGuid();
-                capture.Value = stored;
-                return ValueTask.FromResult(stored);
-            });
-        return capture;
+        public DeliveryCoordination Resolve(IUnitOfWork unitOfWork) =>
+            DeliveryCoordination.Incompatible(DeliveryCoordinationMismatch.MissingRelationalCapability);
     }
 
     private sealed class RecordingTransport(MessageLane lane, List<MessageLane> lanes, List<TransportMessage> messages)
@@ -1609,16 +1234,12 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             return Task.FromResult(OperateResult.Success);
         }
 
-        public ValueTask DisposeAsync()
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class BlockingTransport : ITransport
     {
         internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
         public BrokerAddress BrokerAddress { get; } = new("Test", "localhost");
 
         public async Task<OperateResult> SendAsync(
@@ -1631,22 +1252,15 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             return OperateResult.Success;
         }
 
-        public ValueTask DisposeAsync()
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class BlockingTransportSerializer : IMessageSerializer
     {
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
         internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public string Serialize(Message message)
-        {
-            throw new NotSupportedException();
-        }
+        public string Serialize(Message message) => throw new NotSupportedException();
 
         public async ValueTask<TransportMessage> SerializeToTransportMessageAsync(
             Message message,
@@ -1658,34 +1272,19 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             return new TransportMessage(message.Headers, body: null);
         }
 
-        public Message Deserialize(string json)
-        {
-            throw new NotSupportedException();
-        }
+        public Message Deserialize(string json) => throw new NotSupportedException();
 
         public ValueTask<Message> DeserializeAsync(
             TransportMessage transportMessage,
             Type? valueType,
             CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
+        ) => throw new NotSupportedException();
 
-        public object Deserialize(object value, Type valueType)
-        {
-            throw new NotSupportedException();
-        }
+        public object Deserialize(object value, Type valueType) => throw new NotSupportedException();
 
-        public bool IsJsonType(object jsonObject)
-        {
-            return false;
-        }
+        public bool IsJsonType(object jsonObject) => false;
 
-        internal void Release()
-        {
-            _release.TrySetResult();
-        }
+        internal void Release() => _release.TrySetResult();
     }
 
     private sealed class RecordingCommittedDispatcher
@@ -1694,12 +1293,10 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             ICommittedDelayedMessageDispatcher
     {
         public List<MediumMessage> CommittedMessages { get; } = [];
-
         public List<MediumMessage> CommittedDelayedMessages { get; } = [];
-
         public int PublishCalls { get; private set; }
-
         public int SchedulerCalls { get; private set; }
+        public bool IsSchedulerFull => false;
 
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {
@@ -1707,18 +1304,13 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             return ValueTask.CompletedTask;
         }
 
-        public bool IsSchedulerFull => false;
-
         public bool EnqueueCommittedDelayedMessage(MediumMessage message)
         {
             CommittedDelayedMessages.Add(message);
             return true;
         }
 
-        public bool HandOffCommittedDelayedMessage(MediumMessage message)
-        {
-            return EnqueueCommittedDelayedMessage(message);
-        }
+        public bool HandOffCommittedDelayedMessage(MediumMessage message) => EnqueueCommittedDelayedMessage(message);
 
         public ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default)
         {
@@ -1730,10 +1322,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             MediumMessage message,
             ConsumerExecutorDescriptor? descriptor = null,
             CancellationToken cancellationToken = default
-        )
-        {
-            return ValueTask.CompletedTask;
-        }
+        ) => ValueTask.CompletedTask;
 
         public Task EnqueueToScheduler(
             MediumMessage message,
@@ -1746,36 +1335,117 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             return Task.CompletedTask;
         }
 
-        public ValueTask StartAsync(CancellationToken stoppingToken)
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask StartAsync(CancellationToken stoppingToken) => ValueTask.CompletedTask;
 
-        public ValueTask DisposeAsync()
-        {
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed record MessagePublisherHarness(
-        MessagePublisher Publisher,
-        IDataStorage Storage,
-        RecordingCommittedDispatcher Dispatcher,
-        List<MessageLane> TransportLanes,
-        List<TransportMessage> TransportMessages,
-        IReadOnlyCollection<ITransport> Transports,
-        ServiceProvider Services
+    private sealed class MessagePublisherHarness(
+        MessagePublisher publisher,
+        IDataStorage storage,
+        RecordingCommittedDispatcher dispatcher,
+        List<MessageLane> transportLanes,
+        List<TransportMessage> transportMessages,
+        IReadOnlyCollection<ITransport> transports,
+        ServiceProvider services
     ) : IAsyncDisposable
     {
+        public MessagePublisher Publisher { get; } = publisher;
+        public IDataStorage Storage { get; } = storage;
+        public RecordingCommittedDispatcher Dispatcher { get; } = dispatcher;
+        public List<MessageLane> TransportLanes { get; } = transportLanes;
+        public List<TransportMessage> TransportMessages { get; } = transportMessages;
+        public MediumMessage? StoredMessage { get; set; }
+
+        public Task<PublishReceipt> PublishAsync(
+            MessageLane lane,
+            string payload,
+            MessageOptions? options = null,
+            IUnitOfWork? unitOfWork = null,
+            bool requireCoordination = false
+        ) =>
+            Publisher.PublishAsync(
+                lane,
+                new DeliveryMessage(payload),
+                options,
+                unitOfWork,
+                requireCoordination,
+                AbortToken
+            );
+
+        public Task<PublishReceipt> PublishWithTokenAsync(
+            MessageLane lane,
+            string payload,
+            MessageOptions? options,
+            CancellationToken cancellationToken
+        ) => Publisher.PublishAsync(lane, new DeliveryMessage(payload), options, null, false, cancellationToken);
+
+        public Task<PublishReceipt> PublishViaFacadeAsync(
+            MessageLane lane,
+            string payload,
+            bool explicitEmptyOptions = false
+        ) => PublishViaFacadeWithTokenAsync(lane, payload, AbortToken, explicitEmptyOptions);
+
+        public Task<PublishReceipt> PublishViaFacadeWithTokenAsync(
+            MessageLane lane,
+            string payload,
+            CancellationToken cancellationToken,
+            bool explicitEmptyOptions = false
+        )
+        {
+            var message = new DeliveryMessage(payload);
+            return lane == MessageLane.Bus
+                ? explicitEmptyOptions
+                    ? ((IBus)new Bus(Publisher)).PublishAsync(message, new PublishOptions(), cancellationToken)
+                    : ((IBus)new Bus(Publisher)).PublishAsync(message, cancellationToken)
+                : explicitEmptyOptions
+                    ? ((IQueue)new Queue(Publisher)).EnqueueAsync(message, new QueueOptions(), cancellationToken)
+                    : ((IQueue)new Queue(Publisher)).EnqueueAsync(message, cancellationToken);
+        }
+
+        public Task<PublishReceipt> PublishViaFacadeAsync(
+            MessageLane lane,
+            string payload,
+            FacadeFluentOptions options
+        ) => PublishViaFacadeWithTokenAsync(lane, payload, options, AbortToken);
+
+        public Task<PublishReceipt> PublishViaFacadeWithTokenAsync(
+            MessageLane lane,
+            string payload,
+            FacadeFluentOptions options,
+            CancellationToken cancellationToken
+        )
+        {
+            var message = new DeliveryMessage(payload);
+            return lane == MessageLane.Bus
+                ? ((IBus)new Bus(Publisher)).PublishAsync(message, options.Apply, cancellationToken)
+                : ((IQueue)new Queue(Publisher)).EnqueueAsync(message, options.Apply, cancellationToken);
+        }
+
+        public async Task AssertStoredWithTransactionAsync(System.Data.Common.DbTransaction? transaction) =>
+            await Storage
+                .Received(1)
+                .StoreMessageAsync(
+                    Arg.Any<string>(),
+                    Arg.Any<MediumMessage>(),
+                    transaction,
+                    Arg.Any<CancellationToken>()
+                );
+
+        public async Task AssertNotStoredAsync() =>
+            await Storage
+                .DidNotReceiveWithAnyArgs()
+                .StoreMessageAsync(default!, (MediumMessage)default!, default, AbortToken);
+
         public async ValueTask DisposeAsync()
         {
-            foreach (var transport in Transports)
+            foreach (var transport in transports)
             {
                 await transport.DisposeAsync().ConfigureAwait(false);
             }
 
             await Dispatcher.DisposeAsync().ConfigureAwait(false);
-            await Services.DisposeAsync().ConfigureAwait(false);
+            await services.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

@@ -35,45 +35,6 @@ public sealed class FileSystemBlobStorageTests : BlobStorageTestsBase
         return new FileSystemBlobContainerManager(_Options, new CrossOsNamingNormalizer());
     }
 
-    #region Token Paging
-
-    [Fact]
-    public override Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
-    {
-        return base.token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted();
-    }
-
-    #endregion
-
-    #region Delete by prefix / glob
-
-    // Glob matching is now a client-side filter over a full recursive enumeration (ListAsync returns every blob and
-    // the shared matcher tests whole keys), so multi-folder wildcards work on the file system — unlike the old
-    // server-side Directory.EnumerateFiles model that could not span nested folders.
-    [Fact]
-    public override Task can_delete_folder_with_multi_folder_wildcards()
-    {
-        return base.can_delete_folder_with_multi_folder_wildcards();
-    }
-
-    #endregion
-
-    #region Bulk operations
-
-    [Fact]
-    public override Task bulk_delete_reports_per_entry_results()
-    {
-        return base.bulk_delete_reports_per_entry_results();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_each_blob_by_identity()
-    {
-        return base.bulk_delete_reports_each_blob_by_identity();
-    }
-
-    #endregion
-
     #region Container management capability
 
     [Fact]

@@ -25,10 +25,7 @@ public abstract partial class DataStorageTestsBase
         IReadOnlyCollection<Guid> storageIds,
         TimeSpan elapsed,
         CancellationToken cancellationToken
-    )
-    {
-        return Task.FromResult(false);
-    }
+    ) => Task.FromResult(false);
 
     [Theory]
     [InlineData(true)]
@@ -42,10 +39,7 @@ public abstract partial class DataStorageTestsBase
         // slowest recorded run took 6 s longer than a healthy one, and the reserve here keeps 7 s of slack.
         var dispatchTimeout = TimeSpan.FromSeconds(10);
         var lateBy = TimeSpan.FromSeconds(3);
-        if (!TrySetDispatchTimeout(dispatchTimeout))
-        {
-            Assert.Skip("Storage does not expose a mutable dispatch timeout");
-        }
+        Assert.SkipUnless(TrySetDispatchTimeout(dispatchTimeout), "Storage does not expose a mutable dispatch timeout");
 
         var storage = GetStorage();
         NodeMembership.SetIdentity($"batch-claimer-{published}");
@@ -60,9 +54,7 @@ public abstract partial class DataStorageTestsBase
         // real time: the restamp has to come from a clock that moved, not from a stored deadline that was moved for it.
         await _ElapseAsync(lateBy);
         lateRow.InlineAttempts++;
-        var reserved = published
-            ? await storage.ReservePublishAttemptAsync(lateRow, originalInlineAttempts: 0, AbortToken)
-            : await storage.ReserveReceiveAttemptAsync(lateRow, originalInlineAttempts: 0, AbortToken);
+        var reserved = await _ReserveAttemptAsync(storage, published, lateRow, originalInlineAttempts: 0);
 
         // then: the attempt starts with a full lease, and the caller holds the stored identity
         reserved.Should().BeTrue();
@@ -109,10 +101,10 @@ public abstract partial class DataStorageTestsBase
     )
     {
         // given: a claimed row whose lease is a minute long, so a renewal would move its expiry
-        if (!TrySetDispatchTimeout(TimeSpan.FromMinutes(1)))
-        {
-            Assert.Skip("Storage does not expose a mutable dispatch timeout");
-        }
+        Assert.SkipUnless(
+            TrySetDispatchTimeout(TimeSpan.FromMinutes(1)),
+            "Storage does not expose a mutable dispatch timeout"
+        );
 
         var storage = GetStorage();
         NodeMembership.SetIdentity($"reserve-refused-{published}");
@@ -123,9 +115,7 @@ public abstract partial class DataStorageTestsBase
 
         // when: the reservation names a counter the row does not hold
         claimed.InlineAttempts++;
-        var refused = published
-            ? await storage.ReservePublishAttemptAsync(claimed, originalInlineAttempts: 5, AbortToken)
-            : await storage.ReserveReceiveAttemptAsync(claimed, originalInlineAttempts: 5, AbortToken);
+        var refused = await _ReserveAttemptAsync(storage, published, claimed, originalInlineAttempts: 5);
 
         // then: it is refused, and neither the counter nor the lease moved
         refused.Should().BeFalse();
@@ -138,10 +128,9 @@ public abstract partial class DataStorageTestsBase
         }
 
         // and: the reservation against the counter the row does hold succeeds
-        var reserved = published
-            ? await storage.ReservePublishAttemptAsync(claimed, originalInlineAttempts: 0, AbortToken)
-            : await storage.ReserveReceiveAttemptAsync(claimed, originalInlineAttempts: 0, AbortToken);
-        reserved.Should().BeTrue();
+        (await _ReserveAttemptAsync(storage, published, claimed, originalInlineAttempts: 0))
+            .Should()
+            .BeTrue();
     }
 
     [Guarantee("MSG-LEASE-02")]
@@ -220,10 +209,7 @@ public abstract partial class DataStorageTestsBase
         // given: a node whose application clock runs an hour ahead of the database
         var skewedStorage = _CreateRelationalClockSkewStorage();
         var lease = TimeSpan.FromSeconds(5);
-        if (!TrySetDispatchTimeout(lease))
-        {
-            Assert.Skip("Storage does not expose a mutable dispatch timeout");
-        }
+        Assert.SkipUnless(TrySetDispatchTimeout(lease), "Storage does not expose a mutable dispatch timeout");
 
         var storage = GetStorage();
         NodeMembership.SetIdentity($"skewed-renewer-{published}-{renew}");
@@ -240,9 +226,7 @@ public abstract partial class DataStorageTestsBase
         else
         {
             message.InlineAttempts++;
-            applied = published
-                ? await skewedStorage.ReservePublishAttemptAsync(message, originalInlineAttempts: 0, AbortToken)
-                : await skewedStorage.ReserveReceiveAttemptAsync(message, originalInlineAttempts: 0, AbortToken);
+            applied = await _ReserveAttemptAsync(skewedStorage, published, message, originalInlineAttempts: 0);
         }
 
         var databaseTimeAfter = await _GetDatabaseUtcNowOrSkipAsync();
@@ -320,9 +304,8 @@ public abstract partial class DataStorageTestsBase
         IDataStorage storage,
         bool published,
         MediumMessage message
-    )
-    {
-        return published
+    ) =>
+        published
             ? await storage.ChangePublishRetryStateAsync(
                 message,
                 StatusName.Succeeded,
@@ -343,7 +326,6 @@ public abstract partial class DataStorageTestsBase
                 message.InlineAttempts,
                 AbortToken
             );
-    }
 
     /// <summary>
     /// A received row no attempt holds has its retry pickup put off by a delay on the store's clock, and falls due
@@ -480,29 +462,24 @@ public abstract partial class DataStorageTestsBase
         bool published,
         MediumMessage message,
         TimeSpan lease
-    )
-    {
-        return published
+    ) =>
+        published
             ? await storage.LeasePublishAsync(message, lease, AbortToken)
             : await storage.LeaseReceiveAsync(message, lease, AbortToken);
-    }
 
     private static async Task<bool> _RenewAsync(
         IDataStorage storage,
         bool published,
         MediumMessage message,
         TimeSpan lease
-    )
-    {
-        return published
+    ) =>
+        published
             ? await storage.RenewPublishLeaseAsync(message, lease, AbortToken)
             : await storage.RenewReceiveLeaseAsync(message, lease, AbortToken);
-    }
 
     /// <summary>Another holder of the same row and lease generation, so a write through it cannot move the original.</summary>
-    private static MediumMessage _CopyLease(MediumMessage message)
-    {
-        return new MediumMessage
+    private static MediumMessage _CopyLease(MediumMessage message) =>
+        new()
         {
             StorageId = message.StorageId,
             Origin = message.Origin,
@@ -513,5 +490,4 @@ public abstract partial class DataStorageTestsBase
             Lease = message.Lease,
             InboxAttemptFence = message.InboxAttemptFence,
         };
-    }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Dapper;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
@@ -20,36 +21,26 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     public async Task should_apply_configured_timeout_to_blocked_history_queries(bool receipts)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        var (storage, schema) = await _InitializeAsync(provider);
         provider.GetRequiredService<IOptions<MessagingOptions>>().Value.CommandTimeout = TimeSpan.FromSeconds(1);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
         await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         var table = receipts ? "messaging_inbox_operation_receipts" : "messaging_inbox_audit";
+
         await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = await blocker.BeginTransactionAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
-            $"""LOCK TABLE "{schema}"."{table}" IN ACCESS EXCLUSIVE MODE;""",
-            blocker,
-            transaction
+        await blocker.ExecuteScalarAsync(
+            _Cmd($"""LOCK TABLE "{schema}"."{table}" IN ACCESS EXCLUSIVE MODE;""", transaction: transaction)
         );
-        await command.ExecuteScalarAsync(AbortToken);
+
         // The cancellation bound makes a missing command timeout fail without waiting for the driver's default.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var act = async () =>
-        {
-            if (receipts)
-            {
-                await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, deadline.Token);
-            }
-            else
-            {
-                await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, deadline.Token);
-            }
-        };
+        var token = deadline.Token;
+        Func<Task> act = receipts
+            ? async () => _ = await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, token)
+            : async () => _ = await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, token);
         await act.Should().ThrowAsync<NpgsqlException>().Where(ex => ex.InnerException is TimeoutException);
     }
 
@@ -59,29 +50,24 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     public async Task should_use_database_history_clock_and_exact_cutoff(int skewDays)
     {
         await using var provider = _CreateProvider(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(skewDays)));
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (storage, schema) = await _InitializeAsync(provider);
         await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var align = new NpgsqlCommand(
-            $"""
+
+        var alignSql = $"""
             UPDATE "{schema}"."messaging_inbox_audit" SET "created_at"=@Audit;
             UPDATE "{schema}"."messaging_inbox_operation_receipts" SET "created_at"=@Receipt;
-            """,
-            connection
+            """;
+        await _ExecuteAsync(
+            alignSql,
+            new { Audit = cutoffs.OperatorAudit, Receipt = cutoffs.OperatorReceipt.AddSeconds(1) }
         );
-        align.Parameters.AddWithValue("@Audit", cutoffs.OperatorAudit);
-        align.Parameters.AddWithValue("@Receipt", cutoffs.OperatorReceipt.AddSeconds(1));
-        await align.ExecuteNonQueryAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
-        align.Parameters["@Receipt"].Value = cutoffs.OperatorReceipt;
-        await align.ExecuteNonQueryAsync(AbortToken);
+
+        await _ExecuteAsync(alignSql, new { Audit = cutoffs.OperatorAudit, Receipt = cutoffs.OperatorReceipt });
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
     }
 
@@ -89,17 +75,13 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     public async Task should_create_history_indexes_and_keep_them_on_reentry()
     {
         await using var provider = _CreateProvider();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (_, schema) = await _InitializeAsync(provider);
         await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var count = new NpgsqlCommand(
+        var count = await _ExecuteScalarAsync<long>(
             "SELECT COUNT(*) FROM pg_indexes WHERE schemaname=@Schema AND indexname IN ('idx_messaging_inbox_receipts_type_created','idx_messaging_inbox_audit_type_created','idx_messaging_inbox_audit_operation');",
-            connection
+            new { Schema = schema }
         );
-        count.Parameters.AddWithValue("@Schema", schema);
-        (await count.ExecuteScalarAsync(AbortToken)).Should().Be(3L);
+        count.Should().Be(3L);
     }
 
     [Theory]
@@ -108,24 +90,24 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     public async Task should_serialize_receipt_deletion_with_operation_replay(bool conflict)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (storage, schema) = await _InitializeAsync(provider);
         var request = _Request(Guid.NewGuid(), StatusName.Succeeded);
         await storage.GetInboxOperationsApi().HoldAsync(request, AbortToken);
         await AgeHistoryAsync(provider, TimeSpan.FromDays(100));
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
+
         await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = await blocker.BeginTransactionAsync(AbortToken);
-        await using var operationLock = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended('headless.messaging.inbox.operation.' || @OperationId::text,0));",
-            blocker,
-            transaction
+        await blocker.ExecuteAsync(
+            _Cmd(
+                "SELECT pg_advisory_xact_lock(hashtextextended('headless.messaging.inbox.operation.' || @OperationId::text,0));",
+                new { request.OperationId },
+                transaction
+            )
         );
-        operationLock.Parameters.AddWithValue("@OperationId", request.OperationId);
-        await operationLock.ExecuteNonQueryAsync(AbortToken);
+
         var deletion = storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken).AsTask();
         var mutation = storage
             .GetInboxOperationsApi()
@@ -133,25 +115,10 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
             .AsTask();
         try
         {
-            await using var observer = new NpgsqlConnection(fixture.ConnectionString);
-            await observer.OpenAsync(AbortToken);
-            await using var waiting = new NpgsqlCommand(
+            var overlapped = await _WaitForBlockedSessionsAsync(
                 "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND @Blocker = ANY(pg_blocking_pids(pid));",
-                observer
+                new { Blocker = blocker.ProcessID }
             );
-            waiting.Parameters.AddWithValue("@Blocker", blocker.ProcessID);
-            var overlapped = false;
-            for (var attempt = 0; attempt < 100; attempt++)
-            {
-                if ((long)(await waiting.ExecuteScalarAsync(AbortToken))! >= 2)
-                {
-                    overlapped = true;
-                    break;
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-            }
-
             overlapped
                 .Should()
                 .BeTrue("receipt deletion and the public operation must both wait on the operation identity lock");
@@ -167,49 +134,38 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
         result
             .Outcome.Should()
             .Be(conflict && result.IsReplay ? InboxOperationOutcome.OperationConflict : InboxOperationOutcome.NotFound);
-        await using var integrity = new NpgsqlCommand(
-            $"""
-            SELECT COUNT(*) FROM "{schema}"."messaging_inbox_audit" a
-            LEFT JOIN "{schema}"."messaging_inbox_operation_receipts" r ON r."operation_id"=a."operation_id"
-            WHERE r."operation_id" IS NULL;
-            """,
-            blocker
+        var (orphanAudits, receiptCount) = await blocker.QuerySingleAsync<(long OrphanAudits, long ReceiptCount)>(
+            _Cmd(
+                $"""
+                SELECT
+                    (SELECT COUNT(*) FROM "{schema}"."messaging_inbox_audit" a
+                     LEFT JOIN "{schema}"."messaging_inbox_operation_receipts" r ON r."operation_id"=a."operation_id"
+                     WHERE r."operation_id" IS NULL) AS "OrphanAudits",
+                    (SELECT COUNT(*) FROM "{schema}"."messaging_inbox_operation_receipts") AS "ReceiptCount";
+                """
+            )
         );
-        (await integrity.ExecuteScalarAsync(AbortToken)).Should().Be(0L);
-        await using var count = new NpgsqlCommand(
-            $"""SELECT COUNT(*) FROM "{schema}"."messaging_inbox_operation_receipts";""",
-            blocker
-        );
-        (await count.ExecuteScalarAsync(AbortToken)).Should().Be(result.IsReplay && !conflict ? 0L : 1L);
+        orphanAudits.Should().Be(0L);
+        receiptCount.Should().Be(result.IsReplay && !conflict ? 0L : 1L);
     }
 
-    protected override async Task AgeHistoryAsync(ServiceProvider provider, TimeSpan age)
-    {
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
+    protected override Task AgeHistoryAsync(ServiceProvider provider, TimeSpan age) =>
+        _ExecuteAsync(
             $"""
-            UPDATE "{schema}"."messaging_inbox_operation_receipts" SET "created_at"="created_at"-@Age;
-            UPDATE "{schema}"."messaging_inbox_audit" SET "created_at"="created_at"-@Age;
+            UPDATE "{_GetSchema(provider)}"."messaging_inbox_operation_receipts" SET "created_at"="created_at"-@Age;
+            UPDATE "{_GetSchema(provider)}"."messaging_inbox_audit" SET "created_at"="created_at"-@Age;
             """,
-            connection
+            new { Age = age }
         );
-        command.Parameters.AddWithValue("@Age", age);
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
 
     protected override async Task ExpireGenerationAsync(ServiceProvider provider, Guid storageId)
     {
         var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
+        var affected = await _ExecuteAsync(
             $"""UPDATE {table} SET "effective_expires_at"=clock_timestamp()-INTERVAL '1 second' WHERE "id"=@Id;""",
-            connection
+            new { Id = storageId }
         );
-        command.Parameters.AddWithValue("@Id", storageId);
-        (await command.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        affected.Should().Be(1);
     }
 
     [Theory]
@@ -219,12 +175,8 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(30));
         await using var provider = _CreateProvider(clock);
-        var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        var (storage, _) = await _InitializeAsync(provider);
+        var message = await _PrepareDeferredOrphanAsync(storage, lane);
         await _LeaseAsync(storage, message);
         var operations = storage.GetInboxOperationsApi();
         var incarnation = message.InboxGeneration!.IncarnationId;
@@ -232,15 +184,12 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
             .Outcome.Should()
             .Be(InboxOperationOutcome.Active);
 
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        var table = tableNames.GetReceivedTableName();
-        await using var expire = new NpgsqlCommand(
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        var affected = await _ExecuteAsync(
             $"""UPDATE {table} SET "lease_expires_at"=clock_timestamp()-INTERVAL '1 second', "next_retry_at"=clock_timestamp()-INTERVAL '1 second' WHERE "id"=@Id;""",
-            connection
+            new { Id = message.StorageId }
         );
-        expire.Parameters.AddWithValue("@Id", message.StorageId);
-        (await expire.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        affected.Should().Be(1);
         clock.AdjustTime(DateTimeOffset.UtcNow.AddDays(-30));
         (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
             .Outcome.Should()
@@ -269,23 +218,20 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     public async Task should_serialize_blocked_recovery_claim_and_orphan_purge(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
-        var table = tableNames.GetReceivedTableName();
+        var (storage, _) = await _InitializeAsync(provider);
+        var message = await _PrepareDeferredOrphanAsync(storage, lane);
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+
         await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = await blocker.BeginTransactionAsync(AbortToken);
-        await using var rowLock = new NpgsqlCommand(
-            $"""SELECT "id" FROM {table} WHERE "id"=@Id FOR UPDATE;""",
-            blocker,
-            transaction
+        await blocker.ExecuteScalarAsync(
+            _Cmd(
+                $"""SELECT "id" FROM {table} WHERE "id"=@Id FOR UPDATE;""",
+                new { Id = message.StorageId },
+                transaction
+            )
         );
-        rowLock.Parameters.AddWithValue("@Id", message.StorageId);
-        await rowLock.ExecuteScalarAsync(AbortToken);
 
         var claim = storage
             .LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), message.InlineAttempts, AbortToken)
@@ -296,25 +242,10 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
             .AsTask();
         try
         {
-            await using var observer = new NpgsqlConnection(fixture.ConnectionString);
-            await observer.OpenAsync(AbortToken);
-            await using var waiting = new NpgsqlCommand(
+            var blocked = await _WaitForBlockedSessionsAsync(
                 "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0 AND POSITION(@Table IN query) > 0;",
-                observer
+                new { Table = table }
             );
-            waiting.Parameters.AddWithValue("@Table", table);
-            var blocked = false;
-            for (var attempt = 0; attempt < 100; attempt++)
-            {
-                if (Convert.ToInt32(await waiting.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) >= 2)
-                {
-                    blocked = true;
-                    break;
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-            }
-
             blocked.Should().BeTrue("both operations must overlap while waiting for the locked generation");
         }
         finally
@@ -331,5 +262,56 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
         setup.Options.MinimumInboxGuarantee = InboxGuarantee.Durable;
         setup.ConfigureStorage(storage => storage.Schema = $"inbox_policy_{Guid.NewGuid():N}");
         setup.UsePostgreSql(fixture.ConnectionString);
+    }
+
+    private static CommandDefinition _Cmd(string sql, object? param = null, NpgsqlTransaction? transaction = null) =>
+        new(sql, param, transaction: transaction, cancellationToken: AbortToken);
+
+    private static string _GetSchema(ServiceProvider provider) =>
+        provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+
+    private static async Task<(IDataStorage Storage, string Schema)> _InitializeAsync(ServiceProvider provider)
+    {
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        return (provider.GetRequiredService<IDataStorage>(), _GetSchema(provider));
+    }
+
+    private static async Task<MediumMessage> _PrepareDeferredOrphanAsync(IDataStorage storage, MessageLane lane)
+    {
+        var message = await _AdmitAsync(storage, lane);
+        await _LeaseAsync(storage, message);
+        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        return message;
+    }
+
+    private async Task<int> _ExecuteAsync(string sql, object? param = null)
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        return await connection.ExecuteAsync(_Cmd(sql, param));
+    }
+
+    private async Task<T?> _ExecuteScalarAsync<T>(string sql, object? param = null)
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        return await connection.ExecuteScalarAsync<T>(_Cmd(sql, param));
+    }
+
+    private async Task<bool> _WaitForBlockedSessionsAsync(string sql, object param)
+    {
+        await using var observer = new NpgsqlConnection(fixture.ConnectionString);
+        await observer.OpenAsync(AbortToken);
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (await observer.ExecuteScalarAsync<long>(_Cmd(sql, param)) >= 2)
+            {
+                return true;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
+        }
+
+        return false;
     }
 }

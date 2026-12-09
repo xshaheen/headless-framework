@@ -34,7 +34,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
 
     public AmazonSqsRawPayloadTests()
     {
-        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        _logger.IsEnabled(default).ReturnsForAnyArgs(true);
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         await using var client = await _SubscribeQueueAsync(_RawName, queueUrl);
 
         // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, queueUrl, _Message());
 
         // then
         _received.Should().ContainSingle();
@@ -70,8 +70,8 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         await using var client = await _SubscribeQueueAsync(_RawName, queueUrl);
 
         // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1"));
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-2"));
+        await _ConsumeAsync(client, queueUrl, _Message());
+        await _ConsumeAsync(client, queueUrl, _Message(receiptHandle: "receipt-2"));
 
         // then
         _received.Should().HaveCount(2);
@@ -85,12 +85,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         var queueUrl = _QueueUrl(_RawName);
         await using var client = await _SubscribeQueueAsync(_RawName, queueUrl);
         var message = _Message(
-            "sqs-message-1",
-            "receipt-1",
-            new Dictionary<string, SqsAttribute>(StringComparer.Ordinal)
-            {
-                ["traceparent"] = new() { DataType = "String", StringValue = "00-abc-def-01" },
-            }
+            attributes: new(StringComparer.Ordinal) { ["traceparent"] = _StringAttr("00-abc-def-01") }
         );
 
         // when
@@ -102,69 +97,41 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         _received[0].Headers[Headers.MessageName].Should().Be(_RawName);
     }
 
-    [Fact]
-    public async Task should_keep_the_header_bag_rules_when_a_raw_message_carries_the_bag()
-    {
-        // given: a bag beside another attribute is a broken Headless envelope, not a foreign message
-        var queueUrl = _QueueUrl(_RawName);
-        await using var client = await _SubscribeQueueAsync(_RawName, queueUrl);
-        var attributes = _HeaderBag((Headers.MessageId, "id-1"), (Headers.MessageName, _RawName));
-        attributes["extra"] = new() { DataType = "String", StringValue = "value" };
-
-        // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1", attributes));
-
-        // then
-        _received.Should().BeEmpty();
-        await _AssertDeletedAsync(queueUrl, "receipt-1");
-    }
-
-    [Fact]
-    public async Task should_delete_a_headerless_message_when_its_queue_belongs_to_a_strict_contract()
+    [Theory]
+    [InlineData(_RawName, null, _RawName, true, null)]
+    [InlineData(_StrictName, null, null, false, 4200)]
+    [InlineData(_RawName, null, _StrictName, false, 4202)]
+    [InlineData(_RawName, "https://sqs.local/000000000000/some-other-queue", null, false, null)]
+    public async Task should_delete_malformed_or_unroutable_queue_message(
+        string contractName,
+        string? queueUrlOverride,
+        string? headerMessageName,
+        bool extraAttribute,
+        int? expectedEventId
+    )
     {
         // given
-        var queueUrl = _QueueUrl(_StrictName);
-        await using var client = await _SubscribeQueueAsync(_StrictName, queueUrl);
+        var queueUrl = queueUrlOverride ?? _QueueUrl(contractName);
+        await using var client = await _SubscribeQueueAsync(contractName, queueUrl);
+        var attributes = headerMessageName is not null
+            ? _HeaderBag((Headers.MessageId, "id-1"), (Headers.MessageName, headerMessageName))
+            : null;
+        if (extraAttribute)
+        {
+            attributes!["extra"] = _StringAttr("value");
+        }
 
         // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, queueUrl, _Message(attributes: attributes));
 
         // then
         _received.Should().BeEmpty();
-        _AssertLogged(4200);
+        if (expectedEventId is { } eventId)
+        {
+            _AssertLogged(eventId);
+        }
+
         await _AssertDeletedAsync(queueUrl, "receipt-1");
-    }
-
-    [Fact]
-    public async Task should_delete_a_raw_route_message_when_its_header_names_another_contract()
-    {
-        // given
-        var queueUrl = _QueueUrl(_RawName);
-        await using var client = await _SubscribeQueueAsync(_RawName, queueUrl);
-        var attributes = _HeaderBag((Headers.MessageId, "id-1"), (Headers.MessageName, _StrictName));
-
-        // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1", attributes));
-
-        // then
-        _received.Should().BeEmpty();
-        _AssertLogged(4202);
-        await _AssertDeletedAsync(queueUrl, "receipt-1");
-    }
-
-    [Fact]
-    public async Task should_not_name_a_contract_when_the_polled_queue_is_not_the_contracts_queue()
-    {
-        // given: a caller subscribed the raw contract's client to some other queue
-        const string otherQueueUrl = "https://sqs.local/000000000000/some-other-queue";
-        await using var client = await _SubscribeQueueAsync(_RawName, otherQueueUrl);
-
-        // when
-        await _ConsumeAsync(client, otherQueueUrl, _Message("sqs-message-1", "receipt-1"));
-
-        // then
-        _received.Should().BeEmpty();
-        await _AssertDeletedAsync(otherQueueUrl, "receipt-1");
     }
 
     [Fact]
@@ -175,7 +142,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         await client.SubscribeAsync([_RawName], AbortToken);
 
         // when
-        await _ConsumeAsync(client, _BusQueueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, _BusQueueUrl, _Message());
 
         // then
         _received.Should().ContainSingle();
@@ -188,20 +155,20 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
     {
         // given
         await using var client = _CreateClient(MessageLane.Bus, _Identity);
+        Func<Task>[] actions =
+        [
+            async () => await client.FetchMessageNamesAsync([_RawName, _StrictName], AbortToken),
+            async () => await client.SubscribeAsync([_StrictName, _RawName], AbortToken),
+        ];
 
-        // when
-        var fetch = async () => await client.FetchMessageNamesAsync([_RawName, _StrictName], AbortToken);
-        var subscribe = async () => await client.SubscribeAsync([_StrictName, _RawName], AbortToken);
-
-        // then
-        await fetch
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*'{_Identity}'*'{_RawName}'*'{_StrictName}'*");
-        await subscribe
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*'{_Identity}'*'{_RawName}'*'{_StrictName}'*");
+        // when & then
+        foreach (var action in actions)
+        {
+            await action
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage($"*'{_Identity}'*'{_RawName}'*'{_StrictName}'*");
+        }
     }
 
     [Fact]
@@ -213,7 +180,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         var attributes = _HeaderBag((Headers.MessageId, "id-1"), (Headers.MessageName, _StrictName));
 
         // when
-        await _ConsumeAsync(client, _BusQueueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, _BusQueueUrl, _Message());
         await _ConsumeAsync(client, _BusQueueUrl, _Message("sqs-message-2", "receipt-2", attributes));
 
         // then
@@ -238,7 +205,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         );
 
         // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, queueUrl, _Message());
 
         // then
         _received.Should().ContainSingle();
@@ -258,7 +225,7 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         );
 
         // when
-        await _ConsumeAsync(client, queueUrl, _Message("sqs-message-1", "receipt-1"));
+        await _ConsumeAsync(client, queueUrl, _Message());
 
         // then
         _received.Should().BeEmpty();
@@ -281,16 +248,14 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         ReceiveMessageRequest? request = null;
         _sqs.ReceiveMessageAsync(Arg.Do<ReceiveMessageRequest>(r => request = r), Arg.Any<CancellationToken>())
             .Returns(new ReceiveMessageResponse { Messages = [] });
-        var receive = typeof(AmazonSqsConsumerClient).GetMethod(
-            "_ReceiveMessagesAsync",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
-            binder: null,
-            [typeof(string), typeof(CancellationToken)],
-            modifiers: null
-        )!;
 
         // when
-        await (Task)receive.Invoke(client, ["https://sqs.local/queue", AbortToken])!;
+        await _InvokeNonPublicAsync(
+            client,
+            "_ReceiveMessagesAsync",
+            [typeof(string), typeof(CancellationToken)],
+            ["https://sqs.local/queue", AbortToken]
+        );
 
         // then
         request.Should().NotBeNull();
@@ -298,28 +263,25 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         request.MessageAttributeNames.Should().Contain("All");
     }
 
-    [Fact]
-    public void should_derive_the_position_id_and_send_time_from_the_sqs_message()
+    [Theory]
+    [InlineData("sqs-message-1", "sqs:sqs-message-1", true)]
+    [InlineData(null, null, false)]
+    public void should_derive_native_facts_from_sqs_message(
+        string? messageId,
+        string? expectedPositionId,
+        bool hasSentTimestamp
+    )
     {
+        // given
+        var message = messageId is not null ? _Message(messageId) : new SqsMessage { ReceiptHandle = "receipt-1" };
+
         // when
-        var facts = AmazonSqsConsumerClient.ReadNativeFacts(_Message("sqs-message-1", "receipt-1"));
+        var facts = AmazonSqsConsumerClient.ReadNativeFacts(message);
 
         // then: SQS has no producer-set message id field
         facts.ProducerMessageId.Should().BeNull();
-        facts.PositionId.Should().Be("sqs:sqs-message-1");
-        facts.StoredAt.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(_SentTimestamp));
-    }
-
-    [Fact]
-    public void should_derive_no_identity_when_the_sqs_message_has_no_message_id()
-    {
-        // when
-        var facts = AmazonSqsConsumerClient.ReadNativeFacts(new SqsMessage { ReceiptHandle = "receipt-1" });
-
-        // then
-        facts.ProducerMessageId.Should().BeNull();
-        facts.PositionId.Should().BeNull();
-        facts.StoredAt.Should().BeNull();
+        facts.PositionId.Should().Be(expectedPositionId);
+        facts.StoredAt.Should().Be(hasSentTimestamp ? DateTimeOffset.FromUnixTimeMilliseconds(_SentTimestamp) : null);
     }
 
     private async Task<AmazonSqsConsumerClient> _SubscribeQueueAsync(
@@ -349,22 +311,21 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         };
         configure?.Invoke(options);
 
-        var services = new ServiceCollection();
-        services.AddSingleton(
-            new TransportEnvelopeGate([
-                _Route(_RawName, "2", lane, raw: true),
-                _Route(_StrictName, "1", lane),
-                _Route("orders.shipped", "1", lane),
-            ])
-        );
-
         var client = new AmazonSqsConsumerClient(
             subscriptionName,
             1,
             Options.Create(options),
             _logger,
             lane,
-            serviceProvider: services.BuildServiceProvider()
+            serviceProvider: new ServiceCollection()
+                .AddSingleton(
+                    new TransportEnvelopeGate([
+                        _Route(_RawName, "2", lane, raw: true),
+                        _Route(_StrictName, "1", lane),
+                        _Route("orders.shipped", "1", lane),
+                    ])
+                )
+                .BuildServiceProvider()
         );
         _SetField(client, "_sqsClient", _sqs);
         _SetField(client, "_queueUrl", _BusQueueUrl);
@@ -380,33 +341,43 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
         return client;
     }
 
-    private static Task _ConsumeAsync(AmazonSqsConsumerClient client, string queueUrl, SqsMessage message)
-    {
-        var consume = typeof(AmazonSqsConsumerClient).GetMethod(
+    private static Task _ConsumeAsync(AmazonSqsConsumerClient client, string queueUrl, SqsMessage message) =>
+        _InvokeNonPublicAsync(
+            client,
             "_ConsumeAsync",
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
-            binder: null,
             [typeof(InflightSqsMessage), typeof(SqsMessage)],
-            modifiers: null
-        )!;
+            [new InflightSqsMessage(queueUrl, message.ReceiptHandle), message]
+        );
 
-        return (Task)consume.Invoke(client, [new InflightSqsMessage(queueUrl, message.ReceiptHandle), message])!;
-    }
+    private static Task _InvokeNonPublicAsync(
+        AmazonSqsConsumerClient client,
+        string methodName,
+        Type[] parameterTypes,
+        object?[] args
+    ) =>
+        (Task)
+            typeof(AmazonSqsConsumerClient)
+                .GetMethod(
+                    methodName,
+                    BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                    binder: null,
+                    parameterTypes,
+                    modifiers: null
+                )!
+                .Invoke(client, args)!;
 
-    private static void _SetField(AmazonSqsConsumerClient client, string name, object value)
-    {
+    private static void _SetField(AmazonSqsConsumerClient client, string name, object value) =>
         typeof(AmazonSqsConsumerClient)
             .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .SetValue(client, value);
-    }
 
     private static string _QueueUrl(string messageName) =>
         "https://sqs.local/000000000000/"
         + AwsPhysicalAddress.QueueDestination("", messageName).NormalizeForSqsQueueName();
 
     private static SqsMessage _Message(
-        string messageId,
-        string receiptHandle,
+        string messageId = "sqs-message-1",
+        string receiptHandle = "receipt-1",
         Dictionary<string, SqsAttribute>? attributes = null
     ) =>
         new()
@@ -421,37 +392,29 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
             },
         };
 
+    private static SqsAttribute _StringAttr(string value) => new() { DataType = "String", StringValue = value };
+
     private static Dictionary<string, SqsAttribute> _HeaderBag(params (string Name, string? Value)[] headers) =>
         new(StringComparer.Ordinal)
         {
-            [SqsHeaderCodec.AttributeName] = new()
-            {
-                DataType = "String",
-                StringValue = JsonSerializer.Serialize(
-                    headers.ToDictionary(h => h.Name, h => h.Value, StringComparer.Ordinal)
-                ),
-            },
+            [SqsHeaderCodec.AttributeName] = _StringAttr(
+                JsonSerializer.Serialize(headers.ToDictionary(h => h.Name, h => h.Value, StringComparer.Ordinal))
+            ),
         };
 
-    private async Task _AssertDeletedAsync(string queueUrl, string receiptHandle)
-    {
-        await _sqs.Received(1).DeleteMessageAsync(queueUrl, receiptHandle, Arg.Any<CancellationToken>());
-    }
+    private Task _AssertDeletedAsync(string queueUrl, string receiptHandle) =>
+        _sqs.Received(1).DeleteMessageAsync(queueUrl, receiptHandle, Arg.Any<CancellationToken>());
 
-    private async Task _AssertNotDeletedAsync(string queueUrl, string receiptHandle)
-    {
-        await _sqs.DidNotReceive().DeleteMessageAsync(queueUrl, receiptHandle, Arg.Any<CancellationToken>());
-    }
+    private Task _AssertNotDeletedAsync(string queueUrl, string receiptHandle) =>
+        _sqs.DidNotReceive().DeleteMessageAsync(queueUrl, receiptHandle, Arg.Any<CancellationToken>());
 
-    private void _AssertLogged(int eventId)
-    {
-        var eventIds = _logger
+    private void _AssertLogged(int eventId) =>
+        _logger
             .ReceivedCalls()
             .Where(call => string.Equals(call.GetMethodInfo().Name, nameof(ILogger.Log), StringComparison.Ordinal))
-            .Select(call => ((EventId)call.GetArguments()[1]!).Id);
-
-        eventIds.Should().Contain(eventId);
-    }
+            .Select(call => ((EventId)call.GetArguments()[1]!).Id)
+            .Should()
+            .Contain(eventId);
 
     private static MessageMetadata _Route(string name, string version, MessageLane lane, bool raw = false) =>
         new(

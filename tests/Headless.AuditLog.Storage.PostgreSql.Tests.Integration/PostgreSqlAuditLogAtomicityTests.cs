@@ -2,7 +2,6 @@
 
 using System.Data.Common;
 using Headless.AuditLog;
-using Headless.Hosting;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,185 +16,19 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
 {
     private const string _Schema = "audit_log_pg_atomicity";
 
-    [Fact]
-    public async Task should_enroll_in_ambient_transaction_and_rollback_audit_row_atomically()
+    [Theory]
+    [InlineData(MissingTransactionStrategy.Continue, false, 0)]
+    [InlineData(MissingTransactionStrategy.Continue, true, 1)]
+    [InlineData(MissingTransactionStrategy.Throw, false, 0)]
+    public async Task should_enroll_in_ambient_transaction_and_match_its_outcome(
+        MissingTransactionStrategy strategy,
+        bool commit,
+        long expectedRows
+    )
     {
-        // given — host with a custom ambient accessor that hands the store our test-owned connection
-        await _DropSchemaAsync();
+        // given — custom ambient accessor hands the store our test-owned connection and transaction
         var accessor = new TestAmbientAccessor();
-        using var host = _CreateHost(accessor);
-        await host.StartAsync(AbortToken);
-
-        await using var sharedConnection = new NpgsqlConnection(fixture.ConnectionString);
-        await sharedConnection.OpenAsync(AbortToken);
-        await using var sharedTransaction = await sharedConnection.BeginTransactionAsync(AbortToken);
-
-        accessor.Connection = sharedConnection;
-        accessor.Transaction = sharedTransaction;
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when — store writes through the shared connection, then we roll back without committing
-        await store.SaveAsync([_NewEntry(action: "atomicity.rollback")], savingContext: new object(), AbortToken);
-        await sharedTransaction.RollbackAsync(AbortToken);
-
-        // then — the row is gone (proof of true transactional enrollment)
-        var rowCount = await _CountRowsByActionAsync("atomicity.rollback");
-        rowCount.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_enroll_in_ambient_transaction_and_commit_audit_row_atomically()
-    {
-        // given
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor();
-        using var host = _CreateHost(accessor);
-        await host.StartAsync(AbortToken);
-
-        await using var sharedConnection = new NpgsqlConnection(fixture.ConnectionString);
-        await sharedConnection.OpenAsync(AbortToken);
-        await using var sharedTransaction = await sharedConnection.BeginTransactionAsync(AbortToken);
-
-        accessor.Connection = sharedConnection;
-        accessor.Transaction = sharedTransaction;
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when
-        await store.SaveAsync([_NewEntry(action: "atomicity.commit")], savingContext: new object(), AbortToken);
-        await sharedTransaction.CommitAsync(AbortToken);
-
-        // then
-        var rowCount = await _CountRowsByActionAsync("atomicity.commit");
-        rowCount.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_fall_back_to_own_connection_when_accessor_returns_null()
-    {
-        // given — accessor returns nulls so the store opens its own connection
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor { Connection = null, Transaction = null };
-        using var host = _CreateHost(accessor);
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when — no enrollment available, store writes on its own connection and commits
-        await store.SaveAsync([_NewEntry(action: "atomicity.standalone")], savingContext: new object(), AbortToken);
-
-        // then
-        var rowCount = await _CountRowsByActionAsync("atomicity.standalone");
-        rowCount.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_fall_back_to_own_connection_when_accessor_returns_non_npgsql_connection()
-    {
-        // given — accessor returns a non-Npgsql connection AND non-Npgsql transaction (simulating
-        // the consumer's DbContext using a different driver). Both must be non-null to reach the
-        // store's runtime type check; a null transaction short-circuits before the mismatch branch
-        // and exercises the standalone path instead of what this test is meant to cover.
-        await _DropSchemaAsync();
-        var fakeConnection = new NonNpgsqlConnectionStub();
-        var fakeTransaction = new NonNpgsqlTransactionStub(fakeConnection);
-        var accessor = new TestAmbientAccessor { Connection = fakeConnection, Transaction = fakeTransaction };
-        using var host = _CreateHost(accessor);
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when — store sees a mismatched connection type, warns, and falls back to its own connection
-        await store.SaveAsync(
-            [_NewEntry(action: "atomicity.mismatch_fallback")],
-            savingContext: new object(),
-            AbortToken
-        );
-
-        // then — the row is persisted via the fallback path (committed on the store's own connection)
-        var rowCount = await _CountRowsByActionAsync("atomicity.mismatch_fallback");
-        rowCount.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_throw_and_write_nothing_when_strategy_is_throw_and_accessor_returns_null()
-    {
-        // given
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor { Connection = null, Transaction = null };
-        using var host = _CreateHost(accessor, MissingTransactionStrategy.Throw);
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when
-        var act = () =>
-            store.SaveAsync([_NewEntry(action: "atomicity.strict_missing")], savingContext: new object(), AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*has no active transaction*");
-        (await _CountRowsByActionAsync("atomicity.strict_missing")).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_throw_on_the_sync_path_when_strategy_is_throw_and_accessor_returns_null()
-    {
-        // given
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor { Connection = null, Transaction = null };
-        using var host = _CreateHost(accessor, MissingTransactionStrategy.Throw);
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when
-        var act = () => store.Save([_NewEntry(action: "atomicity.strict_sync")], savingContext: new object());
-
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*has no active transaction*");
-        (await _CountRowsByActionAsync("atomicity.strict_sync")).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_throw_and_write_nothing_when_strategy_is_throw_and_driver_differs()
-    {
-        // given
-        await _DropSchemaAsync();
-        var fakeConnection = new NonNpgsqlConnectionStub();
-        var fakeTransaction = new NonNpgsqlTransactionStub(fakeConnection);
-        var accessor = new TestAmbientAccessor { Connection = fakeConnection, Transaction = fakeTransaction };
-        using var host = _CreateHost(accessor, MissingTransactionStrategy.Throw);
-        await host.StartAsync(AbortToken);
-
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        // when
-        var act = () =>
-            store.SaveAsync([_NewEntry(action: "atomicity.strict_mismatch")], savingContext: new object(), AbortToken);
-
-        // then
-        await act.Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*{nameof(NonNpgsqlConnectionStub)}*not NpgsqlConnection*");
-        (await _CountRowsByActionAsync("atomicity.strict_mismatch")).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_enroll_when_strategy_is_throw_and_rollback_removes_the_audit_row()
-    {
-        // given
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor();
-        using var host = _CreateHost(accessor, MissingTransactionStrategy.Throw);
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync(accessor, strategy);
 
         await using var sharedConnection = new NpgsqlConnection(fixture.ConnectionString);
         await sharedConnection.OpenAsync(AbortToken);
@@ -205,37 +38,95 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
 
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
+        var action = $"atomicity.{strategy}.{commit}";
 
         // when
-        await store.SaveAsync(
-            [_NewEntry(action: "atomicity.strict_rollback")],
-            savingContext: new object(),
-            AbortToken
-        );
-        await sharedTransaction.RollbackAsync(AbortToken);
+        await store.SaveAsync([_NewEntry(action)], savingContext: new object(), AbortToken);
+
+        if (commit)
+        {
+            await sharedTransaction.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await sharedTransaction.RollbackAsync(AbortToken);
+        }
 
         // then
-        (await _CountRowsByActionAsync("atomicity.strict_rollback"))
+        (await _CountRowsByActionAsync(action))
             .Should()
-            .Be(0);
+            .Be(expectedRows);
+    }
+
+    [Theory]
+    [InlineData(false, "atomicity.standalone")]
+    [InlineData(true, "atomicity.mismatch_fallback")]
+    public async Task should_fall_back_to_own_connection_when_ambient_transaction_cannot_be_enrolled(
+        bool mismatchedDriver,
+        string action
+    )
+    {
+        // given — both connection and transaction are non-null stubs in the mismatch case to reach the driver type check
+        var accessor = _CreateUnavailableAccessor(mismatchedDriver);
+        using var host = await _StartHostAsync(accessor);
+        await using var scope = host.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
+
+        // when
+        await store.SaveAsync([_NewEntry(action)], savingContext: new object(), AbortToken);
+
+        // then
+        (await _CountRowsByActionAsync(action))
+            .Should()
+            .Be(1);
+    }
+
+    [Theory]
+    [InlineData(false, false, "atomicity.strict_missing", "*has no active transaction*")]
+    [InlineData(false, true, "atomicity.strict_sync", "*has no active transaction*")]
+    [InlineData(true, false, "atomicity.strict_mismatch", $"*{nameof(NonNpgsqlConnectionStub)}*not NpgsqlConnection*")]
+    public async Task should_throw_and_write_nothing_when_strategy_is_throw_and_enrollment_is_unavailable(
+        bool mismatchedDriver,
+        bool synchronous,
+        string action,
+        string expectedMessage
+    )
+    {
+        // given
+        var accessor = _CreateUnavailableAccessor(mismatchedDriver);
+        using var host = await _StartHostAsync(accessor, MissingTransactionStrategy.Throw);
+        await using var scope = host.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
+
+        // when / then
+        if (synchronous)
+        {
+            var act = () => store.Save([_NewEntry(action)], savingContext: new object());
+            act.Should().Throw<InvalidOperationException>().WithMessage(expectedMessage);
+        }
+        else
+        {
+            var act = () => store.SaveAsync([_NewEntry(action)], savingContext: new object(), AbortToken);
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage(expectedMessage);
+        }
+
+        (await _CountRowsByActionAsync(action)).Should().Be(0);
     }
 
     [Fact]
     public async Task should_warn_once_per_context_type_when_strategy_is_continue_and_no_transaction()
     {
         // given — a context type no other test uses, because the warning is deduplicated process-wide
-        await _DropSchemaAsync();
-        var accessor = new TestAmbientAccessor { Connection = null, Transaction = null };
+        var accessor = new TestAmbientAccessor();
         using var logs = new RecordingLoggerProvider(minLevel: LogLevel.Warning);
-        using var host = _CreateHost(accessor, MissingTransactionStrategy.Continue, logs);
-        await host.StartAsync(AbortToken);
+        using var host = await _StartHostAsync(accessor, MissingTransactionStrategy.Continue, logs);
 
         await using var scope = host.Services.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
 
         // when
-        await store.SaveAsync([_NewEntry(action: "atomicity.warn_once")], new WarnOnceSavingContext(), AbortToken);
-        await store.SaveAsync([_NewEntry(action: "atomicity.warn_once")], new WarnOnceSavingContext(), AbortToken);
+        await store.SaveAsync([_NewEntry("atomicity.warn_once")], new WarnOnceSavingContext(), AbortToken);
+        await store.SaveAsync([_NewEntry("atomicity.warn_once")], new WarnOnceSavingContext(), AbortToken);
 
         // then
         (await _CountRowsByActionAsync("atomicity.warn_once"))
@@ -253,15 +144,11 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
     public async Task should_fail_startup_when_strategy_is_throw_and_no_accessor_is_registered()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureOptions(options => options.MissingTransactionStrategy = MissingTransactionStrategy.Throw);
-            setup.ConfigureStorage(options => options.Schema = _Schema);
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        using var host = builder.Build();
+        using var host = PostgreSqlTestDatabase.CreateHost(
+            fixture.ConnectionString,
+            _Schema,
+            configureOptions: options => options.MissingTransactionStrategy = MissingTransactionStrategy.Throw
+        );
 
         // when
         var act = () => host.StartAsync(AbortToken);
@@ -274,30 +161,43 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
             .And.Contain(nameof(AuditLogOptions.MissingTransactionStrategy));
     }
 
-    private IHost _CreateHost(
+    private Task<IHost> _StartHostAsync(
         IAmbientDbTransactionAccessor accessor,
         MissingTransactionStrategy strategy = MissingTransactionStrategy.Continue,
         ILoggerProvider? loggerProvider = null
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        return PostgreSqlTestDatabase.StartHostAsync(
+            fixture.ConnectionString,
+            _Schema,
+            configureOptions: options => options.MissingTransactionStrategy = strategy,
+            configureBuilder: builder =>
+            {
+                if (loggerProvider is not null)
+                {
+                    builder.Logging.AddProvider(loggerProvider);
+                }
 
-        if (loggerProvider is not null)
+                // Override the default null/missing accessor with the test-owned one so the store can enroll.
+                builder.Services.AddSingleton(accessor);
+            },
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static TestAmbientAccessor _CreateUnavailableAccessor(bool mismatchedDriver)
+    {
+        if (!mismatchedDriver)
         {
-            builder.Logging.AddProvider(loggerProvider);
+            return new TestAmbientAccessor();
         }
 
-        builder.Services.AddHeadlessAuditLog(setup =>
+        var fakeConnection = new NonNpgsqlConnectionStub();
+        return new TestAmbientAccessor
         {
-            setup.ConfigureOptions(options => options.MissingTransactionStrategy = strategy);
-            setup.ConfigureStorage(options => options.Schema = _Schema);
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-        // Override the default null/missing accessor with the test-owned one so the store can enroll.
-        builder.Services.AddSingleton(accessor);
-
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        return builder.Build();
+            Connection = fakeConnection,
+            Transaction = new NonNpgsqlTransactionStub(fakeConnection),
+        };
     }
 
     private static AuditLogEntryData _NewEntry(string action)
@@ -316,26 +216,9 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         };
     }
 
-    private async Task _DropSchemaAsync()
+    private Task<long> _CountRowsByActionAsync(string action)
     {
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand($"""DROP SCHEMA IF EXISTS "{_Schema}" CASCADE;""", connection);
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
-
-    private async Task<long> _CountRowsByActionAsync(string action)
-    {
-        // Open a fresh connection so we observe only committed rows (READ COMMITTED isolation).
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new NpgsqlCommand(
-            $"""SELECT COUNT(*) FROM "{_Schema}"."audit_log_entries" WHERE "action" = @action;""",
-            connection
-        );
-        command.Parameters.AddWithValue(nameof(action), action);
-
-        return (long)(await command.ExecuteScalarAsync(AbortToken))!;
+        return PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, "action", action, AbortToken);
     }
 
     private sealed class WarnOnceSavingContext;
@@ -345,15 +228,11 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         public DbConnection? Connection { get; set; }
         public DbTransaction? Transaction { get; set; }
 
-        public (DbConnection? Connection, DbTransaction? Transaction) TryResolve(object savingContext)
-        {
-            return (Connection, Transaction);
-        }
+        public (DbConnection? Connection, DbTransaction? Transaction) TryResolve(object savingContext) =>
+            (Connection, Transaction);
     }
 
-    // Minimal DbConnection stub used only to exercise the provider-mismatch fallback path.
-    // The store inspects the runtime type, sees this is not NpgsqlConnection, logs a warning,
-    // and falls back to opening its own connection — none of these abstract members ever execute.
+    // Minimal DbConnection/DbTransaction stubs used only to exercise the provider-mismatch path.
     private sealed class NonNpgsqlConnectionStub : DbConnection
     {
         [AllowNull]
@@ -364,45 +243,25 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         public override string ServerVersion => string.Empty;
         public override System.Data.ConnectionState State => System.Data.ConnectionState.Closed;
 
-        public override void ChangeDatabase(string databaseName)
-        {
-            throw new NotSupportedException();
-        }
+        public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
 
         public override void Close() { }
 
-        public override void Open()
-        {
-            throw new NotSupportedException();
-        }
+        public override void Open() => throw new NotSupportedException();
 
-        protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel il)
-        {
+        protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel il) =>
             throw new NotSupportedException();
-        }
 
-        protected override DbCommand CreateDbCommand()
-        {
-            throw new NotSupportedException();
-        }
+        protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
-    // Companion stub paired with NonNpgsqlConnectionStub so accessor returns a (non-null, non-null)
-    // pair — both wrong type — and the store's runtime type check actually executes. The store
-    // never invokes Commit/Rollback on this since it falls back to its own connection on mismatch.
     private sealed class NonNpgsqlTransactionStub(DbConnection connection) : DbTransaction
     {
         public override System.Data.IsolationLevel IsolationLevel => System.Data.IsolationLevel.Unspecified;
         protected override DbConnection? DbConnection { get; } = connection;
 
-        public override void Commit()
-        {
-            throw new NotSupportedException();
-        }
+        public override void Commit() => throw new NotSupportedException();
 
-        public override void Rollback()
-        {
-            throw new NotSupportedException();
-        }
+        public override void Rollback() => throw new NotSupportedException();
     }
 }

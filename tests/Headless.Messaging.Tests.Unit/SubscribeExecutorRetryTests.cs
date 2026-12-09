@@ -24,396 +24,127 @@ public sealed class SubscribeExecutorRetryTests : TestBase
 {
     private static readonly IServiceProvider _EmptyScope = new ServiceCollection().BuildServiceProvider();
 
-    private static MediumMessage _CreateMediumMessage()
-    {
-        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            [Headers.MessageId] = Guid.NewGuid().ToString(),
-            [Headers.MessageName] = "test.messageName",
-            [Headers.ConsumerIdentity] = CancellationExecutorTestConsumer.Identity,
-        };
+    private static readonly Task<ConsumerExecutedResult> _OkResult = Task.FromResult(
+        new ConsumerExecutedResult(null, null, "id", null, null)
+    );
 
-        return new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Origin = new Message(headers, "{}"),
-            Content = "{}",
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-        };
-    }
-
-    private static ConsumerExecutorDescriptor _CreateDescriptor(FailurePolicyDefinition? failurePolicy = null)
-    {
-        return new ConsumerExecutorDescriptor
-        {
-            FailurePolicy = failurePolicy ?? MessagingOptions.FrameworkDefaultFailurePolicy,
-            Lane = MessageLane.Bus,
-            ConsumerType = typeof(CancellationExecutorTestConsumer),
-            MessageType = typeof(CancellationExecutorTestMessage),
-            MessageBinding = ConsumeMessageBinding.For<CancellationExecutorTestMessage>(),
-            MessageName = "test.messageName",
-            SubscriptionName = "test-group",
-            ConsumerIdentity = CancellationExecutorTestConsumer.Identity,
-            MessageContractVersion = "1",
-        };
-    }
-
-    private static SubscribeExecutor _CreateExecutor(
-        ISubscribeInvoker invoker,
-        IDataStorage storage,
-        MessagingOptions options,
-        ICircuitBreakerStateManager? circuitBreaker = null,
-        TimeProvider? timeProvider = null,
-        IMessageStateObserver? stateObserver = null,
-        ILogTextMasker? masker = null
+    [Theory]
+    [InlineData(true, MessageContentWrite.Preserve)]
+    [InlineData(false, MessageContentWrite.Refresh)]
+    public async Task should_refresh_stored_content_only_when_execution_instance_changes(
+        bool sameHost,
+        MessageContentWrite expectedWrite
     )
     {
-        storage
-            .LeaseReceiveAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .LeaseReceiveAndReserveAttemptAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ReserveReceiveAttemptAsync(Arg.Any<MediumMessage>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ChangeReceiveRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<CancellationExecutorTestMessage>("test.messageName")
-        );
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.AddConsumer<CancellationExecutorTestConsumer>();
-            setup.UseInMemory();
-            setup.UseProcessLocalInMemoryStorage();
-        });
-
-        if (stateObserver is not null)
-        {
-            services.AddSingleton(stateObserver);
-        }
-
-        var provider = services.BuildServiceProvider();
-        var logger = provider.GetRequiredService<ILogger<SubscribeExecutor>>();
-
-        return new SubscribeExecutor(
-            provider,
-            storage,
-            invoker,
-            timeProvider ?? TimeProvider.System,
-            logger,
-            Options.Create(options),
-            circuitBreaker,
-            masker is null ? null : new MessagingTelemetry([], masker: masker)
-        );
-    }
-
-    [Fact]
-    public async Task success_of_an_envelope_already_naming_this_host_leaves_the_stored_content_alone()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
+        await using var harness = new SubscribeExecutorHarness();
         var message = _CreateMediumMessage();
-        message.Origin.Headers[Headers.ExecutionInstanceId] = HostIdentity.GetInstanceHostname();
+        message.Origin.Headers[Headers.ExecutionInstanceId] = sameHost
+            ? HostIdentity.GetInstanceHostname()
+            : "previous-host";
 
-        // when
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
+        var result = await harness.ExecuteAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await storage
-            .Received(1)
-            .ChangeReceiveRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                MessageContentWrite.Preserve,
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_tell_state_observers_about_a_success_write_that_landed()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var observer = Substitute.For<IMessageStateObserver>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
-        var message = _CreateMediumMessage();
-
-        // when
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
-
-        // then
-        observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
-    }
-
-    [Fact]
-    public async Task should_tell_state_observers_after_transactional_inbox_commit_and_not_before()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var observer = Substitute.For<IMessageStateObserver>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-
-        var observedBeforeCommit = false;
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(async call =>
-            {
-                await call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(
-                        Substitute.For<IUnitOfWork>(),
-                        call.ArgAt<CancellationToken>(2)
-                    )
-                    .ConfigureAwait(false);
-                observedBeforeCommit = observer.ReceivedCalls().Any();
-            });
-
-        await using var dispatchServices = new ServiceCollection()
-            .AddScoped<IInboxTransactionRunner>(_ => runner)
-            .BuildServiceProvider();
-
-        // when
-        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
-
-        // then
-        result.Succeeded.Should().BeTrue();
-        observedBeforeCommit.Should().BeFalse();
-        observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
-    }
-
-    [Fact]
-    public async Task should_not_tell_state_observers_when_transactional_inbox_commit_fails()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var observer = Substitute.For<IMessageStateObserver>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ =>
-                throw new UncommittedInboxCommitException(message.StorageId, new InvalidOperationException("boom"))
-            );
-
-        await using var dispatchServices = new ServiceCollection()
-            .AddScoped<IInboxTransactionRunner>(_ => runner)
-            .BuildServiceProvider();
-
-        // when
-        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
-
-        // then
-        result.Succeeded.Should().BeFalse();
-        observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
-    }
-
-    [Fact]
-    public async Task should_not_tell_state_observers_about_a_success_write_the_store_refused()
-    {
-        // given: the row is already terminal, so the fenced write changes nothing
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var observer = Substitute.For<IMessageStateObserver>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), stateObserver: observer);
-        storage
-            .ChangeReceiveRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var message = _CreateMediumMessage();
-
-        // when
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
-
-        // then
-        observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
-    }
-
-    [Fact]
-    public async Task success_after_another_host_stamped_the_envelope_persists_this_host()
-    {
-        // given — a retry picked up by a different host than the one that stored the row
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null)));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var message = _CreateMediumMessage();
-        message.Origin.Headers[Headers.ExecutionInstanceId] = "previous-host";
-
-        // when
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
-
-        // then
         message.Origin.GetExecutionInstanceId().Should().Be(HostIdentity.GetInstanceHostname());
-        await storage
-            .Received(1)
-            .ChangeReceiveRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                MessageContentWrite.Refresh,
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
+        await _AssertReceiveRetryStateAsync(harness.Storage, message, StatusName.Succeeded, expectedWrite);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_notify_state_observers_only_when_success_write_lands(bool writeLanded)
+    {
+        var observer = Substitute.For<IMessageStateObserver>();
+        await using var harness = new SubscribeExecutorHarness(
+            observer: observer,
+            acceptWrite: writeLanded ? null : write => write.Status != StatusName.Succeeded
+        );
+        var message = _CreateMediumMessage();
+
+        await harness.ExecuteAsync(message);
+
+        if (writeLanded)
+        {
+            observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
+        }
+        else
+        {
+            observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_notify_state_observers_only_after_transactional_inbox_commit_succeeds(bool commitSucceeds)
+    {
+        var observer = Substitute.For<IMessageStateObserver>();
+        var message = _CreateTransactionalInboxMessage();
+        var observedBeforeCommit = false;
+        var runner = commitSucceeds
+            ? _CreateInboxRunner(afterHandler: _ => observedBeforeCommit = observer.ReceivedCalls().Any())
+            : _ThrowingRunner(() =>
+                new UncommittedInboxCommitException(message.StorageId, new InvalidOperationException("boom"))
             );
+        await using var harness = new SubscribeExecutorHarness(observer: observer, inboxRunner: runner);
+
+        var result = await harness.ExecuteAsync(message);
+
+        result.Succeeded.Should().Be(commitSucceeds);
+        if (commitSucceeds)
+        {
+            observedBeforeCommit.Should().BeFalse();
+            observer.Received(1).OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, true);
+        }
+        else
+        {
+            observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
+        }
     }
 
     [Fact]
     public async Task success_after_a_failed_attempt_rewrites_the_content_that_recorded_the_failure()
     {
-        // given — the first attempt fails inline, the second succeeds
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var calls = 0;
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                ++calls == 1
-                    ? Task.FromException<ConsumerExecutedResult>(new InvalidOperationException("boom"))
-                    : Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null))
-            );
         var options = new MessagingOptions
         {
             RetryPolicy = { RetryStrategy = TestRetryStrategies.FixedDelay(1, TimeSpan.Zero) },
         };
-        var executor = _CreateExecutor(invoker, storage, options);
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            invoke: attempt =>
+                attempt == 1
+                    ? Task.FromException<ConsumerExecutedResult>(new InvalidOperationException("boom"))
+                    : _OkResult
+        );
         var message = _CreateMediumMessage();
         message.Origin.Headers[Headers.ExecutionInstanceId] = HostIdentity.GetInstanceHostname();
 
-        // when
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
+        var result = await harness.ExecuteAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
         message.Origin.Headers.Should().ContainKey(Headers.Exception);
-        await storage
-            .Received(1)
-            .ChangeReceiveRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                MessageContentWrite.Refresh,
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertReceiveRetryStateAsync(
+            harness.Storage,
+            message,
+            StatusName.Succeeded,
+            MessageContentWrite.Refresh
+        );
     }
 
     [Fact]
     public async Task persisted_inbox_retry_should_resolve_by_inbox_key_not_by_the_identity_header()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null)));
-        var executor = _CreateExecutor(
-            invoker,
-            storage,
-            new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.Durable }
+        await using var harness = new SubscribeExecutorHarness(
+            options: new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.Durable }
         );
-        var message = _CreateMediumMessage();
+        var message = _CreateTransactionalInboxMessage(contractVersion: "1");
         message.Origin.Headers[Headers.ConsumerIdentity] = "obsolete.consumer";
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
 
-        var result = await executor.ExecuteAsync(message, _EmptyScope, descriptor: null, AbortToken);
+        var result = await harness.ExecuteAsync(message, omitDescriptor: true);
 
         result.Succeeded.Should().BeTrue();
-        await invoker
-            .Received(1)
+        await harness
+            .Invoker.Received(1)
             .InvokeAsync(
                 Arg.Is<ConsumerContext>(context =>
                     context.ConsumerDescriptor.ConsumerIdentity == CancellationExecutorTestConsumer.Identity
@@ -425,56 +156,27 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task transactional_inbox_should_share_attempt_scope_with_runner_and_invoker()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null)));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-                call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(
-                    Substitute.For<IUnitOfWork>(),
-                    call.ArgAt<CancellationToken>(2)
-                )
-            );
+        var runner = _CreateInboxRunner();
         IServiceProvider? runnerServices = null;
-        await using var dispatchServices = new ServiceCollection()
-            .AddScoped<IInboxTransactionRunner>(services =>
-            {
-                runnerServices = services;
-                return runner;
-            })
-            .BuildServiceProvider();
+        await using var harness = new SubscribeExecutorHarness(inboxRunnerFactory: services =>
+        {
+            runnerServices = services;
+            return runner;
+        });
+        var message = _CreateTransactionalInboxMessage();
 
-        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
+        var result = await harness.ExecuteAsync(message);
 
         result.Succeeded.Should().BeTrue();
         await runner
             .Received(1)
             .ExecuteAsync(message, Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(), Arg.Any<CancellationToken>());
-        await invoker
-            .Received(1)
+        await harness
+            .Invoker.Received(1)
             .InvokeInScopeAsync(
                 Arg.Any<ConsumerContext>(),
                 Arg.Is<IServiceProvider>(services =>
-                    ReferenceEquals(services, runnerServices) && !ReferenceEquals(services, dispatchServices)
+                    ReferenceEquals(services, runnerServices) && !ReferenceEquals(services, harness.DispatchServices)
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -483,37 +185,17 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task stale_transactional_inbox_fence_should_wait_for_recovery_without_inline_reentry()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => throw new StaleInboxAttemptException(message.StorageId));
+        var message = _CreateTransactionalInboxMessage();
+        var runner = _ThrowingRunner(() => new StaleInboxAttemptException(message.StorageId));
+        await using var harness = new SubscribeExecutorHarness(inboxRunner: runner);
 
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
-
-        var result = await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(), AbortToken);
+        var result = await harness.ExecuteAsync(message);
 
         result.Succeeded.Should().BeFalse();
         await runner
             .Received(1)
             .ExecuteAsync(message, Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(), Arg.Any<CancellationToken>());
-        await invoker.DidNotReceive().InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
     }
 
     // ─── Additive failure-policy budget ─────────────────────────────────────────────────────────────
@@ -521,32 +203,22 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_invoke_handler_one_plus_immediate_plus_delayed_times_before_the_row_is_terminal()
     {
-        // given — 2 immediate and 3 delayed retries: 1 + 2 + 3 = 6 attempts, never (2 + 1) × (3 + 1).
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var descriptor = _CreateDescriptor(_Policy(immediate: 2, delayed: 3));
-        var message = _CreateMediumMessage();
+        // 2 immediate and 3 delayed retries: 1 + 2 + 3 = 6 attempts, never (2 + 1) × (3 + 1).
+        await using var harness = new SubscribeExecutorHarness(throwException: new TimeoutException("boom"));
 
-        // when — the first dispatch, then one dispatch per delayed pickup, until the row turns terminal.
-        var dispatches = await _DispatchUntilTerminalAsync(executor, message, descriptor, writes, maxDispatches: 10);
+        var dispatches = await harness.DispatchUntilTerminalAsync(_CreateMediumMessage(), _Policy(2, 3));
 
-        // then
-        invocations().Should().Be(6);
+        harness.Invocations.Should().Be(6);
         dispatches.Should().Be(4, "the first dispatch plus one pickup per delayed retry");
-        writes.Count(_IsTerminal).Should().Be(1);
-        writes[^1].Should().Match<StateWrite>(write => _IsTerminal(write) && write.OriginalRetries == 3);
-        exhausted.Should().Be(1);
+        harness.Writes.Count(_IsTerminal).Should().Be(1);
+        harness.Writes[^1].Should().Match<StateWrite>(write => _IsTerminal(write) && write.OriginalRetries == 3);
+        harness.Exhausted.Should().ContainSingle();
     }
 
     [Fact]
     public async Task should_run_immediate_retries_in_one_dispatch_without_scheduling_a_delay_between_them()
     {
-        // given — the strategy configured for publishing would sleep 5 seconds per retry; consuming must ignore it.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
+        // The strategy configured for publishing would sleep 5 s per retry; consuming must ignore it.
         var options = new MessagingOptions
         {
             RetryPolicy =
@@ -555,23 +227,21 @@ public sealed class SubscribeExecutorRetryTests : TestBase
                 InitialDispatchGrace = TimeSpan.FromSeconds(7),
             },
         };
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
-        var descriptor = _CreateDescriptor(_Policy(immediate: 2, delayed: 1));
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new TimeoutException("boom")
+        );
         var message = _CreateMediumMessage();
         var stopwatch = Stopwatch.StartNew();
 
-        // when
-        await executor.ExecuteAsync(message, _EmptyScope, descriptor, AbortToken);
+        await harness.ExecuteAsync(message, _Policy(immediate: 2, delayed: 1));
 
-        // then — three attempts in one call, the in-flight writes only pad crash recovery by the grace,
-        // and the single delayed retry is scheduled once the immediate retries are spent.
         stopwatch.Stop();
-        invocations().Should().Be(3);
+        harness.Invocations.Should().Be(3);
         stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
-        writes.Should().HaveCount(3);
-        writes
-            .Take(2)
+        harness.Writes.Should().HaveCount(3);
+        harness
+            .Writes.Take(2)
             .Should()
             .OnlyContain(write =>
                 write.Status == StatusName.Scheduled
@@ -579,7 +249,8 @@ public sealed class SubscribeExecutorRetryTests : TestBase
                 && write.Delay.Value.KeepsLaterDue
                 && write.Delay.Value.Delay == options.RetryPolicy.InitialDispatchGrace
             );
-        writes[2]
+        harness
+            .Writes[2]
             .Should()
             .Match<StateWrite>(write =>
                 write.Status == StatusName.Failed
@@ -594,22 +265,14 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_schedule_each_delayed_retry_with_a_delay_growing_with_the_attempt_number_up_to_the_cap()
     {
-        // given — 30 s doubling, capped at 100 s: base delays 30, 60, 100, 100.
         var initial = TimeSpan.FromSeconds(30);
         var cap = TimeSpan.FromSeconds(100);
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-        var descriptor = _CreateDescriptor(_Policy(immediate: 0, delayed: 4, initial, cap));
-        var message = _CreateMediumMessage();
+        await using var harness = new SubscribeExecutorHarness(throwException: new TimeoutException("boom"));
 
-        // when
-        await _DispatchUntilTerminalAsync(executor, message, descriptor, writes, maxDispatches: 10);
+        await harness.DispatchUntilTerminalAsync(_CreateMediumMessage(), _Policy(0, 4, initial, cap));
 
-        // then — one Exactly delay per delayed retry, each inside its jitter band, then the terminal write.
-        invocations().Should().Be(5);
-        var scheduled = writes.Where(write => write.Delay is { KeepsLaterDue: false }).ToList();
+        harness.Invocations.Should().Be(5);
+        var scheduled = harness.Writes.Where(write => write.Delay is { KeepsLaterDue: false }).ToList();
         scheduled.Should().HaveCount(4);
         for (var n = 1; n <= 4; n++)
         {
@@ -620,78 +283,59 @@ public sealed class SubscribeExecutorRetryTests : TestBase
 
         scheduled[1].Delay!.Value.Delay.Should().BeGreaterThan(scheduled[0].Delay!.Value.Delay);
         scheduled[2].Delay!.Value.Delay.Should().BeGreaterThan(scheduled[1].Delay!.Value.Delay);
-        writes[^1].Should().Match<StateWrite>(write => _IsTerminal(write));
+        _IsTerminal(harness.Writes[^1]).Should().BeTrue();
     }
 
     [Fact]
     public async Task should_run_one_attempt_without_immediate_retries_on_a_delayed_pickup()
     {
-        // given — a row the retry processor picked up for its first delayed retry.
         var initial = TimeSpan.FromSeconds(10);
         var cap = TimeSpan.FromMinutes(10);
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(throwException: new TimeoutException("boom"));
         var message = _CreateMediumMessage();
         message.Retries = 1;
 
-        // when
-        await executor.ExecuteRetryAsync(
-            message,
-            _EmptyScope,
-            new RetryExecutionState(),
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 3, initial, cap)),
-            AbortToken
-        );
+        await harness.ExecuteRetryAsync(message, new RetryExecutionState(), _Policy(2, 3, initial, cap));
 
-        // then — one attempt, then delayed retry 2 is scheduled.
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle();
+        harness.Invocations.Should().Be(1);
+        var write = harness.AssertSingleWrite();
         var (lower, upper) = _JitterBand(initial, cap, 2);
-        writes[0].Status.Should().Be(StatusName.Failed);
-        writes[0].Delay!.Value.KeepsLaterDue.Should().BeFalse();
-        writes[0].Delay!.Value.Delay.Should().BeGreaterThanOrEqualTo(lower).And.BeLessThanOrEqualTo(upper);
+        write.Status.Should().Be(StatusName.Failed);
+        write.Delay!.Value.KeepsLaterDue.Should().BeFalse();
+        write.Delay!.Value.Delay.Should().BeGreaterThanOrEqualTo(lower).And.BeLessThanOrEqualTo(upper);
         message.Retries.Should().Be(2);
     }
 
     [Fact]
     public async Task should_give_a_row_exactly_at_its_budget_its_final_attempt()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(throwException: new TimeoutException("boom"));
         var message = _CreateMediumMessage();
         message.Retries = 3;
 
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(0, 3)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(0, 3));
 
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().Be(1);
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
+        harness.Exhausted.Should().ContainSingle();
     }
 
     [Fact]
     public async Task should_claim_and_run_a_consumer_budget_larger_than_the_publish_cap()
     {
-        // given — 20 delayed retries, while the host-wide (publish-only) cap stays at its default of 15.
         var options = new MessagingOptions();
         options.RetryPolicy.MaxPersistedRetries.Should().BeLessThan(16);
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new TimeoutException("boom")
+        );
         var message = _CreateMediumMessage();
         message.Retries = 16;
 
-        // when
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(0, 20)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(0, 20));
 
-        // then — the handler runs and delayed retry 17 is scheduled.
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Delay.Should().NotBeNull();
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleWrite().Delay.Should().NotBeNull();
         message.Retries.Should().Be(17);
     }
 
@@ -700,78 +344,70 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_not_rerun_a_succeeded_handler_when_its_success_write_fails()
     {
-        // given — the handler succeeds, then storage fails the success write once; the policy allows inline retries.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _Succeeding(out var invocations);
-        var exhausted = new List<TerminalMessageInfo>();
         var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add), circuitBreaker);
-        var writes = _CaptureWrites(storage);
-        storage
-            .ChangeReceiveRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns<ValueTask<bool>>(_ => throw new TimeoutException("storage blip"));
-        var policy = new FailurePolicyBuilder()
-            .Immediate(2)
-            .Delayed(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
-            .Build();
-
-        // when
-        var result = await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(policy),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            circuitBreaker: circuitBreaker,
+            beforeWrite: write =>
+            {
+                if (write.Status == StatusName.Succeeded)
+                {
+                    throw new TimeoutException("storage blip");
+                }
+            }
         );
 
-        // then — the work is done, so nothing re-runs it, fails the row, or counts it against the consumer;
-        // the row stays leased for the retry pickup to settle.
+        var result = await harness.ExecuteAsync(
+            policy: _Policy(2, 3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
+        );
+
         result.Succeeded.Should().BeFalse();
-        invocations().Should().Be(1);
-        writes.Should().BeEmpty("no retry or failure state is written for a handler that succeeded");
-        exhausted.Should().BeEmpty();
+        harness.Invocations.Should().Be(1);
+        harness.Writes.Should().BeEmpty("no retry or failure state is written for a handler that succeeded");
+        harness.Exhausted.Should().BeEmpty();
         await circuitBreaker.DidNotReceiveWithAnyArgs().ReportFailureAsync(default!, default, default!, AbortToken);
     }
 
-    [Fact]
-    public async Task should_fail_after_one_attempt_and_fire_on_terminal_once_when_a_fail_rule_matches()
+    [Theory]
+    [InlineData("matched-type")]
+    [InlineData("argument-exception")]
+    [InlineData("throwing-rule")]
+    public async Task should_fail_at_once_when_exception_is_permanent_or_fail_rule_matches(string scenario)
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new InvalidOperationException("declined"), out var invocations);
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
+        Exception fault = scenario switch
+        {
+            "matched-type" => new InvalidOperationException("declined"),
+            "argument-exception" => new ArgumentException("invalid param"),
+            _ => new TimeoutException("boom"),
+        };
+        var policy = scenario switch
+        {
+            "matched-type" => new FailurePolicyBuilder()
+                .Immediate(2)
+                .Delayed(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
+                .FailOn<InvalidOperationException>()
+                .Build(),
+            "argument-exception" => _Policy(3, 5),
+            _ => new FailurePolicyBuilder()
+                .Immediate(2)
+                .FailWhen(static _ => throw new InvalidOperationException("broken rule"))
+                .Build(),
+        };
+        await using var harness = new SubscribeExecutorHarness(throwException: fault);
         var message = _CreateMediumMessage();
-        var policy = new FailurePolicyBuilder()
-            .Immediate(2)
-            .Delayed(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
-            .FailOn<InvalidOperationException>()
-            .Build();
 
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(policy), AbortToken);
+        var result = await harness.ExecuteAsync(message, policy);
 
         result.Succeeded.Should().BeFalse();
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        message.Retries.Should().Be(0, "a matched fail rule skips the remaining retries");
-        exhausted.Should().ContainSingle();
-        exhausted[0].Exception!.GetBaseException().Should().BeOfType<InvalidOperationException>();
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
+        message.Retries.Should().Be(0, "a matched or permanent fail rule skips the remaining retries");
+        harness.Exhausted.Should().ContainSingle();
+        harness.Exhausted[0].Exception!.GetBaseException().Should().BeOfType(fault.GetType());
     }
 
     [Fact]
     public async Task should_cut_off_a_hung_on_terminal_callback_on_the_backoff_clock_while_the_app_clock_is_frozen()
     {
-        // given a frozen app clock, the default real back-off clock, and a callback that never returns
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new ArgumentException("invalid param"), out _);
         var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new MessagingOptions
@@ -786,16 +422,17 @@ public sealed class SubscribeExecutorRetryTests : TestBase
                 },
             },
         };
-        var executor = _CreateExecutor(invoker, storage, options, timeProvider: new FakeTimeProvider());
-        var message = _CreateMediumMessage();
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new ArgumentException("invalid param"),
+            timeProvider: new FakeTimeProvider()
+        );
 
         try
         {
-            // when a permanent failure ends the row as exhausted
-            var execute = executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(3, 5)), AbortToken);
+            var execute = harness.ExecuteAsync(policy: _Policy(3, 5));
             await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            // then the attempt finishes once the timeout passes in real time
             var result = await execute.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
             result.Succeeded.Should().BeFalse();
         }
@@ -806,69 +443,27 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     }
 
     [Fact]
-    public async Task should_fail_at_once_on_argument_exception_even_when_the_policy_has_no_fail_rule()
-    {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new ArgumentException("invalid param"), out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateMediumMessage();
-
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(3, 5)), AbortToken);
-
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        message.Retries.Should().Be(0);
-        exhausted.Should().Be(1);
-    }
-
-    [Fact]
     public async Task should_keep_a_terminal_failure_for_the_failed_retention_from_now_when_the_row_was_stored_long_ago()
     {
-        // A row stored longer ago than the failed retention (a long persisted-retry run, or a delayed
-        // consume) must still be kept for the full retention after it fails: the collector purges
-        // Failed rows whose ExpiresAt has passed, so an Added-based expiry deletes it at once.
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new ArgumentException("invalid param"), out _);
-        var options = _OptionsCountingExhausted(() => { });
-        var executor = _CreateExecutor(invoker, storage, options, timeProvider: clock);
+        var options = new MessagingOptions();
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new ArgumentException("invalid param"),
+            timeProvider: clock
+        );
         var message = _CreateMediumMessage();
         message.Added = clock.GetUtcNow().AddSeconds(-2L * options.FailedMessageExpiredAfter);
 
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(3, 5)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(3, 5));
 
         message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(options.FailedMessageExpiredAfter));
     }
 
     [Fact]
-    public async Task should_treat_a_throwing_fail_rule_as_matched()
-    {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var policy = new FailurePolicyBuilder()
-            .Immediate(2)
-            .FailWhen(static _ => throw new InvalidOperationException("broken rule"))
-            .Build();
-
-        await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(policy), AbortToken);
-
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().Be(1);
-    }
-
-    [Fact]
     public async Task should_show_fail_rules_the_handler_exception_unwrapped()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out _);
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(throwException: new TimeoutException("boom"));
         var seen = new List<Type>();
         var policy = new FailurePolicyBuilder()
             .FailWhen(exception =>
@@ -878,7 +473,7 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             })
             .Build();
 
-        await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(policy), AbortToken);
+        await harness.ExecuteAsync(policy: policy);
 
         seen.Should().Equal(typeof(TimeoutException));
     }
@@ -886,272 +481,176 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_ignore_the_publish_retry_strategy_when_consuming()
     {
-        // given — the publish strategy would allow five inline retries; the consumer's policy allows none.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
         var options = new MessagingOptions
         {
             RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(5), MaxPersistedRetries = 5 },
         };
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
-
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new TimeoutException("boom")
         );
 
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None);
+
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
     }
 
     [Fact]
     public async Task should_schedule_a_delayed_retry_when_max_persisted_retries_is_zero_and_the_consumer_policy_allows_one()
     {
-        // given — the publish cap allows no persisted retry; the consumer's policy still allows one delayed retry.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("boom"), out var invocations);
-        var exhausted = 0;
-        var options = _OptionsCountingExhausted(() => exhausted++);
-        options.RetryPolicy.MaxPersistedRetries = 0;
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
-
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(_Policy(immediate: 0, delayed: 1)),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            options: new MessagingOptions { RetryPolicy = { MaxPersistedRetries = 0 } },
+            throwException: new TimeoutException("boom")
         );
 
-        // then — the row stays Failed with a next retry, so the retry processor still owns it.
-        invocations().Should().Be(1);
-        writes
+        await harness.ExecuteAsync(policy: _Policy(0, 1));
+
+        harness.Invocations.Should().Be(1);
+        harness
+            .AssertSingleWrite()
             .Should()
-            .ContainSingle()
-            .Which.Should()
             .Match<StateWrite>(write => write.Status == StatusName.Failed && write.Delay != null);
-        exhausted.Should().Be(0);
+        harness.Exhausted.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_treat_message_deserialization_exception_as_terminal_and_fire_on_terminal_once()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_treat_deserialization_exception_as_terminal_and_fire_on_terminal_once(bool wrapped)
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(
-            new MessageDeserializationException("Stage B payload deserialization failed"),
-            out var invocations
-        );
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
+        Exception fault = wrapped
+            ? new SubscriberExecutionFailedException(
+                "Invocation failed",
+                new MessageDeserializationException("Corrupted element")
+            )
+            : new MessageDeserializationException("Stage B payload deserialization failed");
+        await using var harness = new SubscribeExecutorHarness(throwException: fault);
         var message = _CreateMediumMessage();
 
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(5, 5)), AbortToken);
+        var result = await harness.ExecuteAsync(message, _Policy(5, 5));
 
         result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<SubscriberExecutionFailedException>();
-        result.Exception!.InnerException.Should().BeOfType<MessageDeserializationException>();
-        invocations().Should().Be(1);
+        harness.Invocations.Should().Be(1);
         message.Retries.Should().Be(0);
-        writes
-            .Should()
-            .ContainSingle()
-            .Which.Should()
-            .Match<StateWrite>(write => _IsTerminal(write) && !write.KeepLease);
-        writes[0].FailureFingerprint.Should().Be("v1:deserialization");
-        exhausted.Should().ContainSingle();
-        exhausted[0].Exception!.GetBaseException().Should().BeOfType<MessageDeserializationException>();
+        var write = harness.AssertSingleTerminalWrite();
+        write.KeepLease.Should().BeFalse();
+        harness.Exhausted.Should().ContainSingle();
+        harness.Exhausted[0].Exception!.GetBaseException().Should().BeOfType<MessageDeserializationException>();
+        if (!wrapped)
+        {
+            result.Exception.Should().BeOfType<SubscriberExecutionFailedException>();
+            result.Exception!.InnerException.Should().BeOfType<MessageDeserializationException>();
+            write.FailureFingerprint.Should().Be("v1:deserialization");
+        }
     }
 
-    [Fact]
-    public async Task should_treat_wrapped_subscriber_execution_failed_exception_with_deserialization_inner_as_terminal()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_fail_an_unregistered_consumer_row_only_when_lease_is_acquired(bool leaseAcquired)
     {
-        var storage = Substitute.For<IDataStorage>();
-        var wrapped = new SubscriberExecutionFailedException(
-            "Invocation failed",
-            new MessageDeserializationException("Corrupted element")
-        );
-        var invoker = _AlwaysThrowing(wrapped, out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateMediumMessage();
-
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(3, 5)), AbortToken);
-
-        invocations().Should().Be(1);
-        exhausted.Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-    }
-
-    [Fact]
-    public async Task should_fail_a_row_whose_consumer_is_no_longer_registered_and_fire_on_terminal_once()
-    {
-        // given — a stored row of a consumer identity this host does not register, handed over without a lease.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var exhausted = new List<TerminalMessageInfo>();
-        var options = _OptionsCountingExhausted(exhausted.Add);
-        options.RetryPolicy.DispatchTimeout = TimeSpan.FromSeconds(23);
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
+        var options = new MessagingOptions { RetryPolicy = { DispatchTimeout = TimeSpan.FromSeconds(23) } };
+        await using var harness = new SubscribeExecutorHarness(options: options, leaseReceive: leaseAcquired);
         var message = _CreateMediumMessage();
         message.Origin.Headers[Headers.ConsumerIdentity] = "unregistered.consumer";
 
-        // when
-        var result = await executor.ExecuteAsync(message, _EmptyScope, descriptor: null, AbortToken);
+        var result = await harness.ExecuteAsync(message, omitDescriptor: true);
 
-        // then
-        result.Succeeded.Should().BeFalse();
-        await invoker.DidNotReceiveWithAnyArgs().InvokeAsync(null!, AbortToken);
-        await storage.Received(1).LeaseReceiveAsync(message, TimeSpan.FromSeconds(23), Arg.Any<CancellationToken>());
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().ContainSingle();
-        exhausted[0].Exception.Should().BeOfType<SubscriberNotFoundException>();
-    }
-
-    [Fact]
-    public async Task should_not_fail_an_unregistered_consumer_row_when_another_node_holds_its_lease()
-    {
-        var storage = Substitute.For<IDataStorage>();
-        var exhausted = 0;
-        var executor = _CreateExecutor(
-            Substitute.For<ISubscribeInvoker>(),
-            storage,
-            _OptionsCountingExhausted(() => exhausted++)
-        );
-        storage
-            .LeaseReceiveAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(false));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateMediumMessage();
-        message.Origin.Headers[Headers.ConsumerIdentity] = "unregistered.consumer";
-
-        await executor.ExecuteAsync(message, _EmptyScope, descriptor: null, AbortToken);
-
-        writes.Should().BeEmpty();
-        exhausted.Should().Be(0);
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
+        if (leaseAcquired)
+        {
+            result.Succeeded.Should().BeFalse();
+            await harness
+                .Storage.Received(1)
+                .LeaseReceiveAsync(message, TimeSpan.FromSeconds(23), Arg.Any<CancellationToken>());
+            harness.AssertSingleTerminalWrite();
+            harness.Exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType<SubscriberNotFoundException>();
+        }
+        else
+        {
+            harness.Writes.Should().BeEmpty();
+            harness.Exhausted.Should().BeEmpty();
+        }
     }
 
     [Fact]
     public async Task should_fire_on_terminal_only_on_the_node_that_wins_the_terminal_write()
     {
-        // given — two nodes run the final attempt of the same row; storage lets only the first terminal write land.
-        var storage = Substitute.For<IDataStorage>();
-        var exhausted = 0;
-        var nodeA = _CreateExecutor(
-            _AlwaysThrowing(new TimeoutException("boom"), out _),
-            storage,
-            _OptionsCountingExhausted(() => Interlocked.Increment(ref exhausted))
-        );
-        var nodeB = _CreateExecutor(
-            _AlwaysThrowing(new TimeoutException("boom"), out _),
-            storage,
-            _OptionsCountingExhausted(() => Interlocked.Increment(ref exhausted))
-        );
         var terminalWrites = 0;
-        var writes = _CaptureWrites(
-            storage,
-            write => !_IsTerminal(write) || Interlocked.Increment(ref terminalWrites) == 1
+        await using var nodeA = new SubscribeExecutorHarness(
+            throwException: new TimeoutException("boom"),
+            acceptWrite: write => !_IsTerminal(write) || Interlocked.Increment(ref terminalWrites) == 1
         );
-        var descriptor = _CreateDescriptor(_Policy(0, 2));
+        await using var nodeB = new SubscribeExecutorHarness(
+            throwException: new TimeoutException("boom"),
+            storage: nodeA.Storage,
+            attachWriteCapture: false
+        );
+        var policy = _Policy(0, 2);
         var rowOnA = _CreateMediumMessage();
         rowOnA.Retries = 2;
         var rowOnB = _CreateMediumMessage();
         rowOnB.StorageId = rowOnA.StorageId;
         rowOnB.Retries = 2;
 
-        // when
-        await nodeA.ExecuteAsync(rowOnA, _EmptyScope, descriptor, AbortToken);
-        await nodeB.ExecuteAsync(rowOnB, _EmptyScope, descriptor, AbortToken);
+        await nodeA.ExecuteAsync(rowOnA, policy);
+        await nodeB.ExecuteAsync(rowOnB, policy);
 
-        // then
-        writes.Count(_IsTerminal).Should().Be(2);
-        exhausted.Should().Be(1);
+        nodeA.Writes.Count(_IsTerminal).Should().Be(2);
+        (nodeA.Exhausted.Count + nodeB.Exhausted.Count).Should().Be(1);
     }
 
     [Fact]
     public async Task should_resolve_same_scoped_service_as_dispatch_scope_when_on_terminal_callback()
     {
-        // given — a Scoped marker service. The caller (Dispatcher) creates a scope and
-        // passes its IServiceProvider; the executor must surface that SAME provider through
-        // TerminalMessageInfo.ServiceProvider so OnTerminal sees the live per-message scope.
-        var rootServices = new ServiceCollection();
-        rootServices.AddScoped<ScopedMarker>();
-        var rootProvider = rootServices.BuildServiceProvider();
+        await using var rootProvider = new ServiceCollection().AddScoped<ScopedMarker>().BuildServiceProvider();
         using var dispatchScope = rootProvider.CreateScope();
         var expected = dispatchScope.ServiceProvider.GetRequiredService<ScopedMarker>();
-
-        var storage = Substitute.For<IDataStorage>();
         ScopedMarker? observed = null;
-        var executor = _CreateExecutor(
-            _AlwaysThrowing(new TimeoutException("boom"), out _),
-            storage,
-            _OptionsCountingExhausted(info => observed = info.ServiceProvider.GetRequiredService<ScopedMarker>())
+        var options = new MessagingOptions
+        {
+            RetryPolicy =
+            {
+                OnTerminal = (info, _) =>
+                {
+                    observed = info.ServiceProvider.GetRequiredService<ScopedMarker>();
+                    return Task.CompletedTask;
+                },
+            },
+        };
+        await using var harness = new SubscribeExecutorHarness(
+            options: options,
+            throwException: new TimeoutException("boom")
         );
 
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            dispatchScope.ServiceProvider,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
-        );
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None, scope: dispatchScope.ServiceProvider);
 
-        // then — same scope means same Scoped instance
-        observed.Should().NotBeNull();
-        observed.Should().BeSameAs(expected);
+        observed.Should().NotBeNull().And.BeSameAs(expected);
     }
 
     [Fact]
     public async Task should_skip_on_terminal_when_status_already_failed_when_redelivered()
     {
-        // given — redelivery where storage is already terminal: the terminal write affects no row.
-        var storage = Substitute.For<IDataStorage>();
-        var exhausted = 0;
-        var executor = _CreateExecutor(
-            _AlwaysThrowing(new TimeoutException("boom"), out _),
-            storage,
-            _OptionsCountingExhausted(() => exhausted++)
-        );
-        _CaptureWrites(storage, _ => false);
-
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            throwException: new TimeoutException("boom"),
+            acceptWrite: _ => false
         );
 
-        // then
-        exhausted.Should().Be(0, "OnTerminal must be skipped if storage update returned false");
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None);
+
+        harness.Exhausted.Should().BeEmpty("OnTerminal must be skipped if storage update returned false");
     }
 
     // ─── Cancellation ───────────────────────────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task should_write_nothing_and_fire_nothing_when_the_host_shuts_down_during_an_attempt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_write_nothing_and_fire_nothing_when_consume_token_is_cancelled(bool inInboxRunner)
     {
         using var shutdown = new CancellationTokenSource();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
         var ruleCalls = 0;
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await shutdown.CancelAsync();
-                call.ArgAt<CancellationToken>(1).ThrowIfCancellationRequested();
-                return new ConsumerExecutedResult(null, null, null!, null, null);
-            });
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
         var policy = new FailurePolicyBuilder()
             .Immediate(2)
             .FailWhen(_ =>
@@ -1160,320 +659,125 @@ public sealed class SubscribeExecutorRetryTests : TestBase
                 return true;
             })
             .Build();
+        await using var harness = inInboxRunner
+            ? new SubscribeExecutorHarness(
+                inboxRunner: _CreateInboxRunner(afterHandler: token =>
+                {
+                    shutdown.Cancel();
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    throw new OperationCanceledException(linked.Token);
+                })
+            )
+            : new SubscribeExecutorHarness(
+                invokeWithToken: async (_, token) =>
+                {
+                    await shutdown.CancelAsync();
+                    token.ThrowIfCancellationRequested();
+                    return await _OkResult;
+                }
+            );
+        var message = inInboxRunner ? _CreateTransactionalInboxMessage() : _CreateMediumMessage();
 
-        await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(policy), shutdown.Token);
+        await harness.ExecuteWithTokenAsync(message, shutdown.Token, policy);
 
-        await invoker.Received(1).InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
-        writes.Should().BeEmpty();
-        exhausted.Should().Be(0);
+        harness.Invocations.Should().Be(1);
+        harness.Writes.Should().BeEmpty();
+        harness.Exhausted.Should().BeEmpty();
         ruleCalls.Should().Be(0, "cancellation with the consume token is never shown to the fail rules");
     }
 
-    [Fact]
-    public async Task should_retry_a_handler_timeout_whose_token_is_cancelled_but_not_the_consume_token()
+    [Theory]
+    [InlineData("client-timeout")]
+    [InlineData("handler-owned")]
+    [InlineData("transactional-handler")]
+    [InlineData("transactional-runner")]
+    public async Task should_retry_non_consume_cancellation_before_turning_terminal(string scenario)
     {
-        // given — an HttpClient timeout: the TaskCanceledException carries the client's own, already-cancelled token.
         using var clientTimeout = new CancellationTokenSource();
         await clientTimeout.CancelAsync();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(
-            new TaskCanceledException("HttpClient timeout", new TimeoutException(), clientTimeout.Token),
-            out var invocations
-        );
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
 
-        // when
-        var result = await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 0)),
-            AbortToken
-        );
-
-        // then — the policy's two immediate retries run before the row turns terminal.
-        result.Succeeded.Should().BeFalse();
-        invocations().Should().Be(3);
-        writes.Count(_IsTerminal).Should().Be(1);
-        writes[^1].Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().ContainSingle();
-        exhausted[0].Exception!.InnerException.Should().BeOfType<TaskCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_retry_a_cancellation_from_a_token_the_handler_owns()
-    {
-        // given — the handler bounds its own work with a CancelAfter source and lets the cancellation escape.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var invocations = 0;
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(async _ =>
+        await using var harness = scenario switch
+        {
+            "client-timeout" => new SubscribeExecutorHarness(
+                throwException: new TaskCanceledException(
+                    "HttpClient timeout",
+                    new TimeoutException(),
+                    clientTimeout.Token
+                )
+            ),
+            "handler-owned" => new SubscribeExecutorHarness(invoke: async _ =>
             {
-                Interlocked.Increment(ref invocations);
                 using var handlerDeadline = new CancellationTokenSource();
                 await handlerDeadline.CancelAsync();
                 handlerDeadline.Token.ThrowIfCancellationRequested();
-                return new ConsumerExecutedResult(null, null, null!, null, null);
-            });
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 0)),
-            AbortToken
-        );
-
-        // then
-        invocations.Should().Be(3);
-        writes.Count(_IsTerminal).Should().Be(1);
-        exhausted.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_retry_a_handler_cancellation_through_the_transactional_inbox()
-    {
-        // given — the inbox transaction runner hands the handler the attempt token it was given.
-        using var clientTimeout = new CancellationTokenSource();
-        await clientTimeout.CancelAsync();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var invocations = 0;
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref invocations);
-                return Task.FromException<ConsumerExecutedResult>(
-                    new TaskCanceledException("HttpClient timeout", null, clientTimeout.Token)
-                );
-            });
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-                call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(
-                    Substitute.For<IUnitOfWork>(),
-                    call.ArgAt<CancellationToken>(2)
+                return await _OkResult;
+            }),
+            "transactional-handler" => new SubscribeExecutorHarness(
+                throwException: new TaskCanceledException("HttpClient timeout", null, clientTimeout.Token),
+                inboxRunner: _CreateInboxRunner()
+            ),
+            _ => new SubscribeExecutorHarness(
+                inboxRunner: _CreateInboxRunner(afterHandler: _ =>
+                    throw new TaskCanceledException("interceptor HttpClient timeout", null, clientTimeout.Token)
                 )
-            );
-        await using var dispatchServices = new ServiceCollection().AddScoped(_ => runner).BuildServiceProvider();
+            ),
+        };
+        var message = scenario.StartsWith("transactional-", StringComparison.Ordinal)
+            ? _CreateTransactionalInboxMessage()
+            : _CreateMediumMessage();
 
-        // when
-        await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 0)),
-            AbortToken
-        );
+        var result = await harness.ExecuteAsync(message, _Policy(2, 0));
 
-        // then
-        invocations.Should().Be(3);
-        writes.Count(_IsTerminal).Should().Be(1);
+        result.Succeeded.Should().BeFalse();
+        harness.Invocations.Should().Be(3);
+        harness.Writes.Count(_IsTerminal).Should().Be(1);
+        _IsTerminal(harness.Writes[^1]).Should().BeTrue();
+        harness.Exhausted.Should().ContainSingle();
+        if (string.Equals(scenario, "client-timeout", StringComparison.Ordinal))
+        {
+            harness.Exhausted[0].Exception!.InnerException.Should().BeOfType<TaskCanceledException>();
+        }
+        else if (string.Equals(scenario, "transactional-runner", StringComparison.Ordinal))
+        {
+            harness.Exhausted[0].Exception.Should().BeOfType<TaskCanceledException>();
+        }
     }
 
-    [Fact]
-    public async Task should_fail_a_handler_cancellation_at_once_when_a_fail_rule_matches_it()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_non_consume_cancellation_at_once_when_a_fail_rule_matches_it(bool inInboxRunner)
     {
-        // given — FailOn<OperationCanceledException> restores the terminal behavior, and it matches subtypes.
         using var clientTimeout = new CancellationTokenSource();
         await clientTimeout.CancelAsync();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(
-            new TaskCanceledException("HttpClient timeout", null, clientTimeout.Token),
-            out var invocations
-        );
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateMediumMessage();
+        await using var harness = inInboxRunner
+            ? new SubscribeExecutorHarness(
+                inboxRunner: _CreateInboxRunner(afterHandler: _ =>
+                    throw new TaskCanceledException("interceptor HttpClient timeout", null, clientTimeout.Token)
+                )
+            )
+            : new SubscribeExecutorHarness(
+                throwException: new TaskCanceledException("HttpClient timeout", null, clientTimeout.Token)
+            );
+        var message = inInboxRunner ? _CreateTransactionalInboxMessage() : _CreateMediumMessage();
         var policy = new FailurePolicyBuilder()
             .Immediate(2)
             .Delayed(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
             .FailOn<OperationCanceledException>()
             .Build();
 
-        // when
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(policy), AbortToken);
+        var result = await harness.ExecuteAsync(message, policy);
 
-        // then
         result.Succeeded.Should().BeFalse();
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
         message.Retries.Should().Be(0);
-        exhausted.Should().ContainSingle();
-        exhausted[0].Exception.Should().BeOfType<SubscriberExecutionFailedException>();
-        exhausted[0].Exception!.InnerException.Should().BeOfType<TaskCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_retry_a_cancellation_the_inbox_runner_raises_after_the_handler_while_the_consume_token_is_live()
-    {
-        // given — the handler succeeds, then the runner's own commit work (a consumer SaveChanges interceptor calling
-        // out over HTTP) times out and the cancellation escapes the runner unwrapped.
-        using var clientTimeout = new CancellationTokenSource();
-        await clientTimeout.CancelAsync();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _SucceedingInScope(out var invocations);
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateTransactionalInboxMessage();
-        await using var dispatchServices = _ServicesWithRunnerFailingAfterHandler(_ => new TaskCanceledException(
-            "interceptor HttpClient timeout",
-            null,
-            clientTimeout.Token
-        ));
-
-        // when
-        var result = await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 0)),
-            AbortToken
-        );
-
-        // then — the policy's two immediate retries run before the row turns terminal.
-        result.Succeeded.Should().BeFalse();
-        invocations().Should().Be(3);
-        writes.Count(_IsTerminal).Should().Be(1);
-        writes[^1].Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().ContainSingle().Which.Exception.Should().BeOfType<TaskCanceledException>();
-    }
-
-    [Fact]
-    public async Task should_fail_a_runner_cancellation_at_once_when_a_fail_rule_matches_it()
-    {
-        // given
-        using var clientTimeout = new CancellationTokenSource();
-        await clientTimeout.CancelAsync();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _SucceedingInScope(out var invocations);
-        var exhausted = new List<TerminalMessageInfo>();
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(exhausted.Add));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateTransactionalInboxMessage();
-        await using var dispatchServices = _ServicesWithRunnerFailingAfterHandler(_ => new TaskCanceledException(
-            "interceptor HttpClient timeout",
-            null,
-            clientTimeout.Token
-        ));
-        var policy = new FailurePolicyBuilder().Immediate(2).FailOn<OperationCanceledException>().Build();
-
-        // when
-        await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(policy), AbortToken);
-
-        // then
-        invocations().Should().Be(1);
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        exhausted.Should().ContainSingle();
-    }
-
-    [Fact]
-    public async Task should_write_nothing_when_the_consume_token_is_cancelled_during_the_inbox_runner_work()
-    {
-        // given — shutdown fires while the runner works, and the runner surfaces a linked token's cancellation, as
-        // one raised before the handler returns would.
-        using var shutdown = new CancellationTokenSource();
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _SucceedingInScope(out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateTransactionalInboxMessage();
-        await using var dispatchServices = _ServicesWithRunnerFailingAfterHandler(token =>
+        harness.Exhausted.Should().ContainSingle();
+        if (!inInboxRunner)
         {
-            shutdown.Cancel();
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
-            return new OperationCanceledException(linked.Token);
-        });
-
-        // when
-        await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 0)),
-            shutdown.Token
-        );
-
-        // then
-        invocations().Should().Be(1);
-        writes.Should().BeEmpty();
-        exhausted.Should().Be(0);
-    }
-
-    private static ISubscribeInvoker _SucceedingInScope(out Func<int> invocations)
-    {
-        var count = 0;
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref count);
-                return Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null));
-            });
-        invocations = () => Volatile.Read(ref count);
-        return invoker;
-    }
-
-    private static MediumMessage _CreateTransactionalInboxMessage()
-    {
-        var message = _CreateMediumMessage();
-        message.InboxKey = new InboxKey(
-            TenantId: null,
-            message.Origin.Id,
-            MessageLane.Bus,
-            "test.messageName",
-            "v1",
-            CancellationExecutorTestConsumer.Identity,
-            Generation: 0
-        );
-        return message;
-    }
-
-    // Runs the handler like the EF inbox runners do, then fails the runner's own post-handler work (SaveChanges with
-    // consumer interceptors, completing the inbox row) with the exception the factory builds from the attempt token.
-    private static ServiceProvider _ServicesWithRunnerFailingAfterHandler(
-        Func<CancellationToken, Exception> postHandlerFailure
-    )
-    {
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(async call =>
-            {
-                var token = call.ArgAt<CancellationToken>(2);
-                await call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(Substitute.For<IUnitOfWork>(), token);
-                throw postHandlerFailure(token);
-            });
-        return new ServiceCollection().AddScoped(_ => runner).BuildServiceProvider();
+            harness.Exhausted[0].Exception.Should().BeOfType<SubscriberExecutionFailedException>();
+            harness.Exhausted[0].Exception!.InnerException.Should().BeOfType<TaskCanceledException>();
+        }
     }
 
     // ─── Crash recovery and budget overrun ──────────────────────────────────────────────────────────
@@ -1481,24 +785,20 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_not_invoke_consumer_when_recovery_finds_reserved_inline_budget_consumed()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
         var options = new MessagingOptions { RetryPolicy = { DispatchTimeout = TimeSpan.FromSeconds(17) } };
-        var executor = _CreateExecutor(invoker, storage, options);
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(options: options);
         var message = _CreateMediumMessage();
         // The first dispatch of a 2-immediate policy reserves at most 3 attempts; all 3 were reserved before a crash.
         message.InlineAttempts = 3;
 
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(2, 1)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(2, 1));
 
-        await invoker.DidNotReceiveWithAnyArgs().InvokeAsync(null!, AbortToken);
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
         message.Retries.Should().Be(1);
         message.InlineAttempts.Should().Be(0);
-        writes
+        harness
+            .AssertSingleWrite()
             .Should()
-            .ContainSingle()
-            .Which.Should()
             .Match<StateWrite>(write =>
                 write.Status == StatusName.Failed
                 && write.Delay != null
@@ -1506,55 +806,42 @@ public sealed class SubscribeExecutorRetryTests : TestBase
                 && write.OriginalRetries == 0
                 && write.OriginalInlineAttempts == 3
             );
-        await storage
-            .Received(1)
+        await harness
+            .Storage.Received(1)
             .LeaseReceiveAsync(message, options.RetryPolicy.DispatchTimeout, Arg.Any<CancellationToken>());
-        await storage
-            .DidNotReceiveWithAnyArgs()
-            .LeaseReceiveAndReserveAttemptAsync(null!, TimeSpan.Zero, 0, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().ReserveReceiveAttemptAsync(null!, 0, AbortToken);
+        await harness
+            .Storage.DidNotReceiveWithAnyArgs()
+            .LeaseReceiveAndReserveAttemptAsync(default!, TimeSpan.Zero, 0, AbortToken);
+        await harness.Storage.DidNotReceiveWithAnyArgs().ReserveReceiveAttemptAsync(default!, 0, AbortToken);
     }
 
     [Fact]
     public async Task should_not_invoke_consumer_when_a_delayed_pickup_already_reserved_its_single_attempt()
     {
-        // given — a delayed pickup gets one attempt; the crashed dispatch already reserved it.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness();
         var message = _CreateMediumMessage();
         message.Retries = 1;
         message.InlineAttempts = 1;
 
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(2, 3)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(2, 3));
 
-        await invoker.DidNotReceiveWithAnyArgs().InvokeAsync(null!, AbortToken);
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
         message.Retries.Should().Be(2);
-        writes.Should().ContainSingle().Which.Delay.Should().NotBeNull();
+        harness.AssertSingleWrite().Delay.Should().NotBeNull();
     }
 
     [Fact]
     public async Task should_fail_a_row_already_past_its_consumer_budget_without_invoking_the_handler()
     {
-        // given — the row used 4 delayed retries, but the consumer's policy now allows only 3.
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness();
         var message = _CreateMediumMessage();
         message.Retries = 4;
 
-        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(_Policy(2, 3)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(2, 3));
 
-        await invoker.DidNotReceiveWithAnyArgs().InvokeAsync(null!, AbortToken);
-        writes
-            .Should()
-            .ContainSingle()
-            .Which.Should()
-            .Match<StateWrite>(write => _IsTerminal(write) && write.OriginalRetries == 4);
-        exhausted.Should().Be(1);
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
+        harness.AssertSingleTerminalWrite().OriginalRetries.Should().Be(4);
+        harness.Exhausted.Should().ContainSingle();
     }
 
     // ─── Storage interaction ────────────────────────────────────────────────────────────────────────
@@ -1562,45 +849,21 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_stop_without_invoking_consumer_when_lease_rejects_terminal_row()
     {
-        // given — lease returns false (storage proves the row is terminal). Executor must
-        // short-circuit without invoking the consumer body and without writing any state.
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var storage = Substitute.For<IDataStorage>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
+        await using var harness = new SubscribeExecutorHarness(leaseAndReserve: false);
 
-        // Override the happy-path stub from _CreateExecutor so the fresh-dispatch combined
-        // lease+reserve write reports lease contention.
-        storage
-            .LeaseReceiveAndReserveAttemptAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var writes = _CaptureWrites(storage);
+        var result = await harness.ExecuteAsync();
 
-        // when
-        var result = await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(), AbortToken);
-
-        // then
         result.Succeeded.Should().BeTrue();
-        await invoker.DidNotReceive().InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
-        writes.Should().BeEmpty();
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
+        harness.Writes.Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_not_invoke_consumer_or_write_state_when_attempt_reservation_is_lost()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        storage
-            .ReserveReceiveAttemptAsync(Arg.Any<MediumMessage>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(false));
+        await using var harness = new SubscribeExecutorHarness(reserveAttempt: false);
         var message = _CreateMediumMessage();
-        // Storage already acquired this lease. Its absolute expiry is deliberately behind the
-        // application clock: core must reserve under the returned identity without reacquiring.
+        // Storage already acquired this lease; core must reserve under it without reacquiring.
         message.Lease = new RowLeaseSnapshot(
             1,
             RowLeaseState.Active,
@@ -1609,77 +872,55 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             0
         );
 
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), CancellationToken.None);
+        var result = await harness.ExecuteAsync(message);
 
         result.Succeeded.Should().BeTrue();
         message.InlineAttempts.Should().Be(0);
-        await invoker.DidNotReceiveWithAnyArgs().InvokeAsync(null!, AbortToken);
-        await storage
-            .DidNotReceiveWithAnyArgs()
-            .ChangeReceiveRetryStateAsync(null!, default, default, null, false, 0, 0, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().LeaseReceiveAsync(null!, TimeSpan.Zero, AbortToken);
-        await storage
-            .DidNotReceiveWithAnyArgs()
-            .LeaseReceiveAndReserveAttemptAsync(null!, TimeSpan.Zero, 0, AbortToken);
+        await harness.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, AbortToken);
+        await harness
+            .Storage.DidNotReceiveWithAnyArgs()
+            .ChangeReceiveRetryStateAsync(default!, default, default, null, false, 0, 0, AbortToken);
+        await harness.Storage.DidNotReceiveWithAnyArgs().LeaseReceiveAsync(default!, TimeSpan.Zero, AbortToken);
+        await harness
+            .Storage.DidNotReceiveWithAnyArgs()
+            .LeaseReceiveAndReserveAttemptAsync(default!, TimeSpan.Zero, 0, AbortToken);
     }
 
     [Fact]
     public async Task should_issue_single_combined_storage_write_before_fresh_consume()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, Guid.NewGuid().ToString(), null, null)));
         var options = new MessagingOptions { RetryPolicy = { DispatchTimeout = TimeSpan.FromSeconds(17) } };
-        var executor = _CreateExecutor(invoker, storage, options);
-        var message = _CreateMediumMessage();
+        await using var harness = new SubscribeExecutorHarness(options: options);
 
-        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), CancellationToken.None);
+        var result = await harness.ExecuteAsync();
 
-        // A fresh (never-leased) consume must pay exactly one pre-attempt storage write: the
-        // combined lease+reserve statement, never the two-step lease-then-reserve pair.
+        // A fresh (never-leased) consume must pay exactly one pre-attempt write: combined lease+reserve.
         result.Succeeded.Should().BeTrue();
-        await storage
-            .Received(1)
+        await harness
+            .Storage.Received(1)
             .LeaseReceiveAndReserveAttemptAsync(
                 Arg.Any<MediumMessage>(),
                 options.RetryPolicy.DispatchTimeout,
                 Arg.Any<int>(),
                 Arg.Any<CancellationToken>()
             );
-        await storage.DidNotReceiveWithAnyArgs().LeaseReceiveAsync(null!, TimeSpan.Zero, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().ReserveReceiveAttemptAsync(null!, 0, AbortToken);
+        await harness.Storage.DidNotReceiveWithAnyArgs().LeaseReceiveAsync(default!, TimeSpan.Zero, AbortToken);
+        await harness.Storage.DidNotReceiveWithAnyArgs().ReserveReceiveAttemptAsync(default!, 0, AbortToken);
     }
 
     [Fact]
     public async Task should_clear_the_lease_when_an_immediate_retry_succeeds()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        var attempts = 0;
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                ++attempts <= 2
-                    ? Task.FromException<ConsumerExecutedResult>(new TimeoutException("boom"))
-                    : Task.FromResult(new ConsumerExecutedResult(null, null, Guid.NewGuid().ToString(), null, null))
-            );
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(invoke: attempt =>
+            attempt <= 2 ? Task.FromException<ConsumerExecutedResult>(new TimeoutException("boom")) : _OkResult
+        );
         var message = _CreateMediumMessage();
         var executionState = new RetryExecutionState();
 
-        var result = await executor.ExecuteRetryAsync(
-            message,
-            _EmptyScope,
-            executionState,
-            _CreateDescriptor(_Policy(2, 0)),
-            AbortToken
-        );
+        var result = await harness.ExecuteRetryAsync(message, executionState, _Policy(2, 0));
 
         result.Succeeded.Should().BeTrue();
-        attempts.Should().Be(3);
+        harness.Invocations.Should().Be(3);
         executionState.LeaseClearedByTransition.Should().BeTrue();
         message.Retries.Should().Be(0, "immediate retries do not count as delayed retries");
     }
@@ -1687,90 +928,55 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_store_one_fingerprint_for_two_consume_failures_that_differ_only_by_an_id_in_the_message()
     {
-        // given — two messages whose handler fails at the same place, each naming its own order in the message
-        var storage = Substitute.For<IDataStorage>();
         var orders = new Queue<string>(["order-1001", "order-2002"]);
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromException<ConsumerExecutedResult>(_Catch(() => _ThrowOutOfStock(orders.Dequeue()))));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
-        );
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(invoke: _ =>
+            Task.FromException<ConsumerExecutedResult>(_Catch(() => _ThrowOutOfStock(orders.Dequeue())))
         );
 
-        // then — each terminal write carries its own text and the same versioned fingerprint
-        writes.Should().HaveCount(2).And.OnlyContain(write => _IsTerminal(write));
-        writes[0].ExceptionInfo.Should().Contain("order-1001");
-        writes[1].ExceptionInfo.Should().Contain("order-2002");
-        writes[0].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
-        writes[1].FailureFingerprint.Should().Be(writes[0].FailureFingerprint);
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None);
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None);
+
+        harness.Writes.Should().HaveCount(2).And.OnlyContain(write => _IsTerminal(write));
+        harness.Writes[0].ExceptionInfo.Should().Contain("order-1001");
+        harness.Writes[1].ExceptionInfo.Should().Contain("order-2002");
+        harness.Writes[0].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
+        harness.Writes[1].FailureFingerprint.Should().Be(harness.Writes[0].FailureFingerprint);
     }
 
     [Fact]
     public async Task should_store_the_failure_text_masked_when_a_text_masker_is_registered()
     {
-        // given — a handler that fails naming an order, and an app masker that masks order ids
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromException<ConsumerExecutedResult>(_Catch(() => _ThrowOutOfStock("order-1001"))));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions(), masker: new OrderIdMasker());
-        var writes = _CaptureWrites(storage);
-
-        // when
-        await executor.ExecuteAsync(
-            _CreateMediumMessage(),
-            _EmptyScope,
-            _CreateDescriptor(FailurePolicyDefinition.None),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            invoke: _ => Task.FromException<ConsumerExecutedResult>(_Catch(() => _ThrowOutOfStock("order-1001"))),
+            masker: new OrderIdMasker()
         );
 
-        // then — the stored text the dashboard shows carries the mask, not the order id
-        var write = writes.Should().ContainSingle(write => _IsTerminal(write)).Subject;
-        write.ExceptionInfo.Should().Contain("Order *** has an item out of stock").And.NotContain("order-1001");
+        await harness.ExecuteAsync(policy: FailurePolicyDefinition.None);
+
+        harness
+            .AssertSingleTerminalWrite()
+            .ExceptionInfo.Should()
+            .Contain("Order *** has an item out of stock")
+            .And.NotContain("order-1001");
     }
 
     [Fact]
     public async Task should_store_a_fingerprint_on_the_retry_write_and_a_different_one_when_the_cause_changes()
     {
-        // given — the first attempt fails one way and its immediate retry fails another
-        var storage = Substitute.For<IDataStorage>();
-        var attempt = 0;
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                Task.FromException<ConsumerExecutedResult>(
-                    attempt++ == 0 ? _Catch(() => _ThrowOutOfStock("order-1")) : _Catch(_ThrowTimedOut)
-                )
-            );
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
+        await using var harness = new SubscribeExecutorHarness(invoke: attempt =>
+            Task.FromException<ConsumerExecutedResult>(
+                attempt == 1 ? _Catch(() => _ThrowOutOfStock("order-1")) : _Catch(_ThrowTimedOut)
+            )
+        );
 
-        // when
-        await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(_Policy(1, 0)), AbortToken);
+        await harness.ExecuteAsync(policy: _Policy(1, 0));
 
-        // then — the retry write and the terminal write each carry the fingerprint of their own failure
-        writes.Should().HaveCount(2);
-        _IsTerminal(writes[0]).Should().BeFalse();
-        writes[0].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
-        _IsTerminal(writes[1]).Should().BeTrue();
-        writes[1].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
-        writes[1].FailureFingerprint.Should().NotBe(writes[0].FailureFingerprint);
+        harness.Writes.Should().HaveCount(2);
+        _IsTerminal(harness.Writes[0]).Should().BeFalse();
+        harness.Writes[0].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
+        _IsTerminal(harness.Writes[1]).Should().BeTrue();
+        harness.Writes[1].FailureFingerprint.Should().MatchRegex("^v1:[0-9a-f]{16}$");
+        harness.Writes[1].FailureFingerprint.Should().NotBe(harness.Writes[0].FailureFingerprint);
     }
 
     // ─── Transactional attempts that fail before the handler runs ───────────────────────────────────
@@ -1778,29 +984,20 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_reschedule_an_attempt_that_failed_before_the_handler_ran_without_spending_the_budget()
     {
-        // given — a pool timeout while the inbox transaction opens, on a consumer with immediate and delayed retries
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = _AlwaysThrowing(new TimeoutException("handler"), out var invocations);
-        var exhausted = 0;
-        var executor = _CreateExecutor(invoker, storage, _OptionsCountingExhausted(() => exhausted++));
-        var writes = _CaptureWrites(storage);
-        var message = _CreateInboxMessage();
-        var runner = _NotStartingRunner(message, new TimeoutException("pool exhausted"), out var runs);
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
-
-        // when
-        var result = await executor.ExecuteAsync(
+        var message = _CreateTransactionalInboxMessage();
+        await using var harness = _PreEntryHarness(
             message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(immediate: 2, delayed: 3)),
-            AbortToken
+            "pool exhausted",
+            out var runs,
+            throwException: new TimeoutException("handler")
         );
 
-        // then — one reschedule that hands the reserved attempt back, with no inline retry and no handler run
+        var result = await harness.ExecuteAsync(message, _Policy(2, 3));
+
         result.Succeeded.Should().BeFalse();
         runs().Should().Be(1, "an attempt that never started is not retried inside the dispatch");
-        invocations().Should().Be(0);
-        var write = writes.Should().ContainSingle().Which;
+        harness.Invocations.Should().Be(0);
+        var write = harness.AssertSingleWrite();
         write.Status.Should().Be(StatusName.Scheduled);
         write.KeepLease.Should().BeFalse();
         write.OriginalRetries.Should().Be(0);
@@ -1814,26 +1011,19 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         message.Retries.Should().Be(0);
         message.InlineAttempts.Should().Be(0, "the next pickup reserves the attempt the handler never used");
         message.PreEntryFailures.Should().Be(1);
-        exhausted.Should().Be(0);
+        harness.Exhausted.Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_back_off_a_repeated_pre_entry_failure_from_the_rows_stored_count()
     {
-        // given — the row already failed before entry three times
-        var storage = Substitute.For<IDataStorage>();
-        var executor = _CreateExecutor(_Succeeding(out _), storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-        var message = _CreateInboxMessage();
+        var message = _CreateTransactionalInboxMessage();
         message.PreEntryFailures = 3;
-        var runner = _NotStartingRunner(message, new TimeoutException("pool exhausted"), out _);
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
+        await using var harness = _PreEntryHarness(message, "pool exhausted", out _);
 
-        // when
-        await executor.ExecuteAsync(message, dispatchServices, _CreateDescriptor(_Policy(0, 0)), AbortToken);
+        await harness.ExecuteAsync(message, _Policy(0, 0));
 
-        // then — the fourth reschedule waits about 2^3 seconds, and even a consumer with no retries is not ended
-        var write = writes.Should().ContainSingle().Which;
+        var write = harness.AssertSingleWrite();
         _IsTerminal(write).Should().BeFalse();
         write
             .Delay!.Value.Delay.Should()
@@ -1845,71 +1035,39 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_count_a_pre_entry_failure_against_the_budget_once_the_row_reaches_the_bound()
     {
-        // given — a row already at MaxPreEntryFailures, on a consumer with no retries
-        var storage = Substitute.For<IDataStorage>();
-        var terminals = new List<TerminalMessageInfo>();
-        var options = _OptionsCountingExhausted(terminals.Add);
-        options.RetryPolicy.MaxPreEntryFailures = 2;
-        var executor = _CreateExecutor(_Succeeding(out _), storage, options);
-        var writes = _CaptureWrites(storage);
-        var message = _CreateInboxMessage();
+        var message = _CreateTransactionalInboxMessage();
         message.PreEntryFailures = 2;
-        var runner = _NotStartingRunner(message, new TimeoutException("login revoked"), out _);
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
+        await using var harness = _PreEntryHarness(message, "login revoked", out _, maxPreEntryFailures: 2);
 
-        // when
-        var result = await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(0, 0)),
-            AbortToken
-        );
+        var result = await harness.ExecuteAsync(message, _Policy(0, 0));
 
-        // then — today's accounting: the spent budget ends the row, and the terminal callback sees the fault itself
         result.Exception.Should().BeOfType<TimeoutException>().Which.Message.Should().Be("login revoked");
-        writes.Should().ContainSingle().Which.Should().Match<StateWrite>(write => _IsTerminal(write));
-        terminals.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.RetriesExhausted);
-        terminals[0].Exception.Should().BeOfType<TimeoutException>();
+        harness.AssertSingleTerminalWrite();
+        harness.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.RetriesExhausted);
+        harness.Exhausted[0].Exception.Should().BeOfType<TimeoutException>();
         message.PreEntryFailures.Should().Be(2);
     }
 
     [Fact]
     public async Task should_end_a_pre_entry_failure_that_never_clears_after_the_bound_plus_the_budget()
     {
-        // given — every attempt fails before entry; the bound is 3 and the consumer has one delayed retry
-        var storage = Substitute.For<IDataStorage>();
-        var exhausted = 0;
-        var options = _OptionsCountingExhausted(() => exhausted++);
-        options.RetryPolicy.MaxPreEntryFailures = 3;
-        var executor = _CreateExecutor(_Succeeding(out var invocations), storage, options);
-        var writes = _CaptureWrites(storage);
-        var descriptor = _CreateDescriptor(_Policy(immediate: 0, delayed: 1));
-        var message = _CreateInboxMessage();
-        var runner = _NotStartingRunner(message, new TimeoutException("wrong connection string"), out var runs);
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
+        var message = _CreateTransactionalInboxMessage();
+        await using var harness = _PreEntryHarness(
+            message,
+            "wrong connection string",
+            out var runs,
+            maxPreEntryFailures: 3
+        );
 
-        // when — the first dispatch, then one dispatch per pickup, until the row turns terminal
-        var dispatches = 0;
-        while (!writes.Exists(_IsTerminal) && dispatches < 20)
-        {
-            dispatches++;
-            await executor.ExecuteRetryAsync(
-                message,
-                dispatchServices,
-                new RetryExecutionState(),
-                descriptor,
-                AbortToken
-            );
-        }
+        var dispatches = await harness.DispatchUntilTerminalAsync(message, _Policy(0, 1), maxDispatches: 20);
 
-        // then — three free reschedules, then the first attempt and its one delayed retry are spent
         dispatches.Should().Be(5);
         runs().Should().Be(5);
-        invocations().Should().Be(0);
-        writes.Take(3).Should().AllSatisfy(write => write.Status.Should().Be(StatusName.Scheduled));
-        writes[3].Should().Match<StateWrite>(write => !_IsTerminal(write) && write.OriginalRetries == 0);
-        _IsTerminal(writes[4]).Should().BeTrue();
-        exhausted.Should().Be(1);
+        harness.Invocations.Should().Be(0);
+        harness.Writes.Take(3).Should().AllSatisfy(write => write.Status.Should().Be(StatusName.Scheduled));
+        harness.Writes[3].Should().Match<StateWrite>(write => !_IsTerminal(write) && write.OriginalRetries == 0);
+        _IsTerminal(harness.Writes[4]).Should().BeTrue();
+        harness.Exhausted.Should().ContainSingle();
         message.PreEntryFailures.Should().Be(3);
         message.Retries.Should().Be(1);
     }
@@ -1917,67 +1075,30 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [Fact]
     public async Task should_count_a_requests_pre_entry_failure_against_the_budget()
     {
-        // given — a request: its caller waits only until the deadline, so a free reschedule could outlive it
-        var storage = Substitute.For<IDataStorage>();
-        var executor = _CreateExecutor(_Succeeding(out _), storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-        var message = _CreateInboxMessage();
+        var message = _CreateTransactionalInboxMessage();
         message.Lane = MessageLane.Queue;
         message.Origin.Headers[Headers.ReplyTo] = "replies";
-        var runner = _NotStartingRunner(message, new TimeoutException("pool exhausted"), out _);
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
+        await using var harness = _PreEntryHarness(message, "pool exhausted", out _);
 
-        // when
-        var result = await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(0, 0)),
-            AbortToken
-        );
+        var result = await harness.ExecuteAsync(message, _Policy(0, 0));
 
-        // then
         result.Exception.Should().BeOfType<TimeoutException>();
-        _IsTerminal(writes.Should().ContainSingle().Which).Should().BeTrue();
+        harness.AssertSingleTerminalWrite();
         message.PreEntryFailures.Should().Be(0);
     }
 
     [Fact]
     public async Task should_spend_the_budget_when_the_handler_ran_and_failed_inside_the_inbox_transaction()
     {
-        // given — the attempt entered the handler, which failed
-        var storage = Substitute.For<IDataStorage>();
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeInScopeAsync(Arg.Any<ConsumerContext>(), Arg.Any<IServiceProvider>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<ConsumerExecutedResult>(new TimeoutException("handler")));
-        var executor = _CreateExecutor(invoker, storage, new MessagingOptions());
-        var writes = _CaptureWrites(storage);
-        var message = _CreateInboxMessage();
-        var runner = Substitute.For<IInboxTransactionRunner>();
-        runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-                call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(
-                    Substitute.For<IUnitOfWork>(),
-                    call.ArgAt<CancellationToken>(2)
-                )
-            );
-        await using var dispatchServices = new ServiceCollection().AddSingleton(runner).BuildServiceProvider();
-
-        // when
-        await executor.ExecuteAsync(
-            message,
-            dispatchServices,
-            _CreateDescriptor(_Policy(immediate: 0, delayed: 1)),
-            AbortToken
+        await using var harness = new SubscribeExecutorHarness(
+            throwException: new TimeoutException("handler"),
+            inboxRunner: _CreateInboxRunner()
         );
+        var message = _CreateTransactionalInboxMessage();
 
-        // then — the delayed retry is spent as before, and the pre-entry count is untouched
-        var write = writes.Should().ContainSingle().Which;
+        await harness.ExecuteAsync(message, _Policy(0, 1));
+
+        var write = harness.AssertSingleWrite();
         write.Status.Should().Be(StatusName.Failed);
         write.Delay.Should().NotBeNull();
         message.Retries.Should().Be(1);
@@ -1986,7 +1107,46 @@ public sealed class SubscribeExecutorRetryTests : TestBase
 
     // ─── Helpers ────────────────────────────────────────────────────────────────────────────────────
 
-    private static MediumMessage _CreateInboxMessage()
+    private static SubscribeExecutorHarness _PreEntryHarness(
+        MediumMessage message,
+        string faultMessage,
+        out Func<int> runs,
+        int? maxPreEntryFailures = null,
+        Exception? throwException = null
+    )
+    {
+        var count = 0;
+        var runner = _ThrowingRunner(() =>
+        {
+            Interlocked.Increment(ref count);
+            return new InboxAttemptNotStartedException(message.StorageId, new TimeoutException(faultMessage));
+        });
+        runs = () => Volatile.Read(ref count);
+        var options = maxPreEntryFailures is { } bound
+            ? new MessagingOptions { RetryPolicy = { MaxPreEntryFailures = bound } }
+            : null;
+        return new SubscribeExecutorHarness(options: options, throwException: throwException, inboxRunner: runner);
+    }
+
+    private static MediumMessage _CreateMediumMessage() =>
+        new()
+        {
+            StorageId = Guid.NewGuid(),
+            Origin = new Message(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = Guid.NewGuid().ToString(),
+                    [Headers.MessageName] = "test.messageName",
+                    [Headers.ConsumerIdentity] = CancellationExecutorTestConsumer.Identity,
+                },
+                "{}"
+            ),
+            Content = "{}",
+            Lane = MessageLane.Bus,
+            Added = DateTimeOffset.UtcNow,
+        };
+
+    private static MediumMessage _CreateTransactionalInboxMessage(string contractVersion = "v1")
     {
         var message = _CreateMediumMessage();
         message.InboxKey = new InboxKey(
@@ -1994,34 +1154,67 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             message.Origin.Id,
             MessageLane.Bus,
             "test.messageName",
-            "v1",
+            contractVersion,
             CancellationExecutorTestConsumer.Identity,
             Generation: 0
         );
         return message;
     }
 
-    /// <summary>A runner whose every attempt fails before the handler runs, as the shared runner reports it.</summary>
-    private static IInboxTransactionRunner _NotStartingRunner(
+    private static ConsumerExecutorDescriptor _CreateDescriptor(FailurePolicyDefinition? failurePolicy = null) =>
+        new()
+        {
+            FailurePolicy = failurePolicy ?? MessagingOptions.FrameworkDefaultFailurePolicy,
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(CancellationExecutorTestConsumer),
+            MessageType = typeof(CancellationExecutorTestMessage),
+            MessageBinding = ConsumeMessageBinding.For<CancellationExecutorTestMessage>(),
+            MessageName = "test.messageName",
+            SubscriptionName = "test-group",
+            ConsumerIdentity = CancellationExecutorTestConsumer.Identity,
+            MessageContractVersion = "1",
+        };
+
+    private static async Task _AssertReceiveRetryStateAsync(
+        IDataStorage storage,
         MediumMessage message,
-        Exception fault,
-        out Func<int> runs
-    )
+        StatusName status,
+        MessageContentWrite contentWrite
+    ) =>
+        await storage
+            .Received(1)
+            .ChangeReceiveRetryStateAsync(
+                message,
+                status,
+                contentWrite,
+                Arg.Any<RetryDelay?>(),
+                Arg.Any<bool>(),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            );
+
+    private static IInboxTransactionRunner _CreateInboxRunner(Action<CancellationToken>? afterHandler = null)
     {
-        var count = 0;
         var runner = Substitute.For<IInboxTransactionRunner>();
         runner
-            .ExecuteAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<Func<IUnitOfWork, CancellationToken, Task>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ =>
+            .ExecuteAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(async call =>
             {
-                Interlocked.Increment(ref count);
-                return Task.FromException(new InboxAttemptNotStartedException(message.StorageId, fault));
+                var token = call.ArgAt<CancellationToken>(2);
+                await call.ArgAt<Func<IUnitOfWork, CancellationToken, Task>>(1)(Substitute.For<IUnitOfWork>(), token)
+                    .ConfigureAwait(false);
+                afterHandler?.Invoke(token);
             });
-        runs = () => Volatile.Read(ref count);
+        return runner;
+    }
+
+    private static IInboxTransactionRunner _ThrowingRunner(Func<Exception> exceptionFactory)
+    {
+        var runner = Substitute.For<IInboxTransactionRunner>();
+        runner
+            .ExecuteAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(_ => Task.FromException(exceptionFactory()));
         return runner;
     }
 
@@ -2053,7 +1246,6 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         return builder.Build();
     }
 
-    /// <summary>The range a jittered delay for delayed retry <paramref name="n"/> may take, derived from the policy formula.</summary>
     private static (TimeSpan Lower, TimeSpan Upper) _JitterBand(TimeSpan initial, TimeSpan cap, int n)
     {
         var baseSeconds = Math.Min(initial.TotalSeconds * Math.Pow(2, n - 1), cap.TotalSeconds);
@@ -2064,7 +1256,6 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         return (lower - TimeSpan.FromMilliseconds(1), upper + TimeSpan.FromMilliseconds(1));
     }
 
-    // Thrown for real so each exception carries the stack the fingerprint hashes.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Exception _Catch(Action action)
     {
@@ -2096,112 +1287,214 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _ThrowTimedOut() => throw new TimeoutException("The stock service timed out after 30 s.");
 
-    private static ISubscribeInvoker _Succeeding(out Func<int> invocations)
+    private sealed class SubscribeExecutorHarness : IAsyncDisposable
     {
-        var count = 0;
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref count);
-                return Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null));
-            });
-        invocations = () => Volatile.Read(ref count);
-        return invoker;
-    }
+        private readonly ServiceProvider _executorServices;
+        private readonly ServiceProvider? _dispatchServices;
+        private int _invocations;
 
-    private static ISubscribeInvoker _AlwaysThrowing(Exception exception, out Func<int> invocations)
-    {
-        var count = 0;
-        var invoker = Substitute.For<ISubscribeInvoker>();
-        invoker
-            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref count);
-                return Task.FromException<ConsumerExecutedResult>(exception);
-            });
-        invocations = () => Volatile.Read(ref count);
-        return invoker;
-    }
-
-    private static MessagingOptions _OptionsCountingExhausted(Action onTerminal)
-    {
-        return _OptionsCountingExhausted(_ => onTerminal());
-    }
-
-    private static MessagingOptions _OptionsCountingExhausted(Action<TerminalMessageInfo> onTerminal)
-    {
-        return new MessagingOptions
+        public SubscribeExecutorHarness(
+            MessagingOptions? options = null,
+            Exception? throwException = null,
+            Func<int, Task<ConsumerExecutedResult>>? invoke = null,
+            Func<int, CancellationToken, Task<ConsumerExecutedResult>>? invokeWithToken = null,
+            IDataStorage? storage = null,
+            bool attachWriteCapture = true,
+            bool leaseReceive = true,
+            bool leaseAndReserve = true,
+            bool reserveAttempt = true,
+            ICircuitBreakerStateManager? circuitBreaker = null,
+            TimeProvider? timeProvider = null,
+            IMessageStateObserver? observer = null,
+            ILogTextMasker? masker = null,
+            Action<StateWrite>? beforeWrite = null,
+            Func<StateWrite, bool>? acceptWrite = null,
+            IInboxTransactionRunner? inboxRunner = null,
+            Func<IServiceProvider, IInboxTransactionRunner>? inboxRunnerFactory = null
+        )
         {
-            RetryPolicy =
+            options ??= new MessagingOptions();
+            options.RetryPolicy.OnTerminal ??= (info, _) =>
             {
-                OnTerminal = (info, _) =>
+                lock (Exhausted)
                 {
-                    onTerminal(info);
-                    return Task.CompletedTask;
-                },
-            },
-        };
-    }
-
-    /// <summary>
-    /// Records every retry-state write. Call after <see cref="_CreateExecutor"/>, whose happy-path stub this replaces.
-    /// </summary>
-    private static List<StateWrite> _CaptureWrites(IDataStorage storage, Func<StateWrite, bool>? affected = null)
-    {
-        var writes = new List<StateWrite>();
-        storage
-            .ChangeReceiveRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-            {
-                // The failure record is read when the write runs, as storage reads it, not after the attempt ends.
-                var written = call.ArgAt<MediumMessage>(0);
-                var write = new StateWrite(
-                    call.ArgAt<StatusName>(1),
-                    call.ArgAt<RetryDelay?>(3),
-                    call.ArgAt<bool>(4),
-                    call.ArgAt<int>(5),
-                    call.ArgAt<int>(6),
-                    written.ExceptionInfo,
-                    written.FailureFingerprint
-                );
-                lock (writes)
-                {
-                    writes.Add(write);
+                    Exhausted.Add(info);
                 }
 
-                return ValueTask.FromResult(affected?.Invoke(write) ?? true);
-            });
-        return writes;
-    }
+                return Task.CompletedTask;
+            };
 
-    private static async Task<int> _DispatchUntilTerminalAsync(
-        SubscribeExecutor executor,
-        MediumMessage message,
-        ConsumerExecutorDescriptor descriptor,
-        List<StateWrite> writes,
-        int maxDispatches
-    )
-    {
-        var dispatches = 0;
-        while (!writes.Exists(_IsTerminal) && dispatches < maxDispatches)
-        {
-            dispatches++;
-            await executor.ExecuteRetryAsync(message, _EmptyScope, new RetryExecutionState(), descriptor, AbortToken);
+            Storage = storage ?? Substitute.For<IDataStorage>();
+            if (storage is null)
+            {
+                Storage
+                    .LeaseReceiveAsync(default!, default, AbortToken)
+                    .ReturnsForAnyArgs(ValueTask.FromResult(leaseReceive));
+                Storage
+                    .LeaseReceiveAndReserveAttemptAsync(default!, default, default, AbortToken)
+                    .ReturnsForAnyArgs(ValueTask.FromResult(leaseAndReserve));
+                Storage
+                    .ReserveReceiveAttemptAsync(default!, default, AbortToken)
+                    .ReturnsForAnyArgs(ValueTask.FromResult(reserveAttempt));
+            }
+
+            if (attachWriteCapture)
+            {
+                Storage
+                    .ChangeReceiveRetryStateAsync(
+                        default!,
+                        default,
+                        default,
+                        default,
+                        default,
+                        default,
+                        default,
+                        AbortToken
+                    )
+                    .ReturnsForAnyArgs(call =>
+                    {
+                        var written = call.ArgAt<MediumMessage>(0);
+                        var write = new StateWrite(
+                            call.ArgAt<StatusName>(1),
+                            call.ArgAt<RetryDelay?>(3),
+                            call.ArgAt<bool>(4),
+                            call.ArgAt<int>(5),
+                            call.ArgAt<int>(6),
+                            written.ExceptionInfo,
+                            written.FailureFingerprint
+                        );
+                        beforeWrite?.Invoke(write);
+                        lock (Writes)
+                        {
+                            Writes.Add(write);
+                        }
+
+                        return ValueTask.FromResult(acceptWrite?.Invoke(write) ?? true);
+                    });
+            }
+
+            Task<ConsumerExecutedResult> HandleInvoke(CancellationToken token)
+            {
+                var attempt = Interlocked.Increment(ref _invocations);
+                return invokeWithToken is not null ? invokeWithToken(attempt, token)
+                    : invoke is not null ? invoke(attempt)
+                    : throwException is not null ? Task.FromException<ConsumerExecutedResult>(throwException)
+                    : _OkResult;
+            }
+
+            Invoker = Substitute.For<ISubscribeInvoker>();
+            Invoker
+                .InvokeAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(call => HandleInvoke(call.ArgAt<CancellationToken>(1)));
+            Invoker
+                .InvokeInScopeAsync(default!, default!, AbortToken)
+                .ReturnsForAnyArgs(call => HandleInvoke(call.ArgAt<CancellationToken>(2)));
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<CancellationExecutorTestMessage>("test.messageName")
+            );
+            services.AddHeadlessMessaging(setup =>
+            {
+                setup.AddConsumer<CancellationExecutorTestConsumer>();
+                setup.UseInMemory();
+                setup.UseProcessLocalInMemoryStorage();
+            });
+            if (observer is not null)
+            {
+                services.AddSingleton(observer);
+            }
+
+            _executorServices = services.BuildServiceProvider();
+            var runnerFactory = inboxRunnerFactory ?? (inboxRunner is not null ? _ => inboxRunner : null);
+            if (runnerFactory is not null)
+            {
+                _dispatchServices = new ServiceCollection().AddScoped(runnerFactory).BuildServiceProvider();
+            }
+
+            Executor = new SubscribeExecutor(
+                _executorServices,
+                Storage,
+                Invoker,
+                timeProvider ?? TimeProvider.System,
+                _executorServices.GetRequiredService<ILogger<SubscribeExecutor>>(),
+                Options.Create(options),
+                circuitBreaker,
+                masker is null ? null : new MessagingTelemetry([], masker: masker)
+            );
         }
 
-        return dispatches;
+        public IDataStorage Storage { get; }
+        public ISubscribeInvoker Invoker { get; }
+        public SubscribeExecutor Executor { get; }
+        public List<StateWrite> Writes { get; } = [];
+        public List<TerminalMessageInfo> Exhausted { get; } = [];
+        public IServiceProvider DispatchServices => _dispatchServices ?? _EmptyScope;
+        public int Invocations => Volatile.Read(ref _invocations);
+
+        public StateWrite AssertSingleWrite() => Writes.Should().ContainSingle().Which;
+
+        public StateWrite AssertSingleTerminalWrite()
+        {
+            var write = AssertSingleWrite();
+            _IsTerminal(write).Should().BeTrue();
+            return write;
+        }
+
+        public Task<OperateResult> ExecuteAsync(
+            MediumMessage? message = null,
+            FailurePolicyDefinition? policy = null,
+            bool omitDescriptor = false,
+            IServiceProvider? scope = null
+        ) =>
+            Executor.ExecuteAsync(
+                message ?? _CreateMediumMessage(),
+                scope ?? DispatchServices,
+                omitDescriptor ? null : _CreateDescriptor(policy),
+                AbortToken
+            );
+
+        public Task<OperateResult> ExecuteWithTokenAsync(
+            MediumMessage message,
+            CancellationToken cancellationToken,
+            FailurePolicyDefinition? policy = null
+        ) => Executor.ExecuteAsync(message, DispatchServices, _CreateDescriptor(policy), cancellationToken);
+
+        public Task<OperateResult> ExecuteRetryAsync(
+            MediumMessage message,
+            RetryExecutionState state,
+            FailurePolicyDefinition policy
+        ) => Executor.ExecuteRetryAsync(message, DispatchServices, state, _CreateDescriptor(policy), AbortToken);
+
+        public async Task<int> DispatchUntilTerminalAsync(
+            MediumMessage message,
+            FailurePolicyDefinition policy,
+            int maxDispatches = 10
+        )
+        {
+            var descriptor = _CreateDescriptor(policy);
+            var dispatches = 0;
+            while (!Writes.Exists(_IsTerminal) && dispatches < maxDispatches)
+            {
+                dispatches++;
+                await Executor
+                    .ExecuteRetryAsync(message, DispatchServices, new RetryExecutionState(), descriptor, AbortToken)
+                    .ConfigureAwait(false);
+            }
+
+            return dispatches;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_dispatchServices is not null)
+            {
+                await _dispatchServices.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await _executorServices.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private sealed class ScopedMarker;

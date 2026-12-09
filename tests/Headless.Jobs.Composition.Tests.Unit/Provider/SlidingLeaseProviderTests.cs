@@ -55,9 +55,8 @@ public sealed class SlidingLeaseProviderTests : TestBase
         string? owner,
         DateTime? lockedUntil,
         NodeDeathPolicy policy = NodeDeathPolicy.Retry
-    )
-    {
-        return new FakeTimeJob
+    ) =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -66,7 +65,43 @@ public sealed class SlidingLeaseProviderTests : TestBase
             OnNodeDeath = policy,
             ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
         };
-    }
+
+    private static FakeTimeJob _Child(
+        Guid parentId,
+        int retryCount = 0,
+        RunCondition runCondition = RunCondition.OnSuccess
+    ) =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Function = "fn",
+            Status = JobStatus.Idle,
+            ParentId = parentId,
+            ExecutionTime = null,
+            RetryCount = retryCount,
+            RunCondition = runCondition,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            Lease = TestLeases.Held(holder: null, expiresAt: null, _ClaimGeneration),
+        };
+
+    private static JobExecutionState _State(
+        JobStatus status,
+        string claimOwner = _NodeA,
+        Guid jobId = default,
+        long? generation = null
+    ) =>
+        new JobExecutionState
+        {
+            FunctionName = "fn",
+            JobId = jobId,
+            ClaimOwner = claimOwner,
+            ClaimGeneration = generation,
+        }.SetProperty(x => x.Status, status);
+
+    private static async Task<CronJobOccurrenceEntity<FakeCronJob>> _SingleOccurrenceAsync(
+        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+        Guid id
+    ) => (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken)).Should().ContainSingle().Subject;
 
     // ── Renewal is the loss detector ────────────────────────────────────────────────────────────────────────
 
@@ -86,37 +121,17 @@ public sealed class SlidingLeaseProviderTests : TestBase
         renewed!.Lease.ExpiresAt.Should().Be(_Now.AddMinutes(2).Add(_Lease)); // now (T+2m) + LeaseDuration
     }
 
-    [Fact]
-    public async Task renew_time_job_lease_returns_zero_when_owner_changed()
+    [Theory]
+    [InlineData(JobStatus.InProgress, _NodeB)] // owned by another node -> cancel-on-loss
+    [InlineData(JobStatus.Succeeded, _NodeA)] // terminalized
+    [InlineData(JobStatus.Queued, _NodeA)] // #13: renewal slides a RUNNING lease only
+    public async Task renew_time_job_lease_returns_zero_when_row_is_not_owned_and_running(
+        JobStatus status,
+        string owner
+    )
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeB, _Now.UtcDateTime.AddMinutes(1)); // owned by another node
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        var affected = await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken);
-
-        affected.Should().Be(0); // lease lost -> cancel-on-loss
-    }
-
-    [Fact]
-    public async Task renew_time_job_lease_returns_zero_when_row_terminalized()
-    {
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Succeeded, _NodeA, _Now.UtcDateTime.AddMinutes(1));
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        var affected = await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken);
-
-        affected.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task renew_time_job_lease_returns_zero_for_an_owned_queued_row()
-    {
-        // #13: renewal slides a RUNNING lease only. A Queued row hasn't started, so renewal must NOT extend it (a
-        // returned 1 would read as "lease held" and suppress the cancel-on-loss signal).
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.AddMinutes(1));
+        var job = _TimeJob(status, owner, _Now.UtcDateTime.AddMinutes(1));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken)).Should().Be(0);
@@ -142,34 +157,28 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var root = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
         root.ExecutionTime = _Now.UtcDateTime.AddMilliseconds(500);
         root.RetryCount = 2;
-        var child = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        child.ParentId = root.Id;
-        child.ExecutionTime = null;
-        child.RetryCount = 3;
-        var grandChild = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        grandChild.ParentId = child.Id;
-        grandChild.ExecutionTime = null;
-        grandChild.RetryCount = 4;
+        var child = _Child(root.Id, retryCount: 3);
+        var grandChild = _Child(child.Id, retryCount: 4);
         await provider.AddTimeJobsAsync([root, child, grandChild], AbortToken);
         var roots = (await provider.GetEarliestTimeJobsAsync(AbortToken)).Jobs;
 
-        TimeJobEntity? claimed = null;
-        await foreach (var job in provider.QueueTimeJobsAsync(roots, AbortToken))
+        var claimed = (await provider.QueueTimeJobsAsync(roots, AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+        claimed.RetryCount.Should().Be(2);
+        var claimedChild = claimed.Children.Should().ContainSingle().Subject;
+        claimedChild.RetryCount.Should().Be(3);
+        claimedChild.Children.Should().ContainSingle().Which.RetryCount.Should().Be(4);
+
+        Guid[] descendants = [child.Id, grandChild.Id];
+        foreach (var id in descendants)
         {
-            claimed = job;
+            var stored = (await provider.GetTimeJobByIdAsync(id, AbortToken))!;
+            stored.Lease.Holder.Should().Be(_NodeA);
+            stored.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
         }
-
-        claimed.Should().NotBeNull();
-        claimed!.RetryCount.Should().Be(2);
-        claimed.Children.Should().ContainSingle().Which.RetryCount.Should().Be(3);
-        claimed.Children.Single().Children.Should().ContainSingle().Which.RetryCount.Should().Be(4);
-
-        var storedChild = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
-        var storedGrandChild = await provider.GetTimeJobByIdAsync(grandChild.Id, AbortToken);
-        storedChild!.Lease.Holder.Should().Be(_NodeA);
-        storedChild.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
-        storedGrandChild!.Lease.Holder.Should().Be(_NodeA);
-        storedGrandChild.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
     }
 
     [Fact]
@@ -180,27 +189,20 @@ public sealed class SlidingLeaseProviderTests : TestBase
         // claim-time deadline.
         var (provider, time) = _Create();
         var root = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        var onSuccess = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        onSuccess.ParentId = root.Id;
-        onSuccess.ExecutionTime = null;
-        onSuccess.RunCondition = RunCondition.OnSuccess;
-        var onFailure = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        onFailure.ParentId = root.Id;
-        onFailure.ExecutionTime = null;
-        onFailure.RunCondition = RunCondition.OnFailure;
-        var grandChild = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        grandChild.ParentId = onSuccess.Id;
-        grandChild.ExecutionTime = null;
+        var onSuccess = _Child(root.Id, runCondition: RunCondition.OnSuccess);
+        var onFailure = _Child(root.Id, runCondition: RunCondition.OnFailure);
+        var grandChild = _Child(onSuccess.Id);
         await provider.AddTimeJobsAsync([root, onSuccess, onFailure, grandChild], AbortToken);
 
-        var claimed = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
-        claimed.Should().ContainSingle().Which.Id.Should().Be(root.Id);
-        var rootRow = JobsLeaseTables.TimeJob(root.Id, claimed[0].Lease.Generation);
-        var start = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
-        (await provider.UpdateTimeJobsWithUnifiedContextAsync([rootRow], start, AbortToken)).Should().Equal(root.Id);
+        var claimed = (await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        claimed.Id.Should().Be(root.Id);
+        var rootRow = JobsLeaseTables.TimeJob(root.Id, claimed.Lease.Generation);
+        (await provider.UpdateTimeJobsWithUnifiedContextAsync([rootRow], _State(JobStatus.InProgress), AbortToken))
+            .Should()
+            .Equal(root.Id);
 
         // Six minutes of renewals, each well inside the lease, as the executor's renewal loop does.
         for (var minute = 0; minute < 6; minute++)
@@ -210,43 +212,34 @@ public sealed class SlidingLeaseProviderTests : TestBase
         }
 
         var renewedRoot = await provider.GetTimeJobByIdAsync(root.Id, AbortToken);
-        foreach (var id in new[] { onSuccess.Id, onFailure.Id, grandChild.Id })
+        Guid[] subtreeIds = [onSuccess.Id, onFailure.Id, grandChild.Id];
+        foreach (var id in subtreeIds)
         {
             var stored = await provider.GetTimeJobByIdAsync(id, AbortToken);
             stored!.Lease.ExpiresAt.Should().Be(renewedRoot!.Lease.ExpiresAt, "the root's renewal slides its subtree");
         }
 
-        var rootDone = new JobExecutionState
-        {
-            FunctionName = "fn",
-            JobId = root.Id,
-            ClaimOwner = _NodeA,
-            ClaimGeneration = rootRow.Generation,
-        }.SetProperty(x => x.Status, JobStatus.Succeeded);
-        (await provider.UpdateTimeJobAsync(rootDone, AbortToken)).Should().Be(1);
+        (
+            await provider.UpdateTimeJobAsync(
+                _State(JobStatus.Succeeded, _NodeA, root.Id, rootRow.Generation),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
 
         var onSuccessLease = (await provider.GetTimeJobByIdAsync(onSuccess.Id, AbortToken))!.Lease;
-        var childStart = new JobExecutionState
-        {
-            FunctionName = "fn",
-            JobId = onSuccess.Id,
-            ClaimOwner = _NodeA,
-            ClaimGeneration = onSuccessLease.Generation,
-        }.SetProperty(x => x.Status, JobStatus.InProgress);
+        var childStart = _State(JobStatus.InProgress, _NodeA, onSuccess.Id, onSuccessLease.Generation);
         (await provider.UpdateTimeJobAsync(childStart, AbortToken))
             .Should()
             .Be(1, "the child's start write must find its lease still current");
         (await provider.RenewTimeJobLeaseAsync(childStart.ClaimedRow!, _NodeA, AbortToken)).Should().Be(1);
 
         var onFailureLease = (await provider.GetTimeJobByIdAsync(onFailure.Id, AbortToken))!.Lease;
-        var skip = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.Skipped
-        );
         (
             await provider.UpdateTimeJobsWithUnifiedContextAsync(
                 [JobsLeaseTables.TimeJob(onFailure.Id, onFailureLease.Generation)],
-                skip,
+                _State(JobStatus.Skipped),
                 AbortToken
             )
         )
@@ -261,21 +254,18 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
         await provider.AddTimeJobsAsync([job], AbortToken);
         var stored = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        await foreach (
-            var _ in provider.QueueTimeJobsAsync(
-                [new TimeJobEntity { Id = job.Id, UpdatedAt = stored!.UpdatedAt }],
-                AbortToken
-            )
-        ) { }
+        _ = await provider
+            .QueueTimeJobsAsync([new TimeJobEntity { Id = job.Id, UpdatedAt = stored!.UpdatedAt }], AbortToken)
+            .ToListAsync(AbortToken);
 
-        var whileLeased = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
-
-        whileLeased.Should().BeEmpty();
+        (await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken)).Should().BeEmpty();
 
         time.Advance(_Lease.Add(TimeSpan.FromSeconds(1)));
-        var afterExpiry = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
-
-        afterExpiry.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        (await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(job.Id);
     }
 
     // ── Stalled-job reclaim (lapsed-lease InProgress, per policy) ────────────────────────────────────────────
@@ -285,37 +275,34 @@ public sealed class SlidingLeaseProviderTests : TestBase
     {
         var (provider, _) = _Create();
         var root = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        var child = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        child.ParentId = root.Id;
-        child.ExecutionTime = null;
-        var grandChild = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        grandChild.ParentId = child.Id;
-        grandChild.ExecutionTime = null;
+        var child = _Child(root.Id);
+        var grandChild = _Child(child.Id);
         await provider.AddTimeJobsAsync([root, child, grandChild], AbortToken);
 
-        var claimed = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
+        var claimed = (await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-        claimed.Should().ContainSingle().Which.Id.Should().Be(root.Id);
-        claimed[0].Status.Should().Be(JobStatus.Queued);
-        claimed[0].Children.Should().ContainSingle().Which.Id.Should().Be(child.Id);
-        claimed[0].Children.Single().Children.Should().ContainSingle().Which.Id.Should().Be(grandChild.Id);
+        claimed.Id.Should().Be(root.Id);
+        claimed.Status.Should().Be(JobStatus.Queued);
+        var claimedChild = claimed.Children.Should().ContainSingle().Subject;
+        claimedChild.Id.Should().Be(child.Id);
+        claimedChild.Children.Should().ContainSingle().Which.Id.Should().Be(grandChild.Id);
 
-        var storedChild = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
-        var storedGrandChild = await provider.GetTimeJobByIdAsync(grandChild.Id, AbortToken);
-        storedChild!.Lease.Holder.Should().Be(_NodeA);
-        storedChild.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
-        storedGrandChild!.Lease.Holder.Should().Be(_NodeA);
-        storedGrandChild.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
+        Guid[] descendants = [child.Id, grandChild.Id];
+        foreach (var id in descendants)
+        {
+            var stored = (await provider.GetTimeJobByIdAsync(id, AbortToken))!;
+            stored.Lease.Holder.Should().Be(_NodeA);
+            stored.Lease.ExpiresAt.Should().Be(_Now.Add(_Lease));
+        }
 
-        var start = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
         var rootGeneration = (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!.Lease.Generation;
         (
             await provider.UpdateTimeJobsWithUnifiedContextAsync(
                 [JobsLeaseTables.TimeJob(root.Id, rootGeneration)],
-                start,
+                _State(JobStatus.InProgress),
                 AbortToken
             )
         )
@@ -324,49 +311,35 @@ public sealed class SlidingLeaseProviderTests : TestBase
         (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
     }
 
-    [Fact]
-    public async Task reclaim_stalled_time_jobs_retry_releases_lapsed_row_to_idle()
+    [Theory]
+    [InlineData(NodeDeathPolicy.Retry, JobStatus.Idle, null, null)]
+    [InlineData(NodeDeathPolicy.MarkFailed, JobStatus.Failed, "Lease lapsed while running!", null)]
+    [InlineData(NodeDeathPolicy.Skip, JobStatus.Skipped, null, "Lease lapsed while running!")]
+    public async Task reclaim_stalled_time_jobs_applies_node_death_policy(
+        NodeDeathPolicy policy,
+        JobStatus expectedStatus,
+        string? expectedException,
+        string? expectedSkipReason
+    )
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.Retry);
+        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1), policy);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var affected = (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total;
+        (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(1);
 
-        affected.Should().Be(1);
-        var reclaimed = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        reclaimed!.Status.Should().Be(JobStatus.Idle);
+        var reclaimed = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        reclaimed.Status.Should().Be(expectedStatus);
         reclaimed.Lease.State.Should().NotBe(RowLeaseState.Active);
-    }
+        if (expectedException is not null)
+        {
+            reclaimed.ExceptionMessage.Should().Be(expectedException);
+        }
 
-    [Fact]
-    public async Task reclaim_stalled_time_jobs_mark_failed_terminalizes_lapsed_row()
-    {
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.MarkFailed);
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        await provider.ReclaimStalledTimeJobsAsync(AbortToken);
-
-        var reclaimed = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        reclaimed!.Status.Should().Be(JobStatus.Failed);
-        reclaimed.Lease.State.Should().NotBe(RowLeaseState.Active);
-        reclaimed.ExceptionMessage.Should().Be("Lease lapsed while running!");
-    }
-
-    [Fact]
-    public async Task reclaim_stalled_time_jobs_skip_terminalizes_lapsed_row()
-    {
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.Skip);
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        await provider.ReclaimStalledTimeJobsAsync(AbortToken);
-
-        var reclaimed = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        reclaimed!.Status.Should().Be(JobStatus.Skipped);
-        reclaimed.Lease.State.Should().NotBe(RowLeaseState.Active);
-        reclaimed.SkippedReason.Should().Be("Lease lapsed while running!");
+        if (expectedSkipReason is not null)
+        {
+            reclaimed.SkippedReason.Should().Be(expectedSkipReason);
+        }
     }
 
     [Fact]
@@ -376,11 +349,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(10)); // valid future lease
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var affected = (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total;
-
-        affected.Should().Be(0);
-        var untouched = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        untouched!.Status.Should().Be(JobStatus.InProgress);
+        (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(0);
+        var untouched = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        untouched.Status.Should().Be(JobStatus.InProgress);
         untouched.Lease.Holder.Should().Be(_NodeA);
     }
 
@@ -404,11 +375,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(10)); // still-valid lease
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var affected = (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total;
-
-        affected.Should().Be(0); // the stalled-job reclaim path handles it once the lease lapses
-        var row = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        row!.Status.Should().Be(JobStatus.InProgress);
+        (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total.Should().Be(0);
+        var row = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        row.Status.Should().Be(JobStatus.InProgress);
         row.Lease.Holder.Should().Be(_NodeA);
     }
 
@@ -419,11 +388,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1), NodeDeathPolicy.Retry);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var affected = (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total;
-
-        affected.Should().Be(1);
-        var row = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        row!.Status.Should().Be(JobStatus.Idle);
+        (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total.Should().Be(1);
+        var row = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        row.Status.Should().Be(JobStatus.Idle);
         row.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
@@ -435,65 +402,48 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var queued = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.AddMinutes(10));
         await provider.AddTimeJobsAsync([idle, queued], AbortToken);
 
-        var affected = (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total;
-
-        affected.Should().Be(2);
+        (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total.Should().Be(2);
         (await provider.GetTimeJobByIdAsync(idle.Id, AbortToken))!.Lease.State.Should().NotBe(RowLeaseState.Active);
         (await provider.GetTimeJobByIdAsync(queued.Id, AbortToken))!.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
     // ── Claim→start ownership recheck ────────────────────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task unified_context_update_does_not_stamp_a_row_reclaimed_by_another_owner()
+    [Theory]
+    [InlineData(JobStatus.Queued, _NodeB, _NodeA, false, JobStatus.Queued)] // reclaimed by peer before start
+    [InlineData(JobStatus.Queued, _NodeA, _NodeA, true, JobStatus.InProgress)] // still owned by live node
+    [InlineData(JobStatus.InProgress, _NodeA, _NodeA, false, JobStatus.InProgress)] // already running
+    [InlineData(JobStatus.Queued, "node-a@1", "node-a@1", false, JobStatus.Queued)] // claim owner is no longer live
+    public async Task unified_context_update_stamps_inprogress_only_for_live_owned_queued_rows(
+        JobStatus initialStatus,
+        string rowOwner,
+        string callerOwner,
+        bool expectedStamped,
+        JobStatus expectedStatus
+    )
     {
-        var (provider, _) = _Create(); // this node is NodeA
-        var job = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.AddMinutes(1)); // re-claimed by NodeB before we start it
+        var (provider, _) = _Create(); // live identity is NodeA
+        var job = _TimeJob(initialStatus, rowOwner, _Now.UtcDateTime.AddMinutes(1));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var unified = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
-        var stampedIds = await provider.UpdateTimeJobsWithUnifiedContextAsync([_Claimed(job)], unified, AbortToken);
-
-        stampedIds.Should().BeEmpty();
-        var row = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
-        row!.Status.Should().Be(JobStatus.Queued); // untouched — still NodeB's
-        row.Lease.Holder.Should().Be(_NodeB);
-    }
-
-    [Fact]
-    public async Task unified_context_update_stamps_a_still_owned_row_inprogress()
-    {
-        var (provider, _) = _Create(); // this node is NodeA
-        var job = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.AddMinutes(1));
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        var unified = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
-        var stampedIds = await provider.UpdateTimeJobsWithUnifiedContextAsync([_Claimed(job)], unified, AbortToken);
-
-        stampedIds.Should().Equal(job.Id);
-        (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!.Status.Should().Be(JobStatus.InProgress);
-    }
-
-    [Fact]
-    public async Task unified_context_update_does_not_restamp_an_already_running_row()
-    {
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(1));
-        await provider.AddTimeJobsAsync([job], AbortToken);
-        var unified = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
+        var stampedIds = await provider.UpdateTimeJobsWithUnifiedContextAsync(
+            [_Claimed(job)],
+            _State(JobStatus.InProgress, callerOwner),
+            AbortToken
         );
 
-        var stampedIds = await provider.UpdateTimeJobsWithUnifiedContextAsync([_Claimed(job)], unified, AbortToken);
+        if (expectedStamped)
+        {
+            stampedIds.Should().Equal(job.Id);
+        }
+        else
+        {
+            stampedIds.Should().BeEmpty();
+        }
 
-        stampedIds.Should().BeEmpty();
+        var row = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        row.Status.Should().Be(expectedStatus);
+        row.Lease.Holder.Should().Be(rowOwner);
     }
 
     // ── Settling writes fence on the claim owner ─────────────────────────────────────────────────────────────
@@ -508,13 +458,7 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.InProgress, claimOwner, _Now.UtcDateTime.AddMinutes(1));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var completion = new JobExecutionState
-        {
-            FunctionName = "fn",
-            JobId = job.Id,
-            ClaimOwner = claimOwner,
-            ClaimGeneration = _ClaimGeneration,
-        }.SetProperty(x => x.Status, JobStatus.Succeeded);
+        var completion = _State(JobStatus.Succeeded, claimOwner, job.Id, _ClaimGeneration);
 
         (await provider.UpdateTimeJobAsync(completion, AbortToken)).Should().Be(1);
         (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
@@ -528,17 +472,12 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var reclaimed = _TimeJob(JobStatus.InProgress, _NodeB, _Now.UtcDateTime.AddMinutes(1));
         await provider.AddTimeJobsAsync([released, reclaimed], AbortToken);
 
-        foreach (var id in new[] { released.Id, reclaimed.Id })
+        Guid[] ids = [released.Id, reclaimed.Id];
+        foreach (var id in ids)
         {
-            var completion = new JobExecutionState
-            {
-                FunctionName = "fn",
-                JobId = id,
-                ClaimOwner = _NodeA,
-                ClaimGeneration = _ClaimGeneration,
-            }.SetProperty(x => x.Status, JobStatus.Succeeded);
-
-            (await provider.UpdateTimeJobAsync(completion, AbortToken)).Should().Be(0);
+            (await provider.UpdateTimeJobAsync(_State(JobStatus.Succeeded, _NodeA, id, _ClaimGeneration), AbortToken))
+                .Should()
+                .Be(0);
         }
 
         var releasedRow = (await provider.GetTimeJobByIdAsync(released.Id, AbortToken))!;
@@ -565,23 +504,6 @@ public sealed class SlidingLeaseProviderTests : TestBase
         row.Lease.Holder.Should().Be(claimOwner);
     }
 
-    [Fact]
-    public async Task admission_matches_no_row_when_the_claim_owner_is_no_longer_the_live_identity()
-    {
-        var (provider, _) = _Create(); // live identity is NodeA
-        const string claimOwner = "node-a@1";
-        var job = _TimeJob(JobStatus.Queued, claimOwner, _Now.UtcDateTime.AddMinutes(1));
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        var start = new JobExecutionState { FunctionName = "fn", ClaimOwner = claimOwner }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
-
-        (await provider.UpdateTimeJobsWithUnifiedContextAsync([_Claimed(job)], start, AbortToken)).Should().BeEmpty();
-        (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!.Status.Should().Be(JobStatus.Queued);
-    }
-
     // ── cron occurrence mirrors (renew + reclaim) ────────────────────────────────────────────────────────────
 
     private async Task<Guid> _SeedCronOccurrence(
@@ -592,6 +514,12 @@ public sealed class SlidingLeaseProviderTests : TestBase
         NodeDeathPolicy policy = NodeDeathPolicy.Retry
     )
     {
+        var cronJob = new FakeCronJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "fn",
+            Expression = "* * * * *",
+        };
         var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
         {
             Id = Guid.NewGuid(),
@@ -599,15 +527,10 @@ public sealed class SlidingLeaseProviderTests : TestBase
             Lease = TestLeases.Held(owner, lockedUntil, _GenerationHeldBy(owner)),
             OnNodeDeath = policy,
             ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
-            CronJobId = Guid.NewGuid(),
+            CronJobId = cronJob.Id,
+            CronJob = cronJob,
         };
-        occurrence.CronJob = new FakeCronJob
-        {
-            Id = occurrence.CronJobId,
-            Function = "fn",
-            Expression = "* * * * *",
-        };
-        await provider.InsertCronJobsAsync([occurrence.CronJob], AbortToken);
+        await provider.InsertCronJobsAsync([cronJob], AbortToken);
         await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
         return occurrence.Id;
     }
@@ -618,113 +541,78 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var (provider, time) = _Create();
         var id = await _SeedCronOccurrence(provider, JobStatus.Queued, _NodeA, _Now.UtcDateTime.Add(_Lease));
 
-        var whileLeased = await provider.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToListAsync(AbortToken);
-
-        whileLeased.Should().BeEmpty();
+        (await provider.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToListAsync(AbortToken)).Should().BeEmpty();
 
         time.Advance(_Lease.Add(TimeSpan.FromSeconds(1)));
-        var afterExpiry = await provider.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToListAsync(AbortToken);
+        var claimed = (await provider.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
 
-        afterExpiry.Should().ContainSingle().Which.Id.Should().Be(id);
-        afterExpiry[0].Status.Should().Be(JobStatus.Queued);
+        claimed.Id.Should().Be(id);
+        claimed.Status.Should().Be(JobStatus.Queued);
 
-        var start = new JobExecutionState { FunctionName = "fn", ClaimOwner = _NodeA }.SetProperty(
-            x => x.Status,
-            JobStatus.InProgress
-        );
-        var claimedGeneration = afterExpiry[0].Lease.Generation;
         (
             await provider.UpdateCronJobOccurrencesWithUnifiedContextAsync(
-                [JobsLeaseTables.CronOccurrence(id, claimedGeneration)],
-                start,
+                [JobsLeaseTables.CronOccurrence(id, claimed.Lease.Generation)],
+                _State(JobStatus.InProgress),
                 AbortToken
             )
         )
             .Should()
             .Equal(id);
-        (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken))
-            .Should()
-            .ContainSingle()
-            .Which.Status.Should()
-            .Be(JobStatus.InProgress);
+        (await _SingleOccurrenceAsync(provider, id)).Status.Should().Be(JobStatus.InProgress);
     }
 
-    [Fact]
-    public async Task renew_cron_job_occurrence_lease_returns_zero_when_owner_changed()
+    [Theory]
+    [InlineData(JobStatus.InProgress, _NodeB)] // owner changed
+    [InlineData(JobStatus.Queued, _NodeA)] // #13 (cron): renewal slides a RUNNING occurrence lease only
+    public async Task renew_cron_job_occurrence_lease_returns_zero_when_row_is_not_owned_and_running(
+        JobStatus status,
+        string owner
+    )
     {
         var (provider, _) = _Create();
-        var id = await _SeedCronOccurrence(provider, JobStatus.InProgress, _NodeB, _Now.UtcDateTime.AddMinutes(1));
+        var id = await _SeedCronOccurrence(provider, status, owner, _Now.UtcDateTime.AddMinutes(1));
 
         (await provider.RenewCronJobOccurrenceLeaseAsync(_ClaimedOccurrence(id), _NodeA, AbortToken)).Should().Be(0);
     }
 
-    [Fact]
-    public async Task reclaim_stalled_cron_job_occurrences_releases_lapsed_retry_to_idle()
+    [Theory]
+    [InlineData(NodeDeathPolicy.Retry, JobStatus.Idle, null, null)]
+    [InlineData(NodeDeathPolicy.MarkFailed, JobStatus.Failed, "Lease lapsed while running!", null)]
+    [InlineData(NodeDeathPolicy.Skip, JobStatus.Skipped, null, "Lease lapsed while running!")]
+    public async Task reclaim_stalled_cron_job_occurrences_applies_node_death_policy(
+        NodeDeathPolicy policy,
+        JobStatus expectedStatus,
+        string? expectedException,
+        string? expectedSkipReason
+    )
     {
+        // #23: cron mirrors of the time-job Retry, MarkFailed, and Skip reclaims.
         var (provider, _) = _Create();
-        var id = await _SeedCronOccurrence(provider, JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(-1));
+        var id = await _SeedCronOccurrence(
+            provider,
+            JobStatus.InProgress,
+            _NodeA,
+            _Now.UtcDateTime.AddMinutes(-1),
+            policy
+        );
 
         (await provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken)).Total.Should().Be(1);
-        var rows = await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken);
-        rows.Should().ContainSingle().Which.Status.Should().Be(JobStatus.Idle);
-    }
 
-    [Fact]
-    public async Task reclaim_stalled_cron_job_occurrences_mark_failed_terminalizes_lapsed_row()
-    {
-        // #23: cron mirror of the time-job MarkFailed reclaim — parity gap that had no unit coverage.
-        var (provider, _) = _Create();
-        var id = await _SeedCronOccurrence(
-            provider,
-            JobStatus.InProgress,
-            _NodeA,
-            _Now.UtcDateTime.AddMinutes(-1),
-            NodeDeathPolicy.MarkFailed
-        );
-
-        await provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken);
-
-        var row = (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken))
-            .Should()
-            .ContainSingle()
-            .Subject;
-        row.Status.Should().Be(JobStatus.Failed);
+        var row = await _SingleOccurrenceAsync(provider, id);
+        row.Status.Should().Be(expectedStatus);
         row.Lease.State.Should().NotBe(RowLeaseState.Active);
-        row.ExceptionMessage.Should().Be("Lease lapsed while running!");
-    }
+        if (expectedException is not null)
+        {
+            row.ExceptionMessage.Should().Be(expectedException);
+        }
 
-    [Fact]
-    public async Task reclaim_stalled_cron_job_occurrences_skip_terminalizes_lapsed_row()
-    {
-        // #23: cron mirror of the time-job Skip reclaim.
-        var (provider, _) = _Create();
-        var id = await _SeedCronOccurrence(
-            provider,
-            JobStatus.InProgress,
-            _NodeA,
-            _Now.UtcDateTime.AddMinutes(-1),
-            NodeDeathPolicy.Skip
-        );
-
-        await provider.ReclaimStalledCronJobOccurrencesAsync(AbortToken);
-
-        var row = (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == id, AbortToken))
-            .Should()
-            .ContainSingle()
-            .Subject;
-        row.Status.Should().Be(JobStatus.Skipped);
-        row.Lease.State.Should().NotBe(RowLeaseState.Active);
-        row.SkippedReason.Should().Be("Lease lapsed while running!");
-    }
-
-    [Fact]
-    public async Task renew_cron_job_occurrence_lease_returns_zero_for_an_owned_queued_row()
-    {
-        // #13 (cron): renewal slides a RUNNING occurrence lease only.
-        var (provider, _) = _Create();
-        var id = await _SeedCronOccurrence(provider, JobStatus.Queued, _NodeA, _Now.UtcDateTime.AddMinutes(1));
-
-        (await provider.RenewCronJobOccurrenceLeaseAsync(_ClaimedOccurrence(id), _NodeA, AbortToken)).Should().Be(0);
+        if (expectedSkipReason is not null)
+        {
+            row.SkippedReason.Should().Be(expectedSkipReason);
+        }
     }
 
     [Fact]
@@ -741,8 +629,8 @@ public sealed class SlidingLeaseProviderTests : TestBase
             NodeDeathPolicy.Retry
         );
 
-        var storedBeforeQueue = await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occId, AbortToken);
-        var context = new JobManagerDispatchContext(storedBeforeQueue.Single().CronJobId)
+        var storedBeforeQueue = await _SingleOccurrenceAsync(provider, occId);
+        var context = new JobManagerDispatchContext(storedBeforeQueue.CronJobId)
         {
             FunctionName = "fn",
             Expression = "* * * * *",
@@ -750,50 +638,35 @@ public sealed class SlidingLeaseProviderTests : TestBase
             NextCronOccurrence = new NextCronOccurrence(occId, _Now),
         };
 
-        var yielded = new List<CronJobOccurrenceEntity<FakeCronJob>>();
-        await foreach (
-            var occurrence in provider.QueueCronJobOccurrencesAsync(
-                (_Now.UtcDateTime.AddMinutes(-2), [context]),
-                AbortToken
-            )
-        )
-        {
-            yielded.Add(occurrence);
-        }
+        var yielded = await provider
+            .QueueCronJobOccurrencesAsync((_Now.UtcDateTime.AddMinutes(-2), [context]), AbortToken)
+            .ToListAsync(AbortToken);
 
         yielded.Should().ContainSingle().Which.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
-        var stored = await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occId, AbortToken);
-        stored.Should().ContainSingle().Which.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
+        (await _SingleOccurrenceAsync(provider, occId)).OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
     }
 
     // ── A lapsed claim that never started is reclaimable under every policy ─────────────────────────────────
 
     [Theory]
-    [InlineData(NodeDeathPolicy.Retry)]
-    [InlineData(NodeDeathPolicy.MarkFailed)]
-    [InlineData(NodeDeathPolicy.Skip)]
-    public async Task acquire_reclaims_a_lapsed_queued_row_of_another_owner_under_every_policy(NodeDeathPolicy policy)
+    [InlineData(NodeDeathPolicy.Retry, false)]
+    [InlineData(NodeDeathPolicy.MarkFailed, false)]
+    [InlineData(NodeDeathPolicy.Skip, false)]
+    [InlineData(NodeDeathPolicy.Retry, true)]
+    [InlineData(NodeDeathPolicy.MarkFailed, true)]
+    [InlineData(NodeDeathPolicy.Skip, true)]
+    public async Task lapsed_queued_row_of_another_owner_is_reclaimable_under_every_policy(
+        NodeDeathPolicy policy,
+        bool viaFallback
+    )
     {
         var (provider, _) = _Create();
         var job = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.AddMinutes(-1), policy);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var claimed = await provider.AcquireImmediateTimeJobsAsync([job.Id], AbortToken);
-
-        claimed.Should().ContainSingle().Which.Lease.Holder.Should().Be(_NodeA);
-    }
-
-    [Theory]
-    [InlineData(NodeDeathPolicy.Retry)]
-    [InlineData(NodeDeathPolicy.MarkFailed)]
-    [InlineData(NodeDeathPolicy.Skip)]
-    public async Task fallback_reclaims_a_lapsed_queued_row_of_another_owner_under_every_policy(NodeDeathPolicy policy)
-    {
-        var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.AddMinutes(-1), policy);
-        await provider.AddTimeJobsAsync([job], AbortToken);
-
-        var claimed = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
+        var claimed = viaFallback
+            ? await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken)
+            : await provider.AcquireImmediateTimeJobsAsync([job.Id], AbortToken);
 
         claimed.Should().ContainSingle().Which.Lease.Holder.Should().Be(_NodeA);
     }
@@ -807,8 +680,6 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.AddMinutes(1), policy);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        var claimed = await provider.AcquireImmediateTimeJobsAsync([job.Id], AbortToken);
-
-        claimed.Should().BeEmpty();
+        (await provider.AcquireImmediateTimeJobsAsync([job.Id], AbortToken)).Should().BeEmpty();
     }
 }

@@ -2,6 +2,8 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Web;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
@@ -17,6 +19,8 @@ namespace Tests;
 
 public sealed class AwsBlobStorageEngineTests : TestBase
 {
+    private static readonly DateTime _UnspecifiedLastModified = new(2026, 3, 1, 10, 30, 0, DateTimeKind.Unspecified);
+
     private readonly IAmazonS3 _s3 = Substitute.For<IAmazonS3>();
 
     // SigV4 presigning is local, so a real client shows what the SDK puts in the URL without a server round trip. The
@@ -44,25 +48,102 @@ public sealed class AwsBlobStorageEngineTests : TestBase
 #pragma warning restore CA2000
     }
 
-    private AwsBlobStorage _CreateSut(AwsBlobStorageOptions? options = null)
-    {
-        var wrapper = new OptionsWrapper<AwsBlobStorageOptions>(options ?? new AwsBlobStorageOptions());
-
-        return new AwsBlobStorage(
+    private AwsBlobStorage _CreateSut(AwsBlobStorageOptions? options = null) =>
+        new(
             _s3,
             new MimeTypeProvider(),
             TimeProvider.System,
-            wrapper,
+            new OptionsWrapper<AwsBlobStorageOptions>(options ?? new AwsBlobStorageOptions()),
             new AwsBlobNamingNormalizer()
         );
+
+    private static AmazonS3Exception _NotFound(string message = "not found") =>
+        new(message) { StatusCode = HttpStatusCode.NotFound };
+
+    private void _ArrangeListKeys(params string[] keys)
+    {
+        _s3.ListObjectsV2Async(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                new ListObjectsV2Response
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    IsTruncated = false,
+                    S3Objects = [.. keys.Select(static k => new S3Object { Key = k })],
+                }
+            );
+    }
+
+    private static DeleteObjectsResponse _BuildDeleteResponse(
+        DeleteObjectsRequest request,
+        string errorCode,
+        string errorMessage,
+        bool succeedOnRetryOnly = false
+    )
+    {
+        List<string> keys =
+        [
+            .. (request.Objects ?? [])
+                .Select(static o => o.Key)
+                .Where(static k => k is not null)
+                .Select(static k => k!),
+        ];
+
+        if (succeedOnRetryOnly && keys.TrueForAll(static k => k.StartsWith("fail-", StringComparison.Ordinal)))
+        {
+            return new DeleteObjectsResponse
+            {
+                HttpStatusCode = HttpStatusCode.OK,
+                DeletedObjects = keys.ConvertAll(static k => new DeletedObject { Key = k }),
+            };
+        }
+
+        return new DeleteObjectsResponse
+        {
+            HttpStatusCode = HttpStatusCode.OK,
+            DeletedObjects =
+            [
+                .. keys.Where(static k => k.StartsWith("ok-", StringComparison.Ordinal))
+                    .Select(static k => new DeletedObject { Key = k }),
+            ],
+            DeleteErrors =
+            [
+                .. keys.Where(static k => k.StartsWith("fail-", StringComparison.Ordinal))
+                    .Select(k => new DeleteError
+                    {
+                        Key = k,
+                        Code = errorCode,
+                        Message = errorMessage,
+                    }),
+            ],
+        };
+    }
+
+    private void _ArrangeMoveCopy()
+    {
+        _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+                string.Equals(ci.ArgAt<string>(1), "target.txt", StringComparison.Ordinal)
+                    ? Task.FromException<GetObjectMetadataResponse>(_NotFound())
+                    : Task.FromResult(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK })
+            );
+        _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new GetObjectMetadataResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    ContentLength = 16,
+                    ETag = "\"source-etag\"",
+                }
+            );
+        _s3.CopyObjectAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new CopyObjectResponse { HttpStatusCode = HttpStatusCode.OK });
     }
 
     [Fact]
     public async Task upload_does_not_create_a_missing_bucket()
     {
-        // The data plane never auto-creates a missing top-level container; it only writes the object.
-        _s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.PutObjectAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
 
         var sut = _CreateSut();
 
@@ -89,15 +170,19 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             cancellationToken: AbortToken
         );
 
-        // Two-tier naming: the container is lowercased by NormalizeContainerName; the sub-path and blob name are
-        // preserved because AwsBlobNamingNormalizer.NormalizeBlobName is validate-only.
         captured.Should().NotBeNull();
         captured!.BucketName.Should().Be("my-bucket");
         captured.Key.Should().Be("Reports/Q1.pdf");
     }
 
-    [Fact]
-    public async Task upload_prefers_explicit_content_type_over_key_extension()
+    [Theory]
+    [InlineData("q1", "application/json", "application/json")]
+    [InlineData("q1.pdf", null, "application/pdf")]
+    public async Task upload_resolves_content_type_from_explicit_value_or_key_extension(
+        string fileName,
+        string? explicitContentType,
+        string expectedContentType
+    )
     {
         PutObjectRequest? captured = null;
         _s3.PutObjectAsync(Arg.Do<PutObjectRequest>(r => captured = r), Arg.Any<CancellationToken>())
@@ -107,37 +192,19 @@ public sealed class AwsBlobStorageEngineTests : TestBase
 
         await using var stream = new MemoryStream("{}"u8.ToArray());
         await sut.UploadAsync(
-            new BlobLocation("bucket", "reports", "q1"),
+            new BlobLocation("bucket", "reports", fileName),
             stream,
-            contentType: "application/json",
+            contentType: explicitContentType,
             cancellationToken: AbortToken
         );
 
         captured.Should().NotBeNull();
-        captured!.ContentType.Should().Be("application/json");
-    }
-
-    [Fact]
-    public async Task upload_derives_content_type_from_key_extension_when_not_given()
-    {
-        PutObjectRequest? captured = null;
-        _s3.PutObjectAsync(Arg.Do<PutObjectRequest>(r => captured = r), Arg.Any<CancellationToken>())
-            .Returns(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
-
-        var sut = _CreateSut();
-
-        await using var stream = new MemoryStream("%PDF"u8.ToArray());
-        await sut.UploadAsync(new BlobLocation("bucket", "reports", "q1.pdf"), stream, cancellationToken: AbortToken);
-
-        captured.Should().NotBeNull();
-        captured!.ContentType.Should().Be("application/pdf");
+        captured!.ContentType.Should().Be(expectedContentType);
     }
 
     [Fact]
     public async Task bulk_upload_returns_results_aligned_to_input_blob_order_under_failures()
     {
-        // Blobs at even indices are configured to fail, odd indices to succeed. results[i] must describe
-        // blobs[i] regardless of the order the parallel upload bodies happen to start under MaxBulkParallelism.
         _s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
             {
@@ -149,14 +216,15 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             });
 
         var sut = _CreateSut();
-
-        var blobs = Enumerable
-            .Range(0, 50)
-            .Select(i => new BlobUploadRequest(
-                $"{(i % 2 == 0 ? "fail" : "ok")}-{i:000}.txt",
-                new MemoryStream("x"u8.ToArray())
-            ))
-            .ToList();
+        List<BlobUploadRequest> blobs =
+        [
+            .. Enumerable
+                .Range(0, 50)
+                .Select(i => new BlobUploadRequest(
+                    $"{(i % 2 == 0 ? "fail" : "ok")}-{i:000}.txt",
+                    new MemoryStream("x"u8.ToArray())
+                )),
+        ];
 
         var results = await sut.BulkUploadAsync("bucket", blobs, AbortToken);
 
@@ -169,13 +237,10 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             results[i]
                 .Result.IsFailure.Should()
                 .Be(expectedFailure, "result at index {0} must describe blobs[{0}] ({1})", i, blobs[i].Path);
-
-            // Every result correlates to its own blob by identity (the new contract), not merely by position.
             results[i].Path.Should().Be(blobs[i].Path);
 
             if (expectedFailure)
             {
-                // The carried error must be the one raised for *this* blob, proving slot alignment.
                 results[i].Result.Error.Message.Should().Be(blobs[i].Path);
             }
         }
@@ -184,9 +249,6 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task bulk_upload_propagates_cancellation()
     {
-        // Cooperative caller cancellation: the caller's token fires mid-flight and the SDK throws an OCE carrying
-        // it. Only that shape aborts the batch — a foreign/token-less OCE is a per-item failure (see
-        // bulk_upload_records_backend_timeout_cancellation_as_that_items_failure).
         using var cts = new CancellationTokenSource();
 
         _s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
@@ -200,7 +262,7 @@ public sealed class AwsBlobStorageEngineTests : TestBase
         var sut = _CreateSut();
         IReadOnlyCollection<BlobUploadRequest> blobs = [new("cancel.txt", new MemoryStream("x"u8.ToArray()))];
 
-        var act = async () => await sut.BulkUploadAsync("bucket", blobs, cts.Token);
+        var act = () => sut.BulkUploadAsync("bucket", blobs, cts.Token).AsTask();
 
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -208,8 +270,6 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task bulk_upload_records_backend_timeout_cancellation_as_that_items_failure()
     {
-        // A token-less TaskCanceledException is a backend-internal timeout (HttpClient's shape), not the caller's
-        // cancellation: it must fail only the item it hit, leaving the rest of the batch to complete.
         using var cts = new CancellationTokenSource();
 
         _s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
@@ -220,7 +280,6 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             );
 
         var sut = _CreateSut();
-
         IReadOnlyCollection<BlobUploadRequest> blobs =
         [
             new("timeout.txt", new MemoryStream("x"u8.ToArray())),
@@ -242,15 +301,10 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     {
         _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-            {
-                var key = ci.ArgAt<string>(1);
-
-                return string.Equals(key, "absent.txt", StringComparison.Ordinal)
-                    ? Task.FromException<GetObjectMetadataResponse>(
-                        new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound }
-                    )
-                    : Task.FromResult(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
-            });
+                string.Equals(ci.ArgAt<string>(1), "absent.txt", StringComparison.Ordinal)
+                    ? Task.FromException<GetObjectMetadataResponse>(_NotFound())
+                    : Task.FromResult(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK })
+            );
 
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
@@ -314,12 +368,10 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task bulk_delete_propagates_cancellation()
     {
-        // Cooperative caller cancellation, mirroring bulk_upload_propagates_cancellation: the OCE carries the
-        // caller's fired token.
         using var cts = new CancellationTokenSource();
 
-        _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.GetObjectMetadataAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
@@ -330,7 +382,7 @@ public sealed class AwsBlobStorageEngineTests : TestBase
 
         var sut = _CreateSut();
 
-        var act = async () => await sut.BulkDeleteAsync("bucket", ["cancel.txt"], cts.Token);
+        var act = () => sut.BulkDeleteAsync("bucket", ["cancel.txt"], cts.Token).AsTask();
 
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -338,163 +390,54 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task delete_all_counts_objects_deleted_on_the_partial_failure_retry()
     {
-        // A single listing page of five matching objects: three that delete on the first pass, two that fail
-        // and only succeed on the one-time retry.
-        _s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
-            .Returns(
-                new ListObjectsV2Response
-                {
-                    HttpStatusCode = HttpStatusCode.OK,
-                    IsTruncated = false,
-                    S3Objects =
-                    [
-                        new() { Key = "ok-0" },
-                        new() { Key = "ok-1" },
-                        new() { Key = "ok-2" },
-                        new() { Key = "fail-0" },
-                        new() { Key = "fail-1" },
-                    ],
-                }
-            );
-
-        // First DeleteObjects (all five keys) reports a partial failure — three deleted, two errored. The retry,
-        // issued only for the two "fail-" keys, then deletes them. Branch on the request content (like
-        // bulk_upload_returns_results_aligned_to_input_blob_order_under_failures) instead of relying on call order.
+        _ArrangeListKeys("ok-0", "ok-1", "ok-2", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-            {
-                var requestedKeys = (ci.Arg<DeleteObjectsRequest>().Objects ?? [])
-                    .Select(o => o.Key)
-                    .Where(k => k is not null)
-                    .Select(k => k!)
-                    .ToList();
-
-                var isRetry = requestedKeys.TrueForAll(k => k.StartsWith("fail-", StringComparison.Ordinal));
-
-                if (isRetry)
-                {
-                    // Retry deletes the previously-failed objects successfully, leaving no remaining errors.
-                    return Task.FromResult(
-                        new DeleteObjectsResponse
-                        {
-                            HttpStatusCode = HttpStatusCode.OK,
-                            DeletedObjects = requestedKeys.ConvertAll(k => new DeletedObject { Key = k }),
-                        }
-                    );
-                }
-
-                return Task.FromResult(
-                    new DeleteObjectsResponse
-                    {
-                        HttpStatusCode = HttpStatusCode.OK,
-                        DeletedObjects =
-                        [
-                            .. requestedKeys
-                                .Where(k => k.StartsWith("ok-", StringComparison.Ordinal))
-                                .Select(k => new DeletedObject { Key = k }),
-                        ],
-                        DeleteErrors =
-                        [
-                            .. requestedKeys
-                                .Where(k => k.StartsWith("fail-", StringComparison.Ordinal))
-                                .Select(k => new DeleteError
-                                {
-                                    Key = k,
-                                    Code = "InternalError",
-                                    Message = "transient",
-                                }),
-                        ],
-                    }
-                );
-            });
+                Task.FromResult(
+                    _BuildDeleteResponse(
+                        ci.Arg<DeleteObjectsRequest>(),
+                        "InternalError",
+                        "transient",
+                        succeedOnRetryOnly: true
+                    )
+                )
+            );
 
         var sut = _CreateSut();
 
         var deleted = await sut.DeleteAllAsync(new BlobQuery("bucket"), AbortToken);
 
-        // 3 deleted on the first pass + 2 deleted on the retry. The retry deletions must be included in the
-        // returned total — the contract returns the number actually deleted, not just the first-pass successes.
         deleted.Should().Be(5);
-
-        // Exactly the initial bulk delete plus a single retry for the failed keys.
         await _s3.ReceivedWithAnyArgs(2).DeleteObjectsAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task delete_all_throws_when_retry_still_reports_failures()
     {
-        // A single listing page of three matching objects: one that deletes on the first pass, two that fail on
-        // both the first pass and the one-time retry.
-        _s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
-            .Returns(
-                new ListObjectsV2Response
-                {
-                    HttpStatusCode = HttpStatusCode.OK,
-                    IsTruncated = false,
-                    S3Objects = [new() { Key = "ok-0" }, new() { Key = "fail-0" }, new() { Key = "fail-1" }],
-                }
-            );
-
-        // Both delete passes report the "fail-" keys as DeleteErrors, so the retry exhausts and the contract's
-        // "attempt all, then throw one AggregateException carrying the per-key failures" shape must kick in.
+        _ArrangeListKeys("ok-0", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-            {
-                var requestedKeys = (ci.Arg<DeleteObjectsRequest>().Objects ?? [])
-                    .Select(o => o.Key)
-                    .Where(k => k is not null)
-                    .Select(k => k!)
-                    .ToList();
-
-                return Task.FromResult(
-                    new DeleteObjectsResponse
-                    {
-                        HttpStatusCode = HttpStatusCode.OK,
-                        DeletedObjects =
-                        [
-                            .. requestedKeys
-                                .Where(k => k.StartsWith("ok-", StringComparison.Ordinal))
-                                .Select(k => new DeletedObject { Key = k }),
-                        ],
-                        DeleteErrors =
-                        [
-                            .. requestedKeys
-                                .Where(k => k.StartsWith("fail-", StringComparison.Ordinal))
-                                .Select(k => new DeleteError
-                                {
-                                    Key = k,
-                                    Code = "AccessDenied",
-                                    Message = "persistent",
-                                }),
-                        ],
-                    }
-                );
-            });
+                Task.FromResult(_BuildDeleteResponse(ci.Arg<DeleteObjectsRequest>(), "AccessDenied", "persistent"))
+            );
 
         var sut = _CreateSut();
 
-        var act = async () => await sut.DeleteAllAsync(new BlobQuery("bucket"), AbortToken);
+        var act = () => sut.DeleteAllAsync(new BlobQuery("bucket"), AbortToken).AsTask();
 
-        // One aggregated failure per still-failing key, each naming the key so callers can act on the residue.
         var assertion = await act.Should()
             .ThrowAsync<AggregateException>()
             .WithMessage("DeleteAllAsync failed for 2 blob(s).*");
-
         assertion.Which.InnerExceptions.Should().HaveCount(2);
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-0"));
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-1"));
-
-        // The initial bulk delete plus the single retry for the failed keys — attempt-all, no premature abort.
         await _s3.ReceivedWithAnyArgs(2).DeleteObjectsAsync(default!, AbortToken);
     }
 
     [Fact]
     public async Task move_rejects_occupied_destination_without_copying_or_deleting()
     {
-        // Reject-occupied: when the destination already exists, Move returns false and touches nothing — no copy,
-        // no source delete, so a pre-existing destination can never be lost by a move.
-        _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
+        _s3.GetObjectMetadataAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
 
         var sut = _CreateSut();
 
@@ -512,51 +455,24 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task move_rolls_back_destination_copy_when_source_delete_throws()
     {
-        // Destination reads as absent so the move passes the reject-occupied pre-check and proceeds to copy+delete;
-        // the source reads as intact so the post-fault re-check confirms rolling back cannot lose data.
-        _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(ci =>
-                string.Equals(ci.ArgAt<string>(1), "target.txt", StringComparison.Ordinal)
-                    ? Task.FromException<GetObjectMetadataResponse>(
-                        new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound }
-                    )
-                    : Task.FromResult(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK })
-            );
-
-        // The copy reads the source's size and version first; a small source takes the single CopyObject.
-        _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
-            .Returns(
-                new GetObjectMetadataResponse
-                {
-                    HttpStatusCode = HttpStatusCode.OK,
-                    ContentLength = 16,
-                    ETag = "\"source-etag\"",
-                }
-            );
-
-        _s3.CopyObjectAsync(Arg.Any<CopyObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new CopyObjectResponse { HttpStatusCode = HttpStatusCode.OK });
-
+        _ArrangeMoveCopy();
         var deleteError = new AmazonS3Exception("delete failed");
-
         _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-            {
-                var request = ci.Arg<DeleteObjectRequest>();
-
-                return string.Equals(request.Key, "source.txt", StringComparison.Ordinal)
+                string.Equals(ci.Arg<DeleteObjectRequest>().Key, "source.txt", StringComparison.Ordinal)
                     ? Task.FromException<DeleteObjectResponse>(deleteError)
-                    : Task.FromResult(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.OK });
-            });
+                    : Task.FromResult(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.OK })
+            );
 
         var sut = _CreateSut();
 
-        var act = async () =>
-            await sut.MoveAsync(
-                new BlobLocation("bucket", "source.txt"),
-                new BlobLocation("bucket", "target.txt"),
-                AbortToken
-            );
+        var act = () =>
+            sut.MoveAsync(
+                    new BlobLocation("bucket", "source.txt"),
+                    new BlobLocation("bucket", "target.txt"),
+                    AbortToken
+                )
+                .AsTask();
 
         await act.Should().ThrowAsync<AmazonS3Exception>().WithMessage("delete failed");
         await _s3.Received(1)
@@ -569,35 +485,9 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     [Fact]
     public async Task move_keeps_destination_and_returns_true_when_source_delete_reports_non_success()
     {
-        // Destination reads as absent so the move passes the reject-occupied pre-check and proceeds to copy+delete.
-        // The source delete completes without throwing but reports a non-2xx status — AwsBlobStorage maps that to
-        // the helper's delete-false branch (source already absent / concurrent-delete race): the destination
-        // already holds the data, so the move is complete. No rollback, no source re-check.
-        _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(ci =>
-                string.Equals(ci.ArgAt<string>(1), "target.txt", StringComparison.Ordinal)
-                    ? Task.FromException<GetObjectMetadataResponse>(
-                        new AmazonS3Exception("not found") { StatusCode = HttpStatusCode.NotFound }
-                    )
-                    : Task.FromResult(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK })
-            );
-
-        // The copy reads the source's size and version first; a small source takes the single CopyObject.
-        _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
-            .Returns(
-                new GetObjectMetadataResponse
-                {
-                    HttpStatusCode = HttpStatusCode.OK,
-                    ContentLength = 16,
-                    ETag = "\"source-etag\"",
-                }
-            );
-
-        _s3.CopyObjectAsync(Arg.Any<CopyObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new CopyObjectResponse { HttpStatusCode = HttpStatusCode.OK });
-
-        _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.InternalServerError });
+        _ArrangeMoveCopy();
+        _s3.DeleteObjectAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new DeleteObjectResponse { HttpStatusCode = HttpStatusCode.InternalServerError });
 
         var sut = _CreateSut();
 
@@ -608,17 +498,12 @@ public sealed class AwsBlobStorageEngineTests : TestBase
         );
 
         moved.Should().BeTrue();
-
-        // Exactly one delete — the source. The destination copy is kept: no rollback delete of target.txt.
-        await _s3.Received(1).DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>());
+        await _s3.ReceivedWithAnyArgs(1).DeleteObjectAsync(default!, AbortToken);
         await _s3.Received(1)
             .DeleteObjectAsync(
                 Arg.Is<DeleteObjectRequest>(request => request.BucketName == "bucket" && request.Key == "source.txt"),
                 Arg.Any<CancellationToken>()
             );
-
-        // The delete-false branch never re-checks the source: besides the destination pre-check, only the copy's
-        // own source read (a request-overload HEAD) touches metadata.
         await _s3.Received(1).GetObjectMetadataAsync("bucket", "target.txt", Arg.Any<CancellationToken>());
         await _s3.DidNotReceive().GetObjectMetadataAsync("bucket", "source.txt", Arg.Any<CancellationToken>());
         await _s3.Received(1)
@@ -632,56 +517,45 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     public async Task exists_returns_false_when_bucket_missing()
     {
         _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("no such bucket") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound("no such bucket"));
 
-        var sut = _CreateSut();
-
-        (await sut.ExistsAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeFalse();
+        (await _CreateSut().ExistsAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeFalse();
     }
 
     [Fact]
     public async Task get_blob_info_returns_null_when_bucket_missing()
     {
         _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("no such bucket") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound("no such bucket"));
 
-        var sut = _CreateSut();
-
-        (await sut.GetBlobInfoAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeNull();
+        (await _CreateSut().GetBlobInfoAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeNull();
     }
 
     [Fact]
     public async Task get_blob_info_converts_unspecified_last_modified_to_utc()
     {
-        // S3 always reports Last-Modified in UTC, but the AWS SDK hands it back with DateTimeKind.Unspecified
-        // (aws/aws-sdk-net#1224, #1885). new DateTimeOffset(DateTime) treats an Unspecified value as LOCAL and
-        // applies the host's UTC offset, so on a non-UTC host (e.g. CI running under TZ=Africa/Cairo) the
-        // timestamp would silently shift by that offset. Modified must always come back with Offset zero, and its
-        // UTC instant must equal the raw wall-clock value S3 sent rather than that value shifted by the host's
-        // local offset.
-        var lastModified = new DateTime(2026, 3, 1, 10, 30, 0, DateTimeKind.Unspecified);
-
+        // AWS SDK returns S3 Last-Modified with DateTimeKind.Unspecified; it must be treated as UTC, not local.
         _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
-            .Returns(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK, LastModified = lastModified });
+            .Returns(
+                new GetObjectMetadataResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    LastModified = _UnspecifiedLastModified,
+                }
+            );
 
-        var sut = _CreateSut();
-
-        var info = await sut.GetBlobInfoAsync(new BlobLocation("bucket", "file.txt"), AbortToken);
+        var info = await _CreateSut().GetBlobInfoAsync(new BlobLocation("bucket", "file.txt"), AbortToken);
 
         info.Should().NotBeNull();
         info!.Modified.Offset.Should().Be(TimeSpan.Zero);
-        info.Modified.UtcDateTime.Should().Be(DateTime.SpecifyKind(lastModified, DateTimeKind.Utc));
+        info.Modified.UtcDateTime.Should().Be(DateTime.SpecifyKind(_UnspecifiedLastModified, DateTimeKind.Utc));
     }
 
     [Fact]
     public async Task list_converts_unspecified_last_modified_to_utc()
     {
-        // Same defect as get_blob_info_converts_unspecified_last_modified_to_utc, reached through the listing
-        // path's _ToBlobInfo conversion (ListObjectsV2's S3Object.LastModified) instead of the HEAD/metadata path.
-        var lastModified = new DateTime(2026, 3, 1, 10, 30, 0, DateTimeKind.Unspecified);
-
-        _s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
-            .Returns(
+        _s3.ListObjectsV2Async(default!, AbortToken)
+            .ReturnsForAnyArgs(
                 new ListObjectsV2Response
                 {
                     HttpStatusCode = HttpStatusCode.OK,
@@ -692,19 +566,19 @@ public sealed class AwsBlobStorageEngineTests : TestBase
                         {
                             Key = "file.txt",
                             Size = 10,
-                            LastModified = lastModified,
+                            LastModified = _UnspecifiedLastModified,
                         },
                     ],
                 }
             );
 
-        var sut = _CreateSut();
-
-        var page = await sut.ListAsync(new BlobQuery("bucket"), AbortToken);
+        var page = await _CreateSut().ListAsync(new BlobQuery("bucket"), AbortToken);
 
         page.Items.Should().ContainSingle();
         page.Items[0].Modified.Offset.Should().Be(TimeSpan.Zero);
-        page.Items[0].Modified.UtcDateTime.Should().Be(DateTime.SpecifyKind(lastModified, DateTimeKind.Utc));
+        page.Items[0]
+            .Modified.UtcDateTime.Should()
+            .Be(DateTime.SpecifyKind(_UnspecifiedLastModified, DateTimeKind.Utc));
     }
 
     [Fact]
@@ -717,11 +591,10 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             ContentLength = 5,
         };
         response.Headers.ContentType = "text/plain";
-        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>()).Returns(response);
+        _s3.GetObjectAsync(default!, AbortToken).ReturnsForAnyArgs(response);
 
-        var sut = _CreateSut();
-
-        await using var result = await sut.OpenReadStreamAsync(new BlobLocation("bucket", "file.txt"), AbortToken);
+        await using var result = await _CreateSut()
+            .OpenReadStreamAsync(new BlobLocation("bucket", "file.txt"), AbortToken);
 
         result.Should().NotBeNull();
         result.ContentLength.Should().Be(5);
@@ -732,32 +605,33 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     public async Task open_read_stream_returns_null_when_bucket_missing()
     {
         _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new AmazonS3Exception("no such bucket") { StatusCode = HttpStatusCode.NotFound });
+            .ThrowsAsync(_NotFound("no such bucket"));
 
-        var sut = _CreateSut();
-
-        (await sut.OpenReadStreamAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeNull();
+        (await _CreateSut().OpenReadStreamAsync(new BlobLocation("missing", "file.txt"), AbortToken)).Should().BeNull();
     }
 
     [Fact]
     public async Task presigned_download_throws_on_non_positive_expiry()
     {
-        var sut = _CreateSut();
-
-        var act = async () =>
-            await sut.GetPresignedDownloadUrlAsync(
-                new BlobLocation("bucket", "file.txt"),
-                TimeSpan.Zero,
-                cancellationToken: AbortToken
-            );
+        var act = () =>
+            _CreateSut()
+                .GetPresignedDownloadUrlAsync(
+                    new BlobLocation("bucket", "file.txt"),
+                    TimeSpan.Zero,
+                    cancellationToken: AbortToken
+                )
+                .AsTask();
 
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
     [Fact]
-    public void implements_presigned_url_capability()
+    public void implements_presigned_url_capability_with_content_type_upload_constraint()
     {
-        _CreateSut().Should().BeAssignableTo<IPresignedUrlBlobStorage>();
+        var sut = _CreateSut();
+
+        sut.Should().BeAssignableTo<IPresignedUrlBlobStorage>();
+        sut.SupportedUploadConstraints.Should().Be(PresignedUploadConstraintKinds.ContentType);
     }
 
     [Fact]
@@ -765,13 +639,12 @@ public sealed class AwsBlobStorageEngineTests : TestBase
     {
         _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns("https://example.com/signed-get");
 
-        var sut = _CreateSut();
-
-        var url = await sut.GetPresignedDownloadUrlAsync(
-            new BlobLocation("bucket", "file.txt"),
-            TimeSpan.FromMinutes(15),
-            cancellationToken: AbortToken
-        );
+        var url = await _CreateSut()
+            .GetPresignedDownloadUrlAsync(
+                new BlobLocation("bucket", "file.txt"),
+                TimeSpan.FromMinutes(15),
+                cancellationToken: AbortToken
+            );
 
         url.Should().Be(new Uri("https://example.com/signed-get"));
         await _s3.Received(1)
@@ -780,66 +653,49 @@ public sealed class AwsBlobStorageEngineTests : TestBase
                     r.Verb == HttpVerb.GET
                     && r.BucketName == "bucket"
                     && r.Key == "file.txt"
-                    // Expires is the absolute deadline: roughly now + the requested 15-minute window.
                     && r.Expires > DateTime.UtcNow.AddMinutes(14)
                     && r.Expires < DateTime.UtcNow.AddMinutes(16)
                 )
             );
     }
 
-    [Fact]
-    public async Task presigned_upload_url_uses_put_verb_for_the_blob()
+    [Theory]
+    [InlineData("file.txt", null, null)]
+    [InlineData("report.pdf", "application/pdf", null)]
+    [InlineData("report.pdf", "application/pdf", 1024L)]
+    public async Task presigned_upload_url_uses_put_verb_and_applies_supported_constraints(
+        string blobName,
+        string? contentType,
+        long? maxLength
+    )
     {
         _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns("https://example.com/signed-put");
+        var constraints =
+            contentType is null && maxLength is null
+                ? null
+                : new PresignedUploadConstraints { ContentType = contentType, MaxLength = maxLength };
 
-        var sut = _CreateSut();
-
-        var url = await sut.GetPresignedUploadUrlAsync(
-            new BlobLocation("bucket", "file.txt"),
-            TimeSpan.FromMinutes(15),
-            cancellationToken: AbortToken
-        );
+        var url = await _CreateSut()
+            .GetPresignedUploadUrlAsync(
+                new BlobLocation("bucket", blobName),
+                TimeSpan.FromMinutes(15),
+                constraints,
+                AbortToken
+            );
 
         url.Should().Be(new Uri("https://example.com/signed-put"));
         await _s3.Received(1)
-            .GetPreSignedURLAsync(Arg.Is<GetPreSignedUrlRequest>(r => r.Verb == HttpVerb.PUT && r.Key == "file.txt"));
-    }
-
-    [Fact]
-    public async Task presigned_upload_url_signs_the_constrained_content_type()
-    {
-        _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns("https://example.com/signed-put");
-
-        var sut = _CreateSut();
-
-        await sut.GetPresignedUploadUrlAsync(
-            new BlobLocation("bucket", "report.pdf"),
-            TimeSpan.FromMinutes(15),
-            new PresignedUploadConstraints { ContentType = "application/pdf" },
-            AbortToken
-        );
-
-        await _s3.Received(1)
             .GetPreSignedURLAsync(
-                Arg.Is<GetPreSignedUrlRequest>(r => r.Verb == HttpVerb.PUT && r.ContentType == "application/pdf")
+                Arg.Is<GetPreSignedUrlRequest>(r =>
+                    r.Verb == HttpVerb.PUT && r.Key == blobName && r.ContentType == contentType
+                )
             );
     }
 
     [Fact]
     public async Task presigned_upload_url_includes_content_type_in_the_signed_headers()
     {
-        // SigV4 presigning is local, so a real client proves the SDK signs the header without a server round trip.
-        using var s3 = new AmazonS3Client(
-            new BasicAWSCredentials("access", "secret"),
-            new AmazonS3Config { ServiceURL = "http://localhost:9000", ForcePathStyle = true }
-        );
-        await using var sut = new AwsBlobStorage(
-            s3,
-            new MimeTypeProvider(),
-            TimeProvider.System,
-            new OptionsWrapper<AwsBlobStorageOptions>(new AwsBlobStorageOptions()),
-            new AwsBlobNamingNormalizer()
-        );
+        await using var sut = _CreateSigningSut();
 
         var url = await sut.GetPresignedUploadUrlAsync(
             new BlobLocation("bucket", "report.pdf"),
@@ -848,38 +704,17 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             AbortToken
         );
 
-        var signedHeaders = System.Web.HttpUtility.ParseQueryString(url.Query)["X-Amz-SignedHeaders"];
+        var signedHeaders = HttpUtility.ParseQueryString(url.Query)["X-Amz-SignedHeaders"];
         signedHeaders.Should().NotBeNull();
         signedHeaders!.Split(';').Should().Contain("content-type");
     }
 
     [Fact]
-    public async Task presigned_upload_url_ignores_a_max_length_it_cannot_enforce()
-    {
-        _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns("https://example.com/signed-put");
-
-        var sut = _CreateSut();
-
-        var url = await sut.GetPresignedUploadUrlAsync(
-            new BlobLocation("bucket", "report.pdf"),
-            TimeSpan.FromMinutes(15),
-            new PresignedUploadConstraints { ContentType = "application/pdf", MaxLength = 1024 },
-            AbortToken
-        );
-
-        url.Should().Be(new Uri("https://example.com/signed-put"));
-        await _s3.Received(1)
-            .GetPreSignedURLAsync(Arg.Is<GetPreSignedUrlRequest>(r => r.ContentType == "application/pdf"));
-    }
-
-    [Fact]
     public async Task presigned_download_url_signs_the_response_header_overrides()
     {
-        // given
         await using var sut = _CreateSigningSut();
         const string fileName = "تقرير مارس.pdf";
 
-        // when
         var url = await sut.GetPresignedDownloadUrlAsync(
             new BlobLocation("bucket", "report.bin"),
             TimeSpan.FromMinutes(15),
@@ -887,22 +722,19 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             AbortToken
         );
 
-        // then
-        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+        var query = HttpUtility.ParseQueryString(url.Query);
         query["response-content-type"].Should().Be("application/pdf");
         var disposition = query["response-content-disposition"];
         disposition.Should().Be(BlobStorageHelpers.BuildAttachmentContentDisposition(fileName));
-        System.Net.Http.Headers.ContentDispositionHeaderValue.Parse(disposition!).FileNameStar.Should().Be(fileName);
+        ContentDispositionHeaderValue.Parse(disposition!).FileNameStar.Should().Be(fileName);
     }
 
     [Fact]
     public async Task presigned_download_url_carries_no_overrides_when_the_options_are_empty()
     {
-        // given
         await using var sut = _CreateSigningSut();
         var location = new BlobLocation("bucket", "report.pdf");
 
-        // when
         var withoutOptions = await sut.GetPresignedDownloadUrlAsync(
             location,
             TimeSpan.FromMinutes(15),
@@ -915,16 +747,9 @@ public sealed class AwsBlobStorageEngineTests : TestBase
             AbortToken
         );
 
-        // then
-        var keys = System.Web.HttpUtility.ParseQueryString(withoutOptions.Query).AllKeys;
+        var keys = HttpUtility.ParseQueryString(withoutOptions.Query).AllKeys;
         keys.Should().NotContain(key => key!.StartsWith("response-", StringComparison.Ordinal));
-        System.Web.HttpUtility.ParseQueryString(withEmptyOptions.Query).AllKeys.Should().BeEquivalentTo(keys);
-    }
-
-    [Fact]
-    public void reports_content_type_as_the_only_enforced_upload_constraint()
-    {
-        _CreateSut().SupportedUploadConstraints.Should().Be(PresignedUploadConstraintKinds.ContentType);
+        HttpUtility.ParseQueryString(withEmptyOptions.Query).AllKeys.Should().BeEquivalentTo(keys);
     }
 
     [Theory]

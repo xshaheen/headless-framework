@@ -17,8 +17,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task queue_async_runs_user_work_on_thread_pool_without_a_synchronization_context()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create();
+        var completed = _Signal();
         bool? startedOnThreadPool = null;
         SynchronizationContext? contextBeforeAwait = null;
         SynchronizationContext? contextAfterAwait = null;
@@ -36,7 +36,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
             AbortToken
         );
 
-        await completed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(completed);
 
         startedOnThreadPool.Should().BeTrue();
         contextBeforeAwait.Should().BeNull();
@@ -48,32 +48,19 @@ public sealed class JobsTaskSchedulerTests : TestBase
     {
         // The drain poll is a wait for running work, not a schedule a test drives, so it must not stall on a
         // registered clock that never advances: the host's stop would otherwise run out its whole budget.
-        var timeProvider = new FakeTimeProvider();
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: timeProvider);
-        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                running.TrySetResult();
-                await release.Task.Bounded();
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-        await running.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await using var scheduler = _Create(timeProvider: new FakeTimeProvider());
+        var release = await _BlockSlotAsync(scheduler);
 
         var drained = scheduler.WaitForRunningTasksAsync();
         release.TrySetResult();
 
-        (await drained.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken)).Should().BeTrue();
+        (await _AwaitAsync(drained)).Should().BeTrue();
     }
 
     [Fact]
     public async Task queue_async_does_not_throw_when_the_round_robin_index_wraps_past_int_max()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 2, timeProvider: TimeProvider.System);
+        await using var scheduler = _Create(maxConcurrency: 2);
 
         // Seed the round-robin counter just below int.MaxValue so the next enqueues cross the
         // int.MaxValue -> int.MinValue wrap. Before the sign-bit-mask fix, Math.Abs(int.MinValue) threw
@@ -90,20 +77,12 @@ public sealed class JobsTaskSchedulerTests : TestBase
         {
             for (var i = 0; i < 4; i++)
             {
-                await scheduler.QueueAsync(
-                    _ =>
-                    {
-                        Interlocked.Increment(ref completed);
-                        return Task.CompletedTask;
-                    },
-                    JobPriority.Normal,
-                    AbortToken
-                );
+                await _QueueAsync(scheduler, () => Interlocked.Increment(ref completed));
             }
         };
 
         await enqueueAcrossWrap.Should().NotThrowAsync();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
         completed.Should().Be(4);
     }
 
@@ -117,18 +96,15 @@ public sealed class JobsTaskSchedulerTests : TestBase
             [typeof(int)],
             modifiers: null
         );
-
         method.Should().NotBeNull();
 
         TimeSpan Delay(int consecutiveFaults) => (TimeSpan)method!.Invoke(null, [consecutiveFaults])!;
 
-        // 100ms base, doubling per consecutive fault, so a fault storm slows itself down instead of spinning.
+        // 100ms base, doubling per consecutive fault, capped at the 30s ceiling with no overflow.
         Delay(1).Should().Be(TimeSpan.FromMilliseconds(100));
         Delay(2).Should().Be(TimeSpan.FromMilliseconds(200));
         Delay(3).Should().Be(TimeSpan.FromMilliseconds(400));
         Delay(4).Should().Be(TimeSpan.FromMilliseconds(800));
-
-        // Capped at the 30s ceiling regardless of how high the fault count climbs (no overflow).
         Delay(20).Should().Be(TimeSpan.FromSeconds(30));
         Delay(int.MaxValue).Should().Be(TimeSpan.FromSeconds(30));
     }
@@ -136,96 +112,57 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task queue_async_allows_nested_queueing_without_exceeding_concurrency()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var nestedCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create();
+        var nestedCompleted = _Signal();
 
         await scheduler.QueueAsync(
-            async _ =>
-            {
-                await scheduler.QueueAsync(
-                    _ =>
-                    {
-                        nestedCompleted.TrySetResult();
-                        return Task.CompletedTask;
-                    },
-                    JobPriority.Normal,
-                    AbortToken
-                );
-            },
+            _ => _QueueAsync(scheduler, () => nestedCompleted.TrySetResult()),
             JobPriority.Normal,
             AbortToken
         );
 
-        await nestedCompleted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _AwaitAsync(nestedCompleted);
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
     public async Task queue_async_isolates_failed_work_from_the_next_item()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var nextCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create();
 
         await scheduler.QueueAsync(
             static _ => Task.FromException(new InvalidOperationException("Expected test failure.")),
             JobPriority.Normal,
             AbortToken
         );
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                nextCompleted.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
+        var nextCompleted = await _QueueSignalAsync(scheduler);
 
-        await nextCompleted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _AwaitAsync(nextCompleted);
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
     public async Task long_running_work_keeps_its_dedicated_thread()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool? startedOnThreadPool = null;
+        await using var scheduler = _Create();
+        var startedOnThreadPool = _Signal<bool>();
 
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                startedOnThreadPool = Thread.CurrentThread.IsThreadPoolThread;
-                completed.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
+        await _QueueAsync(
+            scheduler,
+            () => startedOnThreadPool.TrySetResult(Thread.CurrentThread.IsThreadPoolThread),
+            JobPriority.LongRunning
         );
 
-        await completed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
-        startedOnThreadPool.Should().BeFalse();
+        (await _AwaitAsync(startedOnThreadPool)).Should().BeFalse();
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
     public async Task dispose_waits_for_active_long_running_work()
     {
-        var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scheduler = _Create();
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
 
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
         var dispose = scheduler.DisposeAsync().AsTask();
 
         // Nothing signals that disposal reached its wait for the running job, and a check made right away passes whether
@@ -236,7 +173,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
             .NotBe(dispose);
 
         release.TrySetResult();
-        await dispose.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(dispose);
     }
 
     [Fact]
@@ -246,52 +183,28 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
         // Worker 0 starts in the constructor on a clean context and parks at its gate, so every job runs on
         // worker 1: the worker the ambient caller below spawns.
-        await using var scheduler = new JobsTaskScheduler(
+        await using var scheduler = _Create(
             maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            workerStartGate: (workerId, cancellationToken) =>
+            workerStartGate: static (workerId, cancellationToken) =>
                 workerId == 0 ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Task.CompletedTask
         );
 
-        var firstDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ambient.Value = "request-a";
-
+        TaskCompletionSource firstDone;
         using (var request = new Activity("http-request"))
         {
             request.Start();
-            await scheduler.QueueAsync(
-                _ =>
-                {
-                    firstDone.TrySetResult();
-                    return Task.CompletedTask;
-                },
-                JobPriority.Normal,
-                AbortToken
-            );
+            firstDone = await _QueueSignalAsync(scheduler);
         }
 
-        await firstDone.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(firstDone);
         ambient.Value = null;
         Activity.Current = null;
 
-        var observed = new TaskCompletionSource<(string? Ambient, Activity? Activity)>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var observed = _Signal<(string? Ambient, Activity? Activity)>();
+        await _QueueAsync(scheduler, () => observed.TrySetResult((ambient.Value, Activity.Current)));
 
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                observed.TrySetResult((ambient.Value, Activity.Current));
-                return Task.CompletedTask;
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
-        var (seenAmbient, seenActivity) = await observed.Task.WaitAsync(
-            HeadlessTestTaskExtensions.DefaultTimeout,
-            AbortToken
-        );
+        var (seenAmbient, seenActivity) = await _AwaitAsync(observed);
         seenAmbient.Should().BeNull();
         seenActivity.Should().BeNull();
     }
@@ -300,21 +213,13 @@ public sealed class JobsTaskSchedulerTests : TestBase
     public async Task long_running_work_does_not_observe_the_queueing_callers_ambient_context()
     {
         var ambient = new AsyncLocal<string?>();
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var observed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create();
+        var observed = _Signal<string?>();
 
         ambient.Value = "request-a";
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                observed.TrySetResult(ambient.Value);
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
+        await _QueueAsync(scheduler, () => observed.TrySetResult(ambient.Value), JobPriority.LongRunning);
 
-        (await observed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken)).Should().BeNull();
+        (await _AwaitAsync(observed)).Should().BeNull();
     }
 
     [Theory]
@@ -323,35 +228,23 @@ public sealed class JobsTaskSchedulerTests : TestBase
     public async Task queue_async_accepts_work_from_a_caller_that_already_suppressed_flow(JobPriority priority)
     {
         // maxConcurrency 2 makes the enqueue spawn a second worker inside the suppressed scope.
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 2, timeProvider: TimeProvider.System);
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create(maxConcurrency: 2);
+        var completed = _Signal();
 
         Task queued;
         using (ExecutionContext.SuppressFlow())
         {
-            queued = scheduler.QueueAsync(
-                _ =>
-                {
-                    completed.TrySetResult();
-                    return Task.CompletedTask;
-                },
-                priority,
-                AbortToken
-            );
+            queued = _QueueAsync(scheduler, () => completed.TrySetResult(), priority);
         }
 
         await queued;
-        await completed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(completed);
     }
 
     [Fact]
     public async Task retired_worker_slots_restart_to_full_concurrency()
     {
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 3,
-            timeProvider: TimeProvider.System,
-            idleWorkerTimeout: TimeSpan.FromMilliseconds(25)
-        );
+        await using var scheduler = _Create(maxConcurrency: 3, idleWorkerTimeout: TimeSpan.FromMilliseconds(25));
 
         await _RunBlockedWaveAsync(scheduler, workerCount: 3);
         await Eventually.UntilAsync(
@@ -365,40 +258,23 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task wait_for_running_tasks_async_waits_for_active_async_work()
     {
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 1,
-            timeProvider: TimeProvider.System,
-            idleWorkerTimeout: TimeSpan.FromMilliseconds(25)
-        );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await using var scheduler = _Create(idleWorkerTimeout: TimeSpan.FromMilliseconds(25));
+        var release = await _BlockSlotAsync(scheduler);
 
         (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromMilliseconds(50))).Should().BeFalse();
 
         release.SetResult();
 
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
         scheduler.ActiveTasks.Should().Be(0);
     }
 
     [Fact]
     public async Task queue_async_counts_active_async_work_against_max_concurrency()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 2, timeProvider: TimeProvider.System);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create(maxConcurrency: 2);
+        var release = _Signal();
+        var twoStarted = _Signal();
         var startedCount = 0;
         var activeCount = 0;
         var maxObservedActive = 0;
@@ -408,9 +284,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
             await scheduler.QueueAsync(
                 async _ =>
                 {
-                    var active = Interlocked.Increment(ref activeCount);
-                    _SetMaxObserved(ref maxObservedActive, active);
-
+                    _SetMaxObserved(ref maxObservedActive, Interlocked.Increment(ref activeCount));
                     if (Interlocked.Increment(ref startedCount) == 2)
                     {
                         twoStarted.TrySetResult();
@@ -424,7 +298,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
             );
         }
 
-        await twoStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(twoStarted);
 
         // The cap is also checked after the release below: every start samples the active count, so a third worker
         // that started late would still push the maximum past two.
@@ -433,7 +307,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
         release.SetResult();
 
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
         startedCount.Should().Be(5);
         maxObservedActive.Should().BeLessThanOrEqualTo(2);
     }
@@ -441,22 +315,17 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task queue_async_bounds_long_running_dedicated_threads()
     {
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 8,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 2
-        );
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create(maxConcurrency: 8, maxLongRunningConcurrency: 2);
+        var release = _Signal();
+        var twoStarted = _Signal();
+        var allStarted = _Signal();
         var startedCount = 0;
         var activeCount = 0;
         var maxObservedActive = 0;
 
         async Task Work(CancellationToken _)
         {
-            var active = Interlocked.Increment(ref activeCount);
-            _SetMaxObserved(ref maxObservedActive, active);
+            _SetMaxObserved(ref maxObservedActive, Interlocked.Increment(ref activeCount));
             var started = Interlocked.Increment(ref startedCount);
             if (started == 2)
             {
@@ -473,7 +342,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
         await scheduler.QueueAsync(Work, JobPriority.LongRunning, AbortToken);
         await scheduler.QueueAsync(Work, JobPriority.LongRunning, AbortToken);
-        await twoStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(twoStarted);
 
         // The third admission parks on the detached lane; QueueAsync itself returns immediately.
         await scheduler.QueueAsync(Work, JobPriority.LongRunning, AbortToken);
@@ -483,67 +352,32 @@ public sealed class JobsTaskSchedulerTests : TestBase
         maxObservedActive.Should().Be(2);
 
         release.SetResult();
-        await allStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
-
+        await _AwaitAsync(allStarted);
+        await _DrainAsync(scheduler);
         maxObservedActive.Should().BeLessThanOrEqualTo(2);
     }
 
     [Fact]
     public async Task long_running_admission_honors_capacity_cancellation()
     {
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 1
-        );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
 
         // A cancelled parked admission is dropped on the detached lane: the work must never run, and the slot it
         // was waiting for must remain claimable by later admissions (no leak, no ghost execution).
         var cancelledRan = false;
         using var capacityCts = new CancellationTokenSource();
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                cancelledRan = true;
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            capacityCts.Token
-        );
+        await _QueueAsync(scheduler, () => cancelledRan = true, JobPriority.LongRunning, capacityCts.Token);
         await capacityCts.CancelAsync();
 
         // Draining below waits until the parked admission is dropped, so a run of it would land before the check.
         release.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
 
-        var thirdRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                thirdRan.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-
-        await thirdRan.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        var thirdRan = await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        await _AwaitAsync(thirdRan);
         cancelledRan.Should().BeFalse();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
@@ -551,16 +385,10 @@ public sealed class JobsTaskSchedulerTests : TestBase
     {
         // The dedicated-thread finally in _ExecuteLongRunningWorkAsync must release the permit even when the work
         // throws; otherwise a faulting long-running job would permanently leak its single slot.
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 1
-        );
-        var secondRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
 
-        // Occupy the only long-running slot with work that faults.
         await scheduler.QueueAsync(
-            async _ =>
+            static async _ =>
             {
                 await Task.Yield();
                 throw new InvalidOperationException("boom");
@@ -571,23 +399,11 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
         // The fault is swallowed on the dedicated thread. The real release proof is below: if the finally had not
         // released the slot, the second admission would park forever and never run.
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout))
-            .Should()
-            .BeTrue();
+        await _DrainAsync(scheduler);
 
-        // If the slot had leaked, this second long-running admission would park forever.
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                secondRan.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-
-        await secondRan.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        var secondRan = await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        await _AwaitAsync(secondRan);
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
@@ -596,48 +412,17 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // A second long-running admission parks in the detached admission lane when the only slot is occupied.
         // DisposeAsync cancels the shutdown token linked into that wait, so the parked admission must be dropped
         // (its work never runs) and disposal must complete rather than hang on the parked waiter.
-        var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 1
-        );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
 
-        // Occupy the only long-running slot with a delegate that blocks until released.
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-
-        // With no slot free, this admission parks on the detached lane; QueueAsync returns immediately.
         var droppedRan = false;
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                droppedRan = true;
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
+        await _QueueAsync(scheduler, () => droppedRan = true, JobPriority.LongRunning);
 
-        // Disposal cancels the shutdown token; the parked admission is dropped, never runs, and cannot block
-        // disposal. Release the occupying delegate so the active-task drain can finish.
         var dispose = scheduler.DisposeAsync().AsTask();
         release.SetResult();
-        await dispose.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(dispose);
 
-        // The drain returns true once no admission is pending, so the dropped one has resolved by now.
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout))
-            .Should()
-            .BeTrue();
+        await _DrainAsync(scheduler);
         droppedRan.Should().BeFalse();
     }
 
@@ -647,58 +432,22 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // Regression for the head-of-line hazard: sequential dispatch loops await QueueAsync per batch item, so a
         // saturated long-running pool must not park the caller — ordinary-priority work queued after a blocked
         // long-running admission has to run while that admission is still waiting for a slot.
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 1
-        );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var parkedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var normalRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        // Occupy the only long-running slot.
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
 
         // Pre-fix, this call parked the caller on the admission semaphore and the Normal job below was never
         // queued until the slot freed — the exact head-of-line shape of a sequential dispatch batch.
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                parkedStarted.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                normalRan.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
+        var parkedStarted = await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        var normalRan = await _QueueSignalAsync(scheduler);
 
         // The Normal job runs while the second long-running admission is still parked behind the occupied slot.
-        await normalRan.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(normalRan);
         parkedStarted.Task.IsCompleted.Should().BeFalse();
 
         // Freeing the slot admits the parked work; everything drains.
         release.SetResult();
-        await parkedStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _AwaitAsync(parkedStarted);
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
@@ -707,242 +456,130 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // The detached admission lane must not accumulate waiters without bound: under sustained saturation the
         // fallback sweep re-dispatches still-parked jobs every lease cycle, so admissions beyond two per slot are
         // rejected outright and rely on the sweep's re-dispatch instead of parking another waiter.
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
-            maxLongRunningConcurrency: 1
-        );
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
         var executedCount = 0;
-
-        // Occupy the only long-running slot.
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                started.TrySetResult();
-                await release.Task.ConfigureAwait(false);
-            },
-            JobPriority.LongRunning,
-            AbortToken
-        );
-        await started.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
 
         // Cap is two parked admissions per slot: the first two park, the remaining three are rejected outright.
         for (var i = 0; i < 5; i++)
         {
-            await scheduler.QueueAsync(
-                _ =>
-                {
-                    Interlocked.Increment(ref executedCount);
-                    return Task.CompletedTask;
-                },
-                JobPriority.LongRunning,
-                AbortToken
-            );
+            await _QueueAsync(scheduler, () => Interlocked.Increment(ref executedCount), JobPriority.LongRunning);
         }
 
         release.SetResult();
-
-        // Drained means nothing is queued, running, or parked, so no later run of a rejected admission can follow.
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout))
-            .Should()
-            .BeTrue();
-
+        await _DrainAsync(scheduler);
         executedCount.Should().Be(2);
     }
 
     [Fact]
     public async Task queue_async_dispatches_high_then_normal_then_low_priority()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var blockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var executionOrder = new List<JobPriority>();
+        await using var scheduler = _Create();
+        var releaseBlocker = await _BlockSlotAsync(scheduler);
+        List<JobPriority> executionOrder = [];
 
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                blockerStarted.TrySetResult();
-                await releaseBlocker.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-        await blockerStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-
-        foreach (var priority in new[] { JobPriority.Low, JobPriority.Normal, JobPriority.High })
+        JobPriority[] priorities = [JobPriority.Low, JobPriority.Normal, JobPriority.High];
+        foreach (var priority in priorities)
         {
-            await scheduler.QueueAsync(
-                _ =>
-                {
-                    executionOrder.Add(priority);
-                    return Task.CompletedTask;
-                },
-                priority,
-                AbortToken
-            );
+            await _QueueAsync(scheduler, () => executionOrder.Add(priority), priority);
         }
 
         releaseBlocker.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
-
+        await _DrainAsync(scheduler);
         executionOrder.Should().Equal(JobPriority.High, JobPriority.Normal, JobPriority.Low);
     }
 
     [Fact]
     public async Task queue_async_steals_higher_priority_work_from_other_workers_before_local_low_priority()
     {
-        var releaseWorkerOne = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var scheduler = new JobsTaskScheduler(
+        var releaseWorkerOne = _Signal();
+        await using var scheduler = _Create(
             maxConcurrency: 2,
-            timeProvider: TimeProvider.System,
             workerStartGate: (workerId, cancellationToken) =>
                 workerId == 1 ? releaseWorkerOne.Task.WaitAsync(cancellationToken) : Task.CompletedTask
         );
 
         // Occupy both workers so the follow-up items stay parked in their queues until we release exactly one
         // worker. Worker 1 stays behind the start gate until worker 0 has taken the first blocker.
-        var firstBlockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstBlockerRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondBlockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondBlockerRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                firstBlockerStarted.TrySetResult();
-                await firstBlockerRelease.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
-        await firstBlockerStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                secondBlockerStarted.TrySetResult();
-                await secondBlockerRelease.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
+        var firstBlockerRelease = await _BlockSlotAsync(scheduler);
+        var (secondBlockerStarted, secondBlockerRelease) = await _QueueBlockerAsync(scheduler);
         releaseWorkerOne.SetResult();
-        await secondBlockerStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(secondBlockerStarted);
 
         // With both workers parked, round-robin distribution places the single High item on worker 1's local
         // queue and leaves worker 0's local queue holding only a Low item. Releasing worker 0 forces its
         // dequeue to steal the High item from worker 1's queue before it runs its own local Low item.
         var executionOrder = new ConcurrentQueue<string>();
-        var highRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var highRan = _Signal();
 
         for (var i = 0; i < 2; i++)
         {
-            await scheduler.QueueAsync(
-                _ =>
-                {
-                    executionOrder.Enqueue("Low");
-                    return Task.CompletedTask;
-                },
-                JobPriority.Low,
-                AbortToken
-            );
+            await _QueueAsync(scheduler, () => executionOrder.Enqueue("Low"), JobPriority.Low);
         }
 
-        await scheduler.QueueAsync(
-            _ =>
+        await _QueueAsync(
+            scheduler,
+            () =>
             {
                 executionOrder.Enqueue("High");
                 highRan.TrySetResult();
-                return Task.CompletedTask;
             },
-            JobPriority.High,
-            AbortToken
+            JobPriority.High
         );
 
         // Release worker 0 only, keeping worker 1 parked, so worker 0 is the sole consumer and the drain
         // order is single-threaded and deterministic.
         firstBlockerRelease.SetResult();
-
-        await highRan.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(highRan);
 
         executionOrder.TryPeek(out var firstExecuted).Should().BeTrue();
         firstExecuted.Should().Be("High");
 
-        // Release the remaining worker and let everything drain.
         firstBlockerRelease.TrySetResult();
         secondBlockerRelease.TrySetResult();
-
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
-
+        await _DrainAsync(scheduler);
         executionOrder.Should().Equal("High", "Low", "Low");
     }
 
     [Fact]
     public async Task queue_async_capacity_wait_honors_cancellation()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var blockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                blockerStarted.TrySetResult();
-                await releaseBlocker.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-        await blockerStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await using var scheduler = _Create();
+        var releaseBlocker = await _BlockSlotAsync(scheduler);
 
         for (var i = 0; i < 1024; i++)
         {
-            await scheduler.QueueAsync(_ => Task.CompletedTask, JobPriority.Normal, AbortToken);
+            await scheduler.QueueAsync(static _ => Task.CompletedTask, JobPriority.Normal, AbortToken);
         }
 
         using var restartCts = new CancellationTokenSource();
-        var capacityWait = scheduler.QueueAsync(_ => Task.CompletedTask, JobPriority.Normal, restartCts.Token);
+        var capacityWait = scheduler.QueueAsync(static _ => Task.CompletedTask, JobPriority.Normal, restartCts.Token);
         await restartCts.CancelAsync();
 
-        var capacityWaitWasCancelled = false;
+        var canceled = false;
+
         try
         {
             await capacityWait;
         }
         catch (OperationCanceledException)
         {
-            capacityWaitWasCancelled = true;
+            canceled = true;
         }
 
-        capacityWaitWasCancelled.Should().BeTrue();
+        canceled.Should().BeTrue("capacity wait should honor cancellation");
 
         releaseBlocker.SetResult();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
     }
 
     [Fact]
     public async Task queue_async_capacity_cancellation_does_not_cancel_admitted_work()
     {
-        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        var blockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var admittedRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = _Create();
+        var releaseBlocker = await _BlockSlotAsync(scheduler);
+        var admittedRan = _Signal();
         using var capacityCts = new CancellationTokenSource();
-
-        await scheduler.QueueAsync(
-            async _ =>
-            {
-                blockerStarted.TrySetResult();
-                await releaseBlocker.Task.ConfigureAwait(false);
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-        await blockerStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
 
         await scheduler.QueueAsync(
             _ =>
@@ -957,7 +594,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await capacityCts.CancelAsync();
         releaseBlocker.SetResult();
 
-        await admittedRan.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(admittedRan);
     }
 
     [Fact]
@@ -968,21 +605,10 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // not escape the worker's thread-start delegate — an unhandled exception on a manually
         // created thread terminates the whole process.
         var clock = new TimerSignalingFakeTimeProvider();
-        var scheduler = new JobsTaskScheduler(maxConcurrency: 2, timeProvider: clock);
-        var executed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scheduler = _Create(maxConcurrency: 2, timeProvider: clock);
 
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                executed.TrySetResult();
-
-                return Task.CompletedTask;
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
-        await executed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        var executed = await _QueueSignalAsync(scheduler);
+        await _AwaitAsync(executed);
 
         // An idle worker arms one timer when it parks in the backoff delay; the clock is frozen, so it stays parked.
         await clock.WaitForTimerAsync(AbortToken);
@@ -995,58 +621,114 @@ public sealed class JobsTaskSchedulerTests : TestBase
     public async Task infrastructure_fault_restart_is_logged_and_rate_limited()
     {
         var timeProvider = new ToggleThrowingTimeProvider { ThrowOnGetUtcNow = true };
-        var logger = Substitute.For<ILogger<JobsTaskScheduler>>();
-        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
-        var faultTimestamps = new ConcurrentQueue<long>();
-        var secondFault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        logger
-            .When(log =>
-                log.Log(
-                    Arg.Any<LogLevel>(),
-                    Arg.Any<EventId>(),
-                    Arg.Any<object>(),
-                    Arg.Any<Exception?>(),
-                    Arg.Any<Func<object, Exception?, string>>()
-                )
-            )
-            .Do(call =>
-            {
-                if (call.Arg<EventId>().Id == 3300)
-                {
-                    faultTimestamps.Enqueue(Stopwatch.GetTimestamp());
+        var logger = new FaultTimestampLogger();
+        await using var scheduler = _Create(timeProvider: timeProvider, logger: logger);
 
-                    if (faultTimestamps.Count >= 2)
-                    {
-                        secondFault.TrySetResult();
-                    }
-                }
-            });
-        await using var scheduler = new JobsTaskScheduler(
-            maxConcurrency: 1,
-            timeProvider: timeProvider,
-            logger: logger
-        );
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = await _QueueSignalAsync(scheduler);
 
-        await scheduler.QueueAsync(
-            _ =>
-            {
-                completed.TrySetResult();
-                return Task.CompletedTask;
-            },
-            JobPriority.Normal,
-            AbortToken
-        );
-
-        await secondFault.Task.Bounded();
-        var timestamps = faultTimestamps.ToArray();
+        await logger.SecondFault.Bounded();
+        var timestamps = logger.Timestamps;
         Stopwatch
             .GetElapsedTime(timestamps[0], timestamps[1])
             .Should()
             .BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80));
 
         timeProvider.ThrowOnGetUtcNow = false;
-        await completed.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(completed);
+    }
+
+    private static JobsTaskScheduler _Create(
+        int maxConcurrency = 1,
+        TimeProvider? timeProvider = null,
+        int? maxLongRunningConcurrency = null,
+        TimeSpan? idleWorkerTimeout = null,
+        ILogger<JobsTaskScheduler>? logger = null,
+        Func<int, CancellationToken, Task>? workerStartGate = null
+    ) =>
+        new(
+            maxConcurrency: maxConcurrency,
+            timeProvider: timeProvider ?? TimeProvider.System,
+            maxLongRunningConcurrency: maxLongRunningConcurrency,
+            idleWorkerTimeout: idleWorkerTimeout,
+            logger: logger,
+            workerStartGate: workerStartGate
+        );
+
+    private static TaskCompletionSource _Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static TaskCompletionSource<T> _Signal<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static Task _AwaitAsync(TaskCompletionSource signal) =>
+        signal.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+
+    private static Task<T> _AwaitAsync<T>(TaskCompletionSource<T> signal) =>
+        signal.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+
+    private static Task _AwaitAsync(Task task) => task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+
+    private static Task<T> _AwaitAsync<T>(Task<T> task) =>
+        task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+
+    private static async Task _DrainAsync(JobsTaskScheduler scheduler) =>
+        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+
+    private static Task _QueueAsync(
+        JobsTaskScheduler scheduler,
+        Action work,
+        JobPriority priority = JobPriority.Normal,
+        CancellationToken? cancellationToken = null
+    ) =>
+        scheduler.QueueAsync(
+            _ =>
+            {
+                work();
+                return Task.CompletedTask;
+            },
+            priority,
+            cancellationToken ?? AbortToken
+        );
+
+    private static async Task<TaskCompletionSource> _QueueSignalAsync(
+        JobsTaskScheduler scheduler,
+        JobPriority priority = JobPriority.Normal,
+        CancellationToken? cancellationToken = null
+    )
+    {
+        var done = _Signal();
+        await _QueueAsync(scheduler, () => done.TrySetResult(), priority, cancellationToken);
+
+        return done;
+    }
+
+    private static async Task<(TaskCompletionSource Started, TaskCompletionSource Release)> _QueueBlockerAsync(
+        JobsTaskScheduler scheduler,
+        JobPriority priority = JobPriority.Normal
+    )
+    {
+        var started = _Signal();
+        var release = _Signal();
+        await scheduler.QueueAsync(
+            async _ =>
+            {
+                started.TrySetResult();
+                await release.Task.ConfigureAwait(false);
+            },
+            priority,
+            AbortToken
+        );
+
+        return (started, release);
+    }
+
+    private static async Task<TaskCompletionSource> _BlockSlotAsync(
+        JobsTaskScheduler scheduler,
+        JobPriority priority = JobPriority.Normal
+    )
+    {
+        var (started, release) = await _QueueBlockerAsync(scheduler, priority);
+        await _AwaitAsync(started);
+
+        return release;
     }
 
     private static void _SetMaxObserved(ref int target, int value)
@@ -1064,8 +746,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
     private static async Task _RunBlockedWaveAsync(JobsTaskScheduler scheduler, int workerCount)
     {
-        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allStarted = _Signal();
+        var release = _Signal();
         var started = 0;
 
         for (var i = 0; i < workerCount; i++)
@@ -1085,10 +767,43 @@ public sealed class JobsTaskSchedulerTests : TestBase
             );
         }
 
-        await allStarted.Task.WaitAsync(HeadlessTestTaskExtensions.DefaultTimeout, AbortToken);
+        await _AwaitAsync(allStarted);
         scheduler.ActiveWorkers.Should().Be(workerCount);
         release.TrySetResult();
-        (await scheduler.WaitForRunningTasksAsync(HeadlessTestTaskExtensions.DefaultTimeout)).Should().BeTrue();
+        await _DrainAsync(scheduler);
+    }
+
+    private sealed class FaultTimestampLogger : ILogger<JobsTaskScheduler>
+    {
+        private readonly ConcurrentQueue<long> _timestamps = new();
+        private readonly TaskCompletionSource _secondFault = _Signal();
+
+        public Task SecondFault => _secondFault.Task;
+
+        public long[] Timestamps => [.. _timestamps];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (eventId.Id == 3300)
+            {
+                _timestamps.Enqueue(Stopwatch.GetTimestamp());
+                if (_timestamps.Count >= 2)
+                {
+                    _secondFault.TrySetResult();
+                }
+            }
+        }
     }
 
     private sealed class ToggleThrowingTimeProvider : TimeProvider

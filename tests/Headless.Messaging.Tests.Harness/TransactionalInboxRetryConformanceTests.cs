@@ -49,9 +49,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
     public async Task should_retry_only_before_handler_entry_and_recover_with_a_new_fence(FailurePoint failurePoint)
     {
         var fault = new FaultState(failurePoint);
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddDbContext<InboxRetryDbContext>(options =>
+        await using var provider = _CreateProvider(options =>
         {
             ConfigureContext(options);
             options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>();
@@ -61,86 +59,31 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
                 new DisposalFaultInterceptor(fault)
             );
         });
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseInMemory();
-            ConfigureStorage(setup);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(1);
-        });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var storage = provider.GetRequiredService<IDataStorage>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using (var setupScope = provider.CreateAsyncScope())
-        {
-            var db = setupScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            await db.Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
-        }
-
+        var storage = await _InitStorageAsync(provider);
         var id = Guid.NewGuid();
-        var origin = new Message(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageId] = id.ToString(),
-                [Headers.MessageName] = "tests.inbox-retry",
-                [Headers.ConsumerIdentity] = "tests.inbox-retry.consumer",
-            },
+        var (message, admit) = await _AdmitAndLeaseAsync(
+            storage,
+            "tests.inbox-retry",
+            "tests.inbox-retry.consumer",
             id
         );
-        ValueTask<InboxAdmissionResult> admit() =>
-            storage.AdmitReceivedMessageAsync(
-                "tests.inbox-retry",
-                "tests.inbox-retry.consumer",
-                "v1",
-                new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = origin,
-                    Content = string.Empty,
-                    Lane = MessageLane.Bus,
-                },
-                cancellationToken: AbortToken
-            );
-        var admission = await admit();
-        admission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
-        var message = admission.Message;
-        var originalInlineAttempts = message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
 
         var handlerEntries = 0;
-        Exception? error;
         fault.Armed = true;
-        await using (var attemptScope = provider.CreateAsyncScope())
-        {
-            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            error = await Record.ExceptionAsync(() =>
-                attemptScope
-                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteAsync(
-                        message,
-                        async (_, ct) =>
-                        {
-                            handlerEntries++;
-                            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                            fault.ThrowOnce(FailurePoint.Handler);
-                            if (failurePoint is FailurePoint.Disposal)
-                            {
-                                throw new InvalidOperationException("Trigger transaction disposal without committing.");
-                            }
-                        },
-                        AbortToken
-                    )
-            );
-        }
-
+        var error = await _ExecuteAttemptAsync(
+            provider,
+            message,
+            async (db, _, ct) =>
+            {
+                handlerEntries++;
+                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+                fault.ThrowOnce(FailurePoint.Handler);
+                if (failurePoint is FailurePoint.Disposal)
+                {
+                    throw new InvalidOperationException("Trigger transaction disposal without committing.");
+                }
+            }
+        );
         fault.Armed = false;
 
         handlerEntries.Should().Be(1, "only persisted Messaging recovery may enter another handler attempt");
@@ -156,12 +99,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             error.Should().NotBeNull();
         }
 
-        await using (var verificationScope = provider.CreateAsyncScope())
-        {
-            var db = verificationScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            (await db.Effects.AnyAsync(effect => effect.Id == id, AbortToken)).Should().Be(committed);
-        }
-
+        (await _CountEffectsAsync(provider, id)).Should().Be(committed ? 1 : 0);
         (await admit())
             .Disposition.Should()
             .Be(committed ? InboxAdmissionDisposition.SucceededDuplicate : InboxAdmissionDisposition.InFlightDuplicate);
@@ -185,44 +123,27 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             candidate => candidate.StorageId == message.StorageId
         );
         recovered.InboxAttemptFence!.AttemptId.Should().NotBe(message.InboxAttemptFence!.AttemptId);
-        await using (var staleScope = provider.CreateAsyncScope())
-        {
-            var staleError = await Record.ExceptionAsync(() =>
-                staleScope
-                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteAsync(message, (_, _) => Task.CompletedTask, AbortToken)
-            );
-            staleError.Should().BeOfType<StaleInboxAttemptException>();
-        }
+        (await _ExecuteAttemptAsync(provider, message, (_, _, _) => Task.CompletedTask))
+            .Should()
+            .BeOfType<StaleInboxAttemptException>();
 
-        originalInlineAttempts = recovered.InlineAttempts++;
+        var originalInlineAttempts = recovered.InlineAttempts++;
         (await storage.ReserveReceiveAttemptAsync(recovered, originalInlineAttempts, AbortToken)).Should().BeTrue();
-        await using (var recoveryScope = provider.CreateAsyncScope())
-        {
-            var db = recoveryScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            await recoveryScope
-                .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                .ExecuteAsync(
-                    recovered,
-                    async (_, ct) =>
-                    {
-                        handlerEntries++;
-                        await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                    },
-                    AbortToken
-                );
-        }
+        (
+            await _ExecuteAttemptAsync(
+                provider,
+                recovered,
+                async (db, _, ct) =>
+                {
+                    handlerEntries++;
+                    await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+                }
+            )
+        ).Should().BeNull();
 
         handlerEntries.Should().Be(2);
         (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.SucceededDuplicate);
-        await using var finalScope = provider.CreateAsyncScope();
-        (
-            await finalScope
-                .ServiceProvider.GetRequiredService<InboxRetryDbContext>()
-                .Effects.CountAsync(effect => effect.Id == id, AbortToken)
-        )
-            .Should()
-            .Be(1);
+        (await _CountEffectsAsync(provider, id)).Should().Be(1);
     }
 
     [Fact]
@@ -230,78 +151,31 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
     {
         // given: every transaction start fails, and the execution strategy replays an attempt only once
         var transactionStarts = 0;
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddDbContext<InboxRetryDbContext>(options =>
+        await using var provider = _CreateProvider(options =>
         {
             ConfigureContext(options);
             options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>();
             options.AddInterceptors(new PersistentBeginFaultInterceptor(() => transactionStarts++));
         });
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseInMemory();
-            ConfigureStorage(setup);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(1);
-        });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var storage = provider.GetRequiredService<IDataStorage>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-
-        var id = Guid.NewGuid();
-        var admission = await storage.AdmitReceivedMessageAsync(
+        var storage = await _InitStorageAsync(provider, createEffectsTable: false);
+        var (message, _) = await _AdmitAndLeaseAsync(
+            storage,
             "tests.inbox-pre-entry",
             "tests.inbox-pre-entry.consumer",
-            "v1",
-            new MediumMessage
-            {
-                StorageId = Guid.Empty,
-                Origin = new Message(
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        [Headers.MessageId] = id.ToString(),
-                        [Headers.MessageName] = "tests.inbox-pre-entry",
-                        [Headers.ConsumerIdentity] = "tests.inbox-pre-entry.consumer",
-                    },
-                    id
-                ),
-                Content = string.Empty,
-                Lane = MessageLane.Bus,
-            },
-            cancellationToken: AbortToken
+            Guid.NewGuid()
         );
-        var message = admission.Message;
-        var originalInlineAttempts = message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
 
         // when
         var handlerEntries = 0;
-        Exception? error;
-        await using (var attemptScope = provider.CreateAsyncScope())
-        {
-            error = await Record.ExceptionAsync(() =>
-                attemptScope
-                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteAsync(
-                        message,
-                        (_, _) =>
-                        {
-                            handlerEntries++;
-                            return Task.CompletedTask;
-                        },
-                        AbortToken
-                    )
-            );
-        }
+        var error = await _ExecuteAttemptAsync(
+            provider,
+            message,
+            (_, _, _) =>
+            {
+                handlerEntries++;
+                return Task.CompletedTask;
+            }
+        );
 
         // then: the strategy saw the raw fault and replayed it, and the executor is told the handler never ran; EF
         // reports a fault that outlasts its strategy as RetryLimitExceededException around the last raw fault
@@ -324,105 +198,42 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         // durably committed attempt into a failed one: the retry machinery would re-invoke the consumer and then
         // record the message as failed against a row that already succeeded.
         var fault = new FaultState(FailurePoint.BeforeEntry);
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddDbContext<InboxRetryDbContext>(options =>
+        await using var provider = _CreateProvider(options =>
         {
             ConfigureContext(options);
             options.AddInterceptors(new TransactionFaultInterceptor(fault));
         });
-        services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseInMemory();
-            ConfigureStorage(setup);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(1);
-        });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var storage = provider.GetRequiredService<IDataStorage>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using (var setupScope = provider.CreateAsyncScope())
-        {
-            var db = setupScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            await db.Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
-        }
-
+        var storage = await _InitStorageAsync(provider);
         var id = Guid.NewGuid();
-        var origin = new Message(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageId] = id.ToString(),
-                [Headers.MessageName] = "tests.inbox-drain",
-                [Headers.ConsumerIdentity] = "tests.inbox-drain.consumer",
-            },
+        var (message, admit) = await _AdmitAndLeaseAsync(
+            storage,
+            "tests.inbox-drain",
+            "tests.inbox-drain.consumer",
             id
         );
-        ValueTask<InboxAdmissionResult> admit() =>
-            storage.AdmitReceivedMessageAsync(
-                "tests.inbox-drain",
-                "tests.inbox-drain.consumer",
-                "v1",
-                new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = origin,
-                    Content = string.Empty,
-                    Lane = MessageLane.Bus,
-                },
-                cancellationToken: AbortToken
-            );
-        var admission = await admit();
-        admission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
-        var message = admission.Message;
-        var originalInlineAttempts = message.InlineAttempts++;
-        (
-            await storage.LeaseReceiveAndReserveAttemptAsync(
-                message,
-                TimeSpan.FromMinutes(1),
-                originalInlineAttempts,
-                AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
 
         var handlerEntries = 0;
         var drainAttempts = 0;
-        Exception? error;
-        await using (var attemptScope = provider.CreateAsyncScope())
-        {
-            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            error = await Record.ExceptionAsync(() =>
-                attemptScope
-                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteAsync(
-                        message,
-                        async (unitOfWork, ct) =>
-                        {
-                            handlerEntries++;
-                            unitOfWork
-                                .Should()
-                                .NotBeNull("the runner enlists its transaction for the handler's duration");
-                            unitOfWork.OnCompleted(() =>
-                            {
-                                drainAttempts++;
-                                throw new InvalidOperationException("drain down");
-                            });
-                            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                        },
-                        AbortToken
-                    )
-            );
-        }
+        var error = await _ExecuteAttemptAsync(
+            provider,
+            message,
+            async (db, unitOfWork, ct) =>
+            {
+                handlerEntries++;
+                unitOfWork.Should().NotBeNull("the runner enlists its transaction for the handler's duration");
+                unitOfWork.OnCompleted(() =>
+                {
+                    drainAttempts++;
+                    throw new InvalidOperationException("drain down");
+                });
+                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+            }
+        );
 
         error.Should().BeNull("the row is durable; the drain fault is logged, never reported as an attempt failure");
         handlerEntries.Should().Be(1);
         drainAttempts.Should().Be(1, "the drain ran exactly once — no second CompleteAsync after the fault");
-        await using (var verificationScope = provider.CreateAsyncScope())
-        {
-            var db = verificationScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            (await db.Effects.AnyAsync(effect => effect.Id == id, AbortToken)).Should().BeTrue();
-        }
-
+        (await _CountEffectsAsync(provider, id)).Should().Be(1);
         (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.SucceededDuplicate);
     }
 
@@ -440,42 +251,103 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         // that can drop the database's replies
         await using var route = await ToxiproxyDatabaseRoute.StartAsync(databaseHostPort, AbortToken);
         var replyCut = new CommitReplyCut(route.Proxy);
+        await using var provider = _CreateProvider(
+            options =>
+            {
+                ConfigureContextThrough(options, route.Proxy.Host, route.Proxy.Port);
+                options.AddInterceptors(replyCut);
+            },
+            commandTimeout: TimeSpan.FromSeconds(5)
+        );
+        var storage = await _InitStorageAsync(provider);
+        var id = Guid.NewGuid();
+        var (message, admit) = await _AdmitAndLeaseAsync(
+            storage,
+            "tests.inbox-lost-reply",
+            "tests.inbox-lost-reply.consumer",
+            id
+        );
+
+        // when: the attempt's commit reaches the database, but the database's reply to it never arrives
+        var handlerEntries = 0;
+        replyCut.Armed = true;
+        var error = await _ExecuteAttemptAsync(
+            provider,
+            message,
+            async (db, _, ct) =>
+            {
+                handlerEntries++;
+                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+            }
+        );
+
+        // then: the client saw its commit fail, and the attempt still resolved as the success it was
+        replyCut
+            .CommitFailures.Should()
+            .ContainSingle("the route must cut the commit's reply, or this test proves nothing");
+        error.Should().BeNull("the commit probe finds the durable commit, so the attempt reports success");
+        handlerEntries.Should().Be(1);
+        (await _CountEffectsAsync(provider, id))
+            .Should()
+            .Be(1, "the handler's effect committed once and was not written again");
+
+        // and: a redelivery of the message is a duplicate of the succeeded attempt, not a second run
+        (await admit())
+            .Disposition.Should()
+            .Be(InboxAdmissionDisposition.SucceededDuplicate);
+    }
+
+    private ServiceProvider _CreateProvider(
+        Action<DbContextOptionsBuilder> configureDb,
+        TimeSpan? commandTimeout = null
+    )
+    {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<InboxRetryDbContext>(options =>
-        {
-            ConfigureContextThrough(options, route.Proxy.Host, route.Proxy.Port);
-            options.AddInterceptors(replyCut);
-        });
+        services.AddDbContext<InboxRetryDbContext>(configureDb);
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
             ConfigureStorage(setup);
-            setup.Options.CommandTimeout = TimeSpan.FromSeconds(5);
+            setup.Options.CommandTimeout = commandTimeout ?? TimeSpan.FromSeconds(1);
         });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+
+    private async Task<IDataStorage> _InitStorageAsync(ServiceProvider provider, bool createEffectsTable = true)
+    {
         var storage = provider.GetRequiredService<IDataStorage>();
         await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using (var setupScope = provider.CreateAsyncScope())
+        if (createEffectsTable)
         {
+            await using var setupScope = provider.CreateAsyncScope();
             var db = setupScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
             await db.Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
         }
 
-        var id = Guid.NewGuid();
+        return storage;
+    }
+
+    private static async Task<(MediumMessage Message, Func<ValueTask<InboxAdmissionResult>> Admit)> _AdmitAndLeaseAsync(
+        IDataStorage storage,
+        string messageName,
+        string consumerIdentity,
+        Guid id
+    )
+    {
         var origin = new Message(
             new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 [Headers.MessageId] = id.ToString(),
-                [Headers.MessageName] = "tests.inbox-lost-reply",
-                [Headers.ConsumerIdentity] = "tests.inbox-lost-reply.consumer",
+                [Headers.MessageName] = messageName,
+                [Headers.ConsumerIdentity] = consumerIdentity,
             },
             id
         );
         ValueTask<InboxAdmissionResult> admit() =>
             storage.AdmitReceivedMessageAsync(
-                "tests.inbox-lost-reply",
-                "tests.inbox-lost-reply.consumer",
+                messageName,
+                consumerIdentity,
                 "v1",
                 new MediumMessage
                 {
@@ -486,6 +358,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
                 },
                 cancellationToken: AbortToken
             );
+
         var admission = await admit();
         admission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
         var message = admission.Message;
@@ -501,49 +374,29 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             .Should()
             .BeTrue();
 
-        // when: the attempt's commit reaches the database, but the database's reply to it never arrives
-        var handlerEntries = 0;
-        Exception? error;
-        replyCut.Armed = true;
-        await using (var attemptScope = provider.CreateAsyncScope())
-        {
-            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
-            error = await Record.ExceptionAsync(() =>
-                attemptScope
-                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteAsync(
-                        message,
-                        async (_, ct) =>
-                        {
-                            handlerEntries++;
-                            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                        },
-                        AbortToken
-                    )
-            );
-        }
+        return (message, admit);
+    }
 
-        // then: the client saw its commit fail, and the attempt still resolved as the success it was
-        replyCut
-            .CommitFailures.Should()
-            .ContainSingle("the route must cut the commit's reply, or this test proves nothing");
-        error.Should().BeNull("the commit probe finds the durable commit, so the attempt reports success");
-        handlerEntries.Should().Be(1);
-        await using (var verificationScope = provider.CreateAsyncScope())
-        {
-            (
-                await verificationScope
-                    .ServiceProvider.GetRequiredService<InboxRetryDbContext>()
-                    .Effects.CountAsync(effect => effect.Id == id, AbortToken)
-            )
-                .Should()
-                .Be(1, "the handler's effect committed once and was not written again");
-        }
+    private static async Task<Exception?> _ExecuteAttemptAsync(
+        ServiceProvider provider,
+        MediumMessage message,
+        Func<InboxRetryDbContext, IUnitOfWork, CancellationToken, Task> handler
+    )
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+        var runner = scope.ServiceProvider.GetRequiredService<IInboxTransactionRunner>();
+        return await Record.ExceptionAsync(() =>
+            runner.ExecuteAsync(message, (unitOfWork, ct) => handler(db, unitOfWork, ct), AbortToken)
+        );
+    }
 
-        // and: a redelivery of the message is a duplicate of the succeeded attempt, not a second run
-        (await admit())
-            .Disposition.Should()
-            .Be(InboxAdmissionDisposition.SucceededDuplicate);
+    private static async Task<int> _CountEffectsAsync(ServiceProvider provider, Guid id)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<InboxRetryDbContext>()
+            .Effects.CountAsync(effect => effect.Id == id, AbortToken);
     }
 
     public enum FailurePoint

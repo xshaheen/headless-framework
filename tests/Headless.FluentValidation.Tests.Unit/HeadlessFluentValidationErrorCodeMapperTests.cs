@@ -6,8 +6,6 @@ namespace Tests;
 
 public sealed class FluentValidationErrorCodeMapperTests
 {
-    #region Built-in Validators Mapping
-
     [Theory]
     [InlineData("EmailValidator", "g:invalid_email")]
     [InlineData("CreditCardValidator", "g:invalid_credit_card")]
@@ -32,53 +30,18 @@ public sealed class FluentValidationErrorCodeMapperTests
     [InlineData("RegularExpressionValidator", "g:invalid_pattern")]
     [InlineData("PredicateValidator", "g:invalid_condition")]
     [InlineData("AsyncPredicateValidator", "g:invalid_condition")]
-    public void should_map_built_in_validators_to_headless_codes(string fluentCode, string expectedCode)
+    [InlineData(null, null)]
+    [InlineData("CustomValidator", "CustomValidator")]
+    [InlineData("MyCustomValidator", "MyCustomValidator")]
+    [InlineData("UnknownValidator", "UnknownValidator")]
+    [InlineData("custom:my_error", "custom:my_error")]
+    [InlineData("", "")]
+    // Case-sensitive: wrong case returns original.
+    [InlineData("emailvalidator", "emailvalidator")]
+    [InlineData("EMAILVALIDATOR", "EMAILVALIDATOR")]
+    [InlineData("emailValidator", "emailValidator")]
+    public void should_map_error_code(string? fluentCode, string? expectedCode)
     {
-        var result = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(fluentCode);
-
-        result.Should().Be(expectedCode);
+        HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(fluentCode).Should().Be(expectedCode);
     }
-
-    #endregion
-
-    #region Null and Unknown Handling
-
-    [Fact]
-    public void should_return_null_when_error_code_is_null()
-    {
-        var result = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(null);
-
-        result.Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData("CustomValidator")]
-    [InlineData("MyCustomValidator")]
-    [InlineData("UnknownValidator")]
-    [InlineData("custom:my_error")]
-    [InlineData("")]
-    public void should_return_original_code_when_not_mapped(string unknownCode)
-    {
-        var result = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(unknownCode);
-
-        result.Should().Be(unknownCode);
-    }
-
-    #endregion
-
-    #region Case Sensitivity
-
-    [Theory]
-    [InlineData("emailvalidator")]
-    [InlineData("EMAILVALIDATOR")]
-    [InlineData("emailValidator")]
-    public void should_not_map_when_case_differs(string wrongCaseCode)
-    {
-        // The mapper is case-sensitive, so wrong case returns original
-        var result = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(wrongCaseCode);
-
-        result.Should().Be(wrongCaseCode);
-    }
-
-    #endregion
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Dapper;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
@@ -21,36 +22,26 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     public async Task should_apply_configured_timeout_to_blocked_history_queries(bool receipts)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        var (storage, schema) = await _InitializeAsync(provider);
         provider.GetRequiredService<IOptions<MessagingOptions>>().Value.CommandTimeout = TimeSpan.FromSeconds(1);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
         await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         var table = receipts ? "MessagingInboxOperationReceipts" : "MessagingInboxAudit";
+
         await using var blocker = new SqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync(AbortToken);
-        await using var command = new SqlCommand(
-            $"SELECT COUNT(*) FROM [{schema}].[{table}] WITH (TABLOCKX,HOLDLOCK);",
-            blocker,
-            transaction
+        await blocker.ExecuteScalarAsync(
+            _Cmd($"SELECT COUNT(*) FROM [{schema}].[{table}] WITH (TABLOCKX,HOLDLOCK);", transaction: transaction)
         );
-        await command.ExecuteScalarAsync(AbortToken);
+
         // The cancellation bound makes a missing command timeout fail without waiting for the driver's default.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var act = async () =>
-        {
-            if (receipts)
-            {
-                await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, deadline.Token);
-            }
-            else
-            {
-                await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, deadline.Token);
-            }
-        };
+        var token = deadline.Token;
+        Func<Task> act = receipts
+            ? async () => _ = await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, token)
+            : async () => _ = await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, token);
         await act.Should().ThrowAsync<SqlException>().Where(ex => ex.Number == -2);
     }
 
@@ -60,29 +51,24 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     public async Task should_use_database_history_clock_and_exact_cutoff(int skewDays)
     {
         await using var provider = _CreateProvider(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(skewDays)));
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (storage, schema) = await _InitializeAsync(provider);
         await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var align = new SqlCommand(
-            $"""
+
+        var alignSql = $"""
             UPDATE [{schema}].[MessagingInboxAudit] SET [CreatedAt]=@Audit;
             UPDATE [{schema}].[MessagingInboxOperationReceipts] SET [CreatedAt]=@Receipt;
-            """,
-            connection
+            """;
+        await _ExecuteAsync(
+            alignSql,
+            new { Audit = cutoffs.OperatorAudit, Receipt = cutoffs.OperatorReceipt.AddSeconds(1) }
         );
-        align.Parameters.Add(new SqlParameter("@Audit", cutoffs.OperatorAudit));
-        align.Parameters.Add(new SqlParameter("@Receipt", cutoffs.OperatorReceipt.AddSeconds(1)));
-        await align.ExecuteNonQueryAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(0);
-        align.Parameters["@Receipt"].Value = cutoffs.OperatorReceipt;
-        await align.ExecuteNonQueryAsync(AbortToken);
+
+        await _ExecuteAsync(alignSql, new { Audit = cutoffs.OperatorAudit, Receipt = cutoffs.OperatorReceipt });
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
     }
 
@@ -90,23 +76,22 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     public async Task should_create_history_indexes_and_keep_them_on_reentry()
     {
         await using var provider = _CreateProvider();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (_, schema) = await _InitializeAsync(provider);
         await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var count = new SqlCommand(
+        var count = await _ExecuteScalarAsync<int>(
             // Index names repeat in every schema, so scope the count to this schema's history tables.
             $"""
             SELECT COUNT(*) FROM sys.indexes WHERE name IN (@Receipts,@Audits,@Operation)
               AND object_id IN (OBJECT_ID(N'[{schema}].[MessagingInboxOperationReceipts]'), OBJECT_ID(N'[{schema}].[MessagingInboxAudit]'));
             """,
-            connection
+            new
+            {
+                Receipts = "IX_MessagingInboxOperationReceipts_Type_CreatedAt",
+                Audits = "IX_MessagingInboxAudit_Type_CreatedAt",
+                Operation = "IX_MessagingInboxAudit_Operation",
+            }
         );
-        count.Parameters.Add(new SqlParameter("@Receipts", "IX_MessagingInboxOperationReceipts_Type_CreatedAt"));
-        count.Parameters.Add(new SqlParameter("@Audits", "IX_MessagingInboxAudit_Type_CreatedAt"));
-        count.Parameters.Add(new SqlParameter("@Operation", "IX_MessagingInboxAudit_Operation"));
-        (await count.ExecuteScalarAsync(AbortToken)).Should().Be(3);
+        count.Should().Be(3);
     }
 
     [Theory]
@@ -115,26 +100,25 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     public async Task should_serialize_receipt_deletion_with_operation_replay(bool conflict)
     {
         await using var provider = _CreateProvider();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+        var (storage, schema) = await _InitializeAsync(provider);
         var request = _Request(Guid.NewGuid(), StatusName.Succeeded);
         await storage.GetInboxOperationsApi().HoldAsync(request, AbortToken);
         await AgeHistoryAsync(provider, TimeSpan.FromDays(100));
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
         (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 1, AbortToken)).Should().Be(1);
+
         await using var blocker = new SqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync(AbortToken);
-        await using var operationLock = new SqlCommand(
-            "DECLARE @Result int; EXEC @Result=sp_getapplock @Resource=@Resource,@LockMode=N'Exclusive',@LockOwner=N'Transaction',@LockTimeout=15000; SELECT @Result;",
-            blocker,
-            transaction
+        var lockResult = await blocker.ExecuteScalarAsync<int>(
+            _Cmd(
+                "DECLARE @Result int; EXEC @Result=sp_getapplock @Resource=@Resource,@LockMode=N'Exclusive',@LockOwner=N'Transaction',@LockTimeout=15000; SELECT @Result;",
+                new { Resource = $"headless.messaging.inbox.operation.{request.OperationId:D}" },
+                transaction
+            )
         );
-        operationLock.Parameters.Add(
-            new SqlParameter("@Resource", $"headless.messaging.inbox.operation.{request.OperationId:D}")
-        );
-        ((int)(await operationLock.ExecuteScalarAsync(AbortToken))!).Should().BeGreaterThanOrEqualTo(0);
+        lockResult.Should().BeGreaterThanOrEqualTo(0);
+
         var deletion = storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 1, AbortToken).AsTask();
         var mutation = storage
             .GetInboxOperationsApi()
@@ -142,10 +126,8 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
             .AsTask();
         try
         {
-            await using var observer = new SqlConnection(fixture.ConnectionString);
-            await observer.OpenAsync(AbortToken);
             // SQL Server may report a queued application-lock waiter as blocked by the earlier waiter.
-            await using var waiting = new SqlCommand(
+            var overlapped = await _WaitForBlockedSessionsAsync(
                 """
                 WITH blocked AS (
                     SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id=@Blocker
@@ -154,29 +136,14 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
                     INNER JOIN blocked b ON r.blocking_session_id=b.session_id
                 ) SELECT COUNT(DISTINCT session_id) FROM blocked OPTION (MAXRECURSION 16);
                 """,
-                observer
+                new { Blocker = blocker.ServerProcessId }
             );
-            waiting.Parameters.Add(new SqlParameter("@Blocker", blocker.ServerProcessId));
-            var overlapped = false;
-            for (var attempt = 0; attempt < 100; attempt++)
-            {
-                if ((int)(await waiting.ExecuteScalarAsync(AbortToken))! >= 2)
-                {
-                    overlapped = true;
-                    break;
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-            }
-
-            await using var diagnostic = new SqlCommand(
+            var graph = await _ExecuteScalarAsync<string>(
                 """
                 SELECT COALESCE(STRING_AGG(CONVERT(nvarchar(max),CONCAT(session_id,':',blocking_session_id,':',wait_type)),N';'),N'no waiters')
                 FROM sys.dm_exec_requests WHERE wait_type IS NOT NULL AND database_id=DB_ID();
-                """,
-                observer
+                """
             );
-            var graph = (string)(await diagnostic.ExecuteScalarAsync(AbortToken))!;
             Logger.LogInformation(
                 "Operation-lock blocker {Blocker}; session:blocker:wait graph {Graph}",
                 blocker.ServerProcessId,
@@ -199,49 +166,40 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
         result
             .Outcome.Should()
             .Be(conflict && result.IsReplay ? InboxOperationOutcome.OperationConflict : InboxOperationOutcome.NotFound);
-        await using var integrity = new SqlCommand(
-            $"""
-            SELECT COUNT(*) FROM [{schema}].[MessagingInboxAudit] a
-            LEFT JOIN [{schema}].[MessagingInboxOperationReceipts] r ON r.[OperationId]=a.[OperationId]
-            WHERE r.[OperationId] IS NULL;
-            """,
-            blocker
+        var (orphanAudits, receiptCount) = await blocker.QuerySingleAsync<(int OrphanAudits, int ReceiptCount)>(
+            _Cmd(
+                $"""
+                SELECT
+                    (SELECT COUNT(*) FROM [{schema}].[MessagingInboxAudit] a
+                     LEFT JOIN [{schema}].[MessagingInboxOperationReceipts] r ON r.[OperationId]=a.[OperationId]
+                     WHERE r.[OperationId] IS NULL) AS OrphanAudits,
+                    (SELECT COUNT(*) FROM [{schema}].[MessagingInboxOperationReceipts]) AS ReceiptCount;
+                """
+            )
         );
-        (await integrity.ExecuteScalarAsync(AbortToken)).Should().Be(0);
-        await using var count = new SqlCommand(
-            $"SELECT COUNT(*) FROM [{schema}].[MessagingInboxOperationReceipts];",
-            blocker
-        );
-        (await count.ExecuteScalarAsync(AbortToken)).Should().Be(result.IsReplay && !conflict ? 0 : 1);
+        orphanAudits.Should().Be(0);
+        receiptCount.Should().Be(result.IsReplay && !conflict ? 0 : 1);
     }
 
-    protected override async Task AgeHistoryAsync(ServiceProvider provider, TimeSpan age)
-    {
-        var schema = provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(
+    protected override Task AgeHistoryAsync(ServiceProvider provider, TimeSpan age) =>
+        _ExecuteAsync(
             $"""
-            UPDATE [{schema}].[MessagingInboxOperationReceipts] SET [CreatedAt]=DATEADD(second,-@Age,[CreatedAt]);
-            UPDATE [{schema}].[MessagingInboxAudit] SET [CreatedAt]=DATEADD(second,-@Age,[CreatedAt]);
+            UPDATE [{_GetSchema(
+                provider
+            )}].[MessagingInboxOperationReceipts] SET [CreatedAt]=DATEADD(second,-@Age,[CreatedAt]);
+            UPDATE [{_GetSchema(provider)}].[MessagingInboxAudit] SET [CreatedAt]=DATEADD(second,-@Age,[CreatedAt]);
             """,
-            connection
+            new { Age = (int)age.TotalSeconds }
         );
-        command.Parameters.Add(new SqlParameter("@Age", (int)age.TotalSeconds));
-        await command.ExecuteNonQueryAsync(AbortToken);
-    }
 
     protected override async Task ExpireGenerationAsync(ServiceProvider provider, Guid storageId)
     {
         var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(
+        var affected = await _ExecuteAsync(
             $"UPDATE {table} SET [EffectiveExpiresAt]=DATEADD(second,-1,SYSUTCDATETIME()) WHERE [Id]=@Id;",
-            connection
+            new { Id = storageId }
         );
-        command.Parameters.Add(new SqlParameter("@Id", storageId));
-        (await command.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        affected.Should().Be(1);
     }
 
     [Theory]
@@ -251,12 +209,8 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(30));
         await using var provider = _CreateProvider(clock);
-        var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        var (storage, _) = await _InitializeAsync(provider);
+        var message = await _PrepareDeferredOrphanAsync(storage, lane);
         await _LeaseAsync(storage, message);
         var operations = storage.GetInboxOperationsApi();
         var incarnation = message.InboxGeneration!.IncarnationId;
@@ -264,15 +218,12 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
             .Outcome.Should()
             .Be(InboxOperationOutcome.Active);
 
-        await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
-        var table = tableNames.GetReceivedTableName();
-        await using var expire = new SqlCommand(
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        var affected = await _ExecuteAsync(
             $"UPDATE {table} SET [LeaseExpiresAt]=DATEADD(second,-1,SYSUTCDATETIME()),[NextRetryAt]=DATEADD(second,-1,SYSUTCDATETIME()) WHERE [Id]=@Id;",
-            connection
+            new { Id = message.StorageId }
         );
-        expire.Parameters.AddWithValue("@Id", message.StorageId);
-        (await expire.ExecuteNonQueryAsync(AbortToken)).Should().Be(1);
+        affected.Should().Be(1);
         clock.AdjustTime(DateTimeOffset.UtcNow.AddDays(-30));
         (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
             .Outcome.Should()
@@ -301,23 +252,20 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
     public async Task should_serialize_blocked_recovery_claim_and_orphan_purge(MessageLane lane)
     {
         await using var provider = _CreateProvider();
-        var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        var storage = provider.GetRequiredService<IDataStorage>();
-        var message = await _AdmitAsync(storage, lane);
-        await _LeaseAsync(storage, message);
-        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
-        var table = tableNames.GetReceivedTableName();
+        var (storage, _) = await _InitializeAsync(provider);
+        var message = await _PrepareDeferredOrphanAsync(storage, lane);
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+
         await using var blocker = new SqlConnection(fixture.ConnectionString);
         await blocker.OpenAsync(AbortToken);
         await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync(AbortToken);
-        await using var rowLock = new SqlCommand(
-            $"SELECT [Id] FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE [Id]=@Id;",
-            blocker,
-            transaction
+        await blocker.ExecuteScalarAsync(
+            _Cmd(
+                $"SELECT [Id] FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE [Id]=@Id;",
+                new { Id = message.StorageId },
+                transaction
+            )
         );
-        rowLock.Parameters.AddWithValue("@Id", message.StorageId);
-        await rowLock.ExecuteScalarAsync(AbortToken);
 
         var claim = storage
             .LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(5), message.InlineAttempts, AbortToken)
@@ -328,27 +276,12 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
             .AsTask();
         try
         {
-            await using var observer = new SqlConnection(fixture.ConnectionString);
-            await observer.OpenAsync(AbortToken);
             // The table name is the default one every run of this suite uses, so the database filter keeps a blocked
             // request of another run on the same server from counting.
-            await using var waiting = new SqlCommand(
+            var blocked = await _WaitForBlockedSessionsAsync(
                 "SELECT COUNT(*) FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE r.blocking_session_id > 0 AND r.database_id = DB_ID() AND CHARINDEX(@Table,t.text) > 0;",
-                observer
+                new { Table = table }
             );
-            waiting.Parameters.AddWithValue("@Table", table);
-            var blocked = false;
-            for (var attempt = 0; attempt < 100; attempt++)
-            {
-                if (Convert.ToInt32(await waiting.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) >= 2)
-                {
-                    blocked = true;
-                    break;
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
-            }
-
             blocked.Should().BeTrue("both operations must overlap while waiting for the locked generation");
         }
         finally
@@ -365,5 +298,56 @@ public sealed class SqlServerInboxOperationPolicyTests(SqlServerTestFixture fixt
         setup.Options.MinimumInboxGuarantee = InboxGuarantee.Durable;
         setup.ConfigureStorage(storage => storage.Schema = $"inbox_policy_{Guid.NewGuid():N}");
         setup.UseSqlServer(fixture.ConnectionString);
+    }
+
+    private static CommandDefinition _Cmd(string sql, object? param = null, SqlTransaction? transaction = null) =>
+        new(sql, param, transaction: transaction, cancellationToken: AbortToken);
+
+    private static string _GetSchema(ServiceProvider provider) =>
+        provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema;
+
+    private static async Task<(IDataStorage Storage, string Schema)> _InitializeAsync(ServiceProvider provider)
+    {
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        return (provider.GetRequiredService<IDataStorage>(), _GetSchema(provider));
+    }
+
+    private static async Task<MediumMessage> _PrepareDeferredOrphanAsync(IDataStorage storage, MessageLane lane)
+    {
+        var message = await _AdmitAsync(storage, lane);
+        await _LeaseAsync(storage, message);
+        (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
+        return message;
+    }
+
+    private async Task<int> _ExecuteAsync(string sql, object? param = null)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        return await connection.ExecuteAsync(_Cmd(sql, param));
+    }
+
+    private async Task<T?> _ExecuteScalarAsync<T>(string sql, object? param = null)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        return await connection.ExecuteScalarAsync<T>(_Cmd(sql, param));
+    }
+
+    private async Task<bool> _WaitForBlockedSessionsAsync(string sql, object param)
+    {
+        await using var observer = new SqlConnection(fixture.ConnectionString);
+        await observer.OpenAsync(AbortToken);
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (await observer.ExecuteScalarAsync<int>(_Cmd(sql, param)) >= 2)
+            {
+                return true;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
+        }
+
+        return false;
     }
 }

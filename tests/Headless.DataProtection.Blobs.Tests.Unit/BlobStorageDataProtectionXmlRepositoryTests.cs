@@ -23,10 +23,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_use_null_logger_when_factory_null()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupEmptyStorage(storage);
-
-        var sut = new BlobStorageDataProtectionXmlRepository(storage, loggerFactory: null);
+        var sut = new BlobStorageDataProtectionXmlRepository(_StorageWithBlobs(), loggerFactory: null);
 
         // Should not throw when called without logger factory
         var act = sut.GetAllElements;
@@ -53,11 +50,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_return_empty_when_no_files()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupEmptyStorage(storage);
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(_StorageWithBlobs()).GetAllElements();
 
         result.Should().BeEmpty();
     }
@@ -65,19 +58,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_return_all_xml_elements()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(
-            storage,
-            [_CreateBlobInfo("key1.xml"), _CreateBlobInfo("key2.xml"), _CreateBlobInfo("key3.xml")]
-        );
+        var storage = _StorageWithBlobs("key1.xml", "key2.xml", "key3.xml");
+        _StubDownload(storage, "key1.xml", "<key id=\"1\"/>");
+        _StubDownload(storage, "key2.xml", "<key id=\"2\"/>");
+        _StubDownload(storage, "key3.xml", "<key id=\"3\"/>");
 
-        _SetupDownload(storage, "key1.xml", "<key id=\"1\"/>");
-        _SetupDownload(storage, "key2.xml", "<key id=\"2\"/>");
-        _SetupDownload(storage, "key3.xml", "<key id=\"3\"/>");
-
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
         result.Should().HaveCount(3);
     }
@@ -85,21 +71,14 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_skip_files_that_fail_to_download()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(
-            storage,
-            [_CreateBlobInfo("key1.xml"), _CreateBlobInfo("key2.xml"), _CreateBlobInfo("key3.xml")]
-        );
-
-        _SetupDownload(storage, "key1.xml", "<key id=\"1\"/>");
+        var storage = _StorageWithBlobs("key1.xml", "key2.xml", "key3.xml");
+        _StubDownload(storage, "key1.xml", "<key id=\"1\"/>");
         storage
             .OpenReadStreamAsync(Arg.Is<BlobLocation>(l => l.Path == "key2.xml"), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult<BlobDownloadResult?>(null)); // Download fails
-        _SetupDownload(storage, "key3.xml", "<key id=\"3\"/>");
+        _StubDownload(storage, "key3.xml", "<key id=\"3\"/>");
 
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
         result.Should().HaveCount(2);
         result.Select(x => x.Attribute("id")?.Value).Should().BeEquivalentTo(["1", "3"]);
@@ -108,8 +87,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public async Task should_load_elements_from_data_protection_container()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupEmptyStorage(storage);
+        var storage = _StorageWithBlobs();
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
         _ = sut.GetAllElements();
@@ -123,13 +101,10 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     public async Task should_filter_by_xml_extension()
     {
         // The *.xml filter is now a client-side glob over the listing; non-xml blobs are not loaded.
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("key.xml"), _CreateBlobInfo("ignore.txt")]);
-        _SetupDownload(storage, "key.xml", "<key id=\"1\"/>");
+        var storage = _StorageWithBlobs("key.xml", "ignore.txt");
+        _StubDownload(storage, "key.xml", "<key id=\"1\"/>");
 
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
         result.Should().ContainSingle();
         await storage
@@ -140,9 +115,6 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_parse_xml_content_correctly()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("test-key.xml")]);
-
         const string xmlContent = """
             <key id="test-123" version="1">
               <creationDate>2026-01-01T00:00:00Z</creationDate>
@@ -150,14 +122,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
             </key>
             """;
 
-        _SetupDownload(storage, "test-key.xml", xmlContent);
+        var storage = _StorageWithBlobs("test-key.xml");
+        _StubDownload(storage, "test-key.xml", xmlContent);
 
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
-        var result = sut.GetAllElements();
-
-        result.Should().ContainSingle();
-        var element = result.First();
+        var element = result.Should().ContainSingle().Which;
         element.Name.LocalName.Should().Be("key");
         element.Attribute("id")!.Value.Should().Be("test-123");
         element.Attribute("version")!.Value.Should().Be("1");
@@ -168,59 +138,36 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_skip_malformed_xml_files_gracefully()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(
-            storage,
-            [_CreateBlobInfo("valid.xml"), _CreateBlobInfo("malformed.xml"), _CreateBlobInfo("also-valid.xml")]
-        );
-
-        _SetupDownload(storage, "valid.xml", "<key id=\"1\"/>");
-        _SetupDownload(storage, "malformed.xml", "<key id='unclosed'><broken");
-        _SetupDownload(storage, "also-valid.xml", "<key id=\"3\"/>");
-
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+        var storage = _StorageWithBlobs("valid.xml", "malformed.xml", "also-valid.xml");
+        _StubDownload(storage, "valid.xml", "<key id=\"1\"/>");
+        _StubDownload(storage, "malformed.xml", "<key id='unclosed'><broken");
+        _StubDownload(storage, "also-valid.xml", "<key id=\"3\"/>");
 
         // Malformed XML is caught per-blob; valid blobs are still returned
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
         result.Should().HaveCount(2);
         result.Select(x => x.Attribute("id")?.Value).Should().BeEquivalentTo(["1", "3"]);
     }
 
-    [Fact]
-    public void should_handle_empty_xml_file()
-    {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("empty.xml")]);
-        _SetupDownload(storage, "empty.xml", "");
-
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        // Empty file is malformed XML; the blob is skipped and an empty list is returned
-        var result = sut.GetAllElements();
-
-        result.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_reject_xml_with_a_document_type_definition()
-    {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("xxe.xml")]);
-
-        const string xxeXml = """
+    [Theory]
+    [InlineData("empty.xml", "")]
+    [InlineData(
+        "xxe.xml",
+        """
             <?xml version="1.0"?>
             <!DOCTYPE key [
               <!ENTITY xxe SYSTEM "file:///etc/passwd">
             ]>
             <key id="malicious">&xxe;</key>
-            """;
+            """
+    )]
+    public void should_skip_empty_or_dtd_xml_files(string fileName, string xmlContent)
+    {
+        var storage = _StorageWithBlobs(fileName);
+        _StubDownload(storage, fileName, xmlContent);
 
-        _SetupDownload(storage, "xxe.xml", xxeXml);
-
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
         result.Should().BeEmpty();
     }
@@ -228,27 +175,23 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_load_xml_blob_at_exact_byte_limit()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("exact.xml")]);
-        _SetupDownload(
+        var storage = _StorageWithBlobs("exact.xml");
+        _StubDownload(
             storage,
             "exact.xml",
             _CreateXmlWithByteLength(BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes)
         );
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
-        var result = sut.GetAllElements();
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
-        result.Should().ContainSingle();
-        result.First().Name.LocalName.Should().Be("key");
+        result.Should().ContainSingle().Which.Name.LocalName.Should().Be("key");
     }
 
     [Fact]
     public void should_fail_entire_load_when_actual_blob_bytes_exceed_limit_despite_small_listed_size()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("valid.xml"), _CreateBlobInfo("oversized.xml", size: 1)]);
-        _SetupDownload(storage, "valid.xml", "<key id=\"valid\"/>");
+        var storage = _StorageWithBlobs([_CreateBlobInfo("valid.xml"), _CreateBlobInfo("oversized.xml", size: 1)]);
+        _StubDownload(storage, "valid.xml", "<key id=\"valid\"/>");
         var oversizedStream = new TrackingMemoryStream(
             Encoding.UTF8.GetBytes(
                 _CreateXmlWithByteLength(BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes + 1)
@@ -276,15 +219,14 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_fail_entire_load_when_xml_blob_count_exceeds_limit()
     {
-        var storage = Substitute.For<IBlobStorage>();
         var blobs = Enumerable
             .Range(0, BlobStorageDataProtectionXmlRepository.MaxXmlElementCount + 1)
-            .Select(index => _CreateBlobInfo($"key-{index}.xml"))
+            .Select(index => $"key-{index}.xml")
             .ToArray();
-        _SetupStorageWithBlobs(storage, blobs);
+        var storage = _StorageWithBlobs(blobs);
         storage
-            .OpenReadStreamAsync(Arg.Any<BlobLocation>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult<BlobDownloadResult?>(null));
+            .OpenReadStreamAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromResult<BlobDownloadResult?>(null));
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
         var act = sut.GetAllElements;
@@ -297,18 +239,15 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_fail_entire_load_when_actual_aggregate_xml_bytes_exceed_limit()
     {
-        var storage = Substitute.For<IBlobStorage>();
         var exactLimitXml = _CreateXmlWithByteLength(BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes);
         const int blobCount =
             (
                 BlobStorageDataProtectionXmlRepository.MaxAggregateXmlBytes
                 / BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes
             ) + 1;
-        var blobs = Enumerable.Range(0, blobCount).Select(index => _CreateBlobInfo($"key-{index}.xml")).ToArray();
-        _SetupStorageWithBlobs(storage, blobs);
-        storage
-            .OpenReadStreamAsync(Arg.Any<BlobLocation>(), Arg.Any<CancellationToken>())
-            .Returns(_ => _CreateDownloadResult(exactLimitXml));
+        var blobs = Enumerable.Range(0, blobCount).Select(index => $"key-{index}.xml").ToArray();
+        var storage = _StorageWithBlobs(blobs);
+        storage.OpenReadStreamAsync(default!, AbortToken).ReturnsForAnyArgs(_ => _CreateDownloadResult(exactLimitXml));
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
         var act = sut.GetAllElements;
@@ -327,8 +266,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public void should_throw_when_element_null()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+        var sut = new BlobStorageDataProtectionXmlRepository(Substitute.For<IBlobStorage>());
 
         var act = () => sut.StoreElement(null!, "test");
 
@@ -336,24 +274,15 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     }
 
     [Fact]
-    public async Task should_use_friendly_name_for_filename()
+    public async Task should_upload_friendly_name_to_data_protection_container()
     {
         var storage = Substitute.For<IBlobStorage>();
-        _SetupUpload(storage);
+        _StubUpload(storage);
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
 
-        sut.StoreElement(element, "key-123");
+        sut.StoreElement(_TestKey(), "key-123");
 
-        await storage
-            .Received(1)
-            .UploadAsync(
-                Arg.Is<BlobLocation>(l => l.Path == "key-123.xml"),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertUploadedAsync(storage, new BlobLocation("DataProtection", "key-123.xml"));
     }
 
     [Theory]
@@ -363,47 +292,22 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         string? capturedFileName = null;
-        storage
-            .UploadAsync(
-                Arg.Do<BlobLocation>(l => capturedFileName = l.Path),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.CompletedTask);
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
+        _StubUpload(
+            storage,
+            (location, _) =>
+            {
+                capturedFileName = location.Path;
+                return ValueTask.CompletedTask;
+            }
+        );
 
-        sut.StoreElement(element, friendlyName);
+        new BlobStorageDataProtectionXmlRepository(storage).StoreElement(_TestKey(), friendlyName);
 
         capturedFileName.Should().NotBeNull();
         capturedFileName.Should().EndWith(".xml");
         // Should be a valid GUID without dashes (32 chars) + ".xml" (4 chars)
         capturedFileName.Should().HaveLength(36);
-        var guidPart = capturedFileName![..^4];
-        Guid.TryParse(guidPart, out _).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_upload_to_data_protection_container()
-    {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupUpload(storage);
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
-
-        sut.StoreElement(element, "test-key");
-
-        await storage
-            .Received(1)
-            .UploadAsync(
-                Arg.Is<BlobLocation>(l => l.Container == "DataProtection"),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            );
+        Guid.TryParse(capturedFileName![..^4], out _).Should().BeTrue();
     }
 
     [Fact]
@@ -411,21 +315,13 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         // The running host never creates shared resources; 'resources provision' owns the container.
         var storage = Substitute.For<IBlobStorage>();
-        _SetupUpload(storage);
+        _StubUpload(storage);
         var manager = Substitute.For<IBlobContainerManager>();
         var sut = new BlobStorageDataProtectionXmlRepository(storage, manager);
 
-        sut.StoreElement(new XElement("key", new XAttribute("id", "test")), "test-key");
+        sut.StoreElement(_TestKey(), "test-key");
 
-        await storage
-            .Received(1)
-            .UploadAsync(
-                new BlobLocation("DataProtection", "test-key.xml"),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            );
+        await _AssertUploadedAsync(storage, new BlobLocation("DataProtection", "test-key.xml"));
         manager.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -434,27 +330,18 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         byte[]? capturedBytes = null;
-        async ValueTask captureUploadAsync(Stream stream)
-        {
-            await using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms, AbortToken);
-            capturedBytes = ms.ToArray();
-        }
-
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(callInfo => captureUploadAsync(callInfo.ArgAt<Stream>(1)));
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
+        _StubUpload(
+            storage,
+            async (_, stream) =>
+            {
+                await using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms, AbortToken);
+                capturedBytes = ms.ToArray();
+            }
+        );
         var element = new XElement("key", new XAttribute("id", "test"), new XElement("child", "value"));
 
-        sut.StoreElement(element, "test-key");
+        new BlobStorageDataProtectionXmlRepository(storage).StoreElement(element, "test-key");
 
         capturedBytes.Should().NotBeNull();
         var xmlString = Encoding.UTF8.GetString(capturedBytes!);
@@ -468,28 +355,20 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         var callCount = 0;
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ =>
+        _StubUpload(
+            storage,
+            (_, _) =>
             {
-                callCount++;
-                if (callCount == 1)
+                if (++callCount == 1)
                 {
                     throw new IOException("Simulated transient failure");
                 }
 
                 return ValueTask.CompletedTask;
-            });
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
+            }
+        );
 
-        sut.StoreElement(element, "test-key");
+        new BlobStorageDataProtectionXmlRepository(storage).StoreElement(_TestKey(), "test-key");
 
         callCount.Should().Be(2);
     }
@@ -500,25 +379,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         // Retries exhausted on a transient-shaped failure → the surfaced exception names the container and the
         // provision step, with the original backend exception preserved as the inner.
         var storage = Substitute.For<IBlobStorage>();
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => throw new IOException("Simulated persistent failure"));
+        _StubUploadFailure(storage, new IOException("Simulated persistent failure"));
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
 
-        var act = () => sut.StoreElement(element, "test-key");
+        var act = () => sut.StoreElement(_TestKey(), "test-key");
 
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*'DataProtection'*")
-            .WithMessage("*resources provision -k DataProtectionKeys*")
-            .WithInnerException<IOException>();
+        _AssertWrappedStoreFailure<IOException>(act);
     }
 
     [Fact]
@@ -527,35 +393,13 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         // A non-transient failure is not retried (the predicate only covers IOException/HttpRequestException)
         // but is still wrapped with the container and remediation context.
         var storage = Substitute.For<IBlobStorage>();
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => throw new NotSupportedException("Simulated non-transient failure"));
-        var manager = Substitute.For<IBlobContainerManager>();
-        var sut = new BlobStorageDataProtectionXmlRepository(storage, manager);
-        var element = new XElement("key", new XAttribute("id", "test"));
+        _StubUploadFailure(storage, new NotSupportedException("Simulated non-transient failure"));
+        var sut = new BlobStorageDataProtectionXmlRepository(storage, Substitute.For<IBlobContainerManager>());
 
-        var act = () => sut.StoreElement(element, "test-key");
+        var act = () => sut.StoreElement(_TestKey(), "test-key");
 
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*'DataProtection'*")
-            .WithMessage("*resources provision -k DataProtectionKeys*")
-            .WithInnerException<NotSupportedException>();
-        await storage
-            .Received(1)
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            );
+        _AssertWrappedStoreFailure<NotSupportedException>(act);
+        await storage.ReceivedWithAnyArgs(1).UploadAsync(default!, default!, null, null, AbortToken);
     }
 
     [Theory]
@@ -567,11 +411,10 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         // Path traversal is now rejected at the BlobLocation boundary (the repository constructs a
         // BlobLocation, whose constructor validates the key) rather than being passed through to storage.
         var storage = Substitute.For<IBlobStorage>();
-        _SetupUpload(storage);
+        _StubUpload(storage);
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
-        var element = new XElement("key", new XAttribute("id", "test"));
 
-        var act = () => sut.StoreElement(element, maliciousFriendlyName);
+        var act = () => sut.StoreElement(_TestKey(), maliciousFriendlyName);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -589,22 +432,17 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         var manager = Substitute.For<IBlobContainerManager>();
         var calls = new List<string>();
 
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ =>
+        _StubUpload(
+            storage,
+            (_, _) =>
             {
                 calls.Add("upload");
                 return ValueTask.CompletedTask;
-            });
+            }
+        );
         storage
-            .DeleteAsync(Arg.Any<BlobLocation>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+            .DeleteAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 calls.Add("delete");
                 return ValueTask.FromResult(true);
@@ -616,18 +454,11 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
 
         calls.Should().Equal("upload", "delete");
         manager.ReceivedCalls().Should().BeEmpty();
-        await storage
-            .Received(1)
-            .UploadAsync(
-                Arg.Is<BlobLocation>(l =>
-                    l.Container == "DataProtection"
-                    && l.Path == BlobStorageDataProtectionXmlRepository.WriteProbeBlobName
-                ),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            );
+        var probeLocation = new BlobLocation(
+            "DataProtection",
+            BlobStorageDataProtectionXmlRepository.WriteProbeBlobName
+        );
+        await _AssertUploadedAsync(storage, probeLocation);
         await storage
             .Received(1)
             .DeleteAsync(
@@ -641,19 +472,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         // A crash between the probe's upload and delete leaves the sentinel behind; the key-ring load must
         // neither read it nor warn about it.
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(
-            storage,
-            [_CreateBlobInfo("key1.xml"), _CreateBlobInfo(BlobStorageDataProtectionXmlRepository.WriteProbeBlobName)]
-        );
-        _SetupDownload(storage, "key1.xml", "<key id=\"1\"/>");
+        var storage = _StorageWithBlobs("key1.xml", BlobStorageDataProtectionXmlRepository.WriteProbeBlobName);
+        _StubDownload(storage, "key1.xml", "<key id=\"1\"/>");
 
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+        var result = new BlobStorageDataProtectionXmlRepository(storage).GetAllElements();
 
-        var result = sut.GetAllElements();
-
-        result.Should().ContainSingle();
-        result.First().Attribute("id")!.Value.Should().Be("1");
+        result.Should().ContainSingle().Which.Attribute("id")!.Value.Should().Be("1");
         await storage
             .DidNotReceive()
             .OpenReadStreamAsync(
@@ -667,16 +491,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         // The probe reuses the write path's terminal wrap: container named, manager context, original as inner.
         var storage = Substitute.For<IBlobStorage>();
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => throw new NotSupportedException("Simulated lost write access"));
-
+        _StubUploadFailure(storage, new NotSupportedException("Simulated lost write access"));
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
         var act = async () => await sut.ProbeWriteAccessAsync(AbortToken);
@@ -692,48 +507,20 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
 
     #region CountKeyBlobsAsync Tests
 
-    [Fact]
-    public async Task should_count_key_blobs_without_downloading_and_skip_the_write_probe_sentinel()
+    [Theory]
+    [InlineData("key1.xml," + BlobStorageDataProtectionXmlRepository.WriteProbeBlobName + ",key2.xml", 10, 2)]
+    [InlineData("key1.xml,key2.xml", 1, 1)]
+    [InlineData("", 1, 0)]
+    public async Task should_count_key_blobs_without_downloading(string blobKeysCsv, int maxCount, int expectedCount)
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(
-            storage,
-            [
-                _CreateBlobInfo("key1.xml"),
-                _CreateBlobInfo(BlobStorageDataProtectionXmlRepository.WriteProbeBlobName),
-                _CreateBlobInfo("key2.xml"),
-            ]
-        );
+        var blobKeys = string.IsNullOrEmpty(blobKeysCsv) ? [] : blobKeysCsv.Split(',');
+        var storage = _StorageWithBlobs(blobKeys);
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
-        var count = await sut.CountKeyBlobsAsync(maxCount: 10, AbortToken);
+        var count = await sut.CountKeyBlobsAsync(maxCount, AbortToken);
 
-        count.Should().Be(2);
-        await storage.DidNotReceiveWithAnyArgs().OpenReadStreamAsync(default!, CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task should_stop_counting_key_blobs_at_the_limit()
-    {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("key1.xml"), _CreateBlobInfo("key2.xml")]);
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var count = await sut.CountKeyBlobsAsync(maxCount: 1, AbortToken);
-
-        count.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_count_zero_key_blobs_in_an_empty_container()
-    {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, []);
-        var sut = new BlobStorageDataProtectionXmlRepository(storage);
-
-        var count = await sut.CountKeyBlobsAsync(maxCount: 1, AbortToken);
-
-        count.Should().Be(0);
+        count.Should().Be(expectedCount);
+        await storage.DidNotReceiveWithAnyArgs().OpenReadStreamAsync(default!, AbortToken);
     }
 
     #endregion
@@ -743,60 +530,84 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [Fact]
     public async Task should_handle_concurrent_get_all_elements_calls()
     {
-        var storage = Substitute.For<IBlobStorage>();
-        _SetupStorageWithBlobs(storage, [_CreateBlobInfo("key1.xml")]);
-        storage
-            .OpenReadStreamAsync(Arg.Is<BlobLocation>(l => l.Path == "key1.xml"), Arg.Any<CancellationToken>())
-            .Returns(_ => _CreateDownloadResult("<key id=\"1\"/>"));
-
+        var storage = _StorageWithBlobs("key1.xml");
+        _StubDownload(storage, "key1.xml", "<key id=\"1\"/>");
         var sut = new BlobStorageDataProtectionXmlRepository(storage);
 
-        var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(sut.GetAllElements)).ToList();
+        var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(sut.GetAllElements, AbortToken)).ToList();
 
         var results = await Task.WhenAll(tasks);
 
-        foreach (var result in results)
-        {
-            result.Should().ContainSingle();
-        }
+        results.Should().AllSatisfy(result => result.Should().ContainSingle());
     }
 
     #endregion
 
     #region Helper Methods
 
-    private static void _SetupEmptyStorage(IBlobStorage storage)
+    private static XElement _TestKey() => new("key", new XAttribute("id", "test"));
+
+    private static IBlobStorage _StorageWithBlobs(params string[] blobKeys)
     {
-        storage
-            .ListAsync(Arg.Any<BlobQuery>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(BlobPage.Empty));
+        return _StorageWithBlobs(blobKeys.Select(key => _CreateBlobInfo(key)).ToArray());
     }
 
-    private static void _SetupStorageWithBlobs(IBlobStorage storage, IReadOnlyList<BlobInfo> blobs)
+    private static IBlobStorage _StorageWithBlobs(IReadOnlyList<BlobInfo> blobs)
     {
-        storage
-            .ListAsync(Arg.Any<BlobQuery>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(new BlobPage(blobs, null)));
+        var storage = Substitute.For<IBlobStorage>();
+        var page = blobs.Count == 0 ? BlobPage.Empty : new BlobPage(blobs, null);
+        storage.ListAsync(default!, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(page));
+
+        return storage;
     }
 
-    private static void _SetupUpload(IBlobStorage storage)
+    private static void _StubUpload(IBlobStorage storage, Func<BlobLocation, Stream, ValueTask>? handler = null)
     {
-        storage
-            .UploadAsync(
-                Arg.Any<BlobLocation>(),
-                Arg.Any<Stream>(),
-                Arg.Any<string?>(),
-                Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.CompletedTask);
+        if (handler is null)
+        {
+            storage.UploadAsync(default!, default!, null, null, AbortToken).ReturnsForAnyArgs(ValueTask.CompletedTask);
+        }
+        else
+        {
+            storage
+                .UploadAsync(default!, default!, null, null, AbortToken)
+                .ReturnsForAnyArgs(info => handler(info.ArgAt<BlobLocation>(0), info.ArgAt<Stream>(1)));
+        }
     }
 
-    private static void _SetupDownload(IBlobStorage storage, string path, string xmlContent)
+    private static void _StubUploadFailure(IBlobStorage storage, Exception exception)
+    {
+        storage.UploadAsync(default!, default!, null, null, AbortToken).ReturnsForAnyArgs(_ => throw exception);
+    }
+
+    private static void _StubDownload(IBlobStorage storage, string path, string xmlContent)
     {
         storage
             .OpenReadStreamAsync(Arg.Is<BlobLocation>(l => l.Path == path), Arg.Any<CancellationToken>())
             .Returns(_ => _CreateDownloadResult(xmlContent));
+    }
+
+    private static async Task _AssertUploadedAsync(IBlobStorage storage, BlobLocation location)
+    {
+        await storage
+            .Received(1)
+            .UploadAsync(
+                location,
+                Arg.Any<Stream>(),
+                Arg.Any<string?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private static void _AssertWrappedStoreFailure<TInner>(Action act)
+        where TInner : Exception
+    {
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*'DataProtection'*")
+            .WithMessage("*resources provision -k DataProtectionKeys*")
+            .WithInnerException<TInner>();
     }
 
     private static BlobInfo _CreateBlobInfo(string blobKey, long size = 100)

@@ -83,7 +83,8 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
         var global = ValidatorOptions.Global.LanguageManager.Should().BeAssignableTo<LanguageManager>().Subject;
         global.AddHeadlessArabicTranslations();
         global.AddHeadlessEgyptianArabicTranslations();
-        var validator = new NameValidator();
+        var validator = new InlineValidator<Person>();
+        validator.RuleFor(x => x.Name).NotEmpty();
 
         // when
         var egyptian = _InCulture(_EgyptianArabic, () => validator.Validate(new Person(Name: "")));
@@ -147,10 +148,8 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
         arabic.Should().Be("أدخل أرقاماً فقط.");
     }
 
-    private static HashSet<string> _Placeholders(string template)
-    {
-        return _PlaceholderRegex.Matches(template).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
-    }
+    private static HashSet<string> _Placeholders(string template) =>
+        _PlaceholderRegex.Matches(template).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
 
     private static T _InCulture<T>(CultureInfo culture, Func<T> action)
     {
@@ -172,12 +171,4 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
     private static partial Regex _PlaceholderRegex { get; }
 
     private sealed record Person(string Name);
-
-    private sealed class NameValidator : AbstractValidator<Person>
-    {
-        public NameValidator()
-        {
-            RuleFor(x => x.Name).NotEmpty();
-        }
-    }
 }
