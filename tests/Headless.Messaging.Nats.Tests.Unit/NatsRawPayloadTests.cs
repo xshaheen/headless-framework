@@ -25,35 +25,26 @@ public sealed class NatsRawPayloadTests : TestBase
         new NatsMessagingOptions { Servers = "nats://localhost:4222" }
     );
 
-    [Fact]
-    public void should_resolve_a_subscribed_name_from_its_exact_subject()
+    [Theory]
+    [InlineData(MessageLane.Bus, new[] { _RawName, _StrictName }, null, _RawSubject, _RawName)]
+    [InlineData(MessageLane.Queue, new[] { "orders" }, new[] { "orders" }, "headless.queue.orders.tenant-a", "orders")]
+    public void should_resolve_subscribed_subject_to_its_message_name(
+        MessageLane lane,
+        string[] subscribed,
+        string[]? sharded,
+        string subject,
+        string expectedName
+    )
     {
         // given
-        var arrivals = NatsArrivalNames.Create(MessageLane.Bus, [_RawName, _StrictName], _NoShards(), []);
+        var shardSet = sharded is not null ? new HashSet<string>(sharded, StringComparer.Ordinal) : _NoShards();
+        var arrivals = NatsArrivalNames.Create(lane, subscribed, shardSet, []);
 
         // when
-        var name = arrivals.Resolve(_RawSubject);
+        var name = arrivals.Resolve(subject);
 
         // then
-        name.Should().Be(_RawName);
-    }
-
-    [Fact]
-    public void should_resolve_a_shard_subject_to_its_sharded_name()
-    {
-        // given
-        var arrivals = NatsArrivalNames.Create(
-            MessageLane.Queue,
-            ["orders"],
-            new HashSet<string>(StringComparer.Ordinal) { "orders" },
-            []
-        );
-
-        // when
-        var name = arrivals.Resolve("headless.queue.orders.tenant-a");
-
-        // then
-        name.Should().Be("orders");
+        name.Should().Be(expectedName);
     }
 
     [Theory]
@@ -83,13 +74,9 @@ public sealed class NatsRawPayloadTests : TestBase
             ["orders", "orders.audit"]
         );
 
-        // when
-        var otherMessage = arrivals.Resolve("headless.bus.orders.audit");
-        var multiToken = arrivals.Resolve("headless.bus.orders.a.b");
-
-        // then
-        otherMessage.Should().BeNull("the subject is another message's own address");
-        multiToken.Should().BeNull("a shard is a single token");
+        // when & then
+        arrivals.Resolve("headless.bus.orders.audit").Should().BeNull("the subject is another message's own address");
+        arrivals.Resolve("headless.bus.orders.a.b").Should().BeNull("a shard is a single token");
     }
 
     [Fact]
@@ -109,7 +96,7 @@ public sealed class NatsRawPayloadTests : TestBase
     public void should_derive_the_position_from_stream_sequence_and_full_stored_nanos()
     {
         // given
-        var headers = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var headers = _EmptyHeaders();
 
         // when
         var v1 = NatsConsumerClient.NativeFacts(headers, _JetStreamMsg(_V1ReplyTo(42)));
@@ -125,12 +112,8 @@ public sealed class NatsRawPayloadTests : TestBase
     [Fact]
     public void should_give_no_position_to_a_jetstream_delivery_without_metadata()
     {
-        // given
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.Metadata.Returns((NatsJSMsgMetadata?)null);
-
         // when
-        var facts = NatsConsumerClient.NativeFacts(new Dictionary<string, string?>(StringComparer.Ordinal), msg);
+        var facts = NatsConsumerClient.NativeFacts(_EmptyHeaders(), _JetStreamMsgWithoutMetadata(_RawSubject));
 
         // then
         facts.PositionId.Should().BeNull();
@@ -141,7 +124,7 @@ public sealed class NatsRawPayloadTests : TestBase
     public void should_give_a_core_delivery_a_fresh_version_7_id()
     {
         // given
-        var headers = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var headers = _EmptyHeaders();
 
         // when
         var first = NatsConsumerClient.NativeFacts(headers, jetStream: null);
@@ -156,44 +139,29 @@ public sealed class NatsRawPayloadTests : TestBase
     public async Task should_complete_a_headerless_jetstream_delivery_on_a_raw_route()
     {
         // given
-        var msg = _JetStreamMsg(_V1ReplyTo(42), subject: _RawSubject);
-        await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
-        TransportMessage? received = null;
-        client.OnMessageCallback = (message, _) =>
-        {
-            received = message;
-            return Task.CompletedTask;
-        };
+        var msg = _JetStreamMsg(_V1ReplyTo(42));
 
         // when
-        await client.DispatchEnvelopeAsync(_RawSubject, natsHeaders: null, "{}"u8.ToArray(), msg, msg, AbortToken);
+        var received = await _DispatchAsync(_RawSubject, jsMsg: msg);
 
         // then
         received.Should().NotBeNull();
-        received!.Value.Headers[Headers.MessageName].Should().Be(_RawName);
-        received!.Value.Headers[Headers.MessageId].Should().Be($"nats:HEADLESS-BUS-RUNS:42:{_StoredNanos}");
-        received!.Value.Headers[Headers.ContractVersion].Should().Be("2");
-        received!.Value.Headers[Headers.TransportAddress].Should().Be(_RawSubject);
+        var headers = received!.Value.Headers;
+        headers[Headers.MessageName].Should().Be(_RawName);
+        headers[Headers.MessageId].Should().Be($"nats:HEADLESS-BUS-RUNS:42:{_StoredNanos}");
+        headers[Headers.ContractVersion].Should().Be("2");
+        headers[Headers.TransportAddress].Should().Be(_RawSubject);
     }
 
     [Fact]
     public async Task should_prefer_nats_msg_id_over_the_position_for_a_raw_delivery()
     {
         // given
-        var msg = _JetStreamMsg(_V1ReplyTo(42), subject: _RawSubject);
-        await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
-        TransportMessage? received = null;
-        client.OnMessageCallback = (message, _) =>
-        {
-            received = message;
-            return Task.CompletedTask;
-        };
+        var msg = _JetStreamMsg(_V1ReplyTo(42));
         var headers = new NatsHeaders { ["Nats-Msg-Id"] = "producer-7" };
 
         // when
-        await client.DispatchEnvelopeAsync(_RawSubject, headers, "{}"u8.ToArray(), msg, msg, AbortToken);
+        var received = await _DispatchAsync(_RawSubject, headers, msg);
 
         // then
         received!.Value.Headers[Headers.MessageId].Should().Be("producer-7");
@@ -202,9 +170,52 @@ public sealed class NatsRawPayloadTests : TestBase
     [Fact]
     public async Task should_complete_a_headerless_core_delivery_on_a_raw_route()
     {
+        // when
+        var received = await _DispatchAsync(_RawSubject, settlement: new object());
+
+        // then
+        received.Should().NotBeNull();
+        Guid.Parse(received!.Value.Headers[Headers.MessageId]!).Version.Should().Be(7);
+    }
+
+    [Theory]
+    [InlineData("headless.bus.orders.placed", null, true)]
+    [InlineData(_RawSubject, _StrictName, true)]
+    [InlineData(_RawSubject, null, false)]
+    public async Task should_terminate_malformed_or_unroutable_jetstream_delivery(
+        string subject,
+        string? headerMessageName,
+        bool hasMetadata
+    )
+    {
         // given
+        var msg = hasMetadata ? _JetStreamMsg(_V1ReplyTo(42), subject) : _JetStreamMsgWithoutMetadata(subject);
+        var headers = headerMessageName is not null
+            ? new NatsHeaders { [Headers.MessageName] = headerMessageName, [Headers.MessageId] = "m-1" }
+            : null;
+
+        // when
+        var received = await _DispatchAsync(subject, headers, msg);
+
+        // then
+        received.Should().BeNull();
+        await msg.Received(1).AckTerminateAsync(Arg.Any<AckOpts?>(), CancellationToken.None);
+    }
+
+    private async Task<TransportMessage?> _DispatchAsync(
+        string subject,
+        NatsHeaders? natsHeaders = null,
+        INatsJSMsg<ReadOnlyMemory<byte>>? jsMsg = null,
+        object? settlement = null
+    )
+    {
         await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
+        await using var client = new NatsConsumerClient("test-group", 0, _options, services)
+        {
+            OnLogCallback = _ => { },
+        };
+        await client.SubscribeAsync([_RawName, _StrictName], AbortToken);
+
         TransportMessage? received = null;
         client.OnMessageCallback = (message, _) =>
         {
@@ -212,96 +223,16 @@ public sealed class NatsRawPayloadTests : TestBase
             return Task.CompletedTask;
         };
 
-        // when
         await client.DispatchEnvelopeAsync(
-            _RawSubject,
-            natsHeaders: null,
+            subject,
+            natsHeaders,
             "{}"u8.ToArray(),
-            jsMsg: null,
-            settlement: new object(),
+            jsMsg,
+            settlement ?? jsMsg!,
             AbortToken
         );
 
-        // then
-        received.Should().NotBeNull();
-        Guid.Parse(received!.Value.Headers[Headers.MessageId]!).Version.Should().Be(7);
-    }
-
-    [Fact]
-    public async Task should_terminate_a_headerless_delivery_on_a_strict_route()
-    {
-        // given
-        const string subject = "headless.bus.orders.placed";
-        var msg = _JetStreamMsg(_V1ReplyTo(42), subject: subject);
-        await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
-        var callbackInvoked = false;
-        client.OnMessageCallback = (_, _) =>
-        {
-            callbackInvoked = true;
-            return Task.CompletedTask;
-        };
-
-        // when
-        await client.DispatchEnvelopeAsync(subject, natsHeaders: null, "{}"u8.ToArray(), msg, msg, AbortToken);
-
-        // then
-        callbackInvoked.Should().BeFalse();
-        await msg.Received(1).AckTerminateAsync(Arg.Any<AckOpts?>(), CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task should_terminate_a_raw_delivery_whose_header_names_another_contract()
-    {
-        // given
-        var msg = _JetStreamMsg(_V1ReplyTo(42), subject: _RawSubject);
-        await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
-        var callbackInvoked = false;
-        client.OnMessageCallback = (_, _) =>
-        {
-            callbackInvoked = true;
-            return Task.CompletedTask;
-        };
-        var headers = new NatsHeaders { [Headers.MessageName] = _StrictName, [Headers.MessageId] = "m-1" };
-
-        // when
-        await client.DispatchEnvelopeAsync(_RawSubject, headers, "{}"u8.ToArray(), msg, msg, AbortToken);
-
-        // then
-        callbackInvoked.Should().BeFalse();
-        await msg.Received(1).AckTerminateAsync(Arg.Any<AckOpts?>(), CancellationToken.None);
-    }
-
-    [Fact]
-    public async Task should_terminate_a_raw_jetstream_delivery_with_no_identity()
-    {
-        // given: no Nats-Msg-Id, and a reply subject NATS.Net could not parse into metadata
-        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
-        msg.Subject.Returns(_RawSubject);
-        msg.Metadata.Returns((NatsJSMsgMetadata?)null);
-        await using var services = _Services();
-        await using var client = await _SubscribedClientAsync(services);
-        var callbackInvoked = false;
-        client.OnMessageCallback = (_, _) =>
-        {
-            callbackInvoked = true;
-            return Task.CompletedTask;
-        };
-
-        // when
-        await client.DispatchEnvelopeAsync(_RawSubject, natsHeaders: null, "{}"u8.ToArray(), msg, msg, AbortToken);
-
-        // then
-        callbackInvoked.Should().BeFalse();
-        await msg.Received(1).AckTerminateAsync(Arg.Any<AckOpts?>(), CancellationToken.None);
-    }
-
-    private async Task<NatsConsumerClient> _SubscribedClientAsync(IServiceProvider services)
-    {
-        var client = new NatsConsumerClient("test-group", 0, _options, services) { OnLogCallback = _ => { } };
-        await client.SubscribeAsync([_RawName, _StrictName], AbortToken);
-        return client;
+        return received;
     }
 
     private static ServiceProvider _Services()
@@ -326,7 +257,17 @@ public sealed class NatsRawPayloadTests : TestBase
             rawPayload: raw
         );
 
+    private static Dictionary<string, string?> _EmptyHeaders() => new(StringComparer.Ordinal);
+
     private static HashSet<string> _NoShards() => new(StringComparer.Ordinal);
+
+    private static INatsJSMsg<ReadOnlyMemory<byte>> _JetStreamMsgWithoutMetadata(string subject)
+    {
+        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        msg.Subject.Returns(subject);
+        msg.Metadata.Returns((NatsJSMsgMetadata?)null);
+        return msg;
+    }
 
     private static INatsJSMsg<ReadOnlyMemory<byte>> _JetStreamMsg(string replyTo, string subject = _RawSubject)
     {

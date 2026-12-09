@@ -12,7 +12,7 @@ packages: Permissions.Abstractions, Permissions, Permissions.Storage.EntityFrame
 - `Headless.Permissions.Abstractions`: the contracts for domain and application code. `IPermissionManager`, `IPermissionDefinitionProvider`, the definition model, and `unit.Permissions`.
 - `Headless.Permissions`: the runtime. Grant resolution, the grant cache, the definitions seeder, and the ASP.NET Core authorization integration.
 - One storage provider: `Headless.Permissions.Storage.EntityFramework` (schema through your EF migrations), `Headless.Permissions.Storage.PostgreSql`, or `Headless.Permissions.Storage.SqlServer` (schema through `resources provision`).
-- `Headless.Permissions.Testing`: always-allow doubles for integration tests.
+- `Headless.Permissions.Testing`: always-allow doubles for integration tests, and an assertion that every endpoint declares a permission.
 
 Register the prerequisites, the definitions, and the runtime with one storage provider:
 
@@ -53,6 +53,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
+- To catch an endpoint that ships without a permission, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. A bare `[Authorize]` alone fails the assertion, and so does the exemption without `[Authorize]`, because the endpoint would then admit anonymous callers. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
 
@@ -102,11 +103,12 @@ Each provider returns one state per permission:
 
 The grant store caches each grant status in the registered `ICache`, keyed by the current tenant id. A check for tenant A never returns a cached result for tenant B.
 
-- **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was. A cache fault after a commit is logged, not thrown.
+- **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
+- **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
 - **Retrying a single write.** Granting or revoking one permission refreshes the cached status even when the database already holds the requested decision.
 - **Races resolve to the last commit.** A check that read the rows before a concurrent write never overwrites the newer status. Two writes to one grant leave the last committed status cached. Each write costs one extra repository read to guarantee this.
 - **Bypassing writes go stale.** A direct EF `IPermissionGrantRepository` write updates the cache too. Raw SQL, a direct `DbContext` write, or a direct PostgreSQL or SQL Server repository call does not, and the old status stays cached for `PermissionManagementOptions.GrantCacheExpiration` (default 5 hours).
-- **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses.
+- **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses. When the reload fails or is cancelled, it removes those cached statuses and then throws the fault, so the next check loads from storage. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`.
 - **Batched reads.** `IPermissionGrantStore.IsGrantedAsync(names, providerName, providerKeys)` returns every key's statuses for every name in one cache round trip and at most one repository read, so a check across N roles costs one call.
 
 **Use the hybrid cache in production.** With `UseHybrid`, an in-process tier serves a warm check with no network trip. With a distributed-only cache (`UseRedis`), every read is a round trip on the request path, and nothing memoizes a result within a request. One tenant-scoped request that resolves its tenant through the catalog, checks a permission and a feature, and reads one setting waits on about five sequential round trips before the handler's own I/O: two for the tenant catalog, one for the permission check (the user and role reads run together), one for the feature check, and one for the setting. A second check of the same name in the same request repeats its trip.
@@ -201,7 +203,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
 - **Read from storage.** `GetVersionedAsync` reads the records from the database, not the grant cache.
 - **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same version-mismatch `ConflictException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **No schema change.** A grant record is never updated in place: a grant that becomes a prohibition is deleted and inserted again. The version hashes the record ids, so it needs no extra column.
-- **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit is logged and does not reject the save. Stale cache entries expire normally.
+- **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Grant Store and Caching](#grant-store-and-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the grant cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts granting a revoked permission.
 - **Not in a unit of work.** `unit.Permissions` has no versioned write, because the save owns its serializable transaction, its retries, and its commit. Do not wrap `SetVersionedAsync` in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it.
 - **Supported stores.** The EF Core, PostgreSQL, and SQL Server storage support it. A custom `IPermissionGrantProvider` must implement `GetVersionedAsync` and `SetVersionedAsync`, and a custom `IPermissionGrantRepository` must implement `SaveIfVersionAsync` and compute the version with `PermissionGrantVersion.Compute`. Their defaults throw `NotSupportedException`.
@@ -748,7 +750,7 @@ Configure schema and table names through `PermissionsStorageOptions` with `setup
 
 ## Headless.Permissions.Testing
 
-Always-allow doubles for integration tests that do not test authorization. It is a separate package so production code never references an authorization bypass.
+Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, and an assertion that every endpoint declares a permission. It is a separate package so production code never references an authorization bypass.
 
 ### Install
 
@@ -771,3 +773,52 @@ builder.Services.AddAlwaysAllowAuthorization();
 - `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAsync`, `SetVersionedAsync`, and `DeleteAsync` do nothing.
 - `AlwaysAllowAuthorizationService` returns `AuthorizationResult.Success()` for every call.
 - Policy resolution is unchanged. On the endpoint path, `[Authorize("<name>")]` still resolves the policy first, so an undefined name still throws "policy not found". A direct `IAuthorizationService.AuthorizeAsync(user, name)` call succeeds for any name, typos included.
+
+### Asserting every endpoint declares a permission
+
+An endpoint with a bare `[Authorize]` lets every signed-in user call it. To fail a test when any endpoint ships that way, add one test that starts your host and passes its services to the assertion:
+
+```csharp
+public sealed class EndpointPermissionTests(WebApplicationFactory<Program> factory)
+    : IClassFixture<WebApplicationFactory<Program>>
+{
+    [Fact]
+    public async Task every_endpoint_declares_a_permission()
+    {
+        // Creating a client starts the host, which maps the Minimal API endpoints and controllers.
+        using var client = factory.CreateClient();
+
+        await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services);
+    }
+}
+```
+
+The assertion reads every endpoint from the host's `EndpointDataSource`. It accepts an endpoint that has any of these:
+
+- A policy name the policy provider resolves: a defined permission (`[Authorize("Orders.Edit")]`, `RequireAuthorization("Orders.Edit")`) or a policy registered with `AddPolicy`.
+- A policy object or requirement attached to the endpoint, such as `RequireAuthorization(policy => ...)`. The Headless dashboards attach their access rules this way, so a host that maps a dashboard passes.
+- `[AllowAnonymous]` or `AllowAnonymous()`.
+- `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions`, beside authorization data such as `[Authorize]` or `RequireAuthorization()`.
+
+It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), when it carries the exemption without authorization data, or when a policy name it carries resolves to nothing. An unresolved name fails even beside `[AllowAnonymous]`, because ASP.NET Core resolves every named policy first and throws "policy not found" on the first request. It also fails when the host lists no endpoints, because the host was not started.
+
+Mark an endpoint that any signed-in user may call with the exemption, beside its `[Authorize]`. The attribute changes nothing at run time. The endpoint's own authorization still decides each request:
+
+```csharp
+// Controllers
+[Authorize]
+[ExemptFromPermissions("Every signed-in user reads their own profile")]
+public IActionResult Me() => Ok();
+
+// Minimal APIs
+app.MapGet("/me", (ClaimsPrincipal user) => Results.Ok())
+    .RequireAuthorization()
+    .WithMetadata(new ExemptFromPermissionsAttribute("Every signed-in user reads their own profile"));
+```
+
+- **An outer `[AllowAnonymous]`.** ASP.NET Core skips every policy on an endpoint that carries `[AllowAnonymous]` anywhere. The assertion therefore fails an endpoint whose permission or policy is voided by `[AllowAnonymous]` from a farther scope: a route group's `AllowAnonymous()` over an endpoint's `RequireAuthorization("Orders.Edit")`, an `[AllowAnonymous]` controller over an `[Authorize("Orders.Edit")]` action, `MapControllers().AllowAnonymous()` over any action's permission, or `.AllowAnonymous().RequireAuthorization("Orders.Edit")` on one endpoint. The message reads `[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'`. An `[AllowAnonymous]` on the endpoint or action itself, inside an authorized group, controller, or `MapControllers().RequireAuthorization()`, passes, because it is that endpoint's own decision. Scopes run outermost first: route group, then `MapControllers()` conventions, then the controller with its base classes first, then the action or endpoint. An `[AllowAnonymous]` on a base controller therefore voids a derived controller's `[Authorize("Orders.Edit")]`.
+- **Fallback policy.** `AuthorizationOptions.FallbackPolicy` does not count, because the endpoint does not declare it.
+- **MVC global filters.** Only endpoint metadata is read. An `AuthorizeFilter` added to `MvcOptions.Filters` is not seen, so put `[Authorize("<permission>")]` on the controller or action instead.
+- **Which permission.** The assertion checks that each endpoint declares a decision, not which permission it names. Test the permission itself with the 401, 403, and success requests under [ASP.NET Core Authorization Integration](#aspnet-core-authorization-integration).
+
+**Verify:** add a temporary endpoint with a bare `[Authorize]`. The test fails and names its method and route, such as `GET /reports: [Authorize] names no policy`. Remove the endpoint and the test passes.

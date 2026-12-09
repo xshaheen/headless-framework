@@ -130,6 +130,83 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         response.Headers.CacheControl.NoCache.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("/data", HttpStatusCode.OK)]
+    [InlineData("/error", HttpStatusCode.InternalServerError)]
+    [InlineData("/missing", HttpStatusCode.NotFound)]
+    public async Task should_add_security_headers_to_every_response_by_default(
+        string path,
+        HttpStatusCode expectedStatus
+    )
+    {
+        // given - the failing endpoint proves the headers survive the exception handler clearing the response, and the
+        // unmapped path that they reach the problem details the status-code rewriter writes outside the step
+        await using var app = await _CreateAppAsync(application =>
+        {
+            application.MapGet("/data", () => Results.Ok(new { Value = "test" }));
+            application.MapGet("/error", IResult () => throw new InvalidOperationException("app"));
+        });
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync(path, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(expectedStatus);
+        response.Headers.GetValues("X-Content-Type-Options").Should().Equal("nosniff");
+        response.Headers.GetValues("Referrer-Policy").Should().Equal("strict-origin-when-cross-origin");
+        response.Headers.GetValues("X-Frame-Options").Should().Equal("SAMEORIGIN");
+        // No default content security policy: any policy would break a dashboard or API reference page on the host.
+        response.Headers.Contains("Content-Security-Policy").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_add_security_headers_when_the_switch_is_off()
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            application => application.MapGet("/data", () => Results.Ok(new { Value = "test" })),
+            options => options.UseSecurityHeaders = false
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/data", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.Contains("X-Content-Type-Options").Should().BeFalse();
+        response.Headers.Contains("Referrer-Policy").Should().BeFalse();
+        response.Headers.Contains("X-Frame-Options").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_a_security_header_the_endpoint_set()
+    {
+        // given
+        await using var app = await _CreateAppAsync(application =>
+            application.MapGet(
+                "/framed",
+                (HttpContext context) =>
+                {
+                    context.Response.Headers.XFrameOptions = "DENY";
+                    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                    return Results.Ok(new { Value = "framed" });
+                }
+            )
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/framed", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.GetValues("X-Frame-Options").Should().Equal("DENY");
+        response.Headers.GetValues("Referrer-Policy").Should().Equal("no-referrer");
+        response.Headers.GetValues("X-Content-Type-Options").Should().Equal("nosniff");
+    }
+
     [Fact]
     public async Task should_apply_forwarded_headers_when_explicitly_trusting_any_proxy()
     {

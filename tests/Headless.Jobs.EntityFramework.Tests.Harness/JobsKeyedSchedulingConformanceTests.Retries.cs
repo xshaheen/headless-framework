@@ -20,18 +20,15 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Fact]
     public virtual async Task keyed_operations_support_retry_enabled_contexts()
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
-        using var host = Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>("keyed-native-retry", ConfigureRetry);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await _CreateNativeRetryHostAsync("keyed-native-retry");
         var key = new JobKey("native-retry");
-        var created = await store.ScheduleKeyedTimeJobAsync(
+        var created = await host.Persistence.ScheduleKeyedTimeJobAsync(
             key,
             JobsKeyedSchedulingScenarios.Candidate(),
             cancellationToken: AbortToken
         );
         created.Disposition.Should().Be(JobScheduleDisposition.Created);
-        var replaced = await store.ScheduleKeyedTimeJobAsync(
+        var replaced = await host.Persistence.ScheduleKeyedTimeJobAsync(
             key,
             JobsKeyedSchedulingScenarios.Candidate([4]),
             1,
@@ -39,9 +36,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         );
         replaced.Disposition.Should().Be(JobScheduleDisposition.Replaced);
         replaced.Generation.Should().Be(2);
-        var cancelled = await store.CancelKeyedTimeJobAsync(new JobKeyScope("deadline"), key, 2, AbortToken);
+        var cancelled = await host.Persistence.CancelKeyedTimeJobAsync(new JobKeyScope("deadline"), key, 2, AbortToken);
         cancelled.Disposition.Should().Be(JobScheduleDisposition.Cancelled);
-        var persisted = await store.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
+        var persisted = await host.Persistence.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
         persisted!.Status.Should().Be(JobStatus.Cancelled);
         persisted.Generation.Should().Be(2);
         persisted.Request.Should().Equal(4);
@@ -52,7 +49,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData(true)]
     public virtual async Task keyed_retry_restores_candidate_and_custom_properties(bool replace)
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var saves = new ArmedSaves();
         var fault = _FailFirstArmedSave(
             saves,
@@ -65,9 +61,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 row.CustomLabel = "failed-attempt";
             }
         );
-        using var host = _BuildRetryHost(fault);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        await using var host = await _CreateRetryHostAsync(fault);
+        var store = _RetryStore(host);
         var key = new JobKey("retry-candidate");
         if (replace)
         {
@@ -89,9 +84,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.RetryIntervals.Should().Equal(2, 5);
         candidate.CustomLabel.Should().Be("consumer-value");
 
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
+        await using var context = await _CreateRetryContextAsync(host);
         var stored = await context.Set<RetryTimeJob>().SingleAsync(row => row.Id == result.RunId, AbortToken);
         stored.Request.Should().Equal(1, 2, 3);
         stored.RetryIntervals.Should().Equal(2, 5);
@@ -112,13 +105,11 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData("cancel", true)]
     public virtual async Task keyed_commit_fault_is_not_replayed(string operation, bool afterCommit)
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var fault = new KeyedCommitFailureInterceptor(afterCommit);
-        using var host = _BuildRetryHost(fault);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        await using var host = await _CreateRetryHostAsync(fault);
+        var store = _RetryStore(host);
         var key = new JobKey("commit-fault");
-        if (!string.Equals(operation, "schedule", StringComparison.Ordinal))
+        if (operation is not "schedule")
         {
             await store.ScheduleKeyedTimeJobAsync(key, _RetryCandidate(), cancellationToken: AbortToken);
         }
@@ -137,27 +128,55 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.BusinessKey.Should().BeNull();
         candidate.Generation.Should().BeNull();
 
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
+        await using var context = await _CreateRetryContextAsync(host);
         var rows = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
-        var originalRows = string.Equals(operation, "schedule", StringComparison.Ordinal) ? 0 : 1;
-        var insertedRows = afterCommit && !string.Equals(operation, "cancel", StringComparison.Ordinal) ? 1 : 0;
+        var originalRows = operation is "schedule" ? 0 : 1;
+        var insertedRows = afterCommit && operation is not "cancel" ? 1 : 0;
         rows.Should().HaveCount(originalRows + insertedRows);
         if (rows.Count != 0)
         {
             var current = rows.Single(row => row.IsCurrentGeneration == true);
-            current
-                .Generation.Should()
-                .Be(afterCommit && string.Equals(operation, "replace", StringComparison.Ordinal) ? 2 : 1);
-            current
-                .Status.Should()
-                .Be(
-                    afterCommit && string.Equals(operation, "cancel", StringComparison.Ordinal)
-                        ? JobStatus.Cancelled
-                        : JobStatus.Idle
-                );
+            current.Generation.Should().Be(afterCommit && operation is "replace" ? 2 : 1);
+            current.Status.Should().Be(afterCommit && operation is "cancel" ? JobStatus.Cancelled : JobStatus.Idle);
         }
+    }
+
+    private Task<StartedJobsHost> _CreateNativeRetryHostAsync(string nodeId) =>
+        _CreateSchemaHostAsync<JobsDbContext>(() =>
+            Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(nodeId, ConfigureRetry)
+        );
+
+    private Task<StartedJobsHost> _CreateRetryHostAsync(IInterceptor interceptor) =>
+        _CreateSchemaHostAsync<RetryJobsDbContext>(() => _BuildRetryHost(interceptor));
+
+    private async Task<StartedJobsHost> _CreateSchemaHostAsync<TContext>(Func<IHost> buildHost)
+        where TContext : DbContext
+    {
+        await Fixture.ResetDatabaseAsync(AbortToken);
+        var handle = new StartedJobsHost(buildHost(), started: false);
+        try
+        {
+            await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<TContext>(handle.Host, AbortToken);
+            return handle;
+        }
+        catch
+        {
+            await handle.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static IJobPersistenceProvider<RetryTimeJob, CronJobEntity> _RetryStore(StartedJobsHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+
+    private static Task<RetryJobsDbContext> _CreateRetryContextAsync(StartedJobsHost host) =>
+        host.Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>().CreateDbContextAsync(AbortToken);
+
+    private static async Task _SeedRetryRowsAsync(StartedJobsHost host, params object[] rows)
+    {
+        await using var context = await _CreateRetryContextAsync(host);
+        context.AddRange(rows);
+        await context.SaveChangesAsync(AbortToken);
     }
 
     private IHost _BuildRetryHost(IInterceptor interceptor)

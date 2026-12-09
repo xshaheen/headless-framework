@@ -12,6 +12,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
 
 namespace Tests.EveryInstance;
@@ -186,25 +187,22 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     public async Task should_commit_without_consuming_when_every_instance_delivery_deadline_passed()
     {
         // given
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
         await using var provider = _BuildHost(
             factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+            configure: services =>
+                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>()).AddSingleton<TimeProvider>(clock)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
-        var message = new TransportMessage(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageId] = "expired-1",
-                [Headers.MessageName] = probe.Established[0].MessageNames[0],
-                [Headers.DeliverBy] = DateTimeOffset
-                    .UtcNow.AddSeconds(-1)
-                    .ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-            },
-            "{\"Sku\":\"sku-1\"}"u8.ToArray()
+        var message = _PriceMessage(
+            "expired-1",
+            probe.Established[0].MessageNames[0],
+            "sku-1",
+            clock.GetUtcNow().AddSeconds(-1)
         );
 
         // when
@@ -220,8 +218,9 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     [Fact]
     public async Task should_drop_an_every_instance_delivery_whose_deadline_passes_while_it_waits_for_a_rate_limit()
     {
-        // given — one permit per three-second window, spent by the first delivery, so the second waits out the window
-        // and its one-second deadline with it
+        // given — one permit per 250ms window, spent by the first delivery; the second passes receive under the fake
+        // app clock, blocks on the rate limiter, and expires once the clock advances before the window renews
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var logs = new RecordingLoggerProvider();
@@ -235,9 +234,10 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                         m.AddModule<PriceCacheModule>();
                         m.Tune(
                             PriceCache.Identity,
-                            c => c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(3)))
+                            c => c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(250)))
                         );
                     })
+                    .AddSingleton<TimeProvider>(clock)
                     .AddSingleton<ILoggerProvider>(logs)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -250,10 +250,12 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             _PriceMessage("live-1", messageName, "sku-1", deliverBy: null),
             RecordingClient.OutOfBandSender
         );
-        await client.DeliverAsync(
-            _PriceMessage("throttled-1", messageName, "sku-2", DateTimeOffset.UtcNow.AddSeconds(1)),
+        var throttled = client.DeliverAsync(
+            _PriceMessage("throttled-1", messageName, "sku-2", clock.GetUtcNow().AddSeconds(1)),
             RecordingClient.OutOfBandSender
         );
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await throttled;
 
         // then — accepted on receive, dropped after the wait, never consumed
         probe.Consumed.Should().Equal("sku-1");
@@ -266,19 +268,30 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     public async Task should_finish_startup_when_a_subscription_hook_never_returns()
     {
         // given
+        var backoffClock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var factory = new RecordingFactory();
         await using var provider = _BuildHost(
             factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<StalledPriceCacheModule>()),
+            configure: services =>
+                services
+                    .ConfigureMessaging(m => m.AddModule<StalledPriceCacheModule>())
+                    .AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock),
             configureMessaging: setup => setup.Options.SubscriptionEstablishedTimeout = TimeSpan.FromMilliseconds(200)
         );
+        var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
         // when
         var bootstrap = provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        await Eventually.UntilAsync(
+            () => probe.Established.Count == 1,
+            TimeSpan.FromSeconds(10),
+            cancellationToken: AbortToken
+        );
+        backoffClock.Advance(TimeSpan.FromMilliseconds(200));
 
         // then
         await bootstrap.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        provider.GetRequiredService<EveryInstanceProbe>().Established.Should().ContainSingle();
+        probe.Established.Should().ContainSingle();
     }
 
     [Fact]

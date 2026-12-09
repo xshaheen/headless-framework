@@ -1,39 +1,93 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
-using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 /// <summary>Tests for named hybrid cache registration and named tier binding.</summary>
-public sealed class NamedHybridCacheTests : TestBase
+public sealed class NamedHybridCacheTests : HybridCacheTestBase
 {
-    private readonly FakeTimeProvider _timeProvider = new();
-
-    private ServiceCollection _CreateBaseServices()
+    private (ServiceCollection Services, List<CacheInvalidationMessage> Captured) _CreateBaseServices()
     {
         var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(_timeProvider);
+        var captured = new List<CacheInvalidationMessage>();
+        services.AddSingleton<TimeProvider>(FakeTime);
         services.AddLogging();
-        services.AddSingleton<IHybridCacheBackplane>(new CapturingBackplane([]));
-
-        return services;
+        services.AddSingleton<IHybridCacheBackplane>(new CapturingBackplane(captured));
+        return (services, captured);
     }
 
-    /// <summary>Captures every <see cref="CacheInvalidationMessage"/> the hybrid caches send through the backplane.</summary>
-    private List<CacheInvalidationMessage> _CreateServicesCapturingInvalidations(out ServiceCollection services)
-    {
-        services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(_timeProvider);
-        services.AddLogging();
-        var captured = new List<CacheInvalidationMessage>();
-        services.AddSingleton<IHybridCacheBackplane>(new CapturingBackplane(captured));
+    private static ServiceProvider _BuildProvider(IServiceCollection services) =>
+        services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
-        return captured;
+    private (
+        ServiceProvider Provider,
+        IInMemoryCache L1,
+        InMemoryRemoteCacheAdapter L2,
+        List<CacheInvalidationMessage> Captured
+    ) _CreateTenantProvider(
+        Action<HybridCacheOptions>? configureHybrid = null,
+        InMemoryCacheOptions? l1Options = null,
+        InMemoryCacheOptions? l2Options = null
+    )
+    {
+        var (services, captured) = _CreateBaseServices();
+        var l1 = CreateLocalCache(options: l1Options ?? new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: l2Options ?? new InMemoryCacheOptions());
+        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
+        services.AddKeyedSingleton<ICache>("tenant-l2", l2);
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.AddNamed(
+                "tenant",
+                instance =>
+                    instance.UseHybrid(options =>
+                    {
+                        options.LocalCacheName = "tenant-l1";
+                        options.RemoteCacheName = "tenant-l2";
+                        configureHybrid?.Invoke(options);
+                    })
+            );
+        });
+
+        return (_BuildProvider(services), l1, l2, captured);
+    }
+
+    private (ServiceProvider Provider, ICache Cache) _CreateLayeredDefaultsTenantCache()
+    {
+        var (provider, _, _, _) = _CreateTenantProvider(
+            configureHybrid: static o =>
+                o.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(10) },
+            l1Options: new InMemoryCacheOptions
+            {
+                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(1) },
+            },
+            l2Options: new InMemoryCacheOptions
+            {
+                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(2) },
+            }
+        );
+        return (provider, provider.GetRequiredKeyedService<ICache>("tenant"));
+    }
+
+    private async Task _AssertTenantBoundAndIdentityPreservedAsync(
+        IServiceProvider provider,
+        IInMemoryCache l1,
+        IRemoteCache l2
+    )
+    {
+        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
+        await cache.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
+
+        (await l1.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
+        (await l2.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
+        var options = provider.GetRequiredService<IOptionsMonitor<HybridCacheOptions>>().Get("tenant");
+        options.CacheName.Should().Be("tenant");
+        options.InvalidationRoutingName.Should().Be("tenant");
     }
 
     private sealed class CapturingBackplane(List<CacheInvalidationMessage> sink) : IHybridCacheBackplane
@@ -49,27 +103,8 @@ public sealed class NamedHybridCacheTests : TestBase
     public async Task should_bind_named_tiers_when_named_hybrid()
     {
         // given
-        var services = _CreateBaseServices();
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                    })
-            );
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var (provider, l1, l2, _) = _CreateTenantProvider();
+        await using var _ = provider;
 
         // when
         var cache = provider.GetRequiredKeyedService<ICache>("tenant");
@@ -80,34 +115,24 @@ public sealed class NamedHybridCacheTests : TestBase
 
         await hybrid.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
         (await l1.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
-        (await l2Inner.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
+        (await l2.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
     }
 
-    [Fact]
-    public async Task should_publish_invalidation_with_cache_name_when_named_hybrid()
+    // Issue #693: registration name stays authoritative for invalidation routing even if setupAction overrides CacheName.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("attacker-supplied-name")]
+    public async Task should_publish_invalidation_with_registration_name_when_named_hybrid(string? cacheNameOverride)
     {
         // given
-        var captured = _CreateServicesCapturingInvalidations(out var services);
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
+        var (provider, _, _, captured) = _CreateTenantProvider(options =>
         {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                    })
-            );
+            if (cacheNameOverride is not null)
+            {
+                options.CacheName = cacheNameOverride;
+            }
         });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await using var _ = provider;
         var cache = provider.GetRequiredKeyedService<ICache>("tenant");
 
         // when
@@ -117,71 +142,12 @@ public sealed class NamedHybridCacheTests : TestBase
         captured.Should().ContainSingle(message => message.CacheName == "tenant" && message.Key == "key");
     }
 
-    // Issue #693: a setupAction that tries to override the public CacheName must not change invalidation
-    // routing. Setup.cs applies InvalidationRoutingName = name AFTER setupAction runs, so the registration name
-    // stays authoritative for routing even though CacheName itself does get overwritten too (both are stamped
-    // post-configure).
-    [Fact]
-    public async Task should_route_by_registration_name_when_named_hybrid_setup_action_overrides_cache_name()
-    {
-        // given — the setupAction attempts to override the public CacheName
-        var captured = _CreateServicesCapturingInvalidations(out var services);
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                        options.CacheName = "attacker-supplied-name";
-                    })
-            );
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
-
-        // when
-        await cache.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        // then — the wire message routes by the registration name, ignoring the setupAction's override
-        captured.Should().ContainSingle(message => message.CacheName == "tenant" && message.Key == "key");
-    }
-
     [Fact]
     public async Task should_route_named_message_to_named_hybrid_when_the_listener_receives_it()
     {
         // given
-        var services = _CreateBaseServices();
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.InstanceId = "node-b";
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                    })
-            );
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var (provider, l1, _, _) = _CreateTenantProvider(static options => options.InstanceId = "node-b");
+        await using var _ = provider;
         await l1.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
         var listener = provider.GetServices<IHybridCacheInvalidationListener>().Should().ContainSingle().Subject;
 
@@ -197,20 +163,20 @@ public sealed class NamedHybridCacheTests : TestBase
         );
 
         // then
-        var value = await l1.GetAsync<string>("key", AbortToken);
-        value.HasValue.Should().BeFalse();
+        (await l1.GetAsync<string>("key", AbortToken))
+            .HasValue.Should()
+            .BeFalse();
     }
 
     [Fact]
     public async Task should_bind_named_tiers_when_nameless_hybrid_options_set()
     {
         // given - the options drive tier binding on the default (nameless) path too
-        var services = _CreateBaseServices();
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var (services, _) = _CreateBaseServices();
+        var l1 = CreateLocalCache(options: new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: new InMemoryCacheOptions());
         services.AddKeyedSingleton<ICache>("local-tier", l1);
-        services.AddKeyedSingleton<ICache>("remote-tier", new InMemoryRemoteCacheAdapter(l2Inner));
-
+        services.AddKeyedSingleton<ICache>("remote-tier", l2);
         services.AddHeadlessCaching(setup =>
             setup.UseHybrid(options =>
             {
@@ -218,8 +184,7 @@ public sealed class NamedHybridCacheTests : TestBase
                 options.RemoteCacheName = "remote-tier";
             })
         );
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await using var provider = _BuildProvider(services);
 
         // when
         var hybrid = provider.GetRequiredService<HybridCache>();
@@ -228,123 +193,68 @@ public sealed class NamedHybridCacheTests : TestBase
         hybrid.LocalCache.Should().BeSameAs(l1);
     }
 
-    [Fact]
-    public async Task should_fail_clearly_when_named_hybrid_named_tier_is_missing()
+    [Theory]
+    [InlineData(false, "broken", "missing-tier", "*LocalCacheName*'missing-tier'*no cache is registered*")]
+    [InlineData(true, "bad-shape", "remote-only", $"*LocalCacheName*'remote-only'*{nameof(IInMemoryCache)}*")]
+    public async Task should_fail_clearly_when_named_hybrid_tier_is_missing_or_wrong_shape(
+        bool registerRemoteAsLocal,
+        string instanceName,
+        string tierName,
+        string expectedPattern
+    )
     {
         // given
-        var services = _CreateBaseServices();
+        var (services, _) = _CreateBaseServices();
+
+        if (registerRemoteAsLocal)
+        {
+            services.AddKeyedSingleton<ICache>(tierName, CreateRemoteAdapter(options: new InMemoryCacheOptions()));
+        }
+
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "broken",
-                instance => instance.UseHybrid(options => options.LocalCacheName = "missing-tier")
-            );
+            setup.AddNamed(instanceName, instance => instance.UseHybrid(options => options.LocalCacheName = tierName));
         });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await using var provider = _BuildProvider(services);
 
         // when
-        var act = () => provider.GetRequiredKeyedService<ICache>("broken");
+        var act = () => provider.GetRequiredKeyedService<ICache>(instanceName);
 
         // then
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*LocalCacheName*'missing-tier'*no cache is registered*");
-    }
-
-    [Fact]
-    public async Task should_fail_clearly_when_named_hybrid_named_tier_has_wrong_shape()
-    {
-        // given - "remote-only" is an IRemoteCache, not an IInMemoryCache
-        var services = _CreateBaseServices();
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        services.AddKeyedSingleton<ICache>("remote-only", new InMemoryRemoteCacheAdapter(l2Inner));
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "bad-shape",
-                instance => instance.UseHybrid(options => options.LocalCacheName = "remote-only")
-            );
-        });
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-
-        // when
-        var act = () => provider.GetRequiredKeyedService<ICache>("bad-shape");
-
-        // then
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage($"*LocalCacheName*'remote-only'*{nameof(IInMemoryCache)}*");
+        act.Should().Throw<InvalidOperationException>().WithMessage(expectedPattern);
     }
 
     [Fact]
     public async Task should_govern_option_less_get_or_add_over_tier_defaults_when_named_hybrid_default_entry_options()
     {
-        // given — named tiers that EACH carry their own (short) defaults, composed under a hybrid with a
-        // LONGER default of its own
-        var services = _CreateBaseServices();
-
-        using var l1 = new InMemoryCache(
-            _timeProvider,
-            new InMemoryCacheOptions
-            {
-                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(1) },
-            }
-        );
-
-        using var l2Inner = new InMemoryCache(
-            _timeProvider,
-            new InMemoryCacheOptions
-            {
-                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(2) },
-            }
-        );
-
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                        options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(10) };
-                    })
-            );
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
+        // given — named tiers carry 1m/2m defaults under a hybrid with a 10m default
+        var (provider, cache) = _CreateLayeredDefaultsTenantCache();
+        await using var _ = provider;
         var key = Faker.Random.AlphaNumeric(10);
         var factoryCalls = 0;
 
-        ValueTask<string?> factory(CancellationToken cancellationToken)
+        ValueTask<string?> factory(CancellationToken _)
         {
             Interlocked.Increment(ref factoryCalls);
             return ValueTask.FromResult<string?>("value");
         }
 
-        // then — the option-less surface exposes the HYBRID's own default, not either tier's
+        // then — option-less surface exposes the hybrid's own default
         cache.DefaultEntryOptions.Should().NotBeNull();
         cache.DefaultEntryOptions.Value.Duration.Should().Be(TimeSpan.FromMinutes(10));
 
-        // when — past BOTH tier defaults (1 and 2 minutes) but within the hybrid's 10-minute default
+        // when — past both tier defaults (1m/2m) but within the hybrid's 10m default
         await cache.GetOrAddAsync(key, factory, AbortToken);
-        _timeProvider.Advance(TimeSpan.FromMinutes(4));
+        FakeTime.Advance(TimeSpan.FromMinutes(4));
         var withinHybridDefault = await cache.GetOrAddAsync(key, factory, AbortToken);
 
-        // then — still fresh: the hybrid's default governed the write, the tier defaults did not
+        // then — still fresh
         withinHybridDefault.Value.Should().Be("value");
         factoryCalls.Should().Be(1, "the hybrid's 10-minute default must govern, not the tiers' 1/2-minute defaults");
 
-        // and past the hybrid's default the entry expires, proving its duration actually bounded the entry
-        _timeProvider.Advance(TimeSpan.FromMinutes(7));
+        // and past the hybrid's default the entry expires
+        FakeTime.Advance(TimeSpan.FromMinutes(7));
         await cache.GetOrAddAsync(key, factory, AbortToken);
         factoryCalls.Should().Be(2);
     }
@@ -352,73 +262,38 @@ public sealed class NamedHybridCacheTests : TestBase
     [Fact]
     public async Task should_beat_hybrid_and_tier_defaults_when_per_call_options()
     {
-        // given — the same layered defaults (tiers: 1/2 minutes, hybrid: 10 minutes) and a 30-second per-call
-        var services = _CreateBaseServices();
-
-        using var l1 = new InMemoryCache(
-            _timeProvider,
-            new InMemoryCacheOptions
-            {
-                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(1) },
-            }
-        );
-
-        using var l2Inner = new InMemoryCache(
-            _timeProvider,
-            new InMemoryCacheOptions
-            {
-                DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(2) },
-            }
-        );
-        services.AddKeyedSingleton<ICache>("tenant-l1", l1);
-        services.AddKeyedSingleton<ICache>("tenant-l2", new InMemoryRemoteCacheAdapter(l2Inner));
-
-        services.AddHeadlessCaching(setup =>
-        {
-            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                        options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(10) };
-                    })
-            );
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
+        // given — layered defaults (1m/2m/10m) and a 30s per-call duration
+        var (provider, cache) = _CreateLayeredDefaultsTenantCache();
+        await using var _ = provider;
         var key = Faker.Random.AlphaNumeric(10);
         var perCallOptions = new CacheEntryOptions { Duration = TimeSpan.FromSeconds(30) };
         var factoryCalls = 0;
 
-        ValueTask<string?> factory(CancellationToken cancellationToken)
+        ValueTask<string?> factory(CancellationToken _)
         {
             Interlocked.Increment(ref factoryCalls);
             return ValueTask.FromResult<string?>("value");
         }
 
-        // when — 40 seconds later: past the per-call 30s, within every default (1m, 2m, and 10m)
+        // when — 40 seconds later: past per-call 30s, within every default
         await cache.GetOrAddAsync(key, factory, perCallOptions, AbortToken);
-        _timeProvider.Advance(TimeSpan.FromSeconds(40));
+        FakeTime.Advance(TimeSpan.FromSeconds(40));
         await cache.GetOrAddAsync(key, factory, perCallOptions, AbortToken);
 
-        // then — the factory re-ran: only the per-call duration can explain the expiry
+        // then
         factoryCalls.Should().Be(2, "per-call options must beat the hybrid's default and both tier defaults");
     }
 
     [Fact]
     public async Task should_configure_named_hybrid_with_service_provider_aware_action()
     {
-        var services = _CreateBaseServices();
+        var (services, _) = _CreateBaseServices();
         var tierNames = new TierNames("tenant-l1", "tenant-l2");
         services.AddSingleton(tierNames);
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var l1 = CreateLocalCache(options: new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: new InMemoryCacheOptions());
         services.AddKeyedSingleton<ICache>(tierNames.Local, l1);
-        services.AddKeyedSingleton<ICache>(tierNames.Remote, new InMemoryRemoteCacheAdapter(l2Inner));
+        services.AddKeyedSingleton<ICache>(tierNames.Remote, l2);
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
@@ -426,9 +301,9 @@ public sealed class NamedHybridCacheTests : TestBase
                 "tenant",
                 instance =>
                     instance.UseHybrid(
-                        (options, provider) =>
+                        (options, sp) =>
                         {
-                            var names = provider.GetRequiredService<TierNames>();
+                            var names = sp.GetRequiredService<TierNames>();
                             options.LocalCacheName = names.Local;
                             options.RemoteCacheName = names.Remote;
                             options.CacheName = "caller-override";
@@ -437,25 +312,18 @@ public sealed class NamedHybridCacheTests : TestBase
             );
         });
 
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
-        await cache.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        (await l1.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
-        (await l2Inner.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
-        var options = provider.GetRequiredService<IOptionsMonitor<HybridCacheOptions>>().Get("tenant");
-        options.CacheName.Should().Be("tenant");
-        options.InvalidationRoutingName.Should().Be("tenant");
+        await using var provider = _BuildProvider(services);
+        await _AssertTenantBoundAndIdentityPreservedAsync(provider, l1, l2);
     }
 
     [Fact]
     public async Task should_bind_named_hybrid_from_configuration_and_preserve_registration_identity()
     {
-        var services = _CreateBaseServices();
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var (services, _) = _CreateBaseServices();
+        var l1 = CreateLocalCache(options: new InMemoryCacheOptions());
+        var l2 = CreateRemoteAdapter(options: new InMemoryCacheOptions());
         services.AddKeyedSingleton<ICache>("configured-l1", l1);
-        services.AddKeyedSingleton<ICache>("configured-l2", new InMemoryRemoteCacheAdapter(l2Inner));
+        services.AddKeyedSingleton<ICache>("configured-l2", l2);
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -472,15 +340,8 @@ public sealed class NamedHybridCacheTests : TestBase
             setup.AddNamed("tenant", instance => instance.UseHybrid(configuration));
         });
 
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var cache = provider.GetRequiredKeyedService<ICache>("tenant");
-        await cache.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
-
-        (await l1.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
-        (await l2Inner.GetAsync<string>("key", AbortToken)).Value.Should().Be("value");
-        var options = provider.GetRequiredService<IOptionsMonitor<HybridCacheOptions>>().Get("tenant");
-        options.CacheName.Should().Be("tenant");
-        options.InvalidationRoutingName.Should().Be("tenant");
+        await using var provider = _BuildProvider(services);
+        await _AssertTenantBoundAndIdentityPreservedAsync(provider, l1, l2);
     }
 
     // Reserved-name rejection is owned by AddHeadlessCaching's AddNamed gate and is covered by

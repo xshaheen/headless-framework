@@ -30,6 +30,16 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
 
         try
         {
+            // The plans are read from this database's Query Store, not the server's plan cache: a read of the plan
+            // cache walks every database's plans on the shared server and fails while another test's database is in
+            // transition.
+            await connection.ExecuteAsync(
+                new CommandDefinition(
+                    "ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);",
+                    cancellationToken: AbortToken
+                )
+            );
+
             var storage = new RelationalDataStorage(
                 sqlOptions.Value.ToStorage(),
                 messagingOptions,
@@ -95,12 +105,12 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
                 await connection.QueryAsync<(string Sql, string Plan)>(
                     new CommandDefinition(
                         """
-                        SELECT sqlText.text AS [Sql], CONVERT(nvarchar(max), queryPlan.query_plan) AS [Plan]
-                        FROM sys.dm_exec_cached_plans AS cached
-                        CROSS APPLY sys.dm_exec_sql_text(cached.plan_handle) AS sqlText
-                        CROSS APPLY sys.dm_exec_query_plan(cached.plan_handle) AS queryPlan
-                        WHERE CHARINDEX(@ReadPrefix, sqlText.text) > 0
-                          AND CHARINDEX(@TableName, sqlText.text) > 0;
+                        SELECT queryText.query_sql_text AS [Sql], storedPlan.query_plan AS [Plan]
+                        FROM sys.query_store_query_text AS queryText
+                        JOIN sys.query_store_query AS query ON query.query_text_id = queryText.query_text_id
+                        JOIN sys.query_store_plan AS storedPlan ON storedPlan.query_id = query.query_id
+                        WHERE CHARINDEX(@ReadPrefix, queryText.query_sql_text) > 0
+                          AND CHARINDEX(@TableName, queryText.query_sql_text) > 0;
                         """,
                         new
                         {
@@ -158,9 +168,21 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         }
         finally
         {
-            await connection.ExecuteAsync(
-                new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
-            );
+            try
+            {
+                await connection.ExecuteAsync(
+                    new CommandDefinition(
+                        "ALTER DATABASE CURRENT SET QUERY_STORE CLEAR; ALTER DATABASE CURRENT SET QUERY_STORE = OFF;",
+                        cancellationToken: AbortToken
+                    )
+                );
+            }
+            finally
+            {
+                await connection.ExecuteAsync(
+                    new CommandDefinition(TestMessagingSchema.DropSql(schema), cancellationToken: AbortToken)
+                );
+            }
         }
     }
 

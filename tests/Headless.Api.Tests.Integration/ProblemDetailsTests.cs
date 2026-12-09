@@ -8,6 +8,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -561,6 +562,70 @@ public sealed class ProblemDetailsTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.MethodNotAllowed);
         var content = await response.Content.ReadAsStringAsync(AbortToken);
         content.Should().BeEmpty();
+    }
+
+    #endregion
+
+    #region Problem assertion
+
+    // ProblemDetailsHttpAssertions reads these bodies as the framework serializes them, so a change to the wire shape
+    // (the camelCase field key, the error list, the problem content type) breaks the assertion here first.
+
+    [Fact]
+    public async Task problem_assertion_should_read_a_validation_field_error()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+        using var client = factory.CreateClient();
+        using var stringContent = new StringContent(string.Empty);
+        using var response = await client.PostAsync("/minimal/unprocessable", stringContent, AbortToken);
+
+        await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+            response,
+            HttpStatusCode.UnprocessableEntity,
+            "error-code",
+            "property",
+            AbortToken
+        );
+
+        var failure = await _ProblemAssertionFailure(
+            response,
+            HttpStatusCode.UnprocessableEntity,
+            "error-code",
+            "Property"
+        );
+
+        failure.Should().Contain("property: [error-code]");
+    }
+
+    [Fact]
+    public async Task problem_assertion_should_read_a_conflict_error_list()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+        using var client = factory.CreateClient();
+        using var stringContent = new StringContent(string.Empty);
+        using var response = await client.PostAsync("/minimal/conflict", stringContent, AbortToken);
+
+        await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+            response,
+            HttpStatusCode.Conflict,
+            "error-code",
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static async Task<string> _ProblemAssertionFailure(
+        HttpResponseMessage response,
+        HttpStatusCode statusCode,
+        string errorCode,
+        string field
+    )
+    {
+        var act = () =>
+            ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field, AbortToken);
+
+        var failure = await act.Should().ThrowAsync<Exception>();
+
+        return failure.Which.Message;
     }
 
     #endregion

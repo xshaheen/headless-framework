@@ -8,8 +8,9 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
 {
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
+    private int _tryGetEntryCalls;
 
-    public int TryGetEntryCalls { get; private set; }
+    public int TryGetEntryCalls => Volatile.Read(ref _tryGetEntryCalls);
 
     public int TryGetAllEntriesCalls { get; private set; }
 
@@ -24,6 +25,12 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
     public Func<Exception>? RearmFault { get; set; }
 
     public Func<string, int, Entry?>? TryGetEntryOverride { get; set; }
+
+    public Func<string, CancellationToken, ValueTask>? OnBeforeRead { get; set; }
+
+    public Func<string, int, CancellationToken, ValueTask>? OnAfterRead { get; set; }
+
+    public Func<string, CancellationToken, ValueTask>? OnRestamp { get; set; }
 
     /// <summary>
     /// Forces a <see cref="SetEntryAsync{T}"/> call to report CAS-lost (return <see langword="false"/>) without mutating the
@@ -90,15 +97,48 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
         CancellationToken cancellationToken = default
     )
     {
+        if (OnBeforeRead is not null || OnAfterRead is not null)
+        {
+            return _TryGetEntryWithHooksAsync<T>(key, cancellationToken);
+        }
+
+        return new ValueTask<CacheStoreEntry<T>>(_TryGetEntryCore<T>(key, cancellationToken).Entry);
+    }
+
+    private async ValueTask<CacheStoreEntry<T>> _TryGetEntryWithHooksAsync<T>(
+        string key,
+        CancellationToken cancellationToken
+    )
+    {
+        if (OnBeforeRead is { } onBeforeRead)
+        {
+            await onBeforeRead(key, cancellationToken).ConfigureAwait(false);
+        }
+
+        var (entry, callNumber) = _TryGetEntryCore<T>(key, cancellationToken);
+
+        if (OnAfterRead is { } onAfterRead)
+        {
+            await onAfterRead(key, callNumber, cancellationToken).ConfigureAwait(false);
+        }
+
+        return entry;
+    }
+
+    private (CacheStoreEntry<T> Entry, int CallNumber) _TryGetEntryCore<T>(
+        string key,
+        CancellationToken cancellationToken
+    )
+    {
         cancellationToken.ThrowIfCancellationRequested();
-        TryGetEntryCalls++;
+        var callNumber = Interlocked.Increment(ref _tryGetEntryCalls);
 
         if (TryGetEntryFault is not null)
         {
             throw TryGetEntryFault();
         }
 
-        var overrideEntry = TryGetEntryOverride?.Invoke(key, TryGetEntryCalls);
+        var overrideEntry = TryGetEntryOverride?.Invoke(key, callNumber);
 
         lock (_lock)
         {
@@ -109,10 +149,10 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
 
             if (!_entries.TryGetValue(key, out var entry))
             {
-                return new ValueTask<CacheStoreEntry<T>>(CacheStoreEntry<T>.NotFound);
+                return (CacheStoreEntry<T>.NotFound, callNumber);
             }
 
-            return new ValueTask<CacheStoreEntry<T>>(
+            return (
                 new CacheStoreEntry<T>(
                     Found: true,
                     IsNull: entry.IsNull,
@@ -130,7 +170,8 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
                     Tags = entry.Tags,
                     ConcurrencyStamp = entry.ConcurrencyStamp,
                     ServeStaleImmediately = entry.ServeStaleImmediately,
-                }
+                },
+                callNumber
             );
         }
     }
@@ -162,6 +203,27 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
         CancellationToken cancellationToken
     )
     {
+        if (entry.IsRestamp && OnRestamp is { } onRestamp)
+        {
+            return _SetEntryWithRestampHookAsync(key, entry, onRestamp, cancellationToken);
+        }
+
+        return new ValueTask<bool>(_SetEntryCore(key, in entry, cancellationToken));
+    }
+
+    private async ValueTask<bool> _SetEntryWithRestampHookAsync<T>(
+        string key,
+        CacheStoreEntryWrite<T> entry,
+        Func<string, CancellationToken, ValueTask> onRestamp,
+        CancellationToken cancellationToken
+    )
+    {
+        await onRestamp(key, cancellationToken).ConfigureAwait(false);
+        return _SetEntryCore(key, in entry, cancellationToken);
+    }
+
+    private bool _SetEntryCore<T>(string key, in CacheStoreEntryWrite<T> entry, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         SetEntryCalls++;
 
@@ -172,7 +234,7 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
 
         if (SetEntryCommitOverride is not null && !SetEntryCommitOverride(key, SetEntryCalls))
         {
-            return new ValueTask<bool>(false);
+            return false;
         }
 
         lock (_lock)
@@ -189,7 +251,7 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
                 )
             )
             {
-                return new ValueTask<bool>(false);
+                return false;
             }
 
             _entries[key] = new Entry(
@@ -208,7 +270,7 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
             );
         }
 
-        return new ValueTask<bool>(true);
+        return true;
     }
 
     public ValueTask TryRearmSlidingAsync(

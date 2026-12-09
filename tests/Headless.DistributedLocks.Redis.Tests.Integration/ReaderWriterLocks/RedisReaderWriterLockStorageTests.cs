@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using StackExchange.Redis;
 
@@ -9,6 +10,9 @@ namespace Tests.ReaderWriterLocks;
 [Collection<RedisTestFixture>]
 public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) : TestBase
 {
+    private IDistributedReadWriteLockStorage _Storage => fixture.ReaderWriterLockStorage;
+    private IDatabase _Db => fixture.ConnectionMultiplexer.GetDatabase();
+
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
@@ -20,112 +24,60 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        var lockIds = Enumerable.Range(0, 10).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+        var lockIds = Enumerable.Range(0, 10).Select(_ => _NewId()).ToArray();
 
         // when
-        var results = await Task.WhenAll(
-            lockIds.Select(leaseId =>
-                fixture
-                    .ReaderWriterLockStorage.TryAcquireReadAsync(resource, leaseId, TimeSpan.FromMinutes(1), AbortToken)
-                    .AsTask()
-            )
-        );
+        var results = await Task.WhenAll(lockIds.Select(leaseId => _AcquireReadAsync(resource, leaseId).AsTask()));
 
         // then
         results.Should().OnlyContain(x => x);
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken)).Should().Be(10);
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(10);
     }
 
-    [Fact]
-    public async Task should_block_reader_when_writer_waiting_marker_exists()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_block_reader_when_writer_key_is_occupied(bool waitingMarker)
     {
         // given
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await db.StringSetAsync(_WriterKey(resource), waitingId, TimeSpan.FromMinutes(1));
+        var writerId = _NewId();
+        var value = waitingMarker ? DistributedLockCoreHelpers.GetWriterWaitingId(writerId) : writerId;
+        await _Db.StringSetAsync(_WriterKey(resource), value, TimeSpan.FromMinutes(1));
 
         // when
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            Guid.NewGuid().ToString("N"),
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
+        var result = await _AcquireReadAsync(resource, _NewId());
 
         // then
         result.Should().BeFalse();
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }
 
     [Fact]
-    public async Task should_claim_writer_waiting_marker_when_readers_are_present()
+    public async Task should_claim_waiting_marker_while_readers_exist_and_promote_after_drain()
     {
         // given
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        var writerId = Guid.NewGuid().ToString("N");
+        var readerId = _NewId();
+        var writerId = _NewId();
         var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
+        await _AcquireReadAsync(resource, readerId);
 
-        // when
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        // when — while a reader is held, writer plants its waiting marker
+        var queued = await _AcquireWriteAsync(resource, writerId);
+
+        queued.Should().BeFalse();
+        (await _Db.StringGetAsync(_WriterKey(resource))).ToString().Should().Be(waitingId);
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
+
+        // and once the reader drains, the waiting writer promotes itself to a real writer
+        await _Storage.ReleaseReadAsync(resource, readerId, AbortToken);
+        var promoted = await _AcquireWriteAsync(resource, writerId);
 
         // then
-        result.Should().BeFalse();
-        var stored = await fixture.ConnectionMultiplexer.GetDatabase().StringGetAsync(_WriterKey(resource));
-        stored.ToString().Should().Be(waitingId);
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_promote_own_waiting_writer_after_readers_drain()
-    {
-        // given
-        var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-        await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
-
-        // when
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
-        (await fixture.ReaderWriterLockStorage.ValidateWriteAsync(resource, writerId, AbortToken)).Should().BeTrue();
+        promoted.Should().BeTrue();
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
+        (await _Storage.ValidateWriteAsync(resource, writerId, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -133,24 +85,13 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromSeconds(10),
-            AbortToken
-        );
-        var expiryBefore = (long)await db.HashGetAsync(_ReaderKey(resource), readerId);
+        var readerId = _NewId();
+        await _AcquireReadAsync(resource, readerId, TimeSpan.FromSeconds(10));
+        var expiryBefore = (long)await _Db.HashGetAsync(_ReaderKey(resource), readerId);
 
         // when
-        var result = await fixture.ReaderWriterLockStorage.TryExtendReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromSeconds(1),
-            AbortToken
-        );
-        var expiryAfter = (long)await db.HashGetAsync(_ReaderKey(resource), readerId);
+        var result = await _Storage.TryExtendReadAsync(resource, readerId, TimeSpan.FromSeconds(1), AbortToken);
+        var expiryAfter = (long)await _Db.HashGetAsync(_ReaderKey(resource), readerId);
 
         // then - the reader's own expiry, not just the hash key's safety TTL, keeps the later deadline
         result.Should().BeTrue();
@@ -162,24 +103,12 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            DistributedLockCoreHelpers.GetWriterWaitingId(writerId),
-            TimeSpan.FromSeconds(10),
-            cancellationToken: AbortToken
-        );
+        var writerId = _NewId();
+        await _AcquireWriteAsync(resource, writerId, TimeSpan.FromSeconds(10));
 
         // when
-        var result = await fixture.ReaderWriterLockStorage.TryExtendWriteAsync(
-            resource,
-            writerId,
-            TimeSpan.FromSeconds(1),
-            AbortToken
-        );
-        var ttl = await db.KeyTimeToLiveAsync(_WriterKey(resource));
+        var result = await _Storage.TryExtendWriteAsync(resource, writerId, TimeSpan.FromSeconds(1), AbortToken);
+        var ttl = await _Db.KeyTimeToLiveAsync(_WriterKey(resource));
 
         // then
         result.Should().BeTrue();
@@ -191,64 +120,19 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var wrongWriterId = Guid.NewGuid().ToString("N");
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await db.StringSetAsync(_WriterKey(resource), DistributedLockCoreHelpers.GetWriterWaitingId(writerId));
-
-        // when
-        await fixture.ReaderWriterLockStorage.ReleaseWriteAsync(resource, wrongWriterId, AbortToken);
-        var afterWrongRelease = await db.StringGetAsync(_WriterKey(resource));
-        await fixture.ReaderWriterLockStorage.ReleaseWriteAsync(resource, writerId, AbortToken);
-        var existsAfterCorrectRelease = await db.KeyExistsAsync(_WriterKey(resource));
-
-        // then
-        afterWrongRelease.ToString().Should().Be(DistributedLockCoreHelpers.GetWriterWaitingId(writerId));
-        existsAfterCorrectRelease.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_succeed_try_acquire_write_on_clean_state()
-    {
-        // given
-        var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
+        var writerId = _NewId();
         var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
+        await _Db.StringSetAsync(_WriterKey(resource), waitingId);
 
         // when
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        await _Storage.ReleaseWriteAsync(resource, _NewId(), AbortToken);
+        var afterWrongRelease = await _Db.StringGetAsync(_WriterKey(resource));
+        await _Storage.ReleaseWriteAsync(resource, writerId, AbortToken);
+        var existsAfterCorrectRelease = await _Db.KeyExistsAsync(_WriterKey(resource));
 
         // then
-        result.Should().BeTrue();
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
-        (await fixture.ReaderWriterLockStorage.ValidateWriteAsync(resource, writerId, AbortToken)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_return_false_for_try_acquire_read_when_real_writer_holds_key()
-    {
-        // given - plant a real writer (not the :_WRITERWAITING marker) at the writer key.
-        var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await db.StringSetAsync(_WriterKey(resource), writerId, TimeSpan.FromMinutes(1));
-
-        // when
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            Guid.NewGuid().ToString("N"),
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeFalse();
+        afterWrongRelease.ToString().Should().Be(waitingId);
+        existsAfterCorrectRelease.Should().BeFalse();
     }
 
     [Fact]
@@ -258,12 +142,7 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         var resource = _NewResource();
 
         // when
-        var result = await fixture.ReaderWriterLockStorage.TryExtendReadAsync(
-            resource,
-            Guid.NewGuid().ToString("N"),
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
+        var result = await _Storage.TryExtendReadAsync(resource, _NewId(), TimeSpan.FromMinutes(1), AbortToken);
 
         // then
         result.Should().BeFalse();
@@ -274,22 +153,17 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - never acquired, then release twice. Both must be no-ops.
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
+        var readerId = _NewId();
 
         // when & then - neither call may throw
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
+        await _Storage.ReleaseReadAsync(resource, readerId, AbortToken);
+        await _Storage.ReleaseReadAsync(resource, readerId, AbortToken);
 
         // and after granting + releasing twice, the second is still a no-op.
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
+        await _AcquireReadAsync(resource, readerId);
+        await _Storage.ReleaseReadAsync(resource, readerId, AbortToken);
+        await _Storage.ReleaseReadAsync(resource, readerId, AbortToken);
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -297,26 +171,16 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        const int contenderCount = 10;
-        var writers = Enumerable.Range(0, contenderCount).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+        var writers = Enumerable.Range(0, 10).Select(_ => _NewId()).ToArray();
 
         // when - race writers against a clean state.
-        var results = await Task.WhenAll(
-            writers.Select(id =>
-                fixture
-                    .ReaderWriterLockStorage.TryAcquireWriteAsync(
-                        resource,
-                        id,
-                        DistributedLockCoreHelpers.GetWriterWaitingId(id),
-                        TimeSpan.FromMinutes(1),
-                        cancellationToken: AbortToken
-                    )
-                    .AsTask()
-            )
-        );
+        var results = await Task.WhenAll(writers.Select(id => _AcquireWriteAsync(resource, id).AsTask()));
 
-        // then - exactly one winner.
+        // then - exactly one winner owns the write lock.
         results.Count(x => x).Should().Be(1);
+        var winnerId = writers[Array.IndexOf(results, value: true)];
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
+        (await _Storage.ValidateWriteAsync(resource, winnerId, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -324,32 +188,13 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromSeconds(10),
-            cancellationToken: AbortToken
-        );
+        var writerId = _NewId();
+        await _AcquireWriteAsync(resource, writerId, TimeSpan.FromSeconds(10));
 
-        // when - wrong id is rejected.
-        var wrongResult = await fixture.ReaderWriterLockStorage.TryExtendWriteAsync(
-            resource,
-            Guid.NewGuid().ToString("N"),
-            TimeSpan.FromSeconds(30),
-            AbortToken
-        );
-
-        // and - correct id refreshes TTL.
-        var rightResult = await fixture.ReaderWriterLockStorage.TryExtendWriteAsync(
-            resource,
-            writerId,
-            TimeSpan.FromSeconds(60),
-            AbortToken
-        );
-        var ttl = await fixture.ConnectionMultiplexer.GetDatabase().KeyTimeToLiveAsync(_WriterKey(resource));
+        // when - wrong id is rejected; correct id refreshes TTL.
+        var wrongResult = await _Storage.TryExtendWriteAsync(resource, _NewId(), TimeSpan.FromSeconds(30), AbortToken);
+        var rightResult = await _Storage.TryExtendWriteAsync(resource, writerId, TimeSpan.FromSeconds(60), AbortToken);
+        var ttl = await _Db.KeyTimeToLiveAsync(_WriterKey(resource));
 
         // then
         wrongResult.Should().BeFalse();
@@ -369,62 +214,48 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - a writer holding a finite lease.
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-
-        (
-            await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-                resource,
-                writerId,
-                waitingId,
-                TimeSpan.FromSeconds(30),
-                cancellationToken: AbortToken
-            )
-        )
-            .Should()
-            .BeTrue();
-
-        (await db.KeyTimeToLiveAsync(_WriterKey(resource))).Should().NotBeNull();
+        var writerId = _NewId();
+        (await _AcquireWriteAsync(resource, writerId, TimeSpan.FromSeconds(30))).Should().BeTrue();
+        (await _Db.KeyTimeToLiveAsync(_WriterKey(resource))).Should().NotBeNull();
 
         // when - renewed to an infinite lease.
-        var extended = await fixture.ReaderWriterLockStorage.TryExtendWriteAsync(
-            resource,
-            writerId,
-            ttl: null,
-            AbortToken
-        );
+        var extended = await _Storage.TryExtendWriteAsync(resource, writerId, ttl: null, AbortToken);
 
         // then - the lease really is non-expiring, not just reported as one.
         extended.Should().BeTrue();
-        (await db.KeyTimeToLiveAsync(_WriterKey(resource))).Should().BeNull();
-        (await fixture.ReaderWriterLockStorage.ValidateWriteAsync(resource, writerId, AbortToken)).Should().BeTrue();
+        (await _Db.KeyTimeToLiveAsync(_WriterKey(resource))).Should().BeNull();
+        (await _Storage.ValidateWriteAsync(resource, writerId, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
-    public async Task should_report_is_read_locked_true_only_when_readers_present()
+    public async Task should_report_reader_presence_and_exact_count()
     {
         // given
         var resource = _NewResource();
-        (await fixture.ReaderWriterLockStorage.IsReadLockedAsync(resource, AbortToken)).Should().BeFalse();
+        var lockIds = Enumerable.Range(0, 3).Select(_ => _NewId()).ToArray();
+        (await _Storage.IsReadLockedAsync(resource, AbortToken)).Should().BeFalse();
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
 
         // when
-        var readerId = Guid.NewGuid().ToString("N");
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
+        foreach (var id in lockIds)
+        {
+            await _AcquireReadAsync(resource, id);
+        }
 
         // then
-        (await fixture.ReaderWriterLockStorage.IsReadLockedAsync(resource, AbortToken))
+        (await _Storage.IsReadLockedAsync(resource, AbortToken))
             .Should()
             .BeTrue();
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(3);
 
-        // and after release returns to false
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, readerId, AbortToken);
-        (await fixture.ReaderWriterLockStorage.IsReadLockedAsync(resource, AbortToken)).Should().BeFalse();
+        await _Storage.ReleaseReadAsync(resource, lockIds[0], AbortToken);
+        (await _Storage.IsReadLockedAsync(resource, AbortToken)).Should().BeTrue();
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(2);
+
+        await _Storage.ReleaseReadAsync(resource, lockIds[1], AbortToken);
+        await _Storage.ReleaseReadAsync(resource, lockIds[2], AbortToken);
+        (await _Storage.IsReadLockedAsync(resource, AbortToken)).Should().BeFalse();
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -432,48 +263,18 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - plant the waiting marker first. IsWriteLocked must still be false.
         var resource = _NewResource();
-        var writerId = Guid.NewGuid().ToString("N");
-        var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await db.StringSetAsync(_WriterKey(resource), DistributedLockCoreHelpers.GetWriterWaitingId(writerId));
+        var writerId = _NewId();
+        await _Db.StringSetAsync(_WriterKey(resource), DistributedLockCoreHelpers.GetWriterWaitingId(writerId));
 
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
 
         // when - promote to a real writer.
-        await db.StringSetAsync(_WriterKey(resource), writerId);
+        await _Db.StringSetAsync(_WriterKey(resource), writerId);
 
         // then
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken))
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken))
             .Should()
             .BeTrue();
-    }
-
-    [Fact]
-    public async Task should_report_exact_reader_count()
-    {
-        // given
-        var resource = _NewResource();
-        var lockIds = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
-
-        // when
-        foreach (var id in lockIds)
-        {
-            await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-                resource,
-                id,
-                TimeSpan.FromMinutes(1),
-                AbortToken
-            );
-        }
-
-        // then
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken))
-            .Should()
-            .Be(7);
-
-        // and after removing two, count drops.
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, lockIds[0], AbortToken);
-        await fixture.ReaderWriterLockStorage.ReleaseReadAsync(resource, lockIds[1], AbortToken);
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken)).Should().Be(5);
     }
 
     [Fact]
@@ -481,31 +282,24 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - short TTL so Redis can drop the key inside test budget.
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromSeconds(1),
-            AbortToken
-        );
-        (await fixture.ReaderWriterLockStorage.ValidateReadAsync(resource, readerId, AbortToken)).Should().BeTrue();
+        var readerId = _NewId();
+        await _AcquireReadAsync(resource, readerId, TimeSpan.FromSeconds(1));
+        (await _Storage.ValidateReadAsync(resource, readerId, AbortToken)).Should().BeTrue();
 
         // when - the acquire script gives the readers HASH a key TTL of twice the lease (2 s here), and Redis drops
-        // the key only once that passes on its own clock; a fixed wait of the same length races the expiry, so poll
-        // with a deadline well past it.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-        var stillValid = true;
-
-        while (stillValid && DateTime.UtcNow < deadline)
-        {
-            // real-wait: Redis drops the key on its own clock, and raises no client event for it unless the server enables keyspace notifications, so the poll interval waits out the expiry
-            await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-            stillValid = await fixture.ReaderWriterLockStorage.ValidateReadAsync(resource, readerId, AbortToken);
-        }
+        // the key only once that passes on its own clock.
+        await Eventually.UntilAsync(
+            async ct => !await _Storage.ValidateReadAsync(resource, readerId, ct),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken,
+            conditionExpression: "Redis to drop the readers HASH once its key TTL passes"
+        );
 
         // then
-        stillValid.Should().BeFalse("Redis must drop the readers HASH once its key TTL passes");
-        (await fixture.ReaderWriterLockStorage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
+        (await _Storage.GetReaderCountAsync(resource, AbortToken))
+            .Should()
+            .Be(0);
     }
 
     [Fact]
@@ -513,30 +307,12 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - a reader is admitted, then a queued writer plants a marker.
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-        await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        var readerId = _NewId();
+        await _AcquireReadAsync(resource, readerId);
+        await _AcquireWriteAsync(resource, _NewId());
 
         // when - the reader tries to extend.
-        var extended = await fixture.ReaderWriterLockStorage.TryExtendReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
+        var extended = await _Storage.TryExtendReadAsync(resource, readerId, TimeSpan.FromMinutes(1), AbortToken);
 
         // then - the writer-preference guarantee forces extend to return false.
         extended.Should().BeFalse();
@@ -547,46 +323,17 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - first writer queues behind a reader and plants the marker.
         var resource = _NewResource();
-        var readerId = Guid.NewGuid().ToString("N");
-        var writer1 = Guid.NewGuid().ToString("N");
-        var writer2 = Guid.NewGuid().ToString("N");
-        var waiting1 = DistributedLockCoreHelpers.GetWriterWaitingId(writer1);
-        var waiting2 = DistributedLockCoreHelpers.GetWriterWaitingId(writer2);
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            readerId,
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-        await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writer1,
-            waiting1,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        var writer1 = _NewId();
+        await _AcquireReadAsync(resource, _NewId());
+        await _AcquireWriteAsync(resource, writer1);
 
-        // when - second writer arrives (sees the first's marker, refreshes with its own waitingId).
-        var w2Queued = await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writer2,
-            waiting2,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        // when - second writer arrives (refreshes with its own waitingId) and first writer cancels.
+        var w2Queued = await _AcquireWriteAsync(resource, _NewId());
+        await _Storage.ReleaseWriteAsync(resource, writer1, AbortToken);
 
-        // and the first writer cancels (release clears only the matching id; second writer's id remains).
-        await fixture.ReaderWriterLockStorage.ReleaseWriteAsync(resource, writer1, AbortToken);
-
-        // then - the marker should still be present (now owned by writer2), so a new reader is blocked.
+        // then - the marker remains owned by writer2, so a new reader is blocked.
         w2Queued.Should().BeFalse();
-        var newReader = await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            Guid.NewGuid().ToString("N"),
-            TimeSpan.FromMinutes(1),
-            AbortToken
-        );
-        newReader.Should().BeFalse();
+        (await _AcquireReadAsync(resource, _NewId())).Should().BeFalse();
     }
 
     [Fact]
@@ -594,64 +341,48 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
     {
         // given - reader added with a 1s TTL but never released; writer arrives after expiry.
         var resource = _NewResource();
-        var zombieReader = Guid.NewGuid().ToString("N");
-        var writerId = Guid.NewGuid().ToString("N");
-        var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(writerId);
-        await fixture.ReaderWriterLockStorage.TryAcquireReadAsync(
-            resource,
-            zombieReader,
-            TimeSpan.FromSeconds(1),
-            AbortToken
-        );
+        await _AcquireReadAsync(resource, _NewId(), TimeSpan.FromSeconds(1));
+
         // Wait past the zombie's per-entry expiry; the Redis HASH still holds the field
         // because the per-entry expiry is enforced inside the Lua script, not by Redis itself.
         // real-wait: the per-entry expiry is judged inside the Lua script against Redis's TIME, which no fake clock moves
         await Task.Delay(TimeSpan.FromSeconds(2), AbortToken);
 
         // when - the writer acquires. The script must prune the expired entry before checking HLEN.
-        var result = await fixture.ReaderWriterLockStorage.TryAcquireWriteAsync(
-            resource,
-            writerId,
-            waitingId,
-            TimeSpan.FromMinutes(1),
-            cancellationToken: AbortToken
-        );
+        var result = await _AcquireWriteAsync(resource, _NewId());
 
         // then
         result.Should().BeTrue();
-        (await fixture.ReaderWriterLockStorage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
     public async Task should_reject_resource_names_with_braces()
     {
         // when
-        var act = () =>
-            fixture
-                .ReaderWriterLockStorage.TryAcquireReadAsync(
-                    "tenant:{bad}",
-                    Guid.NewGuid().ToString("N"),
-                    TimeSpan.FromMinutes(1),
-                    AbortToken
-                )
-                .AsTask();
+        var act = () => _AcquireReadAsync("tenant:{bad}", _NewId()).AsTask();
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
-    private string _NewResource()
-    {
-        return $"rw:{Faker.Random.AlphaNumeric(10)}";
-    }
+    private ValueTask<bool> _AcquireReadAsync(string resource, string readerId, TimeSpan? ttl = null) =>
+        _Storage.TryAcquireReadAsync(resource, readerId, ttl ?? TimeSpan.FromMinutes(1), AbortToken);
 
-    private static RedisKey _WriterKey(string resource)
-    {
-        return "{" + resource + "}:writer";
-    }
+    private ValueTask<bool> _AcquireWriteAsync(string resource, string writerId, TimeSpan? ttl = null) =>
+        _Storage.TryAcquireWriteAsync(
+            resource,
+            writerId,
+            DistributedLockCoreHelpers.GetWriterWaitingId(writerId),
+            ttl ?? TimeSpan.FromMinutes(1),
+            cancellationToken: AbortToken
+        );
 
-    private static RedisKey _ReaderKey(string resource)
-    {
-        return "{" + resource + "}:readers";
-    }
+    private static string _NewId() => Guid.NewGuid().ToString("N");
+
+    private string _NewResource() => $"rw:{Faker.Random.AlphaNumeric(10)}";
+
+    private static RedisKey _WriterKey(string resource) => "{" + resource + "}:writer";
+
+    private static RedisKey _ReaderKey(string resource) => "{" + resource + "}:readers";
 }

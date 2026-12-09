@@ -39,35 +39,21 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var provider = _Create();
         var declared = _Declaration("daily-us", [], _CanonicalHash(""));
         await provider.MigrateDefinedCronJobsAsync(_Owner, [declared], AbortToken);
-        var occurrences = new[] { JobStatus.Idle, JobStatus.Queued, JobStatus.InProgress, JobStatus.Succeeded }
-            .Select(
-                (status, index) =>
-                    new CronJobOccurrenceEntity<FakeCronJob>
-                    {
-                        Id = Guid.NewGuid(),
-                        CronJobId = declared.Id,
-                        ExecutionTime = _Now.UtcDateTime.AddMinutes(index),
-                        Status = status,
-                        Lease =
-                            status == JobStatus.InProgress
-                                ? TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5))
-                                : default,
-                        CreatedAt = _Now,
-                        UpdatedAt = _Now,
-                    }
-            )
-            .ToArray();
+        CronJobOccurrenceEntity<FakeCronJob>[] occurrences =
+        [
+            _Occurrence(declared.Id, JobStatus.Idle, 0),
+            _Occurrence(declared.Id, JobStatus.Queued, 1),
+            _Occurrence(declared.Id, JobStatus.InProgress, 2),
+            _Occurrence(declared.Id, JobStatus.Succeeded, 3),
+        ];
         await provider.InsertCronJobOccurrencesAsync(occurrences, AbortToken);
-        var edited = (await provider.GetCronJobByIdAsync(declared.Id, AbortToken))!;
-        edited.UpdatedAt = _Now.AddMinutes(-1);
-        (await provider.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
+        await _EditAsync(provider, declared.Id, x => x.UpdatedAt = _Now.AddMinutes(-1));
 
         await provider.MigrateDefinedCronJobsAsync(_Owner, [], AbortToken);
         await provider.MigrateDefinedCronJobsAsync(_Owner, [], AbortToken);
 
-        var retired = await provider.GetCronJobByIdAsync(declared.Id, AbortToken);
-        retired.Should().NotBeNull();
-        retired!.IsPaused.Should().BeTrue();
+        var retired = (await provider.GetCronJobByIdAsync(declared.Id, AbortToken))!;
+        retired.IsPaused.Should().BeTrue();
         retired.InitIdentifier.Should().Be($"headless.jobs.seed:{_Owner}:retired:decl:daily-us");
         retired.UpdatedAt.Should().Be(_Now);
         var kept = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == declared.Id, AbortToken);
@@ -81,31 +67,16 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var provider = _Create();
         var declared = _Declaration("daily-us", [], _CanonicalHash(""));
         await provider.MigrateDefinedCronJobsAsync(_Owner, [declared], AbortToken);
-        var occurrenceId = Guid.NewGuid();
-        await provider.InsertCronJobOccurrencesAsync(
-            [
-                new CronJobOccurrenceEntity<FakeCronJob>
-                {
-                    Id = occurrenceId,
-                    CronJobId = declared.Id,
-                    ExecutionTime = _Now.UtcDateTime,
-                    Status = JobStatus.InProgress,
-                    Lease = TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5)),
-                    CreatedAt = _Now,
-                    UpdatedAt = _Now,
-                },
-            ],
-            AbortToken
-        );
+        var running = _Occurrence(declared.Id, JobStatus.InProgress);
+        await provider.InsertCronJobOccurrencesAsync([running], AbortToken);
         await provider.MigrateDefinedCronJobsAsync(_Owner, [], AbortToken);
         var completed = new JobExecutionState
         {
-            JobId = occurrenceId,
+            JobId = running.Id,
             FunctionName = declared.Function,
             ClaimOwner = "node-a@incarnation",
             ClaimGeneration = 1,
-        };
-        completed.SetProperty(x => x.Status, JobStatus.Succeeded);
+        }.SetProperty(x => x.Status, JobStatus.Succeeded);
         (await provider.UpdateCronJobOccurrenceAsync(completed, AbortToken))
             .Should()
             .Be(1, "retirement must keep the occurrence writable by its running worker");
@@ -122,22 +93,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var provider = _Create();
         var declared = _Declaration("daily-us", [], _CanonicalHash(""));
         await provider.MigrateDefinedCronJobsAsync(_Owner, [declared], AbortToken);
-        await provider.InsertCronJobOccurrencesAsync(
-            [
-                new CronJobOccurrenceEntity<FakeCronJob>
-                {
-                    Id = Guid.NewGuid(),
-                    CronJobId = declared.Id,
-                    ExecutionTime = _Now.UtcDateTime,
-                    Status = JobStatus.InProgress,
-                    Lease = TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5)),
-                    CreatedAt = _Now,
-                    UpdatedAt = _Now,
-                },
-            ],
-            AbortToken
-        );
-        // Removing the declaration while its run is in progress retires the row.
+        await provider.InsertCronJobOccurrencesAsync([_Occurrence(declared.Id, JobStatus.InProgress)], AbortToken);
         await provider.MigrateDefinedCronJobsAsync(_Owner, [], AbortToken);
         var retired = (await provider.GetCronJobByIdAsync(declared.Id, AbortToken))!;
         retired.InitIdentifier.Should().Be($"headless.jobs.seed:{_Owner}:retired:decl:daily-us");
@@ -161,25 +117,14 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var provider = _Create();
         await _SeedAsync(provider, _Owner, [_Function, "seed.kept"]);
         var removed = (await provider.GetCronJobsAsync(x => x.Function == _Function, AbortToken)).Single();
-        await provider.InsertCronJobOccurrencesAsync(
-            [
-                new CronJobOccurrenceEntity<FakeCronJob>
-                {
-                    Id = Guid.NewGuid(),
-                    CronJobId = removed.Id,
-                    ExecutionTime = _Now.UtcDateTime.AddMinutes(5),
-                    Status = JobStatus.Idle,
-                    CreatedAt = _Now,
-                    UpdatedAt = _Now,
-                },
-            ],
-            AbortToken
-        );
+        await provider.InsertCronJobOccurrencesAsync([_Occurrence(removed.Id, JobStatus.Idle, 5)], AbortToken);
 
         await _SeedAsync(provider, _Owner, ["seed.kept"]);
 
-        var rows = await provider.GetCronJobsAsync(predicate: null, AbortToken);
-        rows.Select(x => x.Function).Should().Equal("seed.kept");
+        (await provider.GetCronJobsAsync(predicate: null, AbortToken))
+            .Select(x => x.Function)
+            .Should()
+            .Equal("seed.kept");
         (await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == removed.Id, AbortToken)).Should().BeEmpty();
     }
 
@@ -192,23 +137,18 @@ public sealed class InMemorySeedReconcileTests : TestBase
 
         await _SeedAsync(provider, _Owner, []);
 
-        var rows = await provider.GetCronJobsAsync(predicate: null, AbortToken);
-        rows.Should().ContainSingle().Which.Function.Should().Be(_Function);
+        (await provider.GetCronJobsAsync(predicate: null, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Function.Should()
+            .Be(_Function);
     }
 
     [Fact]
     public async Task should_leave_a_runtime_row_of_an_attributed_function_unchanged()
     {
         var provider = _Create();
-        var runtime = new FakeCronJob
-        {
-            Id = Guid.NewGuid(),
-            Function = _Function,
-            Expression = _RuntimeExpression,
-            CreatedAt = _Now,
-            UpdatedAt = _Now,
-            Request = [],
-        };
+        var runtime = _RuntimeRow();
         await provider.InsertCronJobsAsync([runtime], AbortToken);
 
         await _SeedAsync(provider, _Owner, [_Function]);
@@ -226,26 +166,8 @@ public sealed class InMemorySeedReconcileTests : TestBase
     public async Task should_refuse_a_row_at_a_declared_id_without_the_seed_marker_and_write_nothing()
     {
         var provider = _Create();
-        var declaredId = CronSeedDefinition
-            .ForCronFunction(
-                _Owner,
-                _Function,
-                _SeededExpression,
-                MissedRunPolicy.Coalesce,
-                JobsRecoveryDefaults.MissedRunGraceSeconds,
-                CronOverlapPolicy.Allow
-            )
-            .Id;
-        var occupant = new FakeCronJob
-        {
-            Id = declaredId,
-            Function = _Function,
-            Expression = _RuntimeExpression,
-            CreatedAt = _Now,
-            UpdatedAt = _Now,
-            Request = [],
-        };
-        await provider.InsertCronJobsAsync([occupant], AbortToken);
+        var declaredId = _CronSeed(_Owner, _Function).Id;
+        await provider.InsertCronJobsAsync([_RuntimeRow(declaredId)], AbortToken);
         await _SeedAsync(provider, _Owner, ["seed.removed"]);
 
         var act = () => _SeedAsync(provider, _Owner, [_Function]);
@@ -343,17 +265,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
             )
         ).Single();
         await store.InsertCronJobOccurrencesAsync(
-            [
-                new CronJobOccurrenceEntity<CronJobEntity>
-                {
-                    Id = Guid.NewGuid(),
-                    CronJobId = removed.Id,
-                    ExecutionTime = _Now.UtcDateTime.AddMinutes(5),
-                    Status = JobStatus.Idle,
-                    CreatedAt = _Now,
-                    UpdatedAt = _Now,
-                },
-            ],
+            [_Occurrence<CronJobEntity>(removed.Id, JobStatus.Idle, 5)],
             AbortToken
         );
         await using var second = _CreateHost(
@@ -519,61 +431,41 @@ public sealed class InMemorySeedReconcileTests : TestBase
             .BeEmpty("the attribute cron is not written either when one declaration cannot be built");
     }
 
-    [Fact]
-    public async Task should_fail_startup_validation_when_a_declared_job_type_is_not_registered()
-    {
-        await using var host = _CreateHost(options => options.SeedRecurringJob<UnregisteredJob>("orphan", _DailyCron));
-
-        var act = async () => await _ValidateStartupAsync(host);
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'orphan'*");
-    }
-
     [Theory]
-    [InlineData("0 0 * * *", "invalid")]
-    [InlineData("not a cron", "invalid")]
-    [InlineData("%Jobs:Missing:Cron%", "Jobs:Missing:Cron")]
-    public async Task should_fail_startup_validation_when_a_declared_cron_cannot_fire(string cron, string reason)
-    {
-        await using var host = _CreateHost(options => options.SeedRecurringJob("daily-eu", new ReportArgs("eu"), cron));
-
-        var act = async () => await _ValidateStartupAsync(host);
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'daily-eu'*{reason}*");
-    }
-
-    [Fact]
-    public async Task should_fail_startup_validation_when_a_declaration_has_negative_retries()
-    {
-        await using var host = _CreateHost(options =>
-            options.SeedRecurringJob(
-                "daily-eu",
-                new ReportArgs("eu"),
-                _DailyCron,
-                new RecurringJobOptions { Retries = -1 }
-            )
-        );
-
-        var act = async () => await _ValidateStartupAsync(host);
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'daily-eu' has invalid options*");
-    }
-
-    [Fact]
-    public async Task should_fail_startup_validation_when_a_declared_time_zone_is_unknown()
+    [InlineData("0 0 * * *", null, null, false, "*'daily-eu'*invalid*")]
+    [InlineData("not a cron", null, null, false, "*'daily-eu'*invalid*")]
+    [InlineData("%Jobs:Missing:Cron%", null, null, false, "*'daily-eu'*Jobs:Missing:Cron*")]
+    [InlineData(_DailyCron, -1, null, false, "*'daily-eu' has invalid options*")]
+    [InlineData(_DailyCron, null, "Nowhere/Atlantis", false, "*'daily-eu'*Nowhere/Atlantis*")]
+    [InlineData(_DailyCron, null, null, true, "*'orphan'*")]
+    public async Task should_fail_startup_validation_when_a_declaration_is_invalid(
+        string cron,
+        int? retries,
+        string? timeZoneId,
+        bool unregisteredJob,
+        string expectedMessage
+    )
     {
         await using var host = _CreateHost(options =>
-            options.SeedRecurringJob(
-                "daily-eu",
-                new ReportArgs("eu"),
-                _DailyCron,
-                new RecurringJobOptions { TimeZoneId = "Nowhere/Atlantis" }
-            )
-        );
+        {
+            if (unregisteredJob)
+            {
+                options.SeedRecurringJob<UnregisteredJob>("orphan", cron);
+            }
+            else
+            {
+                options.SeedRecurringJob(
+                    "daily-eu",
+                    new ReportArgs("eu"),
+                    cron,
+                    new RecurringJobOptions { Retries = retries, TimeZoneId = timeZoneId }
+                );
+            }
+        });
 
         var act = async () => await _ValidateStartupAsync(host);
 
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'daily-eu'*Nowhere/Atlantis*");
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage(expectedMessage);
     }
 
     [Theory]
@@ -608,26 +500,33 @@ public sealed class InMemorySeedReconcileTests : TestBase
         await _RunSeedAsync(host);
         var id = await _DeclarationIdAsync(store, "daily-us");
         await store.PauseCronJobAsync(id, _Now, AbortToken);
-        var edited = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        edited.Expression = _RuntimeExpression;
-        edited.Retries = 7;
-        edited.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
-        (await store.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
-        var revisionBefore = edited.ScheduleRevision;
+        var edited = await _EditAsync(
+            store,
+            id,
+            x =>
+            {
+                x.Expression = _RuntimeExpression;
+                x.Retries = 7;
+                x.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
+            }
+        );
 
         await _RunSeedAsync(host);
 
         var reseeded = (await store.GetCronJobByIdAsync(id, AbortToken))!;
         reseeded.Expression.Should().Be(_DailyCron, "code wins on the expression");
-        reseeded.ScheduleRevision.Should().Be(revisionBefore + 1);
+        reseeded.ScheduleRevision.Should().Be(edited.ScheduleRevision + 1);
         reseeded.Retries.Should().Be(7, "retries are written only when the definition is created");
         reseeded.RetryIntervals.Should().Equal(5, 5, 5, 5, 5, 5, 5);
         reseeded.IsPaused.Should().BeTrue("the seed never writes pause state");
         _Region(reseeded).Should().Be("us");
     }
 
-    [Fact]
-    public async Task should_restore_a_declaration_zone_an_operator_changed()
+    [Theory]
+    [InlineData("zone")]
+    [InlineData("function")]
+    [InlineData("corrupt-payload")]
+    public async Task should_restore_drifted_declaration_fields_and_bump_schedule_revision(string drift)
     {
         await using var host = _CreateHost(options =>
             options.SeedRecurringJob(
@@ -640,42 +539,38 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var store = _Store(host);
         await _RunSeedAsync(host);
         var id = await _DeclarationIdAsync(store, "daily-us");
-        var edited = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        edited.TimeZoneId = "Europe/Berlin";
-        (await store.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
-        var revisionBefore = edited.ScheduleRevision;
-
-        await _RunSeedAsync(host);
-
-        var reseeded = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        reseeded.TimeZoneId.Should().Be("America/New_York", "code wins on the zone");
-        reseeded.Expression.Should().Be(_DailyCron);
-        reseeded.ScheduleRevision.Should().Be(revisionBefore + 1);
-    }
-
-    [Fact]
-    public async Task should_restore_the_declared_job_and_arguments_when_an_operator_repointed_the_row()
-    {
-        await using var host = _CreateHost(options =>
-            options.SeedRecurringJob("daily-us", new ReportArgs("us"), _DailyCron)
+        var declaredVersion = (await store.GetCronJobByIdAsync(id, AbortToken))!.ContractVersion;
+        var edited = await _EditAsync(
+            store,
+            id,
+            x =>
+            {
+                switch (drift)
+                {
+                    case "zone":
+                        x.TimeZoneId = "Europe/Berlin";
+                        break;
+                    case "function":
+                        x.Function = _NightlyFunction;
+                        break;
+                    case "corrupt-payload":
+                        x.Request = [0x7b, 0xff, 0x00];
+                        break;
+                    default:
+                        throw new InvalidOperationException(drift);
+                }
+            }
         );
-        var store = _Store(host);
-        await _RunSeedAsync(host);
-        var id = await _DeclarationIdAsync(store, "daily-us");
-        var declared = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        var declaredVersion = declared.ContractVersion;
-        var edited = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        edited.Function = _NightlyFunction;
-        (await store.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
-        var revisionBefore = edited.ScheduleRevision;
 
         await _RunSeedAsync(host);
 
         var reseeded = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        reseeded.Function.Should().Be(_ReportFunction, "code wins on the job a declaration names");
+        reseeded.TimeZoneId.Should().Be("America/New_York");
+        reseeded.Expression.Should().Be(_DailyCron);
+        reseeded.Function.Should().Be(_ReportFunction);
         reseeded.ContractVersion.Should().Be(declaredVersion);
-        _Region(reseeded).Should().Be("us", "the declared arguments come back with the declared job");
-        reseeded.ScheduleRevision.Should().Be(revisionBefore + 1);
+        _Region(reseeded).Should().Be("us");
+        reseeded.ScheduleRevision.Should().Be(edited.ScheduleRevision + 1);
     }
 
     [Fact]
@@ -685,8 +580,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         var store = _Store(host);
         await _RunSeedAsync(host);
         var seeded = (await store.GetCronJobsAsync(x => x.Function == _NightlyFunction, AbortToken)).Single();
-        seeded.Function = _ReportFunction;
-        (await store.UpdateCronJobsAsync([seeded], AbortToken)).Should().Be(1);
+        await _EditAsync(store, seeded.Id, x => x.Function = _ReportFunction);
 
         await _RunSeedAsync(host);
 
@@ -768,26 +662,6 @@ public sealed class InMemorySeedReconcileTests : TestBase
     }
 
     [Fact]
-    public async Task should_overwrite_a_stored_payload_that_is_not_json_without_failing_the_seed()
-    {
-        await using var host = _CreateHost(options =>
-            options.SeedRecurringJob("daily-us", new ReportArgs("us"), _DailyCron)
-        );
-        var store = _Store(host);
-        await _RunSeedAsync(host);
-        var id = await _DeclarationIdAsync(store, "daily-us");
-        var corrupted = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        corrupted.Request = [0x7b, 0xff, 0x00];
-        (await store.UpdateCronJobsAsync([corrupted], AbortToken)).Should().Be(1);
-
-        await _RunSeedAsync(host);
-
-        var restored = (await store.GetCronJobByIdAsync(id, AbortToken))!;
-        _Region(restored).Should().Be("us");
-        restored.ScheduleRevision.Should().Be(corrupted.ScheduleRevision + 1);
-    }
-
-    [Fact]
     public async Task should_leave_the_payload_and_version_of_an_attribute_cron_row_unchanged()
     {
         await using var host = _CreateHost(_ => { });
@@ -799,10 +673,15 @@ public sealed class InMemorySeedReconcileTests : TestBase
                 AbortToken
             )
         ).Single();
-        var edited = (await store.GetCronJobByIdAsync(row.Id, AbortToken))!;
-        edited.Request = [.. "{\"edited\":true}"u8];
-        edited.ContractVersion = "9";
-        (await store.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
+        var edited = await _EditAsync(
+            store,
+            row.Id,
+            x =>
+            {
+                x.Request = [.. "{\"edited\":true}"u8];
+                x.ContractVersion = "9";
+            }
+        );
 
         await _RunSeedAsync(host);
 
@@ -861,9 +740,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         byte[] request = [.. "{\"region\":\"eu\"}"u8];
         var declared = _Declaration("daily-eu", request, _CanonicalHash("{\"region\":\"eu\"}"));
         await provider.MigrateDefinedCronJobsAsync(_Owner, [declared], AbortToken);
-        var edited = (await provider.GetCronJobByIdAsync(declared.Id, AbortToken))!;
-        edited.Expression = _RuntimeExpression;
-        (await provider.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
+        await _EditAsync(provider, declared.Id, x => x.Expression = _RuntimeExpression);
         var beforeSeed = (await provider.GetCronJobByIdAsync(declared.Id, AbortToken))!;
         using var start = new Barrier(16);
 
@@ -1049,29 +926,76 @@ public sealed class InMemorySeedReconcileTests : TestBase
         }
     }
 
+    private static async Task<TCronJob> _EditAsync<TTimeJob, TCronJob>(
+        IJobPersistenceProvider<TTimeJob, TCronJob> store,
+        Guid id,
+        Action<TCronJob> mutate
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+        where TCronJob : CronJobEntity, new()
+    {
+        var row = (await store.GetCronJobByIdAsync(id, AbortToken))!;
+        mutate(row);
+        (await store.UpdateCronJobsAsync([row], AbortToken)).Should().Be(1);
+
+        return row;
+    }
+
+    private static CronJobOccurrenceEntity<TCronJob> _Occurrence<TCronJob>(
+        Guid cronJobId,
+        JobStatus status,
+        int minuteOffset = 0
+    )
+        where TCronJob : CronJobEntity, new() =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cronJobId,
+            ExecutionTime = _Now.UtcDateTime.AddMinutes(minuteOffset),
+            Status = status,
+            Lease =
+                status == JobStatus.InProgress ? TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5)) : default,
+            CreatedAt = _Now,
+            UpdatedAt = _Now,
+        };
+
+    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
+        Guid cronJobId,
+        JobStatus status,
+        int minuteOffset = 0
+    ) => _Occurrence<FakeCronJob>(cronJobId, status, minuteOffset);
+
+    private static FakeCronJob _RuntimeRow(Guid? id = null) =>
+        new()
+        {
+            Id = id ?? Guid.NewGuid(),
+            Function = _Function,
+            Expression = _RuntimeExpression,
+            CreatedAt = _Now,
+            UpdatedAt = _Now,
+            Request = [],
+        };
+
+    private static CronSeedDefinition _CronSeed(string owner, string function) =>
+        CronSeedDefinition.ForCronFunction(
+            owner,
+            function,
+            _SeededExpression,
+            MissedRunPolicy.Coalesce,
+            JobsRecoveryDefaults.MissedRunGraceSeconds,
+            CronOverlapPolicy.Allow
+        );
+
     private static Task _SeedAsync(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
         string owner,
         string[] functions
-    )
-    {
-        return provider.MigrateDefinedCronJobsAsync(
+    ) =>
+        provider.MigrateDefinedCronJobsAsync(
             owner,
-            [
-                .. functions.Select(function =>
-                    CronSeedDefinition.ForCronFunction(
-                        owner,
-                        function,
-                        _SeededExpression,
-                        MissedRunPolicy.Coalesce,
-                        JobsRecoveryDefaults.MissedRunGraceSeconds,
-                        CronOverlapPolicy.Allow
-                    )
-                ),
-            ],
+            [.. functions.Select(function => _CronSeed(owner, function))],
             AbortToken
         );
-    }
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
     {

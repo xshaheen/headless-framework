@@ -11,10 +11,10 @@ public sealed class ConsumerRateLimitersTests : TestBase
     // A window this long never ends during a test, so a delivery over the limit can only wait or be cancelled.
     private static readonly TimeSpan _Hour = TimeSpan.FromHours(1);
 
-    // The tests that watch a window renew use a short one. The limiter renews on the real clock, so a check that the
-    // limit still holds only means something while the first window lasts: a runner that stalls past it has renewed
-    // the window, and the check is skipped rather than failed.
-    private static readonly TimeSpan _Second = TimeSpan.FromSeconds(1);
+    // The tests that watch a window renew use a short one (200ms). The limiter renews on the real clock, so a check
+    // that the limit still holds only means something while the first window lasts: a runner that stalls past it has
+    // renewed the window, and the check is skipped rather than failed.
+    private static readonly TimeSpan _Window = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan _WindowMargin = TimeSpan.FromMilliseconds(50);
 
     [Fact]
@@ -37,7 +37,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(2, _Second));
+        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(2, _Window));
         var startedAt = TimeProvider.System.GetTimestamp();
 
         // when
@@ -164,7 +164,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Second));
+        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Window));
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
         var startedAt = TimeProvider.System.GetTimestamp();
@@ -228,7 +228,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
     {
         // given: the permit is spent, and a refused non-waiting call queues ahead of a later waiting delivery
         using var sut = new ConsumerRateLimiters();
-        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Second));
+        var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Window));
         var startedAt = TimeProvider.System.GetTimestamp();
         await sut.WaitAsync(consumer, AbortToken);
         var refused = !sut.TryAcquire(consumer);
@@ -288,7 +288,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
     // opens no earlier than this test's start mark. The limiter renews on a coarser timer clock than this stopwatch
     // reading, so the margin keeps a renewal a few milliseconds early from counting as inside the window.
     private static bool _InFirstWindow(long startedAt) =>
-        TimeProvider.System.GetElapsedTime(startedAt) < _Second - _WindowMargin;
+        TimeProvider.System.GetElapsedTime(startedAt) < _Window - _WindowMargin;
 
     private static ConsumerExecutorDescriptor _Consumer(
         string identity,

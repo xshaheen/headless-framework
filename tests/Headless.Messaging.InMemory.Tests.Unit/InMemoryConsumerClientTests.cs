@@ -81,17 +81,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         var message = _CreateTestMessage("msg-1", "test-messageName");
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(_client, cts.Token);
 
         // when
         _queue.SendBus(message);
@@ -141,18 +131,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-
-        _ = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(_client, cts.Token);
 
         // when
         _queue.SendBus(_CreateTestMessage("msg-1", "test-messageName"));
@@ -349,11 +328,23 @@ public sealed class InMemoryConsumerClientTests : TestBase
 
         var deliveries = 0;
         using var delivered = new SemaphoreSlim(0);
-        client.OnMessageCallback = async (_, sender) =>
+        var sentinelDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = async (message, sender) =>
         {
+            if (string.Equals(message.Id, "sentinel", StringComparison.Ordinal))
+            {
+                await client.CommitAsync(sender, AbortToken);
+                sentinelDelivered.TrySetResult();
+                return;
+            }
+
             if (Interlocked.Increment(ref deliveries) <= 2)
             {
                 await client.RejectAsync(sender, AbortToken);
+            }
+            else
+            {
+                await client.CommitAsync(sender, AbortToken);
             }
 
             delivered.Release();
@@ -368,9 +359,12 @@ public sealed class InMemoryConsumerClientTests : TestBase
         clock.Advance(TimeSpan.FromSeconds(1) + TimeSpan.FromMilliseconds(1));
         (await delivered.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
 
-        // then: the second delay is at least 1.5 seconds, so the same wait again is not enough
+        // then: the second delay is at least 1.5 seconds, so a FIFO sentinel arrives ahead of any third redelivery
         clock.Advance(TimeSpan.FromMilliseconds(1400));
-        (await delivered.WaitAsync(TimeSpan.FromMilliseconds(200), AbortToken)).Should().BeFalse();
+        _queue.SendBus(_CreateTestMessage("sentinel", "growth-messageName"));
+        await sentinelDelivered.Task.Bounded();
+        Volatile.Read(ref deliveries).Should().Be(2);
+
         clock.Advance(TimeSpan.FromMilliseconds(601));
         (await delivered.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
         await cts.CancelAsync();
@@ -385,6 +379,18 @@ public sealed class InMemoryConsumerClientTests : TestBase
         await using var client = new InMemoryConsumerClient(_queue, "slots-group", 1, redeliveryClock: clock);
         await client.SubscribeAsync(["slots-messageName"], AbortToken);
 
+        await using var canary = new InMemoryConsumerClient(_queue, "slots-canary", 1);
+        await canary.SubscribeAsync(["slots-messageName"], AbortToken);
+        var canarySawSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        canary.OnMessageCallback = async (message, sender) =>
+        {
+            await canary.CommitAsync(sender, AbortToken);
+            if (string.Equals(message.Id, "blocking-2", StringComparison.Ordinal))
+            {
+                canarySawSecond.TrySetResult();
+            }
+        };
+
         const int rejections = 3;
         var rejectCount = 0;
         using var rejectedOnce = new SemaphoreSlim(0);
@@ -393,7 +399,9 @@ public sealed class InMemoryConsumerClientTests : TestBase
         var running = 0;
         var maxRunning = 0;
         var blockingStarted = 0;
+        var blockingCompleted = 0;
         var firstBlockingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allBlockingDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = async (message, sender) =>
         {
             if (string.Equals(message.Id, "rejected", StringComparison.Ordinal))
@@ -422,10 +430,15 @@ public sealed class InMemoryConsumerClientTests : TestBase
             await blockingGate.Task.Bounded();
             Interlocked.Decrement(ref running);
             await client.CommitAsync(sender, AbortToken);
+            if (Interlocked.Increment(ref blockingCompleted) == 2)
+            {
+                allBlockingDone.TrySetResult();
+            }
         };
 
         using var cts = new CancellationTokenSource();
         _StartListening(client, cts.Token);
+        _StartListening(canary, cts.Token);
         _queue.SendBus(_CreateTestMessage("rejected", "slots-messageName"));
         for (var i = 0; i < rejections; i++)
         {
@@ -435,16 +448,16 @@ public sealed class InMemoryConsumerClientTests : TestBase
 
         await rejectedDone.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // when
+        // when: both messages hit the broker; the canary proves the second crossed dispatch while the first is held
         _queue.SendBus(_CreateTestMessage("blocking-1", "slots-messageName"));
         _queue.SendBus(_CreateTestMessage("blocking-2", "slots-messageName"));
-        await firstBlockingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        // The second handler would start right behind the first if a reject had leaked an extra slot.
-        await Task.Delay(100, AbortToken);
+        await firstBlockingStarted.Task.Bounded();
+        await canarySawSecond.Task.Bounded();
 
         // then: one handler at a time, as configured, however many times a delivery was rejected
         Volatile.Read(ref blockingStarted).Should().Be(1);
         blockingGate.SetResult();
+        await allBlockingDone.Task.Bounded();
         await cts.CancelAsync();
         Volatile.Read(ref maxRunning).Should().Be(1);
     }
@@ -903,17 +916,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await client.ListeningAsync(TimeSpan.FromSeconds(30), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(client, cts.Token);
 
         // when - send multiple messages
         for (var i = 0; i < messageCount; i++)
@@ -957,17 +960,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(client, cts.Token);
 
         // when - send messages in order
         queue.SendBus(_CreateTestMessage("1", "sequential-messageName"));
@@ -1011,17 +1004,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(_client, cts.Token);
 
         // when
         _queue.SendBus(_CreateTestMessage("msg-1", "test-messageName"));
@@ -1039,32 +1022,13 @@ public sealed class InMemoryConsumerClientTests : TestBase
     // -------------------------------------------------------------------------
 
     [Fact]
-    public async Task pause_async_is_idempotent_when_called_twice()
+    public async Task pause_and_resume_are_idempotent_when_repeated_or_not_paused()
     {
-        // when
-        await _client.PauseAsync(AbortToken);
-        await _client.PauseAsync(AbortToken);
-
-        // then — no exception
-    }
-
-    [Fact]
-    public async Task resume_async_is_noop_when_not_paused()
-    {
-        // when
+        // when — resuming before pausing, pausing twice, and resuming all succeed without throwing
         await _client.ResumeAsync(AbortToken);
-
-        // then — no exception
-    }
-
-    [Fact]
-    public async Task pause_async_then_resume_async_completes_full_cycle()
-    {
-        // when
+        await _client.PauseAsync(AbortToken);
         await _client.PauseAsync(AbortToken);
         await _client.ResumeAsync(AbortToken);
-
-        // then — no exception
     }
 
     [Fact]
@@ -1072,6 +1036,15 @@ public sealed class InMemoryConsumerClientTests : TestBase
     {
         // given
         await _client.SubscribeAsync(["test-messageName"], AbortToken);
+
+        await using var canary = new InMemoryConsumerClient(_queue, "pause-canary", 1);
+        await canary.SubscribeAsync(["test-messageName"], AbortToken);
+        var canaryReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        canary.OnMessageCallback = async (_, sender) =>
+        {
+            await canary.CommitAsync(sender, AbortToken);
+            canaryReceived.TrySetResult();
+        };
 
         var receivedCount = 0;
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1083,33 +1056,24 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(_client, cts.Token);
+        _StartListening(canary, cts.Token);
 
-        // when — pause then send
+        // when — pause then send; an unpaused canary on the same topic proves dispatch ran while the client stayed paused
         await _client.PauseAsync(AbortToken);
         _queue.SendBus(_CreateTestMessage("paused-msg", "test-messageName"));
-        await Task.Delay(200, AbortToken);
+        await canaryReceived.Task.Bounded();
 
         // then — message not delivered while paused
-        receivedCount.Should().Be(0);
+        Volatile.Read(ref receivedCount).Should().Be(0);
 
         // cleanup — resume, then wait for the resumed delivery deterministically
         await _client.ResumeAsync(AbortToken);
-        await received.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await received.Task.Bounded();
         await cts.CancelAsync();
 
         // message should now have been delivered after resume
-        receivedCount.Should().Be(1);
+        Volatile.Read(ref receivedCount).Should().Be(1);
     }
 
     // -------------------------------------------------------------------------
@@ -1144,17 +1108,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         };
 
         using var cts = new CancellationTokenSource();
-        var listenTask = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await _client.ListeningAsync(TimeSpan.FromMilliseconds(200), cts.Token);
-                }
-                catch (OperationCanceledException) { }
-            },
-            AbortToken
-        );
+        _StartListening(_client, cts.Token);
 
         _queue.SendBus(_CreateTestMessage("sentinel", "test-messageName"));
         await sentinelReceived.Task.Bounded();
@@ -1163,27 +1117,22 @@ public sealed class InMemoryConsumerClientTests : TestBase
         receivedIds.Should().Equal("sentinel");
     }
 
-    [Fact]
-    public async Task should_not_throw_when_draining_disposed_client()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_throw_when_draining_empty_or_disposed_client(bool disposeFirst)
     {
         // given
         var logger = Substitute.For<ILogger<MemoryQueue>>();
         var queue = new MemoryQueue(logger);
-        var client = new InMemoryConsumerClient(queue, "disposed-group", 1);
-        await client.DisposeAsync();
+        await using var client = new InMemoryConsumerClient(queue, "drain-edge-group", 1);
+        if (disposeFirst)
+        {
+            await client.DisposeAsync();
+        }
 
         // when & then
         var act = client.DrainPendingMessages;
-        act.Should().NotThrow();
-    }
-
-    [Fact]
-    public void should_not_throw_when_draining_empty_queue()
-    {
-        // given — client created but no messages enqueued
-        var act = () => _client.DrainPendingMessages();
-
-        // when & then
         act.Should().NotThrow();
     }
 

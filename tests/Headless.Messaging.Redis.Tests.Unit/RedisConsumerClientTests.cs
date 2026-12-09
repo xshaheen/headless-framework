@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Headless.Hosting;
 using Headless.Messaging;
@@ -28,14 +29,10 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_return_correct_broker_address()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+        await using var client = _CreateClient("test-group");
 
-        // when
         var address = client.BrokerAddress;
 
-        // then
         address.Name.Should().Be("redis");
         address.Endpoint.Should().Be("localhost:6379");
     }
@@ -43,168 +40,87 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_create_no_consumer_group_when_subscribing_to_the_deployed_topology()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("my-group", 1, _mockStreamManager, _options, logger);
+        await using var client = _CreateClient("my-group");
 
-        // when
         await client.SubscribeAsync(["messageName-1", "messageName-2"], AbortToken);
 
-        // then - resources provision creates the groups; the host only reads them
+        // resources provision creates the groups; the host only reads them
         await _mockStreamManager
             .DidNotReceiveWithAnyArgs()
             .CreateStreamWithConsumerGroupAsync(default!, default!, AbortToken);
     }
 
-    [Fact]
-    public async Task should_create_its_consumer_groups_when_subscribing_with_a_topology_of_its_own()
+    [Theory]
+    [InlineData(MessageLane.Queue, "my-group", "headless:messaging:queue:")]
+    [InlineData(MessageLane.Bus, "billing", "headless:messaging:bus:")]
+    public async Task should_create_lane_qualified_consumer_groups_when_provisioning_topology(
+        MessageLane lane,
+        string group,
+        string expectedPrefix
+    )
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = _CreateProvisioningClient("my-group", logger);
+        await using var client = _CreateClient(group, lane: lane, provisionsTopology: true);
 
-        var messageNames = new[] { "messageName-1", "messageName-2" };
+        await client.SubscribeAsync(["messageName-1", "messageName-2"], AbortToken);
 
-        // when
-        await client.SubscribeAsync(messageNames, AbortToken);
-
-        // then
         await _mockStreamManager
             .Received(1)
-            .CreateStreamWithConsumerGroupAsync(
-                "headless:messaging:queue:messageName-1",
-                "my-group",
-                Arg.Any<CancellationToken>()
-            );
+            .CreateStreamWithConsumerGroupAsync($"{expectedPrefix}messageName-1", group, AbortToken);
         await _mockStreamManager
             .Received(1)
-            .CreateStreamWithConsumerGroupAsync(
-                "headless:messaging:queue:messageName-2",
-                "my-group",
-                Arg.Any<CancellationToken>()
-            );
+            .CreateStreamWithConsumerGroupAsync($"{expectedPrefix}messageName-2", group, AbortToken);
     }
 
     [Fact]
     public async Task should_be_ready_once_the_first_group_read_reaches_the_server()
     {
         // given a pending read that fails once, then reaches the server
-        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsPendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(callInfo => _ReadsAfterOneFailure(callInfo.ArgAt<Action<Exception?>?>(4), firstRead, release));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
+        var firstRead = _Signal();
+        var release = _Signal();
+        _StubGroupReads(pending: onRead => _ReadsAfterOneFailure(onRead, firstRead, release));
+        await using var client = await _SubscribeClientAsync();
+
+        // when & then - a failed read proves nothing about the group; the first one that reaches it does
+        await _ListenDuringAsync(
+            client,
+            async () =>
+            {
+                await firstRead.Task.Bounded();
+                var readyBeforeSuccess = client.WaitUntilReadyAsync(AbortToken).AsTask();
+                readyBeforeSuccess.IsCompleted.Should().BeFalse();
+                release.TrySetResult();
+                await readyBeforeSuccess.Bounded();
+            }
         );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-
-        // when
-        using var listening = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listen = client.ListeningAsync(TimeSpan.FromMilliseconds(10), listening.Token).AsTask();
-        await firstRead.Task.Bounded();
-        var readyBeforeSuccess = client.WaitUntilReadyAsync(AbortToken).AsTask();
-
-        // then - a failed read proves nothing about the group; the first one that reaches it does
-        readyBeforeSuccess.IsCompleted.Should().BeFalse();
-        release.TrySetResult();
-        await readyBeforeSuccess.Bounded();
-
-        await listening.CancelAsync();
-        await listen;
     }
 
     [Fact]
     public async Task should_fail_readiness_naming_resources_provision_when_the_consumer_group_is_missing()
     {
-        // given a deployment that never provisioned the group
         var missing = new ResourceProvisioningException("Run 'resources provision'");
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsPendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_FaultingReads(missing));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
-        );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        _StubGroupReads(pending: _ => _FaultingReads(missing));
+        await using var client = await _SubscribeClientAsync();
 
-        // when
         var listen = () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).Bounded();
         var ready = () => client.WaitUntilReadyAsync(AbortToken).AsTask().Bounded();
 
-        // then
         await listen.Should().ThrowExactlyAsync<ResourceProvisioningException>();
         (await ready.Should().ThrowExactlyAsync<ResourceProvisioningException>()).Which.Should().BeSameAs(missing);
     }
 
-    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsAfterOneFailure(
-        Action<Exception?>? onRead,
-        TaskCompletionSource firstRead,
-        TaskCompletionSource release
-    )
-    {
-        onRead?.Invoke(new RedisException("No connection is available"));
-        firstRead.TrySetResult();
-        yield return [];
-
-        await release.Task;
-        onRead?.Invoke(null);
-    }
-
-    private RedisConsumerClient _CreateProvisioningClient(
-        string subscriptionName,
-        ILogger<RedisConsumerClient> logger,
-        MessageLane lane = MessageLane.Queue
-    ) => new(subscriptionName, 1, _mockStreamManager, _options, logger, lane, provisionsTopology: true);
-
     [Fact]
     public async Task should_start_every_instance_reads_at_stream_tails_without_creating_a_consumer_group()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
         var tails = new[]
         {
             new StreamPosition("headless:messaging:bus:orders.created", "5-0"),
             new StreamPosition("headless:messaging:bus:orders.cancelled", StreamPosition.Beginning),
         };
-        _mockStreamManager
-            .GetStreamTailPositionsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
-            .Returns(tails);
-        await using var client = _CreateEveryInstanceClient(logger);
+        _StubEveryInstanceReads(stream: "", tails: tails);
+        await using var client = await _SubscribeEveryInstanceAsync(topics: ["orders.created", "orders.cancelled"]);
 
-        // when
-        await client.SubscribeAsync(["orders.created", "orders.cancelled"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
-        await cts.CancelAsync();
-        await listening;
+        await _ListenDuringAsync(client);
 
-        // then
         await _mockStreamManager
             .Received(1)
             .GetStreamTailPositionsAsync(
@@ -235,42 +151,28 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_hand_every_instance_delivery_to_the_core_and_never_acknowledge_it()
     {
-        // given
         const string stream = "headless:messaging:bus:orders.created";
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        _mockStreamManager
-            .GetStreamTailPositionsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
-            .Returns([new StreamPosition(stream, StreamPosition.Beginning)]);
-        _mockStreamManager
-            .PollStreamsFromAsync(
-                Arg.Any<StreamPosition[]>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Batches(new RedisStreamMessages(stream, [_ValidEntry("1-0")])));
-        await using var client = _CreateEveryInstanceClient(logger);
-        var delivered = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.AttachCallbacks(
-            (_, sender) =>
+        _StubEveryInstanceReads(stream, message: new RedisStreamMessages(stream, [_ValidEntry("1-0")]));
+        var delivered = _Signal<object?>();
+        await using var client = await _SubscribeEveryInstanceAsync(
+            onMessage: (_, s) =>
             {
-                delivered.TrySetResult(sender);
+                delivered.TrySetResult(s);
                 return Task.CompletedTask;
-            },
-            onLog: null
+            }
         );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
 
-        // when
-        var sender = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await client.CommitAsync(sender, AbortToken);
-        await client.RejectAsync(sender, AbortToken);
-        await cts.CancelAsync();
-        await listening;
+        var sender = await _ListenAndWaitAsync(
+            client,
+            async () =>
+            {
+                var delivery = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+                await client.CommitAsync(delivery, AbortToken);
+                await client.RejectAsync(delivery, AbortToken);
+                return delivery;
+            }
+        );
 
-        // then
         sender.Should().Be(new RedisEveryInstanceDelivery(stream, "1-0"));
         await _mockStreamManager.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
     }
@@ -278,9 +180,7 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_stamp_stream_key_as_transport_address_when_wire_header_spoofs_it()
     {
-        // given
         const string stream = "headless:messaging:bus:orders.created";
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
         var spoofedEntry = new StreamEntry(
             "1-0",
             [
@@ -291,37 +191,21 @@ public sealed class RedisConsumerClientTests : TestBase
                 new NameValueEntry("body", "payload"u8.ToArray()),
             ]
         );
-        _mockStreamManager
-            .GetStreamTailPositionsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
-            .Returns([new StreamPosition(stream, StreamPosition.Beginning)]);
-        _mockStreamManager
-            .PollStreamsFromAsync(
-                Arg.Any<StreamPosition[]>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Batches(new RedisStreamMessages(stream, [spoofedEntry])));
-        await using var client = _CreateEveryInstanceClient(logger);
-        var delivered = new TaskCompletionSource<TransportMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.AttachCallbacks(
-            (message, _) =>
+        _StubEveryInstanceReads(stream, message: new RedisStreamMessages(stream, [spoofedEntry]));
+        var delivered = _Signal<TransportMessage>();
+        await using var client = await _SubscribeEveryInstanceAsync(
+            onMessage: (m, _) =>
             {
-                delivered.TrySetResult(message);
+                delivered.TrySetResult(m);
                 return Task.CompletedTask;
-            },
-            onLog: null
+            }
         );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
 
-        // when
-        var message = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await cts.CancelAsync();
-        await listening;
+        var message = await _ListenAndWaitAsync(
+            client,
+            () => delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)
+        );
 
-        // then
         message.Headers[Headers.TransportAddress].Should().Be(stream);
     }
 
@@ -336,116 +220,42 @@ public sealed class RedisConsumerClientTests : TestBase
         // given a read, then a failed read, then a successful one after the gap (EveryInstanceStreamMaxAge is 5 minutes)
         const string stream = "headless:messaging:bus:orders.created";
         var timeProvider = new FakeTimeProvider();
-        _mockStreamManager
-            .GetStreamTailPositionsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
-            .Returns([new StreamPosition(stream, StreamPosition.Beginning)]);
-        _mockStreamManager
-            .PollStreamsFromAsync(
-                Arg.Any<StreamPosition[]>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(callInfo =>
+        _StubEveryInstanceReads(
+            stream,
+            reads: onRead =>
                 _ReadsAfterGap(
-                    callInfo.ArgAt<Action<Exception?>?>(2),
+                    onRead,
                     timeProvider,
                     TimeSpan.FromMinutes(gapMinutes),
                     new RedisStreamMessages(stream, [_ValidEntry("2-0")])
                 )
-            );
-        await using var client = new RedisConsumerClient(
-            "billing.cache",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>(),
-            MessageLane.Bus,
-            timeProvider,
-            ConsumerSubscriptionKind.EveryInstance
         );
-        var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.AttachCallbacks(
-            (_, _) =>
+        var events = new ConcurrentQueue<string>();
+        var delivered = _Signal();
+        await using var client = await _SubscribeEveryInstanceAsync(
+            onMessage: (_, _) =>
             {
                 events.Enqueue("delivered");
                 delivered.TrySetResult();
                 return Task.CompletedTask;
             },
-            onLog: null
+            timeProvider: timeProvider
         );
         client.AttachReestablishedCallback(_ =>
         {
             events.Enqueue("reestablished");
             return Task.CompletedTask;
         });
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
-        // when
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
-        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await cts.CancelAsync();
-        await listening;
+        await _ListenDuringAsync(client, () => delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken));
 
-        // then
         events.Should().Equal(expectSignal ? ["reestablished", "delivered"] : ["delivered"]);
-    }
-
-    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsAfterGap(
-        Action<Exception?>? onRead,
-        FakeTimeProvider timeProvider,
-        TimeSpan gap,
-        RedisStreamMessages afterGap
-    )
-    {
-        onRead?.Invoke(null);
-        yield return [];
-
-        onRead?.Invoke(new RedisException("No connection is available"));
-        yield return [];
-
-        timeProvider.Advance(gap);
-        onRead?.Invoke(null);
-        yield return [afterGap];
-
-        await Task.CompletedTask;
-    }
-
-    private RedisConsumerClient _CreateEveryInstanceClient(ILogger<RedisConsumerClient> logger) =>
-        new(
-            "billing.cache",
-            1,
-            _mockStreamManager,
-            _options,
-            logger,
-            MessageLane.Bus,
-            kind: ConsumerSubscriptionKind.EveryInstance
-        );
-
-    private static StreamEntry _ValidEntry(string id) =>
-        new(
-            id,
-            [
-                new NameValueEntry(
-                    "headers",
-                    $$"""{"{{Headers.MessageId}}":"{{Guid.NewGuid():N}}","{{Headers.MessageName}}":"orders.created"}"""
-                ),
-                new NameValueEntry("body", "payload"u8.ToArray()),
-            ]
-        );
-
-    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _Batches(params RedisStreamMessages[] batch)
-    {
-        yield return batch;
     }
 
     [Fact]
     public async Task should_propagate_exact_token_when_subscribing()
     {
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = _CreateProvisioningClient("my-group", logger);
+        await using var client = _CreateClient("my-group", provisionsTopology: true);
         using var cts = new CancellationTokenSource();
 
         await client.SubscribeAsync(["orders"], cts.Token);
@@ -456,97 +266,47 @@ public sealed class RedisConsumerClientTests : TestBase
     }
 
     [Fact]
-    public async Task should_lane_qualify_bus_streams()
-    {
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = _CreateProvisioningClient("billing", logger, MessageLane.Bus);
-
-        await client.SubscribeAsync(["orders"], AbortToken);
-
-        await _mockStreamManager
-            .Received(1)
-            .CreateStreamWithConsumerGroupAsync("headless:messaging:bus:orders", "billing", AbortToken);
-    }
-
-    [Fact]
     public async Task should_throw_when_subscribing_to_null_topics()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+        await using var client = _CreateClient("test-group");
 
-        // when & then
-        var action = async () => await client.SubscribeAsync(null!);
+        var action = async () => await client.SubscribeAsync(null!, AbortToken);
         await action.Should().ThrowAsync<ArgumentNullException>();
     }
 
     [Fact]
     public async Task should_acknowledge_message_on_commit()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
-
+        await using var client = _CreateClient("test-group");
         var sender = ("test-stream", "test-group", "1234567-0");
 
-        // when
         await client.CommitAsync(sender, AbortToken);
 
-        // then
         await _mockStreamManager
             .Received(1)
             .Ack("test-stream", "test-group", "1234567-0", Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task should_complete_reject_without_error()
+    public async Task should_complete_reject_and_leave_entries_pending_for_the_claim_pass()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
-
-        // when & then - reject should complete without error
-        var action = async () => await client.RejectAsync(null);
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public async Task should_leave_rejected_entry_pending_for_the_claim_pass()
-    {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+        await using var client = _CreateClient("test-group");
         var sender = new RedisConsumerDelivery("test-stream", "test-group", "1234567-0");
 
-        // when
+        await client.RejectAsync(null, AbortToken);
         await client.RejectAsync(sender, AbortToken);
-
-        // then
-        _mockStreamManager.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_release_a_delayed_reject_at_once_because_the_claim_pass_already_waits()
-    {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
-        var sender = new RedisConsumerDelivery("test-stream", "test-group", "1234567-0");
-
-        // when
         await client
             .RejectAsync(sender, TimeSpan.FromMinutes(5), AbortToken)
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then: the entry stays pending for PendingClaimMinIdleTime
+        // rejected entries stay pending for PendingClaimMinIdleTime; delayed reject releases immediately
         _mockStreamManager.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_read_under_the_leased_name_and_claim_after_the_configured_min_idle_time()
     {
-        // given
         var options = Options.Create(
             new RedisMessagingOptions
             {
@@ -556,24 +316,11 @@ public sealed class RedisConsumerClientTests : TestBase
         );
         var lease = await _Names(new InMemoryConsumerNameLeases())
             .AcquireAsync(MessageLane.Queue, "orders", AbortToken);
-        _SetupGroupReads();
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>(),
-            consumerName: lease
-        );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _StubGroupReads();
+        await using var client = await _SubscribeClientAsync(options: options, consumerName: lease);
 
-        // when
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
-        await cts.CancelAsync();
-        await listening;
+        await _ListenDuringAsync(client);
 
-        // then
         _mockStreamManager
             .Received(1)
             .PollStreamsPendingMessagesAsync(
@@ -610,23 +357,15 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_release_the_consumer_name_once_shut_down()
     {
-        // given
         var names = _Names(new InMemoryConsumerNameLeases());
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>(),
+        await using var client = _CreateClient(
             consumerName: await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken)
         );
 
-        // when
         await using var whileLive = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
         await client.ShutdownAsync(TimeSpan.FromSeconds(1), AbortToken);
         await using var afterShutdown = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
 
-        // then
         whileLive.Name.Should().Be("orders:host-a:1");
         afterShutdown.Name.Should().Be("orders:host-a:0");
     }
@@ -634,50 +373,23 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_stop_reading_and_fail_listening_when_another_client_takes_its_name()
     {
-        // given: both group reads keep polling until listening stops them
         var leases = new InMemoryConsumerNameLeases();
         var time = new FakeTimeProvider();
-        var staleStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var newStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(staleStopped, AbortToken));
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(newStopped, AbortToken));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>(),
+        var staleStopped = _Signal();
+        var newStopped = _Signal();
+        _StubGroupReads(
+            stale: _ => _ReadsUntilCancelled(staleStopped, AbortToken),
+            latest: _ => _ReadsUntilCancelled(newStopped, AbortToken)
+        );
+        await using var client = await _SubscribeClientAsync(
             consumerName: await _Names(leases, time).AcquireAsync(MessageLane.Queue, "orders", AbortToken)
         );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
         var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask();
 
-        // when: the lease expired during an outage and another process took the name
+        // the lease expired during an outage and another process took the name
         leases.GiveToAnotherClient("headless:messaging:consumers:queue:orders:host-a:0");
         time.Advance(RedisConsumerNames.RenewEvery);
 
-        // then: listening fails, so the consumer register rebuilds the client under a free name
         await FluentActions
             .Awaiting(() => listening.Bounded())
             .Should()
@@ -687,47 +399,28 @@ public sealed class RedisConsumerClientTests : TestBase
         await newStopped.Task.Bounded();
     }
 
-    private RedisConsumerNames _Names(InMemoryConsumerNameLeases leases, TimeProvider? time = null) =>
-        new("host-a", "", leases.Attach(_mockStreamManager), Logger, time);
-
     [Fact]
     public async Task should_drain_an_in_flight_handler_before_shutdown_completes()
     {
-        // given
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerStarted = _Signal();
+        var releaseHandler = _Signal();
         var handlerFinished = false;
-        _SetupGroupReads(new RedisStreamMessages("headless:messaging:queue:orders.created", [_ValidEntry("1-0")]));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
-        );
-        client.AttachCallbacks(
-            async (_, _) =>
+        _StubGroupReads(pendingMessage: _QueueBatch());
+        await using var client = await _SubscribeClientAsync(
+            onMessage: async (_, _) =>
             {
                 handlerStarted.TrySetResult();
                 await releaseHandler.Task.Bounded();
                 handlerFinished = true;
-            },
-            onLog: null
+            }
         );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
-        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await cts.CancelAsync();
-        await listening;
+        await _ListenDuringAsync(client, () => handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken));
 
-        // when
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
         var completedBeforeRelease = shutdown.IsCompleted;
         releaseHandler.SetResult();
         await shutdown.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then
         completedBeforeRelease.Should().BeFalse();
         handlerFinished.Should().BeTrue();
     }
@@ -735,50 +428,24 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_stop_the_read_loop_before_disposing_when_shutdown_begins_without_cancellation()
     {
-        // given
-        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var completeRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readEntered = _Signal();
+        var completeRead = _Signal();
         var handled = false;
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(
-                _DelayedMessages(
-                    readEntered,
-                    completeRead.Task,
-                    new RedisStreamMessages("headless:messaging:queue:orders.created", [_ValidEntry("1-0")])
-                )
-            );
+        _StubGroupReads(latest: _ => _DelayedMessages(readEntered, completeRead.Task, _QueueBatch()));
         var logger = new CapturingLogger<RedisConsumerClient>();
         var timeProvider = new DrainWatchingTimeProvider();
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            logger,
-            timeProvider: timeProvider
-        );
-        client.AttachCallbacks(
-            (_, _) =>
+        await using var client = await _SubscribeClientAsync(
+            onMessage: (_, _) =>
             {
                 handled = true;
                 return Task.CompletedTask;
             },
-            onLog: null
+            logger: logger,
+            timeProvider: timeProvider
         );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
         var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask();
         await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // when
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
 
         // A shutdown that waits for the read loop arms the drain's timeout timer and then stays pending; one that does
@@ -788,7 +455,6 @@ public sealed class RedisConsumerClientTests : TestBase
         await shutdown.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // then
         completedBeforeRead.Should().BeFalse("shutdown waits for the read loop before it disposes the semaphore");
         handled.Should().BeFalse("an entry read after shutdown began stays pending for the claim");
         logger.Entries.Should().NotContain(log => log.EventId == 3007, "the loop never touches a disposed semaphore");
@@ -797,36 +463,27 @@ public sealed class RedisConsumerClientTests : TestBase
     [Fact]
     public async Task should_bound_shutdown_when_a_handler_never_finishes()
     {
-        // given
-        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var neverReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads(new RedisStreamMessages("headless:messaging:queue:orders.created", [_ValidEntry("1-0")]));
+        var handlerStarted = _Signal();
+        var neverReleased = _Signal();
+        _StubGroupReads(pendingMessage: _QueueBatch());
         var logger = new CapturingLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("orders", 1, _mockStreamManager, _options, logger);
-        client.AttachCallbacks(
-            async (_, _) =>
+        await using var client = await _SubscribeClientAsync(
+            onMessage: async (_, _) =>
             {
                 handlerStarted.TrySetResult();
                 await neverReleased.Task.Bounded();
             },
-            onLog: null
+            logger: logger
         );
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token);
-        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await cts.CancelAsync();
-        await listening;
+        await _ListenDuringAsync(client, () => handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken));
 
         try
         {
-            // when
             await client
                 .ShutdownAsync(TimeSpan.FromMilliseconds(100), AbortToken)
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            // then
             logger.Entries.Should().Contain(log => log.EventId == 3008);
         }
         finally
@@ -835,299 +492,120 @@ public sealed class RedisConsumerClientTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task should_end_listening_with_the_fault_when_the_new_message_read_faults_while_the_stale_read_polls()
+    [Theory]
+    [InlineData("latest")]
+    [InlineData("stale")]
+    [InlineData("every-instance")]
+    public async Task should_end_listening_with_the_fault_and_stop_sibling_reads_when_a_read_loop_faults(string loop)
     {
-        // given: a group subscription whose stale-pending read keeps polling while its new-message read faults
-        var staleStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(staleStopped, AbortToken));
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_FaultingReads(new InvalidOperationException("new-message read failed")));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
-        );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        var siblingStopped = _Signal();
+        var fault = new InvalidOperationException($"{loop} read failed");
 
-        // when
+        if (string.Equals(loop, "latest", StringComparison.Ordinal))
+        {
+            _StubGroupReads(
+                stale: _ => _ReadsUntilCancelled(siblingStopped, AbortToken),
+                latest: _ => _FaultingReads(fault)
+            );
+        }
+        else if (string.Equals(loop, "stale", StringComparison.Ordinal))
+        {
+            _StubGroupReads(
+                stale: _ => _FaultingReads(fault),
+                latest: _ => _ReadsUntilCancelled(siblingStopped, AbortToken)
+            );
+        }
+        else
+        {
+            _StubEveryInstanceReads("headless:messaging:bus:orders.created", reads: _ => _FaultingReads(fault));
+        }
+
+        var isEveryInstance = string.Equals(loop, "every-instance", StringComparison.Ordinal);
+        await using var client = isEveryInstance ? await _SubscribeEveryInstanceAsync() : await _SubscribeClientAsync();
+
         var act = () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).Bounded();
 
-        // then: listening ends with the read's fault, so the consumer register marks the subscription failed, and the
-        // stale-pending read stops instead of claiming entries for a subscription about to be rebuilt
-        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("new-message read failed");
-        await staleStopped.Task.Bounded();
-    }
-
-    [Fact]
-    public async Task should_end_listening_with_the_fault_when_the_stale_pending_read_faults()
-    {
-        // given
-        var newStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_FaultingReads(new InvalidOperationException("stale-pending read failed")));
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(newStopped, AbortToken));
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
-        );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-
-        // when
-        var act = () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).Bounded();
-
-        // then
-        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("stale-pending read failed");
-        await newStopped.Task.Bounded();
-    }
-
-    [Fact]
-    public async Task should_end_listening_with_the_fault_when_the_every_instance_read_faults()
-    {
-        // given
-        _mockStreamManager
-            .GetStreamTailPositionsAsync(Arg.Any<string[]>(), Arg.Any<CancellationToken>())
-            .Returns([new StreamPosition("headless:messaging:bus:orders.created", StreamPosition.Beginning)]);
-        _mockStreamManager
-            .PollStreamsFromAsync(
-                Arg.Any<StreamPosition[]>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_FaultingReads(new InvalidOperationException("every-instance read failed")));
-        await using var client = _CreateEveryInstanceClient(LoggerFactory.CreateLogger<RedisConsumerClient>());
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-
-        // when
-        var act = () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).Bounded();
-
-        // then
-        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("every-instance read failed");
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage(fault.Message);
+        if (!isEveryInstance)
+        {
+            await siblingStopped.Task.Bounded();
+        }
     }
 
     [Fact]
     public async Task should_stop_listening_when_the_reads_end_without_being_cancelled()
     {
-        // given: reads that end on their own, as a read that meets an entry it cannot handle does
-        _SetupGroupReads();
-        await using var client = new RedisConsumerClient(
-            "orders",
-            1,
-            _mockStreamManager,
-            _options,
-            LoggerFactory.CreateLogger<RedisConsumerClient>()
-        );
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
+        _StubGroupReads();
+        await using var client = await _SubscribeClientAsync();
 
-        // when
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask();
+        await client.ListeningAsync(TimeSpan.FromMilliseconds(10), AbortToken).AsTask().Bounded();
 
-        // then: listening returns while its token is not cancelled, which the consumer register reads as a failure
-        await listening.Bounded();
+        // listening returns while its token is not cancelled, which the consumer register reads as a failure
         AbortToken.IsCancellationRequested.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_stop_both_reads_and_report_no_fault_when_listening_is_cancelled()
     {
-        // given
-        var staleStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var newStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _SetupGroupReads();
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(staleStopped, AbortToken));
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ReadsUntilCancelled(newStopped, AbortToken));
+        var staleStopped = _Signal();
+        var newStopped = _Signal();
+        _StubGroupReads(
+            stale: _ => _ReadsUntilCancelled(staleStopped, AbortToken),
+            latest: _ => _ReadsUntilCancelled(newStopped, AbortToken)
+        );
         var logger = new CapturingLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("orders", 1, _mockStreamManager, _options, logger);
-        client.AttachCallbacks((_, _) => Task.CompletedTask, onLog: null);
-        await client.SubscribeAsync(["orders.created"], AbortToken);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listening = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        await using var client = await _SubscribeClientAsync(logger: logger);
 
-        // when
-        await cts.CancelAsync();
-        await listening.Bounded();
+        await _ListenDuringAsync(client);
 
-        // then
         await staleStopped.Task.Bounded();
         await newStopped.Task.Bounded();
         logger.Entries.Should().NotContain(log => log.Exception != null);
     }
 
-    private void _SetupGroupReads(RedisStreamMessages? pending = null)
-    {
-        _mockStreamManager
-            .PollStreamsPendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages(pending));
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
-    }
-
     [Fact]
     public async Task should_sanitize_malformed_entry_across_diagnostic_surfaces()
     {
-        // given
         const string secret = "sentinel-secret-value";
         var entry = new StreamEntry(
             "1234567-0",
             [new NameValueEntry("headers", $"{{\"secret\":\"{secret}"), new NameValueEntry("body", secret)]
         );
-        var stream = new RedisStreamMessages("test-stream", [entry]);
-        _mockStreamManager
-            .PollStreamsPendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages(stream));
-        _mockStreamManager
-            .PollStreamsStalePendingMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_Messages());
+        _StubGroupReads(pendingMessage: new RedisStreamMessages("test-stream", [entry]));
 
-        var consumeError = new TaskCompletionSource<RedisMessagingOptions.ConsumeErrorContext>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var transportLog = new TaskCompletionSource<LogMessageEventArgs>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var consumeError = _Signal<RedisMessagingOptions.ConsumeErrorContext>();
+        var transportLog = _Signal<LogMessageEventArgs>();
         var options = Options.Create(
             new RedisMessagingOptions
             {
                 Configuration = ConfigurationOptions.Parse("localhost:6379"),
-                OnConsumeError = context =>
+                OnConsumeError = ctx =>
                 {
-                    consumeError.TrySetResult(context);
+                    consumeError.TrySetResult(ctx);
                     return Task.CompletedTask;
                 },
             }
         );
         var logger = new CapturingLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 0, _mockStreamManager, options, logger);
-        client.OnLogCallback = args => transportLog.TrySetResult(args);
-        await client.SubscribeAsync(["test-stream"], AbortToken);
-        using var listeningCancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var client = await _SubscribeClientAsync(
+            topics: ["test-stream"],
+            onLog: args => transportLog.TrySetResult(args),
+            subscriptionName: "test-group",
+            concurrency: 0,
+            options: options,
+            logger: logger
+        );
 
-        // when
-        var listening = client.ListeningAsync(TimeSpan.Zero, listeningCancellation.Token).AsTask();
-        var context = await consumeError.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        var logArgs = await transportLog.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        await listeningCancellation.CancelAsync();
-        await listening;
+        var (context, logArgs) = await _ListenAndWaitAsync(
+            client,
+            async () =>
+                (
+                    await consumeError.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken),
+                    await transportLog.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)
+                ),
+            TimeSpan.Zero
+        );
 
-        // then
         context.Entry.Should().NotBeNull();
         context.Entry.Value.Id.Should().Be(entry.Id);
         context.Entry.Value.Values.Should().BeEmpty();
@@ -1147,68 +625,280 @@ public sealed class RedisConsumerClientTests : TestBase
     // PauseAsync / ResumeAsync
     // -------------------------------------------------------------------------
 
-    [Fact]
-    public async Task pause_async_is_idempotent_when_called_twice()
+    [Theory]
+    [InlineData("PP")]
+    [InlineData("R")]
+    [InlineData("PR")]
+    public async Task pause_and_resume_transitions_complete_without_error(string steps)
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+        await using var client = _CreateClient("test-group");
 
-        // when
-        await client.PauseAsync(AbortToken);
-        await client.PauseAsync(AbortToken);
-
-        // then — no exception
+        foreach (var step in steps)
+        {
+            await (step is 'P' ? client.PauseAsync(AbortToken) : client.ResumeAsync(AbortToken));
+        }
     }
 
     [Fact]
-    public async Task resume_async_is_noop_when_not_paused()
+    public async Task should_report_failed_reads_as_broker_unreachable_and_the_recovery_once_as_reachable()
     {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+        // given a read loop that cannot reach Redis twice, then reads it on every later poll
+        var allReadsConsumed = _Signal();
+        _StubGroupReads(latest: onRead =>
+            _ReadsWithOutcomes(
+                onRead,
+                allReadsConsumed,
+                new RedisException("No connection is available"),
+                new RedisException("No connection is available"),
+                null,
+                null
+            )
+        );
+        var reports = new ConcurrentQueue<MqLogType>();
+        await using var client = await _SubscribeClientAsync(
+            topics: ["orders"],
+            onLog: log => reports.Enqueue(log.LogType),
+            subscriptionName: "test-group"
+        );
 
-        // when
-        await client.ResumeAsync(AbortToken);
+        // The reads run in order, so every outcome, the repeated success included, has been reported or not by the
+        // time the loop asks for the batch after the last one.
+        await _ListenDuringAsync(client, () => allReadsConsumed.Task.Bounded(), TimeSpan.FromSeconds(1));
 
-        // then — no exception
+        // the later successful read is not reported again
+        reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
     }
 
-    [Fact]
-    public async Task pause_async_then_resume_async_completes_full_cycle()
-    {
-        // given
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
 
-        // when
-        await client.PauseAsync(AbortToken);
-        await client.ResumeAsync(AbortToken);
+    private RedisConsumerClient _CreateClient(
+        string subscriptionName = "orders",
+        byte concurrency = 1,
+        IOptions<RedisMessagingOptions>? options = null,
+        ILogger<RedisConsumerClient>? logger = null,
+        MessageLane lane = MessageLane.Queue,
+        TimeProvider? timeProvider = null,
+        ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing,
+        RedisConsumerNameLease? consumerName = null,
+        bool provisionsTopology = false
+    ) =>
+        new(
+            subscriptionName,
+            concurrency,
+            _mockStreamManager,
+            options ?? _options,
+            logger ?? LoggerFactory.CreateLogger<RedisConsumerClient>(),
+            lane,
+            timeProvider,
+            kind,
+            consumerName,
+            provisionsTopology: provisionsTopology
+        );
 
-        // then — no exception
-    }
-
-    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _Messages(
-        RedisStreamMessages? stream = null
+    private async Task<RedisConsumerClient> _SubscribeClientAsync(
+        string[]? topics = null,
+        Func<TransportMessage, object?, Task>? onMessage = null,
+        Action<LogMessageEventArgs>? onLog = null,
+        string subscriptionName = "orders",
+        byte concurrency = 1,
+        IOptions<RedisMessagingOptions>? options = null,
+        ILogger<RedisConsumerClient>? logger = null,
+        MessageLane lane = MessageLane.Queue,
+        TimeProvider? timeProvider = null,
+        ConsumerSubscriptionKind kind = ConsumerSubscriptionKind.Competing,
+        RedisConsumerNameLease? consumerName = null
     )
     {
-        if (stream is { } value)
+        var client = _CreateClient(
+            subscriptionName,
+            concurrency,
+            options,
+            logger,
+            lane,
+            timeProvider,
+            kind,
+            consumerName
+        );
+        try
         {
-            yield return [value];
+            client.AttachCallbacks(onMessage ?? ((_, _) => Task.CompletedTask), onLog);
+            await client.SubscribeAsync(topics ?? ["orders.created"], AbortToken);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync();
+            throw;
+        }
+    }
+
+    private Task<RedisConsumerClient> _SubscribeEveryInstanceAsync(
+        string[]? topics = null,
+        Func<TransportMessage, object?, Task>? onMessage = null,
+        TimeProvider? timeProvider = null
+    ) =>
+        _SubscribeClientAsync(
+            topics: topics,
+            onMessage: onMessage,
+            subscriptionName: "billing.cache",
+            lane: MessageLane.Bus,
+            timeProvider: timeProvider,
+            kind: ConsumerSubscriptionKind.EveryInstance
+        );
+
+    private RedisConsumerNames _Names(InMemoryConsumerNameLeases leases, TimeProvider? time = null) =>
+        new("host-a", "", leases.Attach(_mockStreamManager), Logger, time);
+
+    private void _StubGroupReads(
+        RedisStreamMessages? pendingMessage = null,
+        Func<Action<Exception?>?, IAsyncEnumerable<IEnumerable<RedisStreamMessages>>>? pending = null,
+        Func<Action<Exception?>?, IAsyncEnumerable<IEnumerable<RedisStreamMessages>>>? stale = null,
+        Func<Action<Exception?>?, IAsyncEnumerable<IEnumerable<RedisStreamMessages>>>? latest = null
+    )
+    {
+        _mockStreamManager
+            .PollStreamsPendingMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+                pending?.Invoke(call.ArgAt<Action<Exception?>?>(4))
+                ?? (pendingMessage is { } msg ? _Messages(msg) : _Messages())
+            );
+        _mockStreamManager
+            .PollStreamsStalePendingMessagesAsync(default!, default!, default!, default, default, default, AbortToken)
+            .ReturnsForAnyArgs(call => stale?.Invoke(call.ArgAt<Action<Exception?>?>(5)) ?? _Messages());
+        _mockStreamManager
+            .PollStreamsLatestMessagesAsync(default!, default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(call => latest?.Invoke(call.ArgAt<Action<Exception?>?>(4)) ?? _Messages());
+    }
+
+    private void _StubEveryInstanceReads(
+        string stream,
+        RedisStreamMessages? message = null,
+        Func<Action<Exception?>?, IAsyncEnumerable<IEnumerable<RedisStreamMessages>>>? reads = null,
+        StreamPosition[]? tails = null
+    )
+    {
+        _mockStreamManager
+            .GetStreamTailPositionsAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(tails ?? [new StreamPosition(stream, StreamPosition.Beginning)]);
+
+        if (reads is not null || message is not null)
+        {
+            _mockStreamManager
+                .PollStreamsFromAsync(default!, default, default, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                    reads is not null ? reads(call.ArgAt<Action<Exception?>?>(2)) : _Messages(message!.Value)
+                );
+        }
+    }
+
+    private static Task _ListenDuringAsync(
+        RedisConsumerClient client,
+        Func<Task>? action = null,
+        TimeSpan? timeout = null
+    ) =>
+        _ListenAndWaitAsync(
+            client,
+            async () =>
+            {
+                if (action is not null)
+                {
+                    await action();
+                }
+
+                return true;
+            },
+            timeout
+        );
+
+    private static async Task<T> _ListenAndWaitAsync<T>(
+        RedisConsumerClient client,
+        Func<Task<T>> action,
+        TimeSpan? timeout = null
+    )
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listening = client.ListeningAsync(timeout ?? TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        try
+        {
+            return await action();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await listening.Bounded();
+        }
+    }
+
+    private static TaskCompletionSource _Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static TaskCompletionSource<T> _Signal<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static RedisStreamMessages _QueueBatch(string id = "1-0") =>
+        new("headless:messaging:queue:orders.created", [_ValidEntry(id)]);
+
+    private static StreamEntry _ValidEntry(string id) =>
+        new(
+            id,
+            [
+                new NameValueEntry(
+                    "headers",
+                    $$"""{"{{Headers.MessageId}}":"{{Guid.NewGuid():N}}","{{Headers.MessageName}}":"orders.created"}"""
+                ),
+                new NameValueEntry("body", "payload"u8.ToArray()),
+            ]
+        );
+
+    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _Messages(
+        params RedisStreamMessages[] batch
+    )
+    {
+        if (batch.Length > 0)
+        {
+            yield return batch;
         }
 
         await Task.CompletedTask;
     }
 
-    // A read that keeps polling, with nothing to hand out, until listening stops it.
+    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsAfterOneFailure(
+        Action<Exception?>? onRead,
+        TaskCompletionSource firstRead,
+        TaskCompletionSource release
+    )
+    {
+        onRead?.Invoke(new RedisException("No connection is available"));
+        firstRead.TrySetResult();
+        yield return [];
+        await release.Task;
+        onRead?.Invoke(null);
+    }
+
+    private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsAfterGap(
+        Action<Exception?>? onRead,
+        FakeTimeProvider timeProvider,
+        TimeSpan gap,
+        RedisStreamMessages afterGap
+    )
+    {
+        onRead?.Invoke(null);
+        yield return [];
+        onRead?.Invoke(new RedisException("No connection is available"));
+        yield return [];
+        timeProvider.Advance(gap);
+        onRead?.Invoke(null);
+        yield return [afterGap];
+        await Task.CompletedTask;
+    }
+
     private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsUntilCancelled(
         TaskCompletionSource stopped,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
         yield return [];
-
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = _Signal();
         await using (cancellationToken.Register(() => cancelled.TrySetResult()))
         {
             await cancelled.Task;
@@ -1218,17 +908,13 @@ public sealed class RedisConsumerClientTests : TestBase
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    // A read that ends with a fault the stream manager did not retry, after one empty batch.
     private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _FaultingReads(Exception fault)
     {
         yield return [];
-
         await Task.CompletedTask;
-
         throw fault;
     }
 
-    // A read that returns its entries as shutdown cancels it: Redis had already answered the XREADGROUP.
     private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _DelayedMessages(
         TaskCompletionSource readEntered,
         Task completeRead,
@@ -1237,81 +923,7 @@ public sealed class RedisConsumerClientTests : TestBase
     {
         readEntered.TrySetResult();
         await completeRead;
-
         yield return [stream];
-    }
-
-    private sealed class CapturingLogger<T> : ILogger<T>
-    {
-        public List<LogEntry> Entries { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            Entries.Add(new LogEntry(eventId.Id, formatter(state, exception), exception));
-        }
-    }
-
-    [Fact]
-    public async Task should_report_failed_reads_as_broker_unreachable_and_the_recovery_once_as_reachable()
-    {
-        // given a read loop that cannot reach Redis twice, then reads it on every later poll
-        _SetupGroupReads();
-        var allReadsConsumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _mockStreamManager
-            .PollStreamsLatestMessagesAsync(
-                Arg.Any<string[]>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<Action<Exception?>?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(callInfo =>
-                _ReadsWithOutcomes(
-                    callInfo.ArgAt<Action<Exception?>?>(4),
-                    allReadsConsumed,
-                    new RedisException("No connection is available"),
-                    new RedisException("No connection is available"),
-                    null,
-                    null
-                )
-            );
-        var logger = LoggerFactory.CreateLogger<RedisConsumerClient>();
-        await using var client = new RedisConsumerClient("test-group", 1, _mockStreamManager, _options, logger);
-        var reports = new System.Collections.Concurrent.ConcurrentQueue<MqLogType>();
-        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Enqueue(log.LogType));
-        await client.SubscribeAsync(["orders"], AbortToken);
-
-        // when
-        using var listening = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var listen = client.ListeningAsync(TimeSpan.FromSeconds(1), listening.Token).AsTask();
-
-        // The reads run in order, so every outcome, the repeated success included, has been reported or not by the
-        // time the loop asks for the batch after the last one.
-        await allReadsConsumed.Task.Bounded();
-
-        await listening.CancelAsync();
-        await listen;
-
-        // then the later successful read is not reported again
-        reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
     }
 
     private static async IAsyncEnumerable<IEnumerable<RedisStreamMessages>> _ReadsWithOutcomes(
@@ -1327,14 +939,31 @@ public sealed class RedisConsumerClientTests : TestBase
         }
 
         allConsumed.TrySetResult();
-
         await Task.CompletedTask;
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<LogEntry> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => Entries.Add(new LogEntry(eventId.Id, formatter(state, exception), exception));
     }
 
     // Reports the timer a drain arms for its timeout, which only happens while it waits on a handler or read loop.
     private sealed class DrainWatchingTimeProvider : FakeTimeProvider
     {
-        private readonly TaskCompletionSource _drainWaiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _drainWaiting = _Signal();
 
         public Task DrainWaiting => _drainWaiting.Task;
 

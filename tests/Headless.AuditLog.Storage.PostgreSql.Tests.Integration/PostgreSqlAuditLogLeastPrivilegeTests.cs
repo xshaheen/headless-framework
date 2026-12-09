@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.AuditLog;
-using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,53 +20,57 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     private const string _Table = "audit_log_entries";
     private const string _App = PostgreSqlAuditLogRolesFixture.App;
     private static readonly DateTimeOffset _Expired = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _Now = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
-    [Fact]
-    public async Task should_refuse_a_delete_by_a_login_that_sets_the_purge_setting_when_the_owner_holds_the_purge()
+    [Theory]
+    [InlineData(AuditLogPurgeAuthority.Owner, false)]
+    [InlineData(AuditLogPurgeAuthority.SessionSetting, true)]
+    public async Task should_gate_session_setting_deletes_by_purge_authority(
+        AuditLogPurgeAuthority authority,
+        bool allowed
+    )
     {
         // given
-        using var owner = await _ProvisionAsync(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner);
-        await _SaveAsync(owner, _Expired, "expired");
+        using var owner = await _ProvisionAsync(o => o.PurgeAuthority = authority);
+        await PostgreSqlTestDatabase.SaveAsync(owner, _Expired, "expired", AbortToken);
 
-        // when - what the retention itself runs under the session-setting authority
-        var act = () => _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
-
-        // then
-        (await act.Should().ThrowAsync<PostgresException>())
-            .Which.SqlState.Should()
-            .Be(PostgresErrorCodes.InsufficientPrivilege);
-        (await _ActionsAsync()).Should().Equal("expired");
+        // when / then
+        if (allowed)
+        {
+            await _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
+            (await _ActionsAsync()).Should().BeEmpty();
+        }
+        else
+        {
+            var act = () => _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
+            (await act.Should().ThrowAsync<PostgresException>())
+                .Which.SqlState.Should()
+                .Be(PostgresErrorCodes.InsufficientPrivilege);
+            (await _ActionsAsync()).Should().Equal("expired");
+        }
     }
 
     [Fact]
-    public async Task should_still_let_any_login_purge_with_the_setting_under_the_default_authority()
+    public async Task should_purge_through_the_owners_function_only_when_granted_execute()
     {
-        // given - the behavior before the owner authority existed stays the default
-        using var owner = await _ProvisionAsync(_ => { });
-        await _SaveAsync(owner, _Expired, "expired");
-
-        // when
-        await _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
-
-        // then
-        (await _ActionsAsync())
-            .Should()
-            .BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_purge_through_the_owners_function_as_a_login_granted_execute()
-    {
-        // given
-        using var owner = await _ProvisionAsync(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner);
-        await _SaveAsync(owner, _Expired, "expired.first");
-        await _SaveAsync(owner, _Expired.AddMinutes(1), "expired.second");
-        await _SaveAsync(owner, DateTimeOffset.UtcNow, "recent");
-        await _GrantExecuteAsync("audit_log_entries_purge");
-        using var app = _BuildAppHost(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner);
+        // given — function is closed to PUBLIC until granted
+        var clock = new FakeTimeProvider(_Now);
+        using var owner = await _ProvisionAsync(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner, clock);
+        await PostgreSqlTestDatabase.SaveAsync(owner, _Expired, "expired.first", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(owner, _Expired.AddMinutes(1), "expired.second", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(owner, _Now, "recent", AbortToken);
+        using var app = _BuildAppHost(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner, clock);
         var retention = app.Services.GetRequiredService<IAuditLogRetention<object>>();
 
-        // when
+        // when — before EXECUTE grant, purge is refused and rows stay intact
+        var withoutExecute = () => retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
+        (await withoutExecute.Should().ThrowAsync<PostgresException>())
+            .Which.SqlState.Should()
+            .Be(PostgresErrorCodes.InsufficientPrivilege);
+        (await _ActionsAsync()).Should().Equal("expired.first", "expired.second", "recent");
+
+        // when — after EXECUTE grant, purge works oldest-first up to limit while session-setting delete stays refused
+        await _GrantExecuteAsync("audit_log_entries_purge");
         var first = await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 1, AbortToken);
         var second = await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
         var deleteAfterwards = () => _ExecuteAsAppAsync(_SetPurgeSettingAndDelete);
@@ -80,41 +83,20 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     }
 
     [Fact]
-    public async Task should_refuse_the_purge_function_to_a_login_without_execute()
-    {
-        // given - the function is closed to PUBLIC, and nothing was granted
-        using var owner = await _ProvisionAsync(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner);
-        await _SaveAsync(owner, _Expired, "expired");
-        using var app = _BuildAppHost(o => o.PurgeAuthority = AuditLogPurgeAuthority.Owner);
-        var retention = app.Services.GetRequiredService<IAuditLogRetention<object>>();
-
-        // when
-        var act = () => retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken);
-
-        // then
-        (await act.Should().ThrowAsync<PostgresException>())
-            .Which.SqlState.Should()
-            .Be(PostgresErrorCodes.InsufficientPrivilege);
-        (await _ActionsAsync()).Should().Equal("expired");
-    }
-
-    [Fact]
     public async Task should_refuse_a_purge_inside_the_minimum_retention_whatever_the_caller_asks()
     {
-        // given
-        using var owner = await _ProvisionAsync(o =>
+        // given — the owner function checks pg_catalog.now(), so the recent row is anchored to server wall-clock time
+        static void Configure(AuditLogStorageOptions o)
         {
             o.PurgeAuthority = AuditLogPurgeAuthority.Owner;
             o.MinimumRetention = TimeSpan.FromDays(30);
-        });
-        await _SaveAsync(owner, DateTimeOffset.UtcNow.AddDays(-10), "ten.days.old");
-        await _SaveAsync(owner, _Expired, "expired");
+        }
+
+        using var owner = await _ProvisionAsync(Configure);
+        await PostgreSqlTestDatabase.SaveAsync(owner, DateTimeOffset.UtcNow.AddDays(-10), "ten.days.old", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(owner, _Expired, "expired", AbortToken);
         await _GrantExecuteAsync("audit_log_entries_purge");
-        using var app = _BuildAppHost(o =>
-        {
-            o.PurgeAuthority = AuditLogPurgeAuthority.Owner;
-            o.MinimumRetention = TimeSpan.FromDays(30);
-        });
+        using var app = _BuildAppHost(Configure);
         var retention = app.Services.GetRequiredService<IAuditLogRetention<object>>();
 
         // when
@@ -135,7 +117,7 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
         // given - a release that provisioned the append-only trigger under the default authority
         using (var before = await _ProvisionAsync(_ => { }))
         {
-            await _SaveAsync(before, _Expired, "expired");
+            await PostgreSqlTestDatabase.SaveAsync(before, _Expired, "expired", AbortToken);
         }
 
         // when - the next release moves the purge to the owner
@@ -154,9 +136,15 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     public async Task should_create_partitions_for_a_login_without_ddl_rights_only_through_the_function()
     {
         // given
+        static void Configure(AuditLogStorageOptions options)
+        {
+            options.Partitioning = AuditLogPartitioning.Monthly;
+            options.PartitionMonthsAhead = 0;
+        }
+
         var clock = new FakeTimeProvider(new DateTimeOffset(2031, 5, 10, 0, 0, 0, TimeSpan.Zero));
-        using var owner = await _ProvisionAsync(_MonthlyWithNoMonthsAhead, clock);
-        using var app = _BuildAppHost(_MonthlyWithNoMonthsAhead, clock);
+        using var owner = await _ProvisionAsync(Configure, clock);
+        using var app = _BuildAppHost(Configure, clock);
         var partitions = app.Services.GetRequiredService<IAuditLogPartitions<object>>();
         clock.SetUtcNow(new DateTimeOffset(2031, 9, 1, 0, 0, 0, TimeSpan.Zero));
 
@@ -176,7 +164,7 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
         // then - the partition belongs to the owner, and the application login can write to it
         created.Should().Be(1);
         (await _OwnerOfAsync("audit_log_entries_2031_09")).Should().Be(PostgreSqlAuditLogRolesFixture.Owner);
-        await _SaveAsync(app, clock.GetUtcNow(), "september");
+        await PostgreSqlTestDatabase.SaveAsync(app, clock.GetUtcNow(), "september", AbortToken);
         (await _ActionsAsync()).Should().Equal("september");
     }
 
@@ -184,24 +172,16 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     public async Task should_drop_expired_partitions_for_a_login_granted_execute_and_guard_the_rest()
     {
         // given
+        static void Configure(AuditLogStorageOptions options)
+        {
+            options.Partitioning = AuditLogPartitioning.Monthly;
+            options.PartitionMonthsAhead = 1;
+        }
+
         var clock = new FakeTimeProvider(new DateTimeOffset(2031, 1, 10, 0, 0, 0, TimeSpan.Zero));
-        using var owner = await _ProvisionAsync(
-            o =>
-            {
-                o.Partitioning = AuditLogPartitioning.Monthly;
-                o.PartitionMonthsAhead = 1;
-            },
-            clock
-        );
-        await _SaveAsync(owner, clock.GetUtcNow(), "january");
-        using var app = _BuildAppHost(
-            o =>
-            {
-                o.Partitioning = AuditLogPartitioning.Monthly;
-                o.PartitionMonthsAhead = 1;
-            },
-            clock
-        );
+        using var owner = await _ProvisionAsync(Configure, clock);
+        await PostgreSqlTestDatabase.SaveAsync(owner, clock.GetUtcNow(), "january", AbortToken);
+        using var app = _BuildAppHost(Configure, clock);
         var partitions = app.Services.GetRequiredService<IAuditLogPartitions<object>>();
         clock.SetUtcNow(new DateTimeOffset(2031, 2, 15, 0, 0, 0, TimeSpan.Zero));
 
@@ -218,12 +198,6 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
             .Should()
             .Equal("audit_log_entries_2031_02");
         await truncate.Should().ThrowAsync<PostgresException>();
-    }
-
-    private static void _MonthlyWithNoMonthsAhead(AuditLogStorageOptions options)
-    {
-        options.Partitioning = AuditLogPartitioning.Monthly;
-        options.PartitionMonthsAhead = 0;
     }
 
     private const string _SetPurgeSettingAndDelete = $"""
@@ -246,61 +220,56 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     {
         if (dropSchema)
         {
-            await PostgreSqlTestDatabase.ExecuteAsync(
-                fixture.ConnectionString,
-                $"""DROP SCHEMA IF EXISTS "{_Schema}" CASCADE;""",
-                AbortToken
-            );
+            await PostgreSqlTestDatabase.DropSchemaAsync(fixture.ConnectionString, _Schema, AbortToken);
         }
 
-        var builder = _CreateBuilder(fixture.OwnerConnectionString, configure, clock);
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        var host = builder.Build();
-        await host.StartAsync(AbortToken);
-
-        await PostgreSqlTestDatabase.ExecuteAsync(
+        var host = await PostgreSqlTestDatabase.StartHostAsync(
             fixture.OwnerConnectionString,
-            $"""
-            GRANT USAGE ON SCHEMA "{_Schema}" TO "{_App}";
-            GRANT SELECT, INSERT, DELETE ON "{_Schema}"."{_Table}" TO "{_App}";
-            """,
-            AbortToken
+            _Schema,
+            configureStorage: options =>
+            {
+                options.AppendOnly = true;
+                configure(options);
+            },
+            configureBuilder: clock is null ? null : builder => builder.Services.AddSingleton(clock),
+            dropSchema: false,
+            cancellationToken: AbortToken
         );
 
-        return host;
+        try
+        {
+            await PostgreSqlTestDatabase.ExecuteAsync(
+                fixture.OwnerConnectionString,
+                $"""
+                GRANT USAGE ON SCHEMA "{_Schema}" TO "{_App}";
+                GRANT SELECT, INSERT, DELETE ON "{_Schema}"."{_Table}" TO "{_App}";
+                """,
+                AbortToken
+            );
+
+            return host;
+        }
+        catch
+        {
+            host.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Builds, without starting, the host the application login runs: it provisions nothing.</summary>
     private IHost _BuildAppHost(Action<AuditLogStorageOptions> configure, TimeProvider? clock = null)
     {
-        return _CreateBuilder(fixture.AppConnectionString, configure, clock).Build();
-    }
-
-    private static HostApplicationBuilder _CreateBuilder(
-        string connectionString,
-        Action<AuditLogStorageOptions> configure,
-        TimeProvider? clock
-    )
-    {
-        var builder = Host.CreateApplicationBuilder();
-
-        if (clock is not null)
-        {
-            builder.Services.AddSingleton(clock);
-        }
-
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options =>
+        return PostgreSqlTestDatabase.CreateHost(
+            fixture.AppConnectionString,
+            _Schema,
+            configureStorage: options =>
             {
-                options.Schema = _Schema;
                 options.AppendOnly = true;
                 configure(options);
-            });
-            setup.UsePostgreSql(connectionString);
-        });
-
-        return builder;
+            },
+            configureBuilder: clock is null ? null : builder => builder.Services.AddSingleton(clock),
+            setupResources: false
+        );
     }
 
     private Task _GrantExecuteAsync(string function)
@@ -312,18 +281,6 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
         );
     }
 
-    private static async Task _SaveAsync(IHost host, DateTimeOffset createdAt, string action)
-    {
-        await using var scope = host.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IAuditLogStore>();
-
-        await store.SaveAsync(
-            [new AuditLogEntryData { Action = action, CreatedAt = createdAt }],
-            savingContext: new object(),
-            AbortToken
-        );
-    }
-
     private Task _ExecuteAsAppAsync(string sql)
     {
         return PostgreSqlTestDatabase.ExecuteAsync(fixture.AppConnectionString, sql, AbortToken);
@@ -331,11 +288,7 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
 
     private Task<List<string>> _ActionsAsync()
     {
-        return PostgreSqlTestDatabase.ListAsync(
-            fixture.ConnectionString,
-            $"""SELECT "action" FROM "{_Schema}"."{_Table}" ORDER BY "created_at", "id";""",
-            AbortToken
-        );
+        return PostgreSqlTestDatabase.ActionsAsync(fixture.ConnectionString, _Schema, _Table, AbortToken);
     }
 
     private Task<string> _OwnerOfAsync(string table)

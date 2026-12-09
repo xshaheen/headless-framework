@@ -1,11 +1,15 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Test doubles for Headless permissions: an always-allow permission manager and authorization service for integration tests.</Description>
+    <Description>Test helpers for Headless permissions: an always-allow permission manager and authorization service, and an assertion that every endpoint declares a permission.</Description>
     <PackageTags>headless;permissions;testing;dotnet</PackageTags>
     <RootNamespace>Headless.Permissions</RootNamespace>
+    <IsTestProject>false</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Authorization" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="AwesomeAssertions" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />

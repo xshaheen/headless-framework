@@ -85,52 +85,28 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
         // then
         var expectedId = $"asb:{_RawName}:{_SequenceNumber}:{_EnqueuedTime.UtcTicks}";
         _received.Select(m => m.Headers[Headers.MessageId]).Should().Equal(expectedId, expectedId);
-        _received.Should().OnlyContain(m => m.Headers[Headers.MessageName] == _RawName);
+        _received.Should().AllSatisfy(m => m.Headers[Headers.MessageName].Should().Be(_RawName));
     }
 
-    [Fact]
-    public async Task should_dead_letter_a_headerless_delivery_when_its_queue_is_a_strict_route()
+    [Theory]
+    [InlineData(MessageLane.Queue, new[] { _StrictName }, null, _StrictName, null)]
+    [InlineData(MessageLane.Bus, new[] { _StrictName }, _RawName, _BusEntityPath, null)]
+    [InlineData(MessageLane.Bus, new[] { _RawName, _StrictName }, _RawName, _BusEntityPath, _StrictName)]
+    public async Task should_dead_letter_malformed_or_unroutable_delivery(
+        MessageLane lane,
+        string[] subscribed,
+        string? subject,
+        string entityPath,
+        string? headerMessageName
+    )
     {
         // given
-        await using var client = await _SubscribeAsync(MessageLane.Queue, [_StrictName]);
-        var message = _Message(subject: null, messageId: "producer-7");
+        await using var client = await _SubscribeAsync(lane, subscribed);
+        var properties = headerMessageName is not null ? _Props((Headers.MessageName, headerMessageName)) : null;
+        var message = _Message(subject, "producer-7", properties: properties);
 
         // when
-        var receiver = await _ProcessAsync(client, message, _StrictName);
-
-        // then
-        _received.Should().BeEmpty();
-        await _AssertDeadLetteredAsync(receiver, message);
-    }
-
-    [Fact]
-    public async Task should_dead_letter_a_headerless_delivery_when_its_subject_is_not_a_subscribed_name()
-    {
-        // given: the subject names the raw contract, but this client did not subscribe it
-        await using var client = await _SubscribeAsync(MessageLane.Bus, [_StrictName]);
-        var message = _Message(subject: _RawName, messageId: "producer-7");
-
-        // when
-        var receiver = await _ProcessAsync(client, message, _BusEntityPath);
-
-        // then
-        _received.Should().BeEmpty();
-        await _AssertDeadLetteredAsync(receiver, message);
-    }
-
-    [Fact]
-    public async Task should_dead_letter_a_raw_delivery_when_its_header_names_another_contract()
-    {
-        // given
-        await using var client = await _SubscribeAsync(MessageLane.Bus, [_RawName, _StrictName]);
-        var message = _Message(
-            subject: _RawName,
-            messageId: "producer-7",
-            properties: new(StringComparer.Ordinal) { [Headers.MessageName] = _StrictName }
-        );
-
-        // when
-        var receiver = await _ProcessAsync(client, message, _BusEntityPath);
+        var receiver = await _ProcessAsync(client, message, entityPath);
 
         // then
         _received.Should().BeEmpty();
@@ -143,9 +119,9 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
         // given
         await using var client = await _SubscribeAsync(MessageLane.Bus, [_StrictName]);
         var message = _Message(
-            subject: _StrictName,
-            messageId: "m-1",
-            properties: new(StringComparer.Ordinal) { [Headers.MessageId] = "m-1", [Headers.MessageName] = _StrictName }
+            _StrictName,
+            "m-1",
+            properties: _Props((Headers.MessageId, "m-1"), (Headers.MessageName, _StrictName))
         );
 
         // when
@@ -165,11 +141,7 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
             [_RawName],
             options => options.CustomHeadersBuilder = static (_, _) => [new(Headers.MessageId, "translated-id")]
         );
-        var message = _Message(
-            subject: _RawName,
-            messageId: "producer-7",
-            properties: new(StringComparer.Ordinal) { [Headers.MessageId] = "foreign-id" }
-        );
+        var message = _Message(_RawName, "producer-7", properties: _Props((Headers.MessageId, "foreign-id")));
 
         // when
         await _ProcessAsync(client, message, _BusEntityPath);
@@ -188,7 +160,7 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
             [_RawName],
             options => options.CustomHeadersBuilder = static (_, _) => throw new InvalidOperationException("bad")
         );
-        var message = _Message(subject: _RawName, messageId: "producer-7");
+        var message = _Message(_RawName, "producer-7");
         var receiver = Substitute.For<ServiceBusSessionReceiver>();
         receiver.EntityPath.Returns(_BusEntityPath);
 
@@ -204,45 +176,25 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
         await receiver
             .Received(1)
             .AbandonMessageAsync(message, Arg.Any<IDictionary<string, object>>(), Arg.Any<CancellationToken>());
-        await receiver
-            .DidNotReceive()
-            .DeadLetterMessageAsync(
-                Arg.Any<ServiceBusReceivedMessage>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public void should_read_the_producer_message_id_position_and_enqueue_time_from_a_delivery()
-    {
-        // given
-        var message = _Message(subject: _RawName, messageId: "producer-7");
-
-        // when
-        var facts = AzureServiceBusConsumerClient.ReadNativeFacts(message, _BusEntityPath);
-
-        // then
-        facts.ProducerMessageId.Should().Be("producer-7");
-        facts.PositionId.Should().Be($"asb:{_BusEntityPath}:{_SequenceNumber}:{_EnqueuedTime.UtcTicks}");
-        facts.StoredAt.Should().Be(_EnqueuedTime);
+        await _AssertNotDeadLetteredAsync(receiver);
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("  ")]
-    public void should_read_no_producer_message_id_when_the_delivery_has_a_blank_one(string? messageId)
+    [InlineData("producer-7", _BusEntityPath, "producer-7")]
+    [InlineData(null, _RawName, null)]
+    [InlineData("  ", _RawName, null)]
+    public void should_read_native_facts_from_delivery(string? messageId, string entityPath, string? expectedProducerId)
     {
         // given
-        var message = _Message(subject: _RawName, messageId: messageId);
+        var message = _Message(_RawName, messageId);
 
         // when
-        var facts = AzureServiceBusConsumerClient.ReadNativeFacts(message, _RawName);
+        var facts = AzureServiceBusConsumerClient.ReadNativeFacts(message, entityPath);
 
         // then
-        facts.ProducerMessageId.Should().BeNull();
-        facts.PositionId.Should().Be($"asb:{_RawName}:{_SequenceNumber}:{_EnqueuedTime.UtcTicks}");
+        facts.ProducerMessageId.Should().Be(expectedProducerId);
+        facts.PositionId.Should().Be($"asb:{entityPath}:{_SequenceNumber}:{_EnqueuedTime.UtcTicks}");
+        facts.StoredAt.Should().Be(_EnqueuedTime);
     }
 
     [Fact]
@@ -271,17 +223,16 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
         var options = new AzureServiceBusMessagingOptions { ConnectionString = _ConnectionString };
         configure?.Invoke(options);
 
-        var services = new ServiceCollection();
-        services.AddSingleton(
-            new TransportEnvelopeGate([_Route(_RawName, "2", lane, raw: true), _Route(_StrictName, "1", lane)])
-        );
-
         var client = new AzureServiceBusConsumerClient(
             NullLogger.Instance,
             "runs",
             1,
             Options.Create(options),
-            services.BuildServiceProvider(),
+            new ServiceCollection()
+                .AddSingleton(
+                    new TransportEnvelopeGate([_Route(_RawName, "2", lane, raw: true), _Route(_StrictName, "1", lane)])
+                )
+                .BuildServiceProvider(),
             _pool,
             lane
         );
@@ -317,22 +268,20 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
         return receiver;
     }
 
-    private static Task _InvokeAsync<TArgs>(AzureServiceBusConsumerClient client, string handler, TArgs args)
-    {
-        var method = typeof(AzureServiceBusConsumerClient).GetMethod(
-            handler,
-            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
-            null,
-            [typeof(TArgs)],
-            null
-        )!;
+    private static Task _InvokeAsync<TArgs>(AzureServiceBusConsumerClient client, string handler, TArgs args) =>
+        (Task)
+            typeof(AzureServiceBusConsumerClient)
+                .GetMethod(
+                    handler,
+                    BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                    null,
+                    [typeof(TArgs)],
+                    null
+                )!
+                .Invoke(client, [args])!;
 
-        return (Task)method.Invoke(client, [args])!;
-    }
-
-    private static async Task _AssertDeadLetteredAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message)
-    {
-        await receiver
+    private static Task _AssertDeadLetteredAsync(ServiceBusReceiver receiver, ServiceBusReceivedMessage message) =>
+        receiver
             .Received(1)
             .DeadLetterMessageAsync(
                 message,
@@ -340,19 +289,19 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
                 nameof(InvalidDataException),
                 Arg.Any<CancellationToken>()
             );
-    }
 
-    private static async Task _AssertNotDeadLetteredAsync(ServiceBusReceiver receiver)
-    {
-        await receiver
-            .DidNotReceive()
+    private static Task _AssertNotDeadLetteredAsync(ServiceBusReceiver receiver) =>
+        receiver
+            .DidNotReceiveWithAnyArgs()
             .DeadLetterMessageAsync(
-                Arg.Any<ServiceBusReceivedMessage>(),
-                Arg.Any<string>(),
-                Arg.Any<string>(),
-                Arg.Any<CancellationToken>()
+                default!,
+                deadLetterReason: default!,
+                deadLetterErrorDescription: default,
+                cancellationToken: AbortToken
             );
-    }
+
+    private static Dictionary<string, object> _Props(params (string Key, object Value)[] entries) =>
+        entries.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal);
 
     private static ServiceBusReceivedMessage _Message(
         string? subject,

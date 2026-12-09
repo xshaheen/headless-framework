@@ -27,39 +27,27 @@ public sealed class JobProgressProviderTests : TestBase
     private const long _ClaimGeneration = 1;
 
     [Fact]
-    public async Task should_store_progress_on_an_owned_running_time_job_stamped_with_the_provider_clock()
+    public async Task should_store_and_replace_progress_on_an_owned_running_time_job_using_provider_clock()
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
+        var job = await fixture.AddTimeJobAsync(JobStatus.InProgress, _NodeA);
         fixture.Time.Advance(TimeSpan.FromSeconds(30));
 
-        var written = await fixture.Provider.UpdateTimeJobProgressAsync(
-            _Claimed(job),
-            new(42.5, "halfway"),
-            AbortToken
-        );
-
-        written.Should().BeTrue();
+        (await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(42.5, "halfway"), AbortToken))
+            .Should()
+            .BeTrue();
         var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.ProgressPercent.Should().Be(42.5);
         stored.ProgressMessage.Should().Be("halfway");
         stored.ProgressUpdatedAt.Should().Be(_Now.AddSeconds(30));
-    }
 
-    [Fact]
-    public async Task should_replace_the_whole_report_so_a_report_without_a_message_clears_it()
-    {
-        using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
-        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(10, "warming up"), AbortToken);
-
-        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(20), AbortToken);
-
-        var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.ProgressPercent.Should().Be(20);
-        stored.ProgressMessage.Should().BeNull();
+        // Replacing with a report without a message clears the previous message.
+        (await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(60), AbortToken))
+            .Should()
+            .BeTrue();
+        var replaced = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        replaced.ProgressPercent.Should().Be(60);
+        replaced.ProgressMessage.Should().BeNull();
     }
 
     [Theory]
@@ -67,40 +55,33 @@ public sealed class JobProgressProviderTests : TestBase
     [InlineData(JobStatus.Queued, _NodeA)]
     [InlineData(JobStatus.Succeeded, _NodeA)]
     [InlineData(JobStatus.Idle, null)]
-    public async Task should_not_store_progress_on_a_time_job_this_node_does_not_run(JobStatus status, string? owner)
+    [InlineData(null, null)]
+    public async Task should_not_store_progress_on_an_unowned_non_running_or_unknown_time_job(
+        JobStatus? status,
+        string? owner
+    )
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(status, owner);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
+        var id = status is { } existing ? (await fixture.AddTimeJobAsync(existing, owner)).Id : Guid.NewGuid();
 
-        var written = await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(50), AbortToken);
+        var written = await fixture.Provider.UpdateTimeJobProgressAsync(
+            JobsLeaseTables.TimeJob(id, _ClaimGeneration),
+            new(50),
+            AbortToken
+        );
 
         written.Should().BeFalse();
-        (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!.ProgressPercent.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_report_nothing_written_for_an_unknown_time_job()
-    {
-        using var fixture = new Fixture();
-
-        (
-            await fixture.Provider.UpdateTimeJobProgressAsync(
-                JobsLeaseTables.TimeJob(Guid.NewGuid(), _ClaimGeneration),
-                new(50),
-                AbortToken
-            )
-        )
-            .Should()
-            .BeFalse();
+        if (status is not null)
+        {
+            (await fixture.Provider.GetTimeJobByIdAsync(id, AbortToken))!.ProgressPercent.Should().BeNull();
+        }
     }
 
     [Fact]
     public async Task should_store_progress_on_an_owned_running_cron_occurrence_only()
     {
         using var fixture = new Fixture();
-        var definition = fixture.CronJob();
-        await fixture.Provider.InsertCronJobsAsync([definition], AbortToken);
+        var definition = await fixture.AddCronJobAsync();
         var owned = fixture.Occurrence(definition, JobStatus.InProgress, _NodeA, _Now.UtcDateTime);
         var foreign = fixture.Occurrence(definition, JobStatus.InProgress, _NodeB, _Now.UtcDateTime.AddMinutes(1));
         await fixture.Provider.InsertCronJobOccurrencesAsync([owned, foreign], AbortToken);
@@ -120,52 +101,36 @@ public sealed class JobProgressProviderTests : TestBase
         stored.Single(x => x.Id == foreign.Id).ProgressPercent.Should().BeNull();
     }
 
-    [Fact]
-    public async Task should_write_the_unflushed_report_with_the_terminal_status()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_apply_or_preserve_progress_on_a_time_job_terminal_write(bool includeFinalReport)
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
-        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(60, "throttled away"), AbortToken);
+        var job = await fixture.AddTimeJobAsync(JobStatus.InProgress, _NodeA);
+        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(35, "in flight"), AbortToken);
         fixture.Time.Advance(TimeSpan.FromSeconds(5));
         var state = _State(job.Id, JobType.TimeJob)
-            .SetProperty(x => x.Status, JobStatus.Succeeded)
-            .SetProperty(x => x.Progress, new JobProgress(100, "done"));
+            .SetProperty(x => x.Status, includeFinalReport ? JobStatus.Succeeded : JobStatus.Failed);
+        if (includeFinalReport)
+        {
+            state.SetProperty(x => x.Progress, new JobProgress(100, "done"));
+        }
 
         (await fixture.Provider.UpdateTimeJobAsync(state, AbortToken)).Should().Be(1);
 
         var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.Status.Should().Be(JobStatus.Succeeded);
-        stored.ProgressPercent.Should().Be(100);
-        stored.ProgressMessage.Should().Be("done");
-        stored.ProgressUpdatedAt.Should().Be(_Now.AddSeconds(5));
-    }
-
-    [Fact]
-    public async Task should_keep_the_stored_report_on_a_terminal_write_without_one()
-    {
-        using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
-        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(35, "stuck here"), AbortToken);
-        var state = _State(job.Id, JobType.TimeJob).SetProperty(x => x.Status, JobStatus.Failed);
-
-        await fixture.Provider.UpdateTimeJobAsync(state, AbortToken);
-
-        var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.Status.Should().Be(JobStatus.Failed);
-        stored.ProgressPercent.Should().Be(35, "a failed run shows how far it got");
-        stored.ProgressMessage.Should().Be("stuck here");
+        stored.Status.Should().Be(includeFinalReport ? JobStatus.Succeeded : JobStatus.Failed);
+        stored.ProgressPercent.Should().Be(includeFinalReport ? 100 : 35);
+        stored.ProgressMessage.Should().Be(includeFinalReport ? "done" : "in flight");
+        stored.ProgressUpdatedAt.Should().Be(includeFinalReport ? _Now.AddSeconds(5) : _Now);
     }
 
     [Fact]
     public async Task should_write_the_unflushed_report_with_a_cron_occurrence_terminal_status()
     {
         using var fixture = new Fixture();
-        var definition = fixture.CronJob();
-        await fixture.Provider.InsertCronJobsAsync([definition], AbortToken);
-        var occurrence = fixture.Occurrence(definition, JobStatus.InProgress, _NodeA, _Now.UtcDateTime);
-        await fixture.Provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+        var occurrence = await fixture.AddOccurrenceAsync(JobStatus.InProgress, _NodeA);
         var state = _State(occurrence.Id, JobType.CronJobOccurrence)
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.Progress, new JobProgress(100));
@@ -183,16 +148,12 @@ public sealed class JobProgressProviderTests : TestBase
     public async Task should_refuse_a_cron_occurrence_completion_this_node_does_not_own(JobStatus status, string owner)
     {
         using var fixture = new Fixture();
-        var definition = fixture.CronJob();
-        await fixture.Provider.InsertCronJobsAsync([definition], AbortToken);
-        var occurrence = fixture.Occurrence(definition, status, owner, _Now.UtcDateTime);
-        await fixture.Provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+        var occurrence = await fixture.AddOccurrenceAsync(status, owner);
         var state = _State(occurrence.Id, JobType.CronJobOccurrence)
             .SetProperty(x => x.Status, JobStatus.Failed)
             .SetProperty(x => x.Progress, new JobProgress(50));
 
         // Bounded: the fence must answer 0 rather than spin on its compare-and-swap retry.
-        // Task.Run, because the in-memory provider answers synchronously and a spin would otherwise hang the test.
         var affected = await Task.Run(
                 () => fixture.Provider.UpdateCronJobOccurrenceAsync(state, AbortToken),
                 AbortToken
@@ -209,8 +170,7 @@ public sealed class JobProgressProviderTests : TestBase
     public async Task should_keep_progress_when_crash_recovery_releases_the_run_for_another_attempt()
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
+        var job = await fixture.AddTimeJobAsync(JobStatus.InProgress, _NodeA);
         await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(80, "before the crash"), AbortToken);
         fixture.Time.Advance(_Lease + TimeSpan.FromMinutes(1));
 
@@ -223,58 +183,59 @@ public sealed class JobProgressProviderTests : TestBase
         stored.ProgressMessage.Should().Be("before the crash");
     }
 
-    [Fact]
-    public async Task should_clear_progress_when_a_failed_time_job_is_requeued()
+    [Theory]
+    [InlineData(JobType.TimeJob)]
+    [InlineData(JobType.CronJobOccurrence)]
+    public async Task should_clear_progress_when_a_failed_run_is_requeued(JobType type)
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
-        await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(40, "failed here"), AbortToken);
-        await fixture.Provider.UpdateTimeJobAsync(
-            _State(job.Id, JobType.TimeJob).SetProperty(x => x.Status, JobStatus.Failed),
-            AbortToken
-        );
+        if (type == JobType.TimeJob)
+        {
+            var job = await fixture.AddTimeJobAsync(JobStatus.InProgress, _NodeA);
+            await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(40, "failed here"), AbortToken);
+            await fixture.Provider.UpdateTimeJobAsync(
+                _State(job.Id, JobType.TimeJob).SetProperty(x => x.Status, JobStatus.Failed),
+                AbortToken
+            );
 
-        (await fixture.Provider.RequeueTimeJobAsync(job.Id, traceParent: null, AbortToken))
-            .Should()
-            .Be(JobRequeueOutcome.Requeued);
+            (await fixture.Provider.RequeueTimeJobAsync(job.Id, traceParent: null, AbortToken))
+                .Should()
+                .Be(JobRequeueOutcome.Requeued);
 
-        var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.ProgressPercent.Should().BeNull();
-        stored.ProgressMessage.Should().BeNull();
-        stored.ProgressUpdatedAt.Should().BeNull();
-    }
+            var stored = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+            stored.ProgressPercent.Should().BeNull();
+            stored.ProgressMessage.Should().BeNull();
+            stored.ProgressUpdatedAt.Should().BeNull();
+        }
+        else
+        {
+            var occurrence = await fixture.AddOccurrenceAsync(JobStatus.InProgress, _NodeA);
+            await fixture.Provider.UpdateCronJobOccurrenceProgressAsync(
+                _Claimed(occurrence),
+                new(40, "failed"),
+                AbortToken
+            );
+            await fixture.Provider.UpdateCronJobOccurrenceAsync(
+                _State(occurrence.Id, JobType.CronJobOccurrence).SetProperty(x => x.Status, JobStatus.Failed),
+                AbortToken
+            );
 
-    [Fact]
-    public async Task should_clear_progress_when_a_failed_cron_occurrence_is_requeued()
-    {
-        using var fixture = new Fixture();
-        var definition = fixture.CronJob();
-        await fixture.Provider.InsertCronJobsAsync([definition], AbortToken);
-        var occurrence = fixture.Occurrence(definition, JobStatus.InProgress, _NodeA, _Now.UtcDateTime);
-        await fixture.Provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
-        await fixture.Provider.UpdateCronJobOccurrenceProgressAsync(_Claimed(occurrence), new(40), AbortToken);
-        await fixture.Provider.UpdateCronJobOccurrenceAsync(
-            _State(occurrence.Id, JobType.CronJobOccurrence).SetProperty(x => x.Status, JobStatus.Failed),
-            AbortToken
-        );
+            (await fixture.Provider.RequeueCronJobOccurrenceAsync(occurrence.Id, traceParent: null, AbortToken))
+                .Should()
+                .Be(JobRequeueOutcome.Requeued);
 
-        (await fixture.Provider.RequeueCronJobOccurrenceAsync(occurrence.Id, traceParent: null, AbortToken))
-            .Should()
-            .Be(JobRequeueOutcome.Requeued);
-
-        var stored = (await fixture.Provider.GetAllCronJobOccurrencesAsync(_ => true, AbortToken)).Single();
-        stored.ProgressPercent.Should().BeNull();
-        stored.ProgressMessage.Should().BeNull();
-        stored.ProgressUpdatedAt.Should().BeNull();
+            var stored = (await fixture.Provider.GetAllCronJobOccurrencesAsync(_ => true, AbortToken)).Single();
+            stored.ProgressPercent.Should().BeNull();
+            stored.ProgressMessage.Should().BeNull();
+            stored.ProgressUpdatedAt.Should().BeNull();
+        }
     }
 
     [Fact]
     public async Task should_not_report_a_lost_lease_when_progress_and_renewal_write_the_same_row_concurrently()
     {
         using var fixture = new Fixture();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA);
-        await fixture.Provider.AddTimeJobsAsync([job], AbortToken);
+        var job = await fixture.AddTimeJobAsync(JobStatus.InProgress, _NodeA);
 
         // Both writes replace the row by compare-and-swap; a swap lost to the other writer must retry, not read as
         // "not owned", or the renewal loop would cancel a healthy job.
@@ -346,13 +307,32 @@ public sealed class JobProgressProviderTests : TestBase
 
         public JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> Provider { get; }
 
-        public CronJobEntity CronJob() =>
-            new()
+        public async Task<TimeJobEntity> AddTimeJobAsync(JobStatus status, string? owner)
+        {
+            var job = _TimeJob(status, owner);
+            await Provider.AddTimeJobsAsync([job], AbortToken);
+            return job;
+        }
+
+        public async Task<CronJobEntity> AddCronJobAsync()
+        {
+            var definition = new CronJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "cron-job",
                 Expression = "* * * * *",
             };
+            await Provider.InsertCronJobsAsync([definition], AbortToken);
+            return definition;
+        }
+
+        public async Task<CronJobOccurrenceEntity<CronJobEntity>> AddOccurrenceAsync(JobStatus status, string ownerId)
+        {
+            var definition = await AddCronJobAsync();
+            var occurrence = Occurrence(definition, status, ownerId, _Now.UtcDateTime);
+            await Provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+            return occurrence;
+        }
 
         public CronJobOccurrenceEntity<CronJobEntity> Occurrence(
             CronJobEntity cron,

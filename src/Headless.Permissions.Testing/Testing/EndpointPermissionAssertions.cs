@@ -1,0 +1,319 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Diagnostics.CodeAnalysis;
+using AwesomeAssertions;
+using Headless.Checks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Headless.Permissions.Testing;
+
+/// <summary>
+/// Asserts that every endpoint a host maps makes an explicit authorization decision: it requires a permission or
+/// another explicit policy, allows anonymous callers, or requires sign-in and carries
+/// <see cref="ExemptFromPermissionsAttribute"/>.
+/// </summary>
+/// <remarks>
+/// <para>An endpoint passes when its metadata holds any of these:</para>
+/// <list type="bullet">
+///   <item><description>
+///     a policy name, from <c>[Authorize("Orders.Edit")]</c> or <c>RequireAuthorization("Orders.Edit")</c>, that the
+///     registered <see cref="IAuthorizationPolicyProvider"/> resolves: a defined permission name through
+///     <see cref="PermissionPolicyProvider"/>, or a policy registered with <c>AddPolicy</c>;
+///   </description></item>
+///   <item><description>
+///     an <see cref="AuthorizationPolicy"/> or <see cref="IAuthorizationRequirementData"/> attached to the endpoint,
+///     as <c>RequireAuthorization(policy =&gt; ...)</c> and framework-mapped routes such as the Headless dashboards
+///     attach them;
+///   </description></item>
+///   <item><description><see cref="IAllowAnonymous"/>, from <c>[AllowAnonymous]</c> or <c>AllowAnonymous()</c>;</description></item>
+///   <item><description>
+///     <see cref="ExemptFromPermissionsAttribute"/> beside authorization data such as <c>[Authorize]</c>; an exemption
+///     alone fails, because it waives the permission and the endpoint would still admit anonymous callers.
+///   </description></item>
+/// </list>
+/// <para>
+/// An endpoint fails when it has no authorization metadata, when its only authorization data names no policy (a bare
+/// <c>[Authorize]</c>, <c>RequireAuthorization()</c>, or <c>[Authorize(Roles = "...")]</c>, which leave the decision to
+/// the default policy and any roles), or when a policy name it carries does not resolve, even beside
+/// <c>[AllowAnonymous]</c>, because the authorization middleware resolves every named policy first. It also fails when
+/// an <c>[AllowAnonymous]</c> from an outer scope (a route group, a controller, or <c>MapControllers()</c>) voids a
+/// policy the endpoint declares nearer to itself, because the middleware then skips that policy; an
+/// <c>[AllowAnonymous]</c> on the endpoint or action itself, inside an authorized group or controller, passes. The
+/// fallback policy does not count, because
+/// it is not declared on the endpoint. Only endpoint metadata is read: an MVC <c>AuthorizeFilter</c> added to
+/// <c>MvcOptions.Filters</c> is not seen.
+/// </para>
+/// </remarks>
+[PublicAPI]
+public static class EndpointPermissionAssertions
+{
+    /// <summary>
+    /// Reads every endpoint from the host's <see cref="EndpointDataSource"/> and fails, listing each undeclared
+    /// endpoint's HTTP methods, route pattern, and reason, when any endpoint makes no explicit authorization decision.
+    /// </summary>
+    /// <param name="services">
+    /// The services of a started host, such as <c>WebApplicationFactory.Services</c> or <c>WebApplication.Services</c>.
+    /// A host maps its Minimal API endpoints and controllers when it starts, so an unstarted host lists none.
+    /// </param>
+    /// <returns>A task that faults with an assertion failure when an endpoint declares no authorization decision.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// An endpoint names a policy and the host registers no <see cref="IAuthorizationPolicyProvider"/>.
+    /// </exception>
+    public static async Task ShouldDeclarePermissionOnEveryEndpointAsync(IServiceProvider services)
+    {
+        Argument.IsNotNull(services);
+
+        var endpoints = services.GetService<EndpointDataSource>()?.Endpoints ?? [];
+
+        // An empty inventory would pass for the wrong reason, typically because the host has not started yet.
+        if (endpoints.Count == 0)
+        {
+            _Fail(
+                "Expected the host to map endpoints, but its EndpointDataSource lists none. Start the host before "
+                    + "the assertion, for example by creating a client from the WebApplicationFactory, so its "
+                    + "Minimal API endpoints and controllers are mapped."
+            );
+        }
+
+        var undeclared = new List<string>();
+
+        foreach (var endpoint in endpoints)
+        {
+            if (await _FindGapAsync(endpoint.Metadata, services).ConfigureAwait(false) is { } gap)
+            {
+                undeclared.Add($"  {_Describe(endpoint)}: {gap}");
+            }
+        }
+
+        if (undeclared.Count == 0)
+        {
+            return;
+        }
+
+        undeclared.Sort(StringComparer.Ordinal);
+
+        _Fail(
+            "Expected every endpoint to declare a permission, [AllowAnonymous], or [ExemptFromPermissions], but "
+                + $"{undeclared.Count} endpoint(s) declare none:{Environment.NewLine}"
+                + string.Join(Environment.NewLine, undeclared)
+                + Environment.NewLine
+                + "Protect each one with a permission name as its policy, such as [Authorize(\"Orders.Edit\")] or "
+                + "RequireAuthorization(\"Orders.Edit\"), allow anonymous callers with [AllowAnonymous], or, for an "
+                + "endpoint any signed-in user may call, add [ExemptFromPermissions(\"<reason>\")] beside [Authorize]."
+        );
+    }
+
+    private static async Task<string?> _FindGapAsync(EndpointMetadataCollection metadata, IServiceProvider services)
+    {
+        var authorizeData = metadata.GetOrderedMetadata<IAuthorizeData>();
+        var policyNames = authorizeData
+            .Select(data => data.Policy)
+            .OfType<string>()
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        // The authorization middleware combines every named policy before it honors AllowAnonymous, so a name that
+        // resolves to nothing throws "policy not found" on the first request, even on an anonymous endpoint.
+        if (policyNames.Count > 0)
+        {
+            var policyProvider = services.GetRequiredService<IAuthorizationPolicyProvider>();
+
+            foreach (var policyName in policyNames)
+            {
+                if (await policyProvider.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
+                {
+                    return $"policy '{policyName}' is neither a defined permission nor a registered policy";
+                }
+            }
+        }
+
+        if (_FindVoidedPolicy(metadata) is { } voided)
+        {
+            return $"[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids {voided}; "
+                + "anonymous callers reach it";
+        }
+
+        if (
+            metadata.GetMetadata<IAllowAnonymous>() is not null
+            || policyNames.Count > 0
+            || metadata.GetMetadata<AuthorizationPolicy>() is not null
+            || metadata.GetOrderedMetadata<IAuthorizationRequirementData>().Any(data => data.GetRequirements().Any())
+        )
+        {
+            return null;
+        }
+
+        // An exemption waives the permission, not sign-in: without authorization data the endpoint is anonymous.
+        if (metadata.GetMetadata<ExemptFromPermissionsAttribute>() is not null)
+        {
+            return authorizeData.Count > 0
+                ? null
+                : "[ExemptFromPermissions] waives the permission, not sign-in; add [Authorize] beside it, or use "
+                    + "[AllowAnonymous]";
+        }
+
+        if (authorizeData.Count == 0)
+        {
+            return "no authorization metadata";
+        }
+
+        return authorizeData.Any(data => !string.IsNullOrWhiteSpace(data.Roles))
+            ? "[Authorize] names roles but no policy"
+            : "[Authorize] names no policy, so only the default policy applies";
+    }
+
+    // The authorization middleware skips every policy once any IAllowAnonymous is present, so a policy declared nearer
+    // the endpoint than the last AllowAnonymous never runs. An AllowAnonymous nearer than every policy is the
+    // endpoint's own deliberate opening and passes.
+    private static string? _FindVoidedPolicy(EndpointMetadataCollection metadata)
+    {
+        if (metadata.GetMetadata<IAllowAnonymous>() is null)
+        {
+            return null;
+        }
+
+        var scoped = _InScopeOrder(metadata);
+        var lastAnonymous = -1;
+
+        for (var i = 0; i < scoped.Length; i++)
+        {
+            if (scoped[i] is IAllowAnonymous)
+            {
+                lastAnonymous = i;
+            }
+        }
+
+        for (var i = lastAnonymous + 1; i < scoped.Length; i++)
+        {
+            switch (scoped[i])
+            {
+                case IAuthorizeData { Policy: { } policy } when !string.IsNullOrWhiteSpace(policy):
+                    return $"policy '{policy}'";
+                case AuthorizationPolicy:
+                    return "its attached policy";
+                case IAuthorizationRequirementData data when data.GetRequirements().Any():
+                    return $"its {data.GetType().Name} requirement";
+            }
+        }
+
+        return null;
+    }
+
+    // Minimal API metadata is already outer to inner: group conventions, handler attributes, endpoint conventions.
+    // MVC adds the controller and action attributes just before the ActionDescriptor, after any route group
+    // conventions, and appends the MapControllers() conventions after it, so those move ahead of the attributes.
+    private static object[] _InScopeOrder(EndpointMetadataCollection metadata)
+    {
+        if (metadata.GetMetadata<ActionDescriptor>() is not { } action)
+        {
+            return [.. metadata];
+        }
+
+        var actionIndex = -1;
+
+        for (var i = 0; i < metadata.Count; i++)
+        {
+            if (ReferenceEquals(metadata[i], action))
+            {
+                actionIndex = i;
+                break;
+            }
+        }
+
+        var attributesStart = actionIndex - action.EndpointMetadata.Count;
+
+        if (actionIndex < 0 || attributesStart < 0)
+        {
+            return [.. metadata];
+        }
+
+        var attributes = metadata.Skip(attributesStart).Take(action.EndpointMetadata.Count).ToArray();
+
+        return
+        [
+            .. metadata.Take(attributesStart),
+            .. metadata.Skip(actionIndex + 1),
+            .. action is ControllerActionDescriptor controllerAction
+                ? _InDeclarationOrder(controllerAction, attributes)
+                : attributes,
+        ];
+    }
+
+    // Reflection lists an inherited attribute after the derived type's own, so an [AllowAnonymous] on a base controller
+    // would read as nearer than the derived controller's [Authorize]. Each attribute takes the rank of the innermost
+    // declaration level that declares an equal attribute, most-base controller type first and the action method last,
+    // and a stable sort puts the farther levels first. An item no level declares, such as metadata an application-model
+    // convention added, keeps the rank of the item before it.
+    private static IEnumerable<object> _InDeclarationOrder(ControllerActionDescriptor action, object[] attributes)
+    {
+        var levels = new List<object[]>();
+
+        for (var type = action.ControllerTypeInfo.AsType(); type is not null; type = type.BaseType)
+        {
+            levels.Insert(0, type.GetCustomAttributes(inherit: false));
+        }
+
+        var baseMethod = action.MethodInfo.GetBaseDefinition();
+
+        if (baseMethod != action.MethodInfo)
+        {
+            levels.Add(baseMethod.GetCustomAttributes(inherit: false));
+        }
+
+        levels.Add(action.MethodInfo.GetCustomAttributes(inherit: false));
+
+        var controllerLevel = levels.Count - (baseMethod != action.MethodInfo ? 3 : 2);
+        var ranks = new int[attributes.Length];
+        var previous = controllerLevel;
+
+        for (var i = 0; i < attributes.Length; i++)
+        {
+            var rank = previous;
+
+            for (var level = levels.Count - 1; level >= 0; level--)
+            {
+                if (levels[level].Any(declared => declared.Equals(attributes[i])))
+                {
+                    rank = level;
+                    break;
+                }
+            }
+
+            ranks[i] = previous = rank;
+        }
+
+        return Enumerable.Range(0, attributes.Length).OrderBy(i => ranks[i]).Select(i => attributes[i]);
+    }
+
+    private static string _Describe(Endpoint endpoint)
+    {
+        if (endpoint is not RouteEndpoint route)
+        {
+            return endpoint.DisplayName ?? endpoint.GetType().Name;
+        }
+
+        var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
+        var verb = methods is null || methods.Count == 0 ? "ANY" : string.Join(',', methods);
+        var pattern = "/" + (route.RoutePattern.RawText ?? string.Empty).TrimStart('/');
+
+        return
+            string.IsNullOrEmpty(endpoint.DisplayName)
+            || endpoint.DisplayName.Contains(pattern, StringComparison.Ordinal)
+            ? $"{verb} {pattern}"
+            : $"{verb} {pattern} ({endpoint.DisplayName})";
+    }
+
+    [DoesNotReturn]
+    private static void _Fail(string message)
+    {
+        AssertionEngine.TestFramework.Throw(message);
+        throw new InvalidOperationException(message);
+    }
+}

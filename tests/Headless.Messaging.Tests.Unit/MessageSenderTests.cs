@@ -2,7 +2,10 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -15,6 +18,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.Core;
+using Polly.Retry;
 using Tests.Guarantees;
 
 #pragma warning disable MA0015 // Specify the parameter name in ArgumentException
@@ -23,35 +28,72 @@ namespace Tests;
 public sealed class MessageSenderTests : TestBase
 {
     private static readonly IServiceProvider _EmptyScope = new ServiceCollection().BuildServiceProvider();
+    private static readonly DateTimeOffset _ReferenceNow = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+    private readonly List<SenderTestHarness> _harnesses = [];
 
-    // Four attempts of one message (three inline retries), each failing the way the transport is told to.
-    private MessageSender _CreateFailingSender(TransportConnectivity connectivity, Func<OperateResult> send)
+    protected override async ValueTask DisposeAsyncCore()
     {
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
+        foreach (var harness in _harnesses)
+        {
+            await harness.DisposeAsync();
+        }
 
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(_ => Task.FromResult(send()));
-
-        return _CreateSender(
-            Substitute.For<IDataStorage>(),
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(3), MaxPersistedRetries = 0 },
-            },
-            connectivity: connectivity
-        );
+        await base.DisposeAsyncCore();
     }
+
+    private SenderTestHarness _Harness(
+        ITransport? transport = null,
+        bool useCustomLaneTransports = false,
+        IBusTransport? busTransport = null,
+        IQueueTransport? queueTransport = null,
+        RetryStrategyOptions? retryStrategy = null,
+        int? maxPersistedRetries = null,
+        TimeSpan? publishTimeout = null,
+        TimeSpan? dispatchTimeout = null,
+        TimeSpan? leaseRenewalInterval = null,
+        TimeSpan? onTerminalTimeout = null,
+        bool recordTerminals = false,
+        bool captureLogs = false,
+        TimeProvider? timeProvider = null,
+        TimeProvider? backoffClock = null,
+        CancellationToken? stoppingToken = null,
+        IMessageStateObserver? stateObserver = null
+    )
+    {
+        var harness = new SenderTestHarness(
+            transport,
+            useCustomLaneTransports,
+            busTransport,
+            queueTransport,
+            retryStrategy,
+            maxPersistedRetries,
+            publishTimeout,
+            dispatchTimeout,
+            leaseRenewalInterval,
+            onTerminalTimeout,
+            recordTerminals,
+            captureLogs,
+            timeProvider,
+            backoffClock,
+            stoppingToken,
+            stateObserver
+        );
+        _harnesses.Add(harness);
+        return harness;
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers & harness
+    // -------------------------------------------------------------------------
 
     private static MediumMessage _CreateMediumMessage(
         MessageLane lane = MessageLane.Bus,
-        string name = "test.messageName"
+        string name = "test.messageName",
+        string? tenantId = null,
+        TimeSpan? deliverByOffset = null,
+        bool activeLease = false,
+        int retries = 0,
+        int inlineAttempts = 0
     )
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -59,6 +101,17 @@ public sealed class MessageSenderTests : TestBase
             [Headers.MessageId] = Guid.NewGuid().ToString(),
             [Headers.MessageName] = name,
         };
+        if (tenantId is not null)
+        {
+            headers[Headers.TenantId] = tenantId;
+        }
+
+        if (deliverByOffset.HasValue)
+        {
+            headers[Headers.DeliverBy] = _ReferenceNow
+                .Add(deliverByOffset.Value)
+                .ToString("O", CultureInfo.InvariantCulture);
+        }
 
         return new MediumMessage
         {
@@ -66,13 +119,23 @@ public sealed class MessageSenderTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = lane,
-            Added = DateTimeOffset.UtcNow,
+            Added = _ReferenceNow,
+            Retries = retries,
+            InlineAttempts = inlineAttempts,
+            Lease = activeLease
+                ? new RowLeaseSnapshot(
+                    1,
+                    RowLeaseState.Active,
+                    DateTimeOffset.UnixEpoch.AddMinutes(1),
+                    "store-owner",
+                    0
+                )
+                : default,
         };
     }
 
-    private static TransportMessage _CreateTransportMessage()
-    {
-        return new TransportMessage(
+    private static TransportMessage _CreateTransportMessage() =>
+        new(
             new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 [Headers.MessageId] = Guid.NewGuid().ToString(),
@@ -80,15 +143,494 @@ public sealed class MessageSenderTests : TestBase
             },
             ReadOnlyMemory<byte>.Empty
         );
+
+    private static int _CountSendCalls(ITransport transport) =>
+        transport
+            .ReceivedCalls()
+            .Count(c => string.Equals(c.GetMethodInfo().Name, nameof(ITransport.SendAsync), StringComparison.Ordinal));
+
+    private static MeterListener _ListenToMetric(
+        string instrumentName,
+        Action<ReadOnlySpan<KeyValuePair<string, object?>>> onTags
+    )
+    {
+        var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, ml) =>
+            {
+                if (string.Equals(instrument.Name, instrumentName, StringComparison.Ordinal))
+                {
+                    ml.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) => onTags(tags));
+        listener.Start();
+        return listener;
     }
+
+    // The counter is process-wide and other tests publish too, so only measurements of this test's message count.
+    private static MeterListener _ListenToOutboxTerminal(
+        string destinationName,
+        List<(string? ErrorType, string? Lane)> terminal
+    ) =>
+        _ListenToMetric(
+            MessagingMetrics.OutboxTerminalName,
+            tags =>
+            {
+                string? destination = null;
+                string? errorType = null;
+                string? lane = null;
+                foreach (var tag in tags)
+                {
+                    if (string.Equals(tag.Key, MessagingMetrics.TagDestinationName, StringComparison.Ordinal))
+                    {
+                        destination = tag.Value?.ToString();
+                    }
+                    else if (string.Equals(tag.Key, MessagingMetrics.TagErrorType, StringComparison.Ordinal))
+                    {
+                        errorType = tag.Value?.ToString();
+                    }
+                    else if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
+                    {
+                        lane = tag.Value?.ToString();
+                    }
+                }
+
+                if (string.Equals(destination, destinationName, StringComparison.Ordinal))
+                {
+                    lock (terminal)
+                    {
+                        terminal.Add((errorType, lane));
+                    }
+                }
+            }
+        );
+
+    private static MeterListener _ListenToSendExpired(List<string?> lanes) =>
+        _ListenToMetric(
+            MessagingMetrics.SendExpiredName,
+            tags =>
+            {
+                foreach (var tag in tags)
+                {
+                    if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
+                    {
+                        lock (lanes)
+                        {
+                            lanes.Add(tag.Value?.ToString());
+                        }
+                    }
+                }
+            }
+        );
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Exception _CatchBrokerTimeout()
+    {
+        try
+        {
+            throw new TimeoutException("The broker did not acknowledge the publish within 30 s.");
+        }
+        catch (TimeoutException ex)
+        {
+#pragma warning disable ERP022 // False positive: caught exception is returned for fingerprint assertion.
+            return ex;
+#pragma warning restore ERP022
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Exception _CatchBrokerRefusal(string topic)
+    {
+        try
+        {
+            throw new InvalidOperationException($"The broker refused the publish to {topic}.");
+        }
+        catch (InvalidOperationException ex)
+        {
+#pragma warning disable ERP022 // False positive: caught exception is returned for fingerprint assertion.
+            return ex;
+#pragma warning restore ERP022
+        }
+    }
+
+    private sealed class SenderTestHarness : IAsyncDisposable
+    {
+        private readonly bool _useCustomLaneTransports;
+        private readonly IBusTransport? _busTransport;
+        private readonly IQueueTransport? _queueTransport;
+        private readonly RecordingLoggerProvider? _logs;
+        private readonly bool _ownsTransport;
+        private ServiceProvider? _provider;
+
+        public SenderTestHarness(
+            ITransport? transport = null,
+            bool useCustomLaneTransports = false,
+            IBusTransport? busTransport = null,
+            IQueueTransport? queueTransport = null,
+            RetryStrategyOptions? retryStrategy = null,
+            int? maxPersistedRetries = null,
+            TimeSpan? publishTimeout = null,
+            TimeSpan? dispatchTimeout = null,
+            TimeSpan? leaseRenewalInterval = null,
+            TimeSpan? onTerminalTimeout = null,
+            bool recordTerminals = false,
+            bool captureLogs = false,
+            TimeProvider? timeProvider = null,
+            TimeProvider? backoffClock = null,
+            CancellationToken? stoppingToken = null,
+            IMessageStateObserver? stateObserver = null
+        )
+        {
+            _useCustomLaneTransports = useCustomLaneTransports;
+            _busTransport = busTransport;
+            _queueTransport = queueTransport;
+            TimeProvider = timeProvider ?? TimeProvider.System;
+            BackoffClock = backoffClock;
+            StoppingToken = stoppingToken;
+            StateObserver = stateObserver;
+            _logs = captureLogs ? new RecordingLoggerProvider() : null;
+
+            Storage = Substitute.For<IDataStorage>();
+            Storage
+                .LeasePublishAsync(default!, default, CancellationToken.None)
+                .ReturnsForAnyArgs(ValueTask.FromResult(true));
+            Storage
+                .LeasePublishAndReserveAttemptAsync(default!, default, default, CancellationToken.None)
+                .ReturnsForAnyArgs(ValueTask.FromResult(true));
+            Storage
+                .ReservePublishAttemptAsync(default!, default, CancellationToken.None)
+                .ReturnsForAnyArgs(ValueTask.FromResult(true));
+            SetPublishStateResult(true);
+
+            TransportMessage = _CreateTransportMessage();
+            Serializer = Substitute.For<IMessageSerializer>();
+            Serializer
+                .SerializeToTransportMessageAsync(default!, CancellationToken.None)
+                .ReturnsForAnyArgs(ValueTask.FromResult(TransportMessage));
+
+            if (transport is not null)
+            {
+                Transport = transport;
+            }
+            else
+            {
+                _ownsTransport = true;
+                Transport = Substitute.For<ITransport>();
+                Transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
+                Transport.SendAsync(TransportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
+            }
+
+            Options = new MessagingOptions();
+            if (retryStrategy is not null)
+            {
+                Options.RetryPolicy.RetryStrategy = retryStrategy;
+            }
+
+            if (maxPersistedRetries.HasValue)
+            {
+                Options.RetryPolicy.MaxPersistedRetries = maxPersistedRetries.Value;
+            }
+
+            if (publishTimeout.HasValue)
+            {
+                Options.TransportPublishTimeout = publishTimeout.Value;
+            }
+
+            if (dispatchTimeout.HasValue)
+            {
+                Options.RetryPolicy.DispatchTimeout = dispatchTimeout.Value;
+            }
+
+            if (leaseRenewalInterval.HasValue)
+            {
+                Options.RetryPolicy.LeaseRenewalInterval = leaseRenewalInterval.Value;
+            }
+
+            if (onTerminalTimeout.HasValue)
+            {
+                Options.RetryPolicy.OnTerminalTimeout = onTerminalTimeout.Value;
+            }
+
+            if (recordTerminals)
+            {
+                Options.RetryPolicy.OnTerminal = (info, _) =>
+                {
+                    TerminalCalls.Enqueue(info);
+                    return Task.CompletedTask;
+                };
+            }
+        }
+
+        public IDataStorage Storage { get; }
+
+        public TransportMessage TransportMessage { get; }
+
+        public IMessageSerializer Serializer { get; }
+
+        public ITransport Transport { get; }
+
+        public MessagingOptions Options { get; }
+
+        public TransportConnectivity Connectivity { get; } = new();
+
+        public TimeProvider TimeProvider { get; }
+
+        public TimeProvider? BackoffClock { get; }
+
+        public CancellationToken? StoppingToken { get; }
+
+        public IMessageStateObserver? StateObserver { get; }
+
+        public ConcurrentQueue<TerminalMessageInfo> TerminalCalls { get; } = new();
+
+        public RecordingLoggerProvider Logs =>
+            _logs ?? throw new InvalidOperationException("Enable captureLogs on the harness first.");
+
+        public MessageSender Sender => field ??= _BuildSender();
+
+        public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider? scope = null) =>
+            scope is null ? Sender.SendAsync(message) : Sender.SendAsync(message, scope);
+
+        public Task<OperateResult> SendRetryAsync(MediumMessage message, RetryExecutionState state) =>
+            Sender.SendRetryAsync(message, _EmptyScope, state);
+
+        public void OnSend(OperateResult result) =>
+            Transport.SendAsync(TransportMessage, Arg.Any<CancellationToken>()).Returns(result);
+
+        public void OnSend(Func<OperateResult> factory) =>
+            Transport
+                .SendAsync(TransportMessage, Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(factory()));
+
+        public void OnSend(Func<CallInfo, Task<OperateResult>> handler) =>
+            Transport.SendAsync(TransportMessage, Arg.Any<CancellationToken>()).Returns(handler);
+
+        public void OnSendHang(TaskCompletionSource? started = null) =>
+            OnSend(async call =>
+            {
+                started?.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+                return OperateResult.Success;
+            });
+
+        public void SetPublishStateResult(bool result)
+        {
+            Storage
+                .ChangePublishStateAsync(
+                    default!,
+                    default,
+                    default,
+                    default,
+                    default,
+                    default,
+                    default,
+                    CancellationToken.None
+                )
+                .ReturnsForAnyArgs(ValueTask.FromResult(result));
+            Storage
+                .ChangePublishRetryStateAsync(
+                    default!,
+                    default,
+                    default,
+                    default,
+                    default,
+                    default,
+                    default,
+                    CancellationToken.None
+                )
+                .ReturnsForAnyArgs(ValueTask.FromResult(result));
+        }
+
+        public void RejectSuccessStateWrite() =>
+            Storage
+                .ChangePublishRetryStateAsync(
+                    Arg.Any<MediumMessage>(),
+                    StatusName.Succeeded,
+                    Arg.Any<MessageContentWrite>(),
+                    Arg.Any<RetryDelay?>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<int>(),
+                    Arg.Any<int>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns(ValueTask.FromResult(false));
+
+        public Task VerifyRetryStateChangeAsync(
+            StatusName status,
+            int count = 1,
+            MediumMessage? message = null,
+            MessageContentWrite? contentWrite = null,
+            bool? hasRetryDelay = null,
+            bool? keepLease = null,
+            int? expectedRetries = null,
+            int? expectedInlineAttempts = null
+        ) =>
+            Storage
+                .Received(count)
+                .ChangePublishRetryStateAsync(
+                    message is not null ? Arg.Is(message) : Arg.Any<MediumMessage>(),
+                    status,
+                    contentWrite.HasValue ? Arg.Is(contentWrite.Value) : Arg.Any<MessageContentWrite>(),
+                    hasRetryDelay.HasValue
+                        ? Arg.Is<RetryDelay?>(d => d.HasValue == hasRetryDelay.Value)
+                        : Arg.Any<RetryDelay?>(),
+                    keepLease.HasValue ? Arg.Is(keepLease.Value) : Arg.Any<bool>(),
+                    expectedRetries.HasValue ? Arg.Is(expectedRetries.Value) : Arg.Any<int>(),
+                    expectedInlineAttempts.HasValue ? Arg.Is(expectedInlineAttempts.Value) : Arg.Any<int>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .AsTask();
+
+        public List<(StatusName Status, string? ExceptionInfo, string? FailureFingerprint)> CaptureRetryStateWrites()
+        {
+            var written = new List<(StatusName, string?, string?)>();
+            Storage
+                .WhenForAnyArgs(x =>
+                    x.ChangePublishRetryStateAsync(
+                        default!,
+                        default,
+                        default,
+                        default,
+                        default,
+                        default,
+                        default,
+                        CancellationToken.None
+                    )
+                )
+                .Do(call =>
+                {
+                    var msg = call.ArgAt<MediumMessage>(0);
+                    written.Add((call.ArgAt<StatusName>(1), msg.ExceptionInfo, msg.FailureFingerprint));
+                });
+            return written;
+        }
+
+        public void ShouldNotHaveWrittenState() =>
+            Storage
+                .ReceivedCalls()
+                .Select(c => c.GetMethodInfo().Name)
+                .Should()
+                .NotContain(name => name.StartsWith("Change", StringComparison.Ordinal));
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_provider is not null)
+            {
+                await _provider.DisposeAsync();
+            }
+
+            _logs?.Dispose();
+            if (_ownsTransport)
+            {
+                await Transport.DisposeAsync();
+            }
+        }
+
+        private MessageSender _BuildSender()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging(logging =>
+            {
+                if (_logs is not null)
+                {
+                    logging.AddProvider(_logs);
+                }
+            });
+            services.AddSingleton(Storage);
+            services.AddSingleton(Serializer);
+
+            if (_useCustomLaneTransports)
+            {
+                if (_busTransport is not null)
+                {
+                    services.AddSingleton(_busTransport);
+                }
+
+                if (_queueTransport is not null)
+                {
+                    services.AddSingleton(_queueTransport);
+                }
+            }
+            else
+            {
+                services.AddSingleton(Transport);
+                services.AddSingleton<TestLaneTransportAdapter>();
+                services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<TestLaneTransportAdapter>());
+                services.AddSingleton<IQueueTransport>(sp => sp.GetRequiredService<TestLaneTransportAdapter>());
+            }
+
+            services.AddSingleton(TimeProvider);
+            if (BackoffClock is not null)
+            {
+                services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, BackoffClock);
+            }
+
+            services.AddSingleton(Microsoft.Extensions.Options.Options.Create(Options));
+            if (StoppingToken.HasValue)
+            {
+                services.AddSingleton<IHostApplicationLifetime>(new FakeHostApplicationLifetime(StoppingToken.Value));
+            }
+
+            services.AddSingleton(Connectivity);
+            if (StateObserver is not null)
+            {
+                services.AddSingleton(StateObserver);
+            }
+
+            _provider = services.BuildServiceProvider();
+            return new MessageSender(_provider.GetRequiredService<ILogger<MessageSender>>(), _provider);
+        }
+    }
+
+    private sealed class CapturingTransport : ITransport
+    {
+        public List<TransportMessage> Sent { get; } = [];
+
+        public BrokerAddress BrokerAddress { get; } = new("Test", "localhost");
+
+        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
+        {
+            Sent.Add(message);
+            return Task.FromResult(OperateResult.Success);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeHostApplicationLifetime(CancellationToken stoppingToken) : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => stoppingToken;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+
+        public void StopApplication() { }
+    }
+
+    private sealed class TestLaneTransportAdapter(ITransport transport) : IBusTransport, IQueueTransport
+    {
+        public BrokerAddress BrokerAddress => transport.BrokerAddress;
+
+        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default) =>
+            transport.SendAsync(message, cancellationToken);
+
+        public ValueTask DisposeAsync() => transport.DisposeAsync();
+    }
+
+    private sealed class ScopedMarker;
+
+    // -------------------------------------------------------------------------
+    // Affinity validation, prepared transport, and state observers
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_reject_a_stored_affinity_key_no_route_accepts_before_resolving_transport()
     {
         var transportFactoryCalls = 0;
+        var storage = Substitute.For<IDataStorage>();
         var services = new ServiceCollection();
         services.AddLogging();
-        var storage = Substitute.For<IDataStorage>();
         services.AddSingleton(storage);
         services.AddSingleton<IMessageSerializer>(new JsonUtf8Serializer(Options.Create(new MessagingOptions())));
         services.AddSingleton(TimeProvider.System);
@@ -105,8 +647,7 @@ public sealed class MessageSenderTests : TestBase
             return Substitute.For<IQueueTransport>();
         });
         await using var provider = services.BuildServiceProvider();
-        var stored = _CreateMediumMessage();
-        stored.Lane = MessageLane.Queue;
+        var stored = _CreateMediumMessage(MessageLane.Queue);
         stored.Origin.Headers[Headers.RoutingAffinityKey] = "order\u000042";
 
         var act = async () =>
@@ -126,26 +667,17 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_send_the_transport_prepared_at_publish_without_serializing_again()
     {
-        // given a stored message whose publish already serialized the payload
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
         await using var transport = new CapturingTransport();
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions());
+        var h = _Harness(transport: transport);
         var message = _CreateMediumMessage();
         var body = """{"prepared":true}"""u8.ToArray();
         message.PreparedTransport = (message.Origin, new TransportMessage(message.Origin.Headers, body));
-
-        // and a header stamped after the store
         message.Origin.Headers["late-header"] = "after-store";
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await serializer
-            .DidNotReceive()
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>());
+        await h.Serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
         var delivered = transport.Sent.Should().ContainSingle().Subject;
         delivered.Body.ToArray().Should().Equal(body);
         delivered.Headers["late-header"].Should().Be("after-store");
@@ -154,19 +686,14 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_tell_state_observers_about_a_sent_row_once_its_success_write_landed()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
         await using var transport = new CapturingTransport();
         var observer = Substitute.For<IMessageStateObserver>();
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions(), stateObserver: observer);
+        var h = _Harness(transport: transport, stateObserver: observer);
         var message = _CreateMediumMessage();
         message.PreparedTransport = (message.Origin, new TransportMessage(message.Origin.Headers, "{}"u8.ToArray()));
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
         observer.Received(1).OnStateWritten(MessageType.Publish, message, StatusName.Succeeded, true);
     }
@@ -174,15 +701,8 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_serialize_again_when_the_prepared_transport_no_longer_matches_the_origin()
     {
-        // given a prepared transport built for an envelope the message no longer carries
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
         await using var transport = new CapturingTransport();
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions());
+        var h = _Harness(transport: transport);
         var message = _CreateMediumMessage();
         var stale = new Message(
             new Dictionary<string, string?>(message.Origin.Headers, StringComparer.Ordinal),
@@ -190,397 +710,113 @@ public sealed class MessageSenderTests : TestBase
         );
         message.PreparedTransport = (stale, new TransportMessage(stale.Headers, "\"stale\""u8.ToArray()));
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await serializer.Received(1).SerializeToTransportMessageAsync(message.Origin, Arg.Any<CancellationToken>());
-        transport.Sent.Should().ContainSingle().Which.Should().Be(transportMessage);
+        await h.Serializer.Received(1).SerializeToTransportMessageAsync(message.Origin, Arg.Any<CancellationToken>());
+        transport.Sent.Should().ContainSingle().Which.Should().Be(h.TransportMessage);
     }
 
-    private sealed class CapturingTransport : ITransport
-    {
-        public List<TransportMessage> Sent { get; } = [];
-
-        public BrokerAddress BrokerAddress { get; } = new("Test", "localhost");
-
-        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
-        {
-            Sent.Add(message);
-            return Task.FromResult(OperateResult.Success);
-        }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private static MessageSender _CreateSender(
-        IDataStorage storage,
-        IMessageSerializer serializer,
-        ITransport transport,
-        MessagingOptions options,
-        IHostApplicationLifetime? lifetime = null,
-        TransportConnectivity? connectivity = null,
-        TimeProvider? timeProvider = null,
-        ILoggerProvider? loggerProvider = null,
-        TimeProvider? backoffClock = null,
-        IMessageStateObserver? stateObserver = null
-    )
-    {
-        storage
-            .LeasePublishAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .LeasePublishAndReserveAttemptAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ReservePublishAttemptAsync(Arg.Any<MediumMessage>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var services = new ServiceCollection();
-        services.AddLogging(logging =>
-        {
-            if (loggerProvider is not null)
-            {
-                logging.AddProvider(loggerProvider);
-            }
-        });
-        services.AddSingleton(storage);
-        services.AddSingleton(serializer);
-        services.AddSingleton(transport);
-        services.AddSingleton<IBusTransport>(_ => new TestBusTransportAdapter(transport));
-        services.AddSingleton<IQueueTransport>(_ => new TestQueueTransportAdapter(transport));
-        services.AddSingleton(timeProvider ?? TimeProvider.System);
-        if (backoffClock is not null)
-        {
-            services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, backoffClock);
-        }
-
-        services.AddSingleton(Options.Create(options));
-        if (lifetime is not null)
-        {
-            services.AddSingleton(lifetime);
-        }
-
-        services.AddSingleton(connectivity ?? new TransportConnectivity());
-
-        if (stateObserver is not null)
-        {
-            services.AddSingleton(stateObserver);
-        }
-
-        var provider = services.BuildServiceProvider();
-        return new MessageSender(provider.GetRequiredService<ILogger<MessageSender>>(), provider);
-    }
-
-    private static MessageSender _CreateSenderWithTransports(
-        IDataStorage storage,
-        IMessageSerializer serializer,
-        MessagingOptions options,
-        IBusTransport? busTransport = null,
-        IQueueTransport? queueTransport = null
-    )
-    {
-        storage
-            .LeasePublishAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .LeasePublishAndReserveAttemptAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ReservePublishAttemptAsync(Arg.Any<MediumMessage>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(true));
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton(storage);
-        services.AddSingleton(serializer);
-        services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(Options.Create(options));
-        services.AddSingleton(new TransportConnectivity());
-
-        if (busTransport is not null)
-        {
-            services.AddSingleton(busTransport);
-        }
-
-        if (queueTransport is not null)
-        {
-            services.AddSingleton(queueTransport);
-        }
-
-        var provider = services.BuildServiceProvider();
-        return new MessageSender(provider.GetRequiredService<ILogger<MessageSender>>(), provider);
-    }
+    // -------------------------------------------------------------------------
+    // Broker connectivity tracking
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_report_the_broker_unreachable_after_consecutive_send_failures_and_reachable_after_the_next_success()
     {
-        // given a publish-only host whose transport fails three sends in a row, then accepts the fourth
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var connectivity = new TransportConnectivity();
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(3), maxPersistedRetries: 0);
         var reachableAtEachSend = new List<bool>();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                reachableAtEachSend.Add(connectivity.IsReachable);
-                return Task.FromResult(
-                    reachableAtEachSend.Count <= 3
-                        ? OperateResult.BrokerUnreachable(new PublisherSentFailedException("connection refused"))
-                        : OperateResult.Success
-                );
-            });
+        h.OnSend(() =>
+        {
+            reachableAtEachSend.Add(h.Connectivity.IsReachable);
+            return reachableAtEachSend.Count <= 3
+                ? OperateResult.BrokerUnreachable(new PublisherSentFailedException("connection refused"))
+                : OperateResult.Success;
+        });
 
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(3), MaxPersistedRetries = 0 },
-            },
-            connectivity: connectivity
-        );
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
-
-        // then
         result.Succeeded.Should().BeTrue();
         reachableAtEachSend.Should().Equal(true, true, true, false);
-        connectivity.IsReachable.Should().BeTrue("the fourth send reached the broker");
+        h.Connectivity.IsReachable.Should().BeTrue("the fourth send reached the broker");
     }
 
     [Fact]
     public async Task should_stay_reachable_when_the_broker_refuses_every_send()
     {
-        // given a broker that answers but refuses the message, as for a missing topic or an oversized message
-        var connectivity = new TransportConnectivity();
-        var sender = _CreateFailingSender(
-            connectivity,
-            () => OperateResult.Failed(new PublisherSentFailedException("topic not found"))
-        );
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(3), maxPersistedRetries: 0);
+        h.OnSend(OperateResult.Failed(new PublisherSentFailedException("topic not found")));
 
-        // when one message fails every inline retry
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then
         result.Succeeded.Should().BeFalse();
-        connectivity.IsReachable.Should().BeTrue("a refused message says nothing about whether the broker is up");
+        h.Connectivity.IsReachable.Should().BeTrue("a refused message says nothing about whether the broker is up");
     }
 
     [Fact]
     public async Task should_count_a_thrown_socket_failure_toward_the_broker_being_unreachable()
     {
-        // given a transport that throws a socket failure instead of returning a result
-        var connectivity = new TransportConnectivity();
-        var sender = _CreateFailingSender(
-            connectivity,
-            () => throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused)
-        );
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(3), maxPersistedRetries: 0);
+        h.OnSend(() => throw new SocketException((int)SocketError.ConnectionRefused));
 
-        // when - a throwing send propagates after one attempt, so three messages reach the threshold
         for (var i = 0; i < TransportConnectivity.FailureThreshold; i++)
         {
-            var send = () => sender.SendAsync(_CreateMediumMessage());
-            await send.Should().ThrowAsync<System.Net.Sockets.SocketException>();
+            var send = () => h.SendAsync(_CreateMediumMessage());
+            await send.Should().ThrowAsync<SocketException>();
         }
 
-        // then
-        connectivity.IsReachable.Should().BeFalse();
+        h.Connectivity.IsReachable.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_report_the_broker_unreachable_when_consecutive_sends_time_out()
     {
-        // given a transport that never answers, so every send runs into the publish timeout
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var connectivity = new TransportConnectivity();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async callInfo =>
-            {
-                await Task.Delay(Timeout.Infinite, callInfo.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                TransportPublishTimeout = TimeSpan.FromMilliseconds(20),
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(0), MaxPersistedRetries = 0 },
-            },
-            connectivity: connectivity
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(0),
+            maxPersistedRetries: 0,
+            publishTimeout: TimeSpan.FromMilliseconds(20)
         );
+        h.OnSendHang();
 
-        // when three messages each run into the timeout
         for (var i = 0; i < 3; i++)
         {
-            var result = await sender.SendAsync(_CreateMediumMessage());
+            var result = await h.SendAsync(_CreateMediumMessage());
             result.Exception.Should().BeOfType<TimeoutException>();
         }
 
-        // then
-        connectivity.IsReachable.Should().BeFalse();
+        h.Connectivity.IsReachable.Should().BeFalse();
     }
 
     [Fact]
     public async Task should_not_count_serialization_failures_as_broker_failures()
     {
-        // given a message the serializer rejects on every attempt
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<TransportMessage>>(_ => throw new System.Text.Json.JsonException("not serializable"));
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(0), maxPersistedRetries: 0);
+        h.Serializer.SerializeToTransportMessageAsync(default!, AbortToken)
+            .ReturnsForAnyArgs<ValueTask<TransportMessage>>(_ => throw new JsonException("not serializable"));
 
-        var connectivity = new TransportConnectivity();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(0), MaxPersistedRetries = 0 },
-            },
-            connectivity: connectivity
-        );
-
-        // when three messages each fail to serialize
         for (var i = 0; i < 3; i++)
         {
-            var send = () => sender.SendAsync(_CreateMediumMessage());
-            await send.Should().ThrowAsync<System.Text.Json.JsonException>();
+            var send = () => h.SendAsync(_CreateMediumMessage());
+            await send.Should().ThrowAsync<JsonException>();
         }
 
-        // then
-        connectivity.IsReachable.Should().BeTrue("the broker was never contacted");
+        h.Connectivity.IsReachable.Should().BeTrue("the broker was never contacted");
     }
+
+    // -------------------------------------------------------------------------
+    // Inline retries, backoff, persisted retry scheduling, and failures
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_honor_failed_retry_count_above_three()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(4), maxPersistedRetries: 0);
         var attempts = 0;
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                attempts++;
-                if (attempts <= 4)
-                {
-                    return Task.FromResult(OperateResult.Failed(new TimeoutException("boom")));
-                }
+        h.OnSend(() => ++attempts <= 4 ? OperateResult.Failed(new TimeoutException("boom")) : OperateResult.Success);
 
-                return Task.FromResult(OperateResult.Success);
-            });
-
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(4), MaxPersistedRetries = 0 },
-            }
-        );
-
-        // when
         var executionState = new RetryExecutionState();
-        var result = await sender.SendRetryAsync(_CreateMediumMessage(), _EmptyScope, executionState);
+        var result = await h.SendRetryAsync(_CreateMediumMessage(), executionState);
 
-        // then
         result.Succeeded.Should().BeTrue();
         executionState.LeaseClearedByTransition.Should().BeTrue();
         attempts.Should().Be(5);
@@ -589,63 +825,16 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_apply_backoff_delay_before_retrying()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        var attempts = 0;
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                attempts++;
-                if (attempts == 1)
-                {
-                    return Task.FromResult(OperateResult.Failed(new TimeoutException("boom")));
-                }
-
-                return Task.FromResult(OperateResult.Success);
-            });
-
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.FixedDelay(1, TimeSpan.FromMilliseconds(40)),
-                    MaxPersistedRetries = 0,
-                },
-            }
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(1, TimeSpan.FromMilliseconds(40)),
+            maxPersistedRetries: 0
         );
-
+        var attempts = 0;
+        h.OnSend(() => ++attempts == 1 ? OperateResult.Failed(new TimeoutException("boom")) : OperateResult.Success);
         var stopwatch = Stopwatch.StartNew();
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then
         stopwatch.Stop();
         result.Succeeded.Should().BeTrue();
         attempts.Should().Be(2);
@@ -655,192 +844,50 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_persist_delayed_retry_in_single_failed_state_update_when_inline_budget_exhausts()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(OperateResult.Failed(new TimeoutException("boom")));
-
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
-                    MaxPersistedRetries = 1,
-                },
-            }
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
+            maxPersistedRetries: 1
         );
+        h.OnSend(OperateResult.Failed(new TimeoutException("boom")));
 
-        // when
         var executionState = new RetryExecutionState();
-        var result = await sender.SendRetryAsync(_CreateMediumMessage(), _EmptyScope, executionState);
+        var result = await h.SendRetryAsync(_CreateMediumMessage(), executionState);
 
-        // then
         result.Succeeded.Should().BeFalse();
         executionState.LeaseClearedByTransition.Should().BeTrue();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value.HasValue),
-                Arg.Any<bool>(),
-                Arg.Is<int>(value => value == 0),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: true, expectedRetries: 0);
     }
 
     [Fact]
     public async Task should_persist_failed_and_report_permanent_failure_when_exception_is_permanent()
     {
-        // given — strategy classifies the exception as permanent (returns Stop). The sender
-        // must persist Failed with nextRetryAt=null (no future retry scheduled) and report the
-        // row to OnTerminal as a permanent failure: the budget was never spent, but the row ended.
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            // ReSharper disable once NotResolvedInText
-            .Returns(OperateResult.Failed(new ArgumentNullException("param")));
-
-        MessageTerminalReason? reason = null;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.PermanentArgument(0),
-                    MaxPersistedRetries = 0,
-                    OnTerminal = (info, _) =>
-                    {
-                        reason = info.Reason;
-                        return Task.CompletedTask;
-                    },
-                },
-            }
+        // Stop classification: persisted as Failed with null nextRetryAt, reported as permanent.
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.PermanentArgument(0),
+            maxPersistedRetries: 0,
+            recordTerminals: true
         );
+        // ReSharper disable once NotResolvedInText
+        h.OnSend(OperateResult.Failed(new ArgumentNullException("param")));
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then — Stop classification: persisted as Failed with null nextRetryAt, reported as permanent.
         result.Succeeded.Should().BeFalse();
-        reason.Should().Be(MessageTerminalReason.PermanentFailure);
-        await storage
-            .Received()
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(v => v == null),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        h.TerminalCalls.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: false);
     }
 
     [Fact]
     public async Task should_store_the_exception_text_and_a_fingerprint_with_a_terminal_publish_failure()
     {
-        // given — two broker failures of different causes, thrown for real so each carries the stack the fingerprint
-        // hashes
         var failures = new Queue<Exception>([_CatchBrokerRefusal("orders-7731"), _CatchBrokerTimeout()]);
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(_ => OperateResult.Failed(failures.Dequeue()));
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(0), MaxPersistedRetries = 0 },
-            }
-        );
-        var written = new List<(StatusName Status, string? ExceptionInfo, string? FailureFingerprint)>();
-        storage
-            .When(x =>
-                x.ChangePublishRetryStateAsync(
-                    Arg.Any<MediumMessage>(),
-                    Arg.Any<StatusName>(),
-                    Arg.Any<MessageContentWrite>(),
-                    Arg.Any<RetryDelay?>(),
-                    Arg.Any<bool>(),
-                    Arg.Any<int>(),
-                    Arg.Any<int>(),
-                    Arg.Any<CancellationToken>()
-                )
-            )
-            .Do(call =>
-            {
-                var message = call.ArgAt<MediumMessage>(0);
-                written.Add((call.ArgAt<StatusName>(1), message.ExceptionInfo, message.FailureFingerprint));
-            });
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(0), maxPersistedRetries: 0);
+        h.OnSend(() => OperateResult.Failed(failures.Dequeue()));
+        var written = h.CaptureRetryStateWrites();
 
-        // when
-        var refused = await sender.SendAsync(_CreateMediumMessage());
-        var timedOut = await sender.SendAsync(_CreateMediumMessage());
+        var refused = await h.SendAsync(_CreateMediumMessage());
+        var timedOut = await h.SendAsync(_CreateMediumMessage());
 
-        // then — each terminal write carries its failure's text and the versioned fingerprint of its own cause
         refused.Succeeded.Should().BeFalse();
         timedOut.Succeeded.Should().BeFalse();
         written.Should().HaveCount(2).And.OnlyContain(write => write.Status == StatusName.Failed);
@@ -850,320 +897,130 @@ public sealed class MessageSenderTests : TestBase
         written[1].FailureFingerprint.Should().NotBe(written[0].FailureFingerprint);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Exception _CatchBrokerTimeout()
-    {
-        try
-        {
-            throw new TimeoutException("The broker did not acknowledge the publish within 30 s.");
-        }
-        catch (TimeoutException ex)
-        {
-#pragma warning disable ERP022 // False positive: the caught exception is the helper's return value, which the test asserts on.
-            return ex;
-#pragma warning restore ERP022
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Exception _CatchBrokerRefusal(string topic)
-    {
-        try
-        {
-            throw new InvalidOperationException($"The broker refused the publish to {topic}.");
-        }
-        catch (InvalidOperationException ex)
-        {
-#pragma warning disable ERP022 // False positive: the caught exception is the helper's return value, which the test asserts on.
-            return ex;
-#pragma warning restore ERP022
-        }
-    }
-
     [Fact]
     public async Task should_keep_a_terminal_publish_failure_for_the_failed_retention_from_now_when_it_was_scheduled_far_ahead()
     {
-        // A publish scheduled further ahead than the failed retention fails long after the row was
-        // stored. The collector purges Failed rows whose ExpiresAt has passed, so the expiry must
-        // count from the failure, not from Added.
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            // ReSharper disable once NotResolvedInText
-            .Returns(OperateResult.Failed(new ArgumentNullException("param")));
-        var options = new MessagingOptions
-        {
-            RetryPolicy = { RetryStrategy = TestRetryStrategies.PermanentArgument(0), MaxPersistedRetries = 0 },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options, timeProvider: clock);
+        // Expiry must count from the failure, not from Added, so scheduled publishes aren't purged immediately.
+        var clock = new FakeTimeProvider(_ReferenceNow);
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.PermanentArgument(0),
+            maxPersistedRetries: 0,
+            timeProvider: clock
+        );
+        // ReSharper disable once NotResolvedInText
+        h.OnSend(OperateResult.Failed(new ArgumentNullException("param")));
         var message = _CreateMediumMessage();
-        message.Added = clock.GetUtcNow().AddSeconds(-2L * options.FailedMessageExpiredAfter);
+        message.Added = clock.GetUtcNow().AddSeconds(-2L * h.Options.FailedMessageExpiredAfter);
 
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
         result.Succeeded.Should().BeFalse();
-        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(options.FailedMessageExpiredAfter));
+        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(h.Options.FailedMessageExpiredAfter));
     }
 
-    [Fact]
-    public async Task should_schedule_a_retry_when_the_transport_publish_times_out()
-    {
-        // given — the broker never answers, so the transport publish timeout cancels the send while the host runs.
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
+    // -------------------------------------------------------------------------
+    // Timeouts, shutdown, and lease renewal
+    // -------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_schedule_a_retry_when_the_transport_publish_times_out(bool useFakeBackoffClock)
+    {
+        var backoffClock = useFakeBackoffClock ? new FakeTimeProvider() : null;
         var sendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                sendStarted.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
-        var options = new MessagingOptions
-        {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
-                MaxPersistedRetries = 1,
-            },
-        };
-        var backoffClock = new FakeTimeProvider();
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            options,
-            new FakeHostApplicationLifetime(AbortToken),
-            backoffClock: backoffClock
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
+            maxPersistedRetries: 1,
+            publishTimeout: useFakeBackoffClock ? null : TimeSpan.FromMilliseconds(20),
+            backoffClock: backoffClock,
+            stoppingToken: AbortToken
         );
+        h.OnSendHang(sendStarted);
 
-        // when: the send waits for the broker until the back-off clock passes the publish timeout
-        var send = sender.SendAsync(_CreateMediumMessage());
-        await sendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        send.IsCompleted.Should().BeFalse();
-        backoffClock.Advance(options.TransportPublishTimeout);
-        var result = await send.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        OperateResult result;
+        if (backoffClock is not null)
+        {
+            var send = h.SendAsync(_CreateMediumMessage());
+            await sendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            send.IsCompleted.Should().BeFalse();
+            backoffClock.Advance(h.Options.TransportPublishTimeout);
+            result = await send.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+        else
+        {
+            result = await h.SendAsync(_CreateMediumMessage()).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
 
-        // then — a transient failure: the row is scheduled for a later attempt with back-off, not left on its lease.
         result.Succeeded.Should().BeFalse();
         result.Exception.Should().BeOfType<TimeoutException>();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value.HasValue),
-                Arg.Any<bool>(),
-                Arg.Is<int>(value => value == 0),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_schedule_a_retry_when_the_publish_times_out_on_the_system_clock_while_the_host_runs()
-    {
-        // given — no back-off clock is registered, so one source on the system clock carries both the publish timeout
-        // and the running host's stopping token.
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
-        var options = new MessagingOptions
-        {
-            TransportPublishTimeout = TimeSpan.FromMilliseconds(20),
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
-                MaxPersistedRetries = 1,
-            },
-        };
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            options,
-            new FakeHostApplicationLifetime(AbortToken)
-        );
-
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage()).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-
-        // then — the timeout, not shutdown, cut the send off, so the row is scheduled for a later attempt.
-        result.Succeeded.Should().BeFalse();
-        result.Exception.Should().BeOfType<TimeoutException>();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value.HasValue),
-                Arg.Any<bool>(),
-                Arg.Is<int>(value => value == 0),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: true, expectedRetries: 0);
     }
 
     [Fact]
     public async Task should_not_hand_the_send_to_the_transport_when_the_host_is_already_stopping()
     {
-        // given — the host is stopping before the send reaches the transport.
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
         using var stopping = new CancellationTokenSource();
         await stopping.CancelAsync();
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-                    MaxPersistedRetries = 1,
-                },
-            },
-            new FakeHostApplicationLifetime(stopping.Token)
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
+            maxPersistedRetries: 1,
+            stoppingToken: stopping.Token
         );
+        h.OnSendHang();
 
-        // when
-        var act = () => sender.SendAsync(_CreateMediumMessage());
+        var act = () => h.SendAsync(_CreateMediumMessage());
 
-        // then — shutdown cancels the steps before the hand-off: nothing reaches the broker, nothing is written, and the
-        // retry pickup resumes after restart.
         await act.Should().ThrowAsync<OperationCanceledException>();
-        await transport.DidNotReceive().SendAsync(Arg.Any<TransportMessage>(), Arg.Any<CancellationToken>());
-        await storage
-            .DidNotReceive()
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h
+            .Storage.DidNotReceiveWithAnyArgs()
+            .ChangePublishRetryStateAsync(default!, default, default, default, default, default, default, AbortToken);
     }
 
     [Fact]
     public async Task should_record_the_row_sent_when_the_confirm_arrives_after_shutdown_starts()
     {
-        // given — the broker holds the publish, and its confirm arrives only after the host starts stopping.
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
         var sendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var confirm = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                sendStarted.TrySetResult();
-                await confirm.Task.WaitAsync(call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
         using var stopping = new CancellationTokenSource();
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions { RetryPolicy = { MaxPersistedRetries = 1 } },
-            new FakeHostApplicationLifetime(stopping.Token),
-            backoffClock: new FakeTimeProvider()
-        );
+        var h = _Harness(maxPersistedRetries: 1, backoffClock: new FakeTimeProvider(), stoppingToken: stopping.Token);
+        h.OnSend(async call =>
+        {
+            sendStarted.TrySetResult();
+            await confirm.Task.WaitAsync(call.Arg<CancellationToken>());
+            return OperateResult.Success;
+        });
 
-        // when — the host stops while the send waits for the confirm, then the confirm arrives
-        var send = sender.SendAsync(_CreateMediumMessage());
+        var send = h.SendAsync(_CreateMediumMessage());
         await sendStarted.Task.Bounded();
         await stopping.CancelAsync();
         confirm.TrySetResult();
         var result = await send.Bounded();
 
-        // then — the publish the broker took is recorded as sent, so no resend duplicates it.
         result.Succeeded.Should().BeTrue();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyRetryStateChangeAsync(StatusName.Succeeded);
     }
 
     [Fact]
     public async Task should_keep_renewing_until_the_publish_timeout_when_the_confirm_never_arrives_after_shutdown_starts()
     {
-        // given — the broker never confirms, and the host starts stopping while the send waits.
-        var storage = Substitute.For<IDataStorage>();
         var renewals = 0;
         var renewedAfterStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stopping = new CancellationTokenSource();
-        storage
-            .RenewPublishLeaseAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        var renewalInterval = TimeSpan.FromMilliseconds(20);
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var backoffClock = new FakeTimeProvider();
+        var h = _Harness(
+            maxPersistedRetries: 1,
+            leaseRenewalInterval: renewalInterval,
+            timeProvider: clock,
+            backoffClock: backoffClock,
+            stoppingToken: stopping.Token
+        );
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 Interlocked.Increment(ref renewals);
                 if (stopping.IsCancellationRequested)
@@ -1173,57 +1030,19 @@ public sealed class MessageSenderTests : TestBase
 
                 return ValueTask.FromResult(true);
             });
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
+        h.OnSendHang(sendStarted);
 
-        var sendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                sendStarted.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-
-        var renewalInterval = TimeSpan.FromMilliseconds(20);
-        var options = new MessagingOptions
-        {
-            RetryPolicy = { MaxPersistedRetries = 1, LeaseRenewalInterval = renewalInterval },
-        };
-        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var backoffClock = new FakeTimeProvider();
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            options,
-            new FakeHostApplicationLifetime(stopping.Token),
-            timeProvider: clock,
-            backoffClock: backoffClock
-        );
-
-        // when — the host stops mid-confirm, a renewal interval passes, then the publish timeout passes
-        var send = sender.SendAsync(_CreateMediumMessage());
+        var send = h.SendAsync(_CreateMediumMessage());
         await sendStarted.Task.Bounded();
         await stopping.CancelAsync();
         while (!renewedAfterStop.Task.IsCompleted)
         {
-            _ = await Task.WhenAny(
-                renewedAfterStop.Task,
-                send,
-                clock.WaitForTimerAsync(TestContext.Current.CancellationToken)
-            );
+            _ = await Task.WhenAny(renewedAfterStop.Task, send, clock.WaitForTimerAsync(AbortToken));
             send.IsCompleted.Should().BeFalse("shutdown alone must not end a send the transport already holds");
             clock.Advance(renewalInterval);
         }
 
-        backoffClock.Advance(options.TransportPublishTimeout);
+        backoffClock.Advance(h.Options.TransportPublishTimeout);
         Exception? thrown = null;
         try
         {
@@ -1234,258 +1053,74 @@ public sealed class MessageSenderTests : TestBase
             thrown = ex;
         }
 
-        // then — the timeout ends the wait as a shutdown would end any attempt: nothing is written, the row stays due
-        // for its next pickup, and the lease renewal stopped with the send.
         thrown.Should().NotBeNull();
         var renewalsAtTimeout = Volatile.Read(ref renewals);
         clock.Advance(renewalInterval * 3);
         Volatile.Read(ref renewals).Should().Be(renewalsAtTimeout);
-        storage
-            .ReceivedCalls()
-            .Select(call => call.GetMethodInfo().Name)
-            .Should()
-            .NotContain(name => name.StartsWith("Change", StringComparison.Ordinal));
+        h.ShouldNotHaveWrittenState();
     }
 
     [Fact]
     public async Task should_treat_shutdown_oce_as_cancellation_without_writing_state()
     {
-        // given — IHostApplicationLifetime.ApplicationStopping is signalled and the transport
-        // surfaces an OCE bound to that same token. The sender must classify this as cancellation
-        // (non-retryable), NOT invoke OnTerminal, and NOT write a state transition. The row's
-        // existing NextRetryAt remains and the persisted retry processor picks it up on restart.
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        // The host starts stopping while the transport holds the send, so the send was handed over before shutdown.
         using var cts = new CancellationTokenSource();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async _ =>
-            {
-                await cts.CancelAsync();
-                return OperateResult.Failed(new OperationCanceledException("App stopping", cts.Token));
-            });
-
-        var callbackInvoked = false;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-                    MaxPersistedRetries = 4,
-                    OnTerminal = (_, _) =>
-                    {
-                        callbackInvoked = true;
-                        return Task.CompletedTask;
-                    },
-                },
-            },
-            new FakeHostApplicationLifetime(cts.Token)
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
+            maxPersistedRetries: 4,
+            recordTerminals: true,
+            stoppingToken: cts.Token
         );
+        h.OnSend(async _ =>
+        {
+            await cts.CancelAsync();
+            return OperateResult.Failed(new OperationCanceledException("App stopping", cts.Token));
+        });
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then — Shutdown OCE: no state write, no OnTerminal. Row keeps prior NextRetryAt/Status.
         result.Succeeded.Should().BeFalse();
-        callbackInvoked.Should().BeFalse();
-        await storage
-            .DidNotReceive()
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            );
+        h.TerminalCalls.Should().BeEmpty();
+        h.ShouldNotHaveWrittenState();
     }
 
     [Fact]
     public async Task should_skip_on_terminal_when_publish_state_change_reports_already_terminal()
     {
-        // given — X1 contract: a broker redelivery (or any path where the row reached terminal
-        // state by another worker) means ChangePublishStateAsync's conditional UPDATE matches zero
-        // rows and returns false. The sender MUST skip OnTerminal in that case so the callback is
-        // not invoked twice for the same logical exhaustion. The Subscribe path has the same
-        // guarantee; this test pins the publish-side mirror.
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(OperateResult.Failed(new TimeoutException("transient")));
-
-        var callbackInvoked = false;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-                    MaxPersistedRetries = 0,
-                    OnTerminal = (_, _) =>
-                    {
-                        callbackInvoked = true;
-                        return Task.CompletedTask;
-                    },
-                },
-            }
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
+            maxPersistedRetries: 0,
+            recordTerminals: true
         );
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
+        h.OnSend(OperateResult.Failed(new TimeoutException("transient")));
+        h.SetPublishStateResult(false);
 
-        // when — config forces Exhausted on the first failure
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then — conditional UPDATE returned false: callback skipped despite the Exhausted decision
         result.Succeeded.Should().BeFalse();
-        callbackInvoked.Should().BeFalse();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(v => v == null),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    private sealed class FakeHostApplicationLifetime(CancellationToken stoppingToken) : IHostApplicationLifetime
-    {
-        public CancellationToken ApplicationStarted => CancellationToken.None;
-
-        public CancellationToken ApplicationStopping => stoppingToken;
-
-        public CancellationToken ApplicationStopped => CancellationToken.None;
-
-        public void StopApplication() { }
+        h.TerminalCalls.Should().BeEmpty();
+        await h.VerifyRetryStateChangeAsync(StatusName.Failed, hasRetryDelay: false);
     }
 
     [Fact]
     public async Task should_resolve_same_scoped_service_as_dispatch_scope_when_on_terminal_callback()
     {
-        // given — a Scoped marker service. The Dispatcher creates a per-message scope and
-        // passes its IServiceProvider; MessageSender must surface that SAME provider via
-        // TerminalMessageInfo.ServiceProvider so OnTerminal sees the live scope.
         var rootServices = new ServiceCollection();
         rootServices.AddScoped<ScopedMarker>();
-        var rootProvider = rootServices.BuildServiceProvider();
+        await using var rootProvider = rootServices.BuildServiceProvider();
         using var dispatchScope = rootProvider.CreateScope();
         var expected = dispatchScope.ServiceProvider.GetRequiredService<ScopedMarker>();
 
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(OperateResult.Failed(new TimeoutException("boom")));
-
         ScopedMarker? observed = null;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.ZeroDelay(0),
-                    MaxPersistedRetries = 0,
-                    OnTerminal = (info, _) =>
-                    {
-                        observed = info.ServiceProvider.GetRequiredService<ScopedMarker>();
-                        return Task.CompletedTask;
-                    },
-                },
-            }
-        );
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(0), maxPersistedRetries: 0);
+        h.OnSend(OperateResult.Failed(new TimeoutException("boom")));
+        h.Options.RetryPolicy.OnTerminal = (info, _) =>
+        {
+            observed = info.ServiceProvider.GetRequiredService<ScopedMarker>();
+            return Task.CompletedTask;
+        };
 
-        // when
-        await sender.SendAsync(_CreateMediumMessage(), dispatchScope.ServiceProvider);
+        await h.SendAsync(_CreateMediumMessage(), dispatchScope.ServiceProvider);
 
-        // then — same scope means same Scoped instance
         observed.Should().NotBeNull();
         observed.Should().BeSameAs(expected);
     }
@@ -1493,483 +1128,150 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_stop_without_publishing_when_lease_rejects_terminal_row()
     {
-        // given — lease returns false (storage proves the row is terminal). Sender must short-circuit
-        // without invoking the transport and without writing any state.
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(0), maxPersistedRetries: 0);
+        h.Storage.LeasePublishAndReserveAttemptAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromResult(false));
 
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(0), MaxPersistedRetries = 0 },
-            }
-        );
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // Override the happy-path stub from _CreateSender so the fresh-dispatch combined
-        // lease+reserve write reports lease contention.
-        storage
-            .LeasePublishAndReserveAttemptAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
-
-        // then — transport publish, serialization, and state writes must all be skipped.
-        // Use ReceivedCalls() rather than DidNotReceive() because NSubstitute's argument matcher
-        // invokes TransportMessage.Equals during call enumeration, which throws on default record
-        // values without first being populated.
         result.Succeeded.Should().BeTrue();
-        transport.ReceivedCalls().Should().BeEmpty();
-        serializer.ReceivedCalls().Should().BeEmpty();
-        storage.ReceivedCalls().Select(c => c.GetMethodInfo().Name).Should().NotContain("ChangePublishStateAsync");
+        h.Transport.ReceivedCalls().Should().BeEmpty();
+        h.Serializer.ReceivedCalls().Should().BeEmpty();
+        h.ShouldNotHaveWrittenState();
     }
 
-    [Fact]
-    public async Task should_dispatch_bus_message_through_bus_transport_only()
+    // -------------------------------------------------------------------------
+    // Lane routing and missing/invalid transport handling
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    public async Task should_dispatch_message_through_matching_lane_transport_only(MessageLane lane)
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
         var busTransport = Substitute.For<IBusTransport>();
         busTransport.BrokerAddress.Returns(new BrokerAddress("bus", "localhost"));
-        busTransport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-
         var queueTransport = Substitute.For<IQueueTransport>();
         queueTransport.BrokerAddress.Returns(new BrokerAddress("queue", "localhost"));
 
-        var sender = _CreateSenderWithTransports(
-            storage,
-            serializer,
-            new MessagingOptions(),
-            busTransport,
-            queueTransport
-        );
+        var h = _Harness(useCustomLaneTransports: true, busTransport: busTransport, queueTransport: queueTransport);
+        busTransport.SendAsync(h.TransportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
+        queueTransport.SendAsync(h.TransportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage(MessageLane.Bus));
+        var result = await h.SendAsync(_CreateMediumMessage(lane));
 
-        // then
         result.Succeeded.Should().BeTrue();
-        busTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IBusTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(1);
-        queueTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IQueueTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(0);
+        _CountSendCalls(busTransport).Should().Be(lane == MessageLane.Bus ? 1 : 0);
+        _CountSendCalls(queueTransport).Should().Be(lane == MessageLane.Queue ? 1 : 0);
     }
 
-    [Fact]
-    public async Task should_dispatch_queue_message_through_queue_transport_only()
+    [Theory]
+    [InlineData((MessageLane)42, false, false)]
+    [InlineData(MessageLane.Bus, false, true)]
+    [InlineData(MessageLane.Queue, true, false)]
+    public async Task should_mark_row_terminal_failed_when_lane_transport_cannot_be_resolved(
+        MessageLane lane,
+        bool hasBus,
+        bool hasQueue
+    )
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
+        var busTransport = hasBus ? Substitute.For<IBusTransport>() : null;
+        busTransport?.BrokerAddress.Returns(new BrokerAddress("bus", "localhost"));
+        var queueTransport = hasQueue ? Substitute.For<IQueueTransport>() : null;
+        queueTransport?.BrokerAddress.Returns(new BrokerAddress("queue", "localhost"));
 
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
+        var h = _Harness(useCustomLaneTransports: true, busTransport: busTransport, queueTransport: queueTransport);
+        var message = _CreateMediumMessage(lane, activeLease: true);
 
-        var busTransport = Substitute.For<IBusTransport>();
-        busTransport.BrokerAddress.Returns(new BrokerAddress("bus", "localhost"));
+        var result = await h.SendAsync(message);
 
-        var queueTransport = Substitute.For<IQueueTransport>();
-        queueTransport.BrokerAddress.Returns(new BrokerAddress("queue", "localhost"));
-        queueTransport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-
-        var sender = _CreateSenderWithTransports(
-            storage,
-            serializer,
-            new MessagingOptions(),
-            busTransport,
-            queueTransport
-        );
-
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage(MessageLane.Queue));
-
-        // then
-        result.Succeeded.Should().BeTrue();
-        queueTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IQueueTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(1);
-        busTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IBusTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(0);
-    }
-
-    [Fact]
-    public async Task should_mark_row_terminal_failed_when_stored_intent_is_invalid()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(_CreateTransportMessage()));
-
-        var sender = _CreateSenderWithTransports(storage, serializer, new MessagingOptions());
-        var message = _CreateMediumMessage((MessageLane)42);
-        message.Lease = new RowLeaseSnapshot(
-            1,
-            RowLeaseState.Active,
-            DateTimeOffset.UnixEpoch.AddMinutes(1),
-            "store-owner",
-            0
-        );
-
-        // when
-        var result = await sender.SendAsync(message);
-
-        // then
         result.Succeeded.Should().BeFalse();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                null,
-                false,
-                message.Retries,
-                message.InlineAttempts,
-                Arg.Any<CancellationToken>()
-            );
-    }
-
-    [Fact]
-    public async Task should_mark_row_terminal_failed_when_bus_transport_is_missing()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(_CreateTransportMessage()));
-
-        var queueTransport = Substitute.For<IQueueTransport>();
-        queueTransport.BrokerAddress.Returns(new BrokerAddress("queue", "localhost"));
-
-        var sender = _CreateSenderWithTransports(
-            storage,
-            serializer,
-            new MessagingOptions(),
-            queueTransport: queueTransport
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            hasRetryDelay: false,
+            keepLease: false,
+            expectedRetries: message.Retries,
+            expectedInlineAttempts: message.InlineAttempts
         );
-        var message = _CreateMediumMessage(MessageLane.Bus);
-        message.Lease = new RowLeaseSnapshot(
-            1,
-            RowLeaseState.Active,
-            DateTimeOffset.UnixEpoch.AddMinutes(1),
-            "store-owner",
-            0
-        );
-
-        // when
-        var result = await sender.SendAsync(message);
-
-        // then
-        result.Succeeded.Should().BeFalse();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                null,
-                false,
-                message.Retries,
-                message.InlineAttempts,
-                Arg.Any<CancellationToken>()
-            );
-        queueTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IQueueTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(0);
-    }
-
-    [Fact]
-    public async Task should_mark_row_terminal_failed_when_queue_transport_is_missing()
-    {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(_CreateTransportMessage()));
-
-        var busTransport = Substitute.For<IBusTransport>();
-        busTransport.BrokerAddress.Returns(new BrokerAddress("bus", "localhost"));
-
-        var sender = _CreateSenderWithTransports(storage, serializer, new MessagingOptions(), busTransport);
-        var message = _CreateMediumMessage(MessageLane.Queue);
-        message.Lease = new RowLeaseSnapshot(
-            1,
-            RowLeaseState.Active,
-            DateTimeOffset.UnixEpoch.AddMinutes(1),
-            "store-owner",
-            0
-        );
-
-        // when
-        var result = await sender.SendAsync(message);
-
-        // then
-        result.Succeeded.Should().BeFalse();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                null,
-                false,
-                message.Retries,
-                message.InlineAttempts,
-                Arg.Any<CancellationToken>()
-            );
-        busTransport
-            .ReceivedCalls()
-            .Count(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(IBusTransport.SendAsync), StringComparison.Ordinal)
-            )
-            .Should()
-            .Be(0);
-    }
-
-    private sealed class TestBusTransportAdapter(ITransport transport) : IBusTransport
-    {
-        public BrokerAddress BrokerAddress => transport.BrokerAddress;
-
-        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
+        if (busTransport is not null)
         {
-            return transport.SendAsync(message, cancellationToken);
+            _CountSendCalls(busTransport).Should().Be(0);
         }
 
-        public ValueTask DisposeAsync()
+        if (queueTransport is not null)
         {
-            return transport.DisposeAsync();
+            _CountSendCalls(queueTransport).Should().Be(0);
         }
     }
 
-    private sealed class TestQueueTransportAdapter(ITransport transport) : IQueueTransport
-    {
-        public BrokerAddress BrokerAddress => transport.BrokerAddress;
-
-        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
-        {
-            return transport.SendAsync(message, cancellationToken);
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            return transport.DisposeAsync();
-        }
-    }
-
-    private sealed class ScopedMarker;
+    // -------------------------------------------------------------------------
+    // Crash recovery, lease fencing, and over-cap rows
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_not_invoke_transport_when_crash_recovery_finds_reserved_inline_budget_consumed()
     {
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .ChangePublishStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<System.Data.Common.DbTransaction?>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(true));
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        var options = new MessagingOptions
-        {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.ZeroDelay(2),
-                MaxPersistedRetries = 1,
-                DispatchTimeout = TimeSpan.FromSeconds(17),
-            },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options);
-        var message = _CreateMediumMessage();
-        message.InlineAttempts = 3;
+        var dispatchTimeout = TimeSpan.FromSeconds(17);
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(2),
+            maxPersistedRetries: 1,
+            dispatchTimeout: dispatchTimeout
+        );
+        var message = _CreateMediumMessage(inlineAttempts: 3);
 
-        await sender.SendAsync(message);
+        await h.SendAsync(message);
 
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
         message.Retries.Should().Be(1);
         message.InlineAttempts.Should().Be(0);
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Is<MediumMessage>(value => value.Retries == 1 && value.InlineAttempts == 0),
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value.HasValue),
-                false,
-                Arg.Is(0),
-                Arg.Is(3),
-                Arg.Any<CancellationToken>()
-            );
-        await storage
-            .Received(1)
-            .LeasePublishAsync(message, options.RetryPolicy.DispatchTimeout, Arg.Any<CancellationToken>());
-        await storage
-            .DidNotReceiveWithAnyArgs()
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            hasRetryDelay: true,
+            keepLease: false,
+            expectedRetries: 0,
+            expectedInlineAttempts: 3
+        );
+        await h.Storage.Received(1).LeasePublishAsync(message, dispatchTimeout, Arg.Any<CancellationToken>());
+        await h
+            .Storage.DidNotReceiveWithAnyArgs()
             .LeasePublishAndReserveAttemptAsync(default!, default, default, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
     }
 
     [Fact]
     public async Task should_not_invoke_transport_or_write_state_when_attempt_reservation_is_lost()
     {
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions());
-        storage
-            .ReservePublishAttemptAsync(Arg.Any<MediumMessage>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(false));
-        var message = _CreateMediumMessage();
-        // Storage already acquired this lease. Its absolute expiry is deliberately behind the
-        // application clock: core must reserve under the returned identity without reacquiring.
-        message.Lease = new RowLeaseSnapshot(
-            1,
-            RowLeaseState.Active,
-            DateTimeOffset.UnixEpoch.AddMinutes(1),
-            "store-owner",
-            0
-        );
+        var h = _Harness();
+        h.Storage.ReservePublishAttemptAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromResult(false));
+        var message = _CreateMediumMessage(activeLease: true);
 
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
         result.Succeeded.Should().BeTrue();
         message.InlineAttempts.Should().Be(0);
-        await serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
-        await storage
-            .DidNotReceiveWithAnyArgs()
+        await h.Serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h
+            .Storage.DidNotReceiveWithAnyArgs()
             .ChangePublishRetryStateAsync(default!, default, default, default, default, default, default, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().LeasePublishAsync(default!, default, AbortToken);
-        await storage
-            .DidNotReceiveWithAnyArgs()
+        await h.Storage.DidNotReceiveWithAnyArgs().LeasePublishAsync(default!, default, AbortToken);
+        await h
+            .Storage.DidNotReceiveWithAnyArgs()
             .LeasePublishAndReserveAttemptAsync(default!, default, default, AbortToken);
     }
 
     [Fact]
     public async Task should_renew_the_lease_while_a_slow_send_runs()
     {
-        // given: a send that outlasts several renewal intervals
-        var storage = Substitute.For<IDataStorage>();
         var renewals = 0;
         var twoRenewals = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        storage
-            .RenewPublishLeaseAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
+        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var h = _Harness(leaseRenewalInterval: TimeSpan.FromMilliseconds(20), timeProvider: clock);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
             {
                 if (Interlocked.Increment(ref renewals) >= 2)
                 {
@@ -1978,34 +1280,16 @@ public sealed class MessageSenderTests : TestBase
 
                 return ValueTask.FromResult(true);
             });
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async _ =>
-            {
-                await twoRenewals.Task.Bounded();
-                return OperateResult.Success;
-            });
-        var clock = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions { RetryPolicy = { LeaseRenewalInterval = TimeSpan.FromMilliseconds(20) } },
-            timeProvider: clock
-        );
+        h.OnSend(async _ =>
+        {
+            await twoRenewals.Task.Bounded();
+            return OperateResult.Success;
+        });
 
-        // when: each renewal interval passes once the loop has armed its wait, until the send has seen two renewals
-        var sending = sender.SendAsync(_CreateMediumMessage());
+        var sending = h.SendAsync(_CreateMediumMessage());
         while (!sending.IsCompleted)
         {
-            _ = await Task.WhenAny(sending, clock.WaitForTimerAsync(TestContext.Current.CancellationToken));
+            _ = await Task.WhenAny(sending, clock.WaitForTimerAsync(AbortToken));
             if (sending.IsCompleted)
             {
                 break;
@@ -2016,186 +1300,96 @@ public sealed class MessageSenderTests : TestBase
 
         var result = await sending;
 
-        // then: the send kept its row and wrote its success
         result.Succeeded.Should().BeTrue();
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.VerifyRetryStateChangeAsync(StatusName.Succeeded);
     }
 
     [Fact]
     public async Task should_cancel_the_send_and_write_no_state_when_the_lease_is_lost()
     {
-        // given: the first renewal finds the lease gone while the broker has not answered
-        var storage = Substitute.For<IDataStorage>();
-        storage
-            .RenewPublishLeaseAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(false));
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
-                return OperateResult.Success;
-            });
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions { RetryPolicy = { LeaseRenewalInterval = TimeSpan.FromMilliseconds(20) } },
-            new FakeHostApplicationLifetime(AbortToken)
-        );
+        var h = _Harness(leaseRenewalInterval: TimeSpan.FromMilliseconds(20), stoppingToken: AbortToken);
+        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(false));
+        h.OnSendHang();
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then: another node may own the row now, so nothing is written to it
         result.Succeeded.Should().BeFalse();
-        storage
-            .ReceivedCalls()
-            .Select(call => call.GetMethodInfo().Name)
-            .Should()
-            .NotContain(name => name.StartsWith("Change", StringComparison.Ordinal));
+        h.ShouldNotHaveWrittenState();
     }
 
     [Fact]
     public async Task should_issue_single_combined_storage_write_before_fresh_dispatch()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        // Stub with the exact instance - an Arg.Any<TransportMessage> matcher makes NSubstitute
-        // invoke TransportMessage.Equals against a default record value, which throws.
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-        var options = new MessagingOptions { RetryPolicy = { DispatchTimeout = TimeSpan.FromSeconds(17) } };
-        var sender = _CreateSender(storage, serializer, transport, options);
+        var dispatchTimeout = TimeSpan.FromSeconds(17);
+        var h = _Harness(dispatchTimeout: dispatchTimeout);
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage());
+        var result = await h.SendAsync(_CreateMediumMessage());
 
-        // then — a fresh (never-leased) dispatch must pay exactly one pre-attempt storage write:
-        // the combined lease+reserve statement, never the two-step lease-then-reserve pair.
         result.Succeeded.Should().BeTrue();
-        await storage
-            .Received(1)
+        await h
+            .Storage.Received(1)
             .LeasePublishAndReserveAttemptAsync(
                 Arg.Any<MediumMessage>(),
-                options.RetryPolicy.DispatchTimeout,
+                dispatchTimeout,
                 Arg.Any<int>(),
                 Arg.Any<CancellationToken>()
             );
-        await storage.DidNotReceiveWithAnyArgs().LeasePublishAsync(default!, default, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().LeasePublishAsync(default!, default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
     }
 
     [Fact]
     public async Task should_end_over_cap_row_as_exhausted_without_sending_when_retries_exceed_max_persisted_retries()
     {
-        // given — the cap was lowered after this row was scheduled, so it already used more retries than allowed
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        var exhaustedCalls = 0;
-        var options = new MessagingOptions
-        {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.ZeroDelay(2),
-                MaxPersistedRetries = 1,
-                OnTerminal = (_, _) =>
-                {
-                    Interlocked.Increment(ref exhaustedCalls);
-                    return Task.CompletedTask;
-                },
-            },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options);
-        var message = _CreateMediumMessage();
-        message.Retries = 3;
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(2),
+            maxPersistedRetries: 1,
+            recordTerminals: true
+        );
+        var message = _CreateMediumMessage(retries: 3);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeFalse();
-        exhaustedCalls.Should().Be(1);
+        h.TerminalCalls.Should().ContainSingle();
         message.Retries.Should().Be(3, "an exhausted row does not consume another persisted retry");
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
-        await serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value == null),
-                false,
-                3,
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
-        await storage
-            .DidNotReceiveWithAnyArgs()
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h.Serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            hasRetryDelay: false,
+            keepLease: false,
+            expectedRetries: 3
+        );
+        await h
+            .Storage.DidNotReceiveWithAnyArgs()
             .LeasePublishAndReserveAttemptAsync(default!, default, default, AbortToken);
-        await storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().ReservePublishAttemptAsync(default!, default, AbortToken);
     }
 
     [Fact]
     public async Task should_cut_off_a_hung_on_terminal_callback_on_the_backoff_clock_while_the_app_clock_is_frozen()
     {
-        // given a frozen app clock, the default real back-off clock, and a callback that never returns
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
         var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var options = new MessagingOptions
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(2),
+            maxPersistedRetries: 1,
+            onTerminalTimeout: TimeSpan.FromMilliseconds(50),
+            timeProvider: new FakeTimeProvider()
+        );
+        h.Options.RetryPolicy.OnTerminal = (_, _) =>
         {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.ZeroDelay(2),
-                MaxPersistedRetries = 1,
-                OnTerminalTimeout = TimeSpan.FromMilliseconds(50),
-                OnTerminal = (_, _) =>
-                {
-                    callbackEntered.TrySetResult();
-                    return hung.Task;
-                },
-            },
+            callbackEntered.TrySetResult();
+            return hung.Task;
         };
-        var sender = _CreateSender(storage, serializer, transport, options, timeProvider: new FakeTimeProvider());
-        var message = _CreateMediumMessage();
-        message.Retries = 3;
 
         try
         {
-            // when the over-cap row ends as exhausted
-            var send = sender.SendAsync(message);
+            var send = h.SendAsync(_CreateMediumMessage(retries: 3));
             await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            // then the send finishes once the timeout passes in real time
             var result = await send.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
             result.Succeeded.Should().BeFalse();
         }
@@ -2208,160 +1402,75 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_write_terminal_state_without_inline_backoff_when_over_cap_row_has_inline_budget_left()
     {
-        // given — two inline retries remain and each would wait an hour on a clock the test never advances, so the
-        // send can only finish if the over-cap row goes terminal without entering the inline burst
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport
-            .SendAsync(transportMessage, Arg.Any<CancellationToken>())
-            .Returns(OperateResult.Failed(new TimeoutException("transient")));
-        var options = new MessagingOptions
-        {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.FixedDelay(2, TimeSpan.FromHours(1)),
-                MaxPersistedRetries = 1,
-                DispatchTimeout = TimeSpan.FromHours(3),
-            },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options, timeProvider: new FakeTimeProvider());
-        var message = _CreateMediumMessage();
-        message.Retries = 2;
-        message.InlineAttempts = 0;
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(2, TimeSpan.FromHours(1)),
+            maxPersistedRetries: 1,
+            dispatchTimeout: TimeSpan.FromHours(3),
+            timeProvider: new FakeTimeProvider()
+        );
+        h.OnSend(OperateResult.Failed(new TimeoutException("transient")));
+        var message = _CreateMediumMessage(retries: 2, inlineAttempts: 0);
 
-        // when
-        var result = await sender.SendAsync(message).WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var result = await h.SendAsync(message).WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        // then
         result.Succeeded.Should().BeFalse();
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Is<RetryDelay?>(value => value == null),
-                Arg.Any<bool>(),
-                2,
-                0,
-                Arg.Any<CancellationToken>()
-            );
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h
+            .Storage.ReceivedWithAnyArgs(1)
+            .ChangePublishRetryStateAsync(default!, default, default, default, default, default, default, AbortToken);
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            hasRetryDelay: false,
+            expectedRetries: 2,
+            expectedInlineAttempts: 0
+        );
     }
 
     [Fact]
     public async Task should_still_attempt_the_send_when_retries_equal_max_persisted_retries()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-        var options = new MessagingOptions
-        {
-            RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(2), MaxPersistedRetries = 1 },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options);
-        var message = _CreateMediumMessage();
-        message.Retries = 1;
+        var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(2), maxPersistedRetries: 1);
+        var message = _CreateMediumMessage(retries: 1);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await transport.Received(1).SendAsync(transportMessage, Arg.Any<CancellationToken>());
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                1,
-                1,
-                Arg.Any<CancellationToken>()
-            );
+        await h.Transport.Received(1).SendAsync(h.TransportMessage, Arg.Any<CancellationToken>());
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Succeeded,
+            message: message,
+            expectedRetries: 1,
+            expectedInlineAttempts: 1
+        );
     }
 
     [Fact]
     public async Task should_not_invoke_on_terminal_when_another_sender_already_ended_the_over_cap_row()
     {
-        // given — a second sender raced the same over-cap row and its terminal write lost the compare-and-set
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        var exhaustedCalls = 0;
-        var options = new MessagingOptions
-        {
-            RetryPolicy =
-            {
-                RetryStrategy = TestRetryStrategies.ZeroDelay(2),
-                MaxPersistedRetries = 1,
-                OnTerminal = (_, _) =>
-                {
-                    Interlocked.Increment(ref exhaustedCalls);
-                    return Task.CompletedTask;
-                },
-            },
-        };
-        var sender = _CreateSender(storage, serializer, transport, options);
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var message = _CreateMediumMessage();
-        message.Retries = 3;
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(2),
+            maxPersistedRetries: 1,
+            recordTerminals: true
+        );
+        h.SetPublishStateResult(false);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(_CreateMediumMessage(retries: 3));
 
-        // then
         result.Succeeded.Should().BeFalse();
-        exhaustedCalls.Should().Be(0);
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        h.TerminalCalls.Should().BeEmpty();
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
     }
+
+    // -------------------------------------------------------------------------
+    // Success-write miss diagnostics
+    // -------------------------------------------------------------------------
 
     public static TheoryData<string, int> SuccessWriteMissCases =>
         new()
         {
-            // The row reached a terminal state before this success write: the existing terminal event.
             { "terminal", 69 },
-            // Another claimer holds the row under a different lease.
             { "lease-lost", 4121 },
-            // A claimed delayed publish is live with no NextRetryAt, so only its status tells it is not terminal.
             { "queued-lease-lost", 4121 },
             { "missing", 4122 },
         };
@@ -2373,78 +1482,40 @@ public sealed class MessageSenderTests : TestBase
         int expectedEventId
     )
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
+        var h = _Harness(captureLogs: true);
+        h.RejectSuccessStateWrite();
         var message = _CreateMediumMessage();
         var monitoring = Substitute.For<IMonitoringApi>();
-        storage.GetMonitoringApi().Returns(monitoring);
+        h.Storage.GetMonitoringApi().Returns(monitoring);
         monitoring
             .GetPublishedMessageAsync(message.StorageId, Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult(_RowFor(message, rowState)));
-        using var log = new RecordingLoggerProvider();
-        var (sender, transportMessage, transport) = _CreateSucceedingSenderWithMissedWrite(storage, log);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await transport.Received(1).SendAsync(transportMessage, Arg.Any<CancellationToken>());
-        log.Entries.Select(e => e.EventId.Id).Where(id => id is 69 or 4121 or 4122).Should().Equal(expectedEventId);
+        await h.Transport.Received(1).SendAsync(h.TransportMessage, Arg.Any<CancellationToken>());
+        h.Logs.Entries.Select(e => e.EventId.Id).Where(id => id is 69 or 4121 or 4122).Should().Equal(expectedEventId);
     }
 
     [Fact]
     public async Task should_complete_publish_and_log_lease_lost_or_unknown_when_the_diagnostic_read_throws()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
+        var h = _Harness(captureLogs: true);
+        h.RejectSuccessStateWrite();
         var message = _CreateMediumMessage();
         var monitoring = Substitute.For<IMonitoringApi>();
-        storage.GetMonitoringApi().Returns(monitoring);
+        h.Storage.GetMonitoringApi().Returns(monitoring);
         var readFailure = new InvalidOperationException("database unavailable");
         monitoring
             .GetPublishedMessageAsync(message.StorageId, Arg.Any<CancellationToken>())
             .Returns<ValueTask<MediumMessage?>>(_ => throw readFailure);
-        using var log = new RecordingLoggerProvider();
-        var (sender, _, _) = _CreateSucceedingSenderWithMissedWrite(storage, log);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        log.Entries.Should().ContainSingle(e => e.EventId.Id == 4121).Which.Exception.Should().BeSameAs(readFailure);
-        log.Entries.Should().NotContain(e => e.EventId.Id == 69 || e.EventId.Id == 4122);
-    }
-
-    private static (
-        MessageSender Sender,
-        TransportMessage TransportMessage,
-        ITransport Transport
-    ) _CreateSucceedingSenderWithMissedWrite(IDataStorage storage, RecordingLoggerProvider log)
-    {
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions(), loggerProvider: log);
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                StatusName.Succeeded,
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        return (sender, transportMessage, transport);
+        h.Logs.Entries.Should().ContainSingle(e => e.EventId.Id == 4121).Which.Exception.Should().BeSameAs(readFailure);
+        h.Logs.Entries.Should().NotContain(e => e.EventId.Id == 69 || e.EventId.Id == 4122);
     }
 
     private static MediumMessage? _RowFor(MediumMessage message, string rowState)
@@ -2454,340 +1525,188 @@ public sealed class MessageSenderTests : TestBase
             return null;
         }
 
+        var activeLease = new RowLeaseSnapshot(1, RowLeaseState.Active, _ReferenceNow.AddMinutes(5), null, 0);
         var row = _CreateMediumMessage();
         row.StorageId = message.StorageId;
-        switch (rowState)
+        (row.StatusName, row.NextRetryAt, row.Lease) = rowState switch
         {
-            case "terminal":
-                row.StatusName = StatusName.Failed;
-                row.NextRetryAt = null;
-                row.Lease = default;
-                break;
-            case "lease-lost":
-                row.StatusName = StatusName.Scheduled;
-                row.NextRetryAt = DateTimeOffset.UtcNow.AddMinutes(1);
-                row.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-                break;
-            case "queued-lease-lost":
-                row.StatusName = StatusName.Queued;
-                row.NextRetryAt = null;
-                row.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0);
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(rowState), rowState, null);
-        }
-
+            "terminal" => (StatusName.Failed, (DateTimeOffset?)null, default(RowLeaseSnapshot)),
+            "lease-lost" => (StatusName.Scheduled, _ReferenceNow.AddMinutes(1), activeLease),
+            "queued-lease-lost" => (StatusName.Queued, null, activeLease),
+            _ => throw new ArgumentOutOfRangeException(nameof(rowState), rowState, null),
+        };
         return row;
     }
+
+    // -------------------------------------------------------------------------
+    // Delivery deadlines (DeliverBy)
+    // -------------------------------------------------------------------------
 
     [Fact]
     public async Task should_mark_row_failed_without_sending_when_delivery_deadline_passed()
     {
-        // given — a stored row whose delivery deadline passed while it waited for the relay
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        MessageTerminalReason? reason = null;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.ZeroDelay(3),
-                    MaxPersistedRetries = 2,
-                    OnTerminal = (info, _) =>
-                    {
-                        reason = info.Reason;
-                        return Task.CompletedTask;
-                    },
-                },
-            }
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(3),
+            maxPersistedRetries: 2,
+            recordTerminals: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
         );
-        var message = _CreateMediumMessage(MessageLane.Queue);
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddSeconds(-1)
-            .ToString("O", CultureInfo.InvariantCulture);
+        var message = _CreateMediumMessage(MessageLane.Queue, deliverByOffset: TimeSpan.FromSeconds(-1));
         var expired = new List<string?>();
         using var listener = _ListenToSendExpired(expired);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then — terminal Failed with the reason, no serialization, no transport attempt, no retry; reported as expired
         result.Succeeded.Should().BeFalse();
         result.Exception.Should().BeOfType<MessageDeliverByExceededException>();
-        await serializer
-            .DidNotReceiveWithAnyArgs()
-            .SerializeToTransportMessageAsync(default!, Arg.Any<CancellationToken>());
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, Arg.Any<CancellationToken>());
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                null,
-                keepLease: false,
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        await h.Serializer.DidNotReceiveWithAnyArgs().SerializeToTransportMessageAsync(default!, AbortToken);
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            contentWrite: MessageContentWrite.Refresh,
+            hasRetryDelay: false,
+            keepLease: false
+        );
         message.Origin.Headers[Headers.Exception].Should().Be(nameof(MessageDeliverByExceededException));
         message.ExceptionInfo.Should().Contain("deliver_by_exceeded");
         message.FailureFingerprint.Should().Be("v1:expired");
-        message.ExpiresAt.Should().BeAfter(DateTimeOffset.UtcNow);
-        reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
+        message.ExpiresAt.Should().BeAfter(_ReferenceNow);
+        h.TerminalCalls.Should()
+            .ContainSingle()
+            .Which.Reason.Should()
+            .Be(MessageTerminalReason.DeliveryDeadlineExpired);
         expired.Should().Contain("queue");
     }
 
     [Fact]
     public async Task should_not_count_or_log_the_drop_when_another_worker_already_settled_the_expired_row()
     {
-        // given — the deadline passed, but the Failed write loses its fence to another worker that settled the row
-        var storage = Substitute.For<IDataStorage>();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        using var logs = new RecordingLoggerProvider();
-        var sender = _CreateSender(
-            storage,
-            Substitute.For<IMessageSerializer>(),
-            transport,
-            new MessagingOptions { RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(3) } },
-            loggerProvider: logs
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(3),
+            captureLogs: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
         );
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var message = _CreateMediumMessage(MessageLane.Queue);
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddSeconds(-1)
-            .ToString("O", CultureInfo.InvariantCulture);
+        h.SetPublishStateResult(false);
+        var message = _CreateMediumMessage(MessageLane.Queue, deliverByOffset: TimeSpan.FromSeconds(-1));
         var expired = new List<string?>();
         using var listener = _ListenToSendExpired(expired);
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then — the attempt still ends unsent, but the drop is the winner's to count and log
         result.Exception.Should().BeOfType<MessageDeliverByExceededException>();
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, Arg.Any<CancellationToken>());
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
         expired.Should().BeEmpty();
-        logs.Entries.Should().NotContain(e => e.EventId.Id == 4125);
+        h.Logs.Entries.Should().NotContain(e => e.EventId.Id == 4125);
     }
 
     [Fact]
     public async Task should_end_as_expired_without_exhausting_when_crash_recovery_finds_deadline_passed()
     {
-        // given — a crashed dispatch already reserved its final inline attempt, and the deadline passed since
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        MessageTerminalReason? reason = null;
-        var sender = _CreateSender(
-            storage,
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = TestRetryStrategies.ZeroDelay(0),
-                    MaxPersistedRetries = 0,
-                    OnTerminal = (info, _) =>
-                    {
-                        reason = info.Reason;
-                        return Task.CompletedTask;
-                    },
-                },
-            }
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(0),
+            maxPersistedRetries: 0,
+            recordTerminals: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
         );
-        var message = _CreateMediumMessage();
-        message.InlineAttempts = 1;
-        message.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(1), null, 0);
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddSeconds(-1)
-            .ToString("O", CultureInfo.InvariantCulture);
+        var message = _CreateMediumMessage(
+            deliverByOffset: TimeSpan.FromSeconds(-1),
+            activeLease: true,
+            inlineAttempts: 1
+        );
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then — the would-be exhaustion is reported as an expiry instead
         result.Exception.Should().BeOfType<MessageDeliverByExceededException>();
-        reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
-        await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, Arg.Any<CancellationToken>());
-        await storage
-            .Received(1)
-            .ChangePublishRetryStateAsync(
-                message,
-                StatusName.Failed,
-                MessageContentWrite.Refresh,
-                null,
-                keepLease: false,
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            );
+        h.TerminalCalls.Should()
+            .ContainSingle()
+            .Which.Reason.Should()
+            .Be(MessageTerminalReason.DeliveryDeadlineExpired);
+        await h.Transport.DidNotReceiveWithAnyArgs().SendAsync(default!, AbortToken);
+        await h.VerifyRetryStateChangeAsync(
+            StatusName.Failed,
+            message: message,
+            contentWrite: MessageContentWrite.Refresh,
+            hasRetryDelay: false,
+            keepLease: false
+        );
     }
 
     [Fact]
     public async Task should_send_normally_when_delivery_deadline_is_still_ahead()
     {
-        // given
-        var storage = Substitute.For<IDataStorage>();
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(OperateResult.Success);
-        var sender = _CreateSender(storage, serializer, transport, new MessagingOptions());
-        var message = _CreateMediumMessage();
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddMinutes(5)
-            .ToString("O", CultureInfo.InvariantCulture);
+        var h = _Harness(timeProvider: new FakeTimeProvider(_ReferenceNow));
+        var message = _CreateMediumMessage(deliverByOffset: TimeSpan.FromMinutes(5));
 
-        // when
-        var result = await sender.SendAsync(message);
+        var result = await h.SendAsync(message);
 
-        // then
         result.Succeeded.Should().BeTrue();
-        await transport.Received(1).SendAsync(transportMessage, Arg.Any<CancellationToken>());
+        await h.Transport.Received(1).SendAsync(h.TransportMessage, Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task should_count_one_terminal_publish_when_the_failure_is_not_retried()
+    // -------------------------------------------------------------------------
+    // Terminal metrics and MSG-OBS-02 terminal reporting
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("permanent", MessageLane.Bus, 0, true, "System.ArgumentNullException")]
+    [InlineData("exhausted", MessageLane.Queue, 0, true, "System.TimeoutException")]
+    [InlineData("retried", MessageLane.Bus, 1, true, null)]
+    [InlineData("lost-write", MessageLane.Bus, 0, false, null)]
+    public async Task should_record_outbox_terminal_metric_only_when_this_sender_wins_a_terminal_write(
+        string scenario,
+        MessageLane lane,
+        int maxPersistedRetries,
+        bool writeWins,
+        string? expectedErrorType
+    )
     {
-        // given: the strategy classifies the failure as permanent
-        var name = $"terminal.permanent.{Guid.NewGuid():N}";
-        var sender = _CreateTerminalSender(
+        var name = $"terminal.{scenario}.{Guid.NewGuid():N}";
+        var isPermanent = string.Equals(scenario, "permanent", StringComparison.Ordinal);
+        var retryStrategy = isPermanent
+            ? TestRetryStrategies.PermanentArgument(0)
+            : TestRetryStrategies.FixedDelay(0, maxPersistedRetries > 0 ? TimeSpan.FromSeconds(5) : TimeSpan.Zero);
+        var h = _Harness(retryStrategy: retryStrategy, maxPersistedRetries: maxPersistedRetries);
+        h.OnSend(
             // ReSharper disable once NotResolvedInText
-            OperateResult.Failed(new ArgumentNullException("param")),
-            TestRetryStrategies.PermanentArgument(0),
-            maxPersistedRetries: 0
+            OperateResult.Failed(isPermanent ? new ArgumentNullException("param") : new TimeoutException("transient"))
         );
+        if (!writeWins)
+        {
+            h.SetPublishStateResult(false);
+        }
+
         var terminal = new List<(string? ErrorType, string? Lane)>();
         using var listener = _ListenToOutboxTerminal(name, terminal);
 
-        // when
-        var result = await sender.SendAsync(_CreateMediumMessage(name: name));
+        var result = await h.SendAsync(_CreateMediumMessage(lane, name));
 
-        // then
         result.Succeeded.Should().BeFalse();
-        terminal
-            .Should()
-            .Equal((typeof(ArgumentNullException).FullName, LaneTagEnricher.ToTagValues(MessageLane.Bus).Lane));
-    }
-
-    [Fact]
-    public async Task should_count_one_terminal_publish_when_the_retries_are_spent()
-    {
-        // given: no persisted retry is left after the inline burst
-        var name = $"terminal.exhausted.{Guid.NewGuid():N}";
-        var sender = _CreateTerminalSender(
-            OperateResult.Failed(new TimeoutException("transient")),
-            TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-            maxPersistedRetries: 0
-        );
-        var terminal = new List<(string? ErrorType, string? Lane)>();
-        using var listener = _ListenToOutboxTerminal(name, terminal);
-
-        // when
-        await sender.SendAsync(_CreateMediumMessage(MessageLane.Queue, name));
-
-        // then
-        terminal
-            .Should()
-            .Equal((typeof(TimeoutException).FullName, LaneTagEnricher.ToTagValues(MessageLane.Queue).Lane));
-    }
-
-    [Fact]
-    public async Task should_not_count_a_terminal_publish_when_the_failure_will_be_retried()
-    {
-        // given: a persisted retry is still left
-        var name = $"terminal.retried.{Guid.NewGuid():N}";
-        var sender = _CreateTerminalSender(
-            OperateResult.Failed(new TimeoutException("transient")),
-            TestRetryStrategies.FixedDelay(0, TimeSpan.FromSeconds(5)),
-            maxPersistedRetries: 1
-        );
-        var terminal = new List<(string? ErrorType, string? Lane)>();
-        using var listener = _ListenToOutboxTerminal(name, terminal);
-
-        // when
-        await sender.SendAsync(_CreateMediumMessage(name: name));
-
-        // then
-        terminal.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_not_count_a_terminal_publish_when_another_writer_already_ended_the_row()
-    {
-        // given: the terminal write is refused because the row is already terminal
-        var name = $"terminal.lost.{Guid.NewGuid():N}";
-        var storage = Substitute.For<IDataStorage>();
-        var sender = _CreateTerminalSender(
-            OperateResult.Failed(new TimeoutException("transient")),
-            TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-            maxPersistedRetries: 0,
-            storage
-        );
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var terminal = new List<(string? ErrorType, string? Lane)>();
-        using var listener = _ListenToOutboxTerminal(name, terminal);
-
-        // when
-        await sender.SendAsync(_CreateMediumMessage(name: name));
-
-        // then
-        terminal.Should().BeEmpty();
+        if (expectedErrorType is not null)
+        {
+            terminal.Should().Equal((expectedErrorType, LaneTagEnricher.ToTagValues(lane).Lane));
+        }
+        else
+        {
+            terminal.Should().BeEmpty();
+        }
     }
 
     [Fact]
     [Guarantee("MSG-OBS-02")]
     public async Task should_report_retries_exhausted_with_the_envelope_tenant_when_the_publish_budget_is_spent()
     {
-        // given: no inline or persisted retry is left after the first failed send
-        var calls = new ConcurrentQueue<TerminalMessageInfo>();
-        var sender = _CreateRecordingTerminalSender(
-            OperateResult.Failed(new TimeoutException("transient")),
-            TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
-            calls
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
+            maxPersistedRetries: 0,
+            recordTerminals: true
         );
-        var message = _CreateTenantMessage("tenant-a");
+        h.OnSend(OperateResult.Failed(new TimeoutException("transient")));
+        var message = _CreateMediumMessage(tenantId: "tenant-a");
 
-        // when
-        await sender.SendAsync(message);
+        await h.SendAsync(message);
 
-        // then
-        var info = calls.Should().ContainSingle().Subject;
+        var info = h.TerminalCalls.Should().ContainSingle().Subject;
         info.Reason.Should().Be(MessageTerminalReason.RetriesExhausted);
         info.TenantId.Should().Be("tenant-a");
         info.MessageType.Should().Be(MessageType.Publish);
@@ -2799,21 +1718,17 @@ public sealed class MessageSenderTests : TestBase
     [Guarantee("MSG-OBS-02")]
     public async Task should_report_permanent_failure_when_the_retry_classification_ends_the_publish_at_once()
     {
-        // given: the strategy treats the argument failure as non-retryable, so the budget is never spent
-        var calls = new ConcurrentQueue<TerminalMessageInfo>();
-        var sender = _CreateRecordingTerminalSender(
-            // ReSharper disable once NotResolvedInText
-            OperateResult.Failed(new ArgumentNullException("param")),
-            TestRetryStrategies.PermanentArgument(3),
-            calls,
-            maxPersistedRetries: 5
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.PermanentArgument(3),
+            maxPersistedRetries: 5,
+            recordTerminals: true
         );
+        // ReSharper disable once NotResolvedInText
+        h.OnSend(OperateResult.Failed(new ArgumentNullException("param")));
 
-        // when
-        await sender.SendAsync(_CreateTenantMessage("tenant-a"));
+        await h.SendAsync(_CreateMediumMessage(tenantId: "tenant-a"));
 
-        // then
-        var info = calls.Should().ContainSingle().Subject;
+        var info = h.TerminalCalls.Should().ContainSingle().Subject;
         info.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
         info.TenantId.Should().Be("tenant-a");
         info.Exception.Should().BeOfType<ArgumentNullException>();
@@ -2823,19 +1738,16 @@ public sealed class MessageSenderTests : TestBase
     [Guarantee("MSG-OBS-02")]
     public async Task should_report_delivery_deadline_expired_when_a_stored_publish_outlives_its_deadline()
     {
-        // given: the row comes due after its delivery deadline
-        var calls = new ConcurrentQueue<TerminalMessageInfo>();
-        var sender = _CreateRecordingTerminalSender(OperateResult.Success, TestRetryStrategies.ZeroDelay(3), calls);
-        var message = _CreateTenantMessage("tenant-a");
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddSeconds(-1)
-            .ToString("O", CultureInfo.InvariantCulture);
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(3),
+            maxPersistedRetries: 0,
+            recordTerminals: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
+        );
 
-        // when
-        await sender.SendAsync(message);
+        await h.SendAsync(_CreateMediumMessage(tenantId: "tenant-a", deliverByOffset: TimeSpan.FromSeconds(-1)));
 
-        // then
-        var info = calls.Should().ContainSingle().Subject;
+        var info = h.TerminalCalls.Should().ContainSingle().Subject;
         info.Reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
         info.TenantId.Should().Be("tenant-a");
         info.Exception.Should().BeOfType<MessageDeliverByExceededException>();
@@ -2845,27 +1757,15 @@ public sealed class MessageSenderTests : TestBase
     [Guarantee("MSG-OBS-02")]
     public async Task should_report_no_transport_when_no_registered_transport_serves_the_stored_lane()
     {
-        // given: a host with a queue transport only, and a stored bus message
-        var calls = new ConcurrentQueue<TerminalMessageInfo>();
-        var storage = Substitute.For<IDataStorage>();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(_CreateTransportMessage()));
-        var sender = _CreateSenderWithTransports(
-            storage,
-            serializer,
-            new MessagingOptions { RetryPolicy = { OnTerminal = _Record(calls) } },
-            busTransport: null,
-            queueTransport: Substitute.For<IQueueTransport>()
+        var h = _Harness(
+            useCustomLaneTransports: true,
+            queueTransport: Substitute.For<IQueueTransport>(),
+            recordTerminals: true
         );
-        var message = _CreateTenantMessage("tenant-a");
 
-        // when
-        await sender.SendAsync(message);
+        await h.SendAsync(_CreateMediumMessage(tenantId: "tenant-a"));
 
-        // then
-        var info = calls.Should().ContainSingle().Subject;
+        var info = h.TerminalCalls.Should().ContainSingle().Subject;
         info.Reason.Should().Be(MessageTerminalReason.NoTransport);
         info.TenantId.Should().Be("tenant-a");
         info.Lane.Should().Be(MessageLane.Bus);
@@ -2875,198 +1775,16 @@ public sealed class MessageSenderTests : TestBase
     [Guarantee("MSG-OBS-02")]
     public async Task should_not_report_a_terminal_publish_when_another_writer_already_ended_the_row()
     {
-        // given: the expiry write is refused because the row is already terminal
-        var calls = new ConcurrentQueue<TerminalMessageInfo>();
-        var storage = Substitute.For<IDataStorage>();
-        var sender = _CreateRecordingTerminalSender(
-            OperateResult.Success,
-            TestRetryStrategies.ZeroDelay(3),
-            calls,
-            storage: storage
+        var h = _Harness(
+            retryStrategy: TestRetryStrategies.ZeroDelay(3),
+            maxPersistedRetries: 0,
+            recordTerminals: true,
+            timeProvider: new FakeTimeProvider(_ReferenceNow)
         );
-        storage
-            .ChangePublishRetryStateAsync(
-                Arg.Any<MediumMessage>(),
-                Arg.Any<StatusName>(),
-                Arg.Any<MessageContentWrite>(),
-                Arg.Any<RetryDelay?>(),
-                Arg.Any<bool>(),
-                Arg.Any<int>(),
-                Arg.Any<int>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(ValueTask.FromResult(false));
-        var message = _CreateTenantMessage("tenant-a");
-        message.Origin.Headers[Headers.DeliverBy] = DateTimeOffset
-            .UtcNow.AddSeconds(-1)
-            .ToString("O", CultureInfo.InvariantCulture);
+        h.SetPublishStateResult(false);
 
-        // when
-        await sender.SendAsync(message);
+        await h.SendAsync(_CreateMediumMessage(tenantId: "tenant-a", deliverByOffset: TimeSpan.FromSeconds(-1)));
 
-        // then
-        calls.Should().BeEmpty();
-    }
-
-    private static MediumMessage _CreateTenantMessage(string tenantId)
-    {
-        var message = _CreateMediumMessage();
-        message.Origin.Headers[Headers.TenantId] = tenantId;
-        return message;
-    }
-
-    private static Func<TerminalMessageInfo, CancellationToken, Task> _Record(
-        ConcurrentQueue<TerminalMessageInfo> calls
-    )
-    {
-        return (info, _) =>
-        {
-            calls.Enqueue(info);
-            return Task.CompletedTask;
-        };
-    }
-
-    private static MessageSender _CreateRecordingTerminalSender(
-        OperateResult sendResult,
-        Polly.Retry.RetryStrategyOptions retryStrategy,
-        ConcurrentQueue<TerminalMessageInfo> calls,
-        int maxPersistedRetries = 0,
-        IDataStorage? storage = null
-    )
-    {
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(sendResult);
-
-        return _CreateSender(
-            storage ?? Substitute.For<IDataStorage>(),
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy =
-                {
-                    RetryStrategy = retryStrategy,
-                    MaxPersistedRetries = maxPersistedRetries,
-                    OnTerminal = _Record(calls),
-                },
-            }
-        );
-    }
-
-    private static MessageSender _CreateTerminalSender(
-        OperateResult sendResult,
-        Polly.Retry.RetryStrategyOptions retryStrategy,
-        int maxPersistedRetries,
-        IDataStorage? storage = null
-    )
-    {
-        var transportMessage = _CreateTransportMessage();
-        var serializer = Substitute.For<IMessageSerializer>();
-        serializer
-            .SerializeToTransportMessageAsync(Arg.Any<Message>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.FromResult(transportMessage));
-
-        var transport = Substitute.For<ITransport>();
-        transport.BrokerAddress.Returns(new BrokerAddress("Test", "localhost"));
-        transport.SendAsync(transportMessage, Arg.Any<CancellationToken>()).Returns(sendResult);
-
-        return _CreateSender(
-            storage ?? Substitute.For<IDataStorage>(),
-            serializer,
-            transport,
-            new MessagingOptions
-            {
-                RetryPolicy = { RetryStrategy = retryStrategy, MaxPersistedRetries = maxPersistedRetries },
-            }
-        );
-    }
-
-    // The counter is process-wide and other tests publish too, so only measurements of this test's message count.
-    private static System.Diagnostics.Metrics.MeterListener _ListenToOutboxTerminal(
-        string destinationName,
-        List<(string? ErrorType, string? Lane)> terminal
-    )
-    {
-        var listener = new System.Diagnostics.Metrics.MeterListener
-        {
-            InstrumentPublished = (instrument, meterListener) =>
-            {
-                if (string.Equals(instrument.Name, MessagingMetrics.OutboxTerminalName, StringComparison.Ordinal))
-                {
-                    meterListener.EnableMeasurementEvents(instrument);
-                }
-            },
-        };
-        listener.SetMeasurementEventCallback<long>(
-            (_, _, tags, _) =>
-            {
-                string? destination = null;
-                string? errorType = null;
-                string? lane = null;
-                foreach (var tag in tags)
-                {
-                    switch (tag.Key)
-                    {
-                        case MessagingMetrics.TagDestinationName:
-                            destination = tag.Value?.ToString();
-                            break;
-                        case MessagingMetrics.TagErrorType:
-                            errorType = tag.Value?.ToString();
-                            break;
-                        case MessagingTags.Lane:
-                            lane = tag.Value?.ToString();
-                            break;
-                    }
-                }
-
-                if (string.Equals(destination, destinationName, StringComparison.Ordinal))
-                {
-                    lock (terminal)
-                    {
-                        terminal.Add((errorType, lane));
-                    }
-                }
-            }
-        );
-        listener.Start();
-        return listener;
-    }
-
-    private static System.Diagnostics.Metrics.MeterListener _ListenToSendExpired(List<string?> lanes)
-    {
-        var listener = new System.Diagnostics.Metrics.MeterListener
-        {
-            InstrumentPublished = (instrument, meterListener) =>
-            {
-                if (string.Equals(instrument.Name, MessagingMetrics.SendExpiredName, StringComparison.Ordinal))
-                {
-                    meterListener.EnableMeasurementEvents(instrument);
-                }
-            },
-        };
-        listener.SetMeasurementEventCallback<long>(
-            (_, _, tags, _) =>
-            {
-                foreach (var tag in tags)
-                {
-                    if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
-                    {
-                        lock (lanes)
-                        {
-                            lanes.Add(tag.Value?.ToString());
-                        }
-                    }
-                }
-            }
-        );
-        listener.Start();
-        return listener;
+        h.TerminalCalls.Should().BeEmpty();
     }
 }

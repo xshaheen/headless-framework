@@ -7,76 +7,34 @@ namespace Tests;
 
 public sealed class CollectionValidatorsUniqueElementsTests
 {
-    private sealed class TestModel(IEnumerable<string>? elements)
-    {
-        public IEnumerable<string>? Elements { get; init; } = elements;
-    }
+    private static readonly InlineValidator<Box<IEnumerable<string>?>> _Default =
+        ValidatorAssert.Rule<IEnumerable<string>?>(r => r.UniqueElements());
 
-    private sealed class TestModelValidator : AbstractValidator<TestModel>
-    {
-        public TestModelValidator(IEqualityComparer<string>? comparer = null)
-        {
-            RuleFor(x => x.Elements).UniqueElements(comparer);
-        }
-    }
+    private static readonly InlineValidator<Box<IEnumerable<string>?>> _IgnoreCase =
+        ValidatorAssert.Rule<IEnumerable<string>?>(r => r.UniqueElements(StringComparer.OrdinalIgnoreCase));
 
-    [Fact]
-    public void should_not_have_error_when_elements_is_null()
+    [Theory]
+    [InlineData(false, null, true)]
+    [InlineData(false, new[] { "a", "b", "c" }, true)]
+    [InlineData(false, new[] { "a", "b", "a" }, false)]
+    [InlineData(true, new[] { "a", "b", "c" }, true)]
+    [InlineData(true, new[] { "a", "b", "A" }, false)]
+    public void should_validate_unique_elements(bool ignoreCase, string[]? elements, bool isValid)
     {
-        var sut = new TestModelValidator();
-        var model = new TestModel(elements: null);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_not_have_error_when_elements_are_unique()
-    {
-        var sut = new TestModelValidator();
-        var model = new TestModel(["a", "b", "c"]);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_have_error_when_elements_are_not_unique()
-    {
-        var sut = new TestModelValidator();
-        var model = new TestModel(["a", "b", "a"]);
-        var result = sut.TestValidate(model);
-        result.ShouldHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_not_have_error_when_elements_are_unique_with_custom_comparer()
-    {
-        var sut = new TestModelValidator(StringComparer.OrdinalIgnoreCase);
-        var model = new TestModel(["a", "b", "c"]);
-        var result = sut.TestValidate(model);
-        result.ShouldNotHaveValidationErrorFor(x => x.Elements);
-    }
-
-    [Fact]
-    public void should_have_error_when_elements_are_not_unique_with_custom_comparer()
-    {
-        var sut = new TestModelValidator(StringComparer.OrdinalIgnoreCase);
-        var model = new TestModel(["a", "b", "A"]);
-        var result = sut.TestValidate(model);
-        result.ShouldHaveValidationErrorFor(x => x.Elements);
+        var validator = ignoreCase ? _IgnoreCase : _Default;
+        validator.AssertValid(elements, isValid);
     }
 
     [Fact]
     public void should_report_correct_total_duplicates_count()
     {
-        var sut = new TestModelValidator();
         // A duplicate appearing before later-distinct items previously miscounted (Any() short-circuit):
         // distinct = {a,b,c}, so excess items = 1.
-        var model = new TestModel(["a", "a", "b", "c"]);
-        var result = sut.TestValidate(model);
+        var result = _Default.TestValidate(new Box<IEnumerable<string>?>(["a", "a", "b", "c"]));
 
-        result.ShouldHaveValidationErrorFor(x => x.Elements);
+        result.ShouldHaveValidationErrorFor(x => x.Value);
         var failure = result.Errors.Single(e =>
-            string.Equals(e.PropertyName, nameof(TestModel.Elements), StringComparison.Ordinal)
+            string.Equals(e.PropertyName, nameof(Box<IEnumerable<string>?>.Value), StringComparison.Ordinal)
         );
         failure.FormattedMessagePlaceholderValues["TotalDuplicates"].Should().Be(1);
     }

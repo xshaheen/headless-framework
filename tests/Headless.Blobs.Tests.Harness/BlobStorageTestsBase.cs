@@ -6,13 +6,14 @@ using Headless;
 using Headless.Blobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
+using Xunit;
 
 namespace Tests;
 
 /// <summary>
-/// Cross-provider conformance suite for <see cref="IBlobStorage"/>. Every behavior here must hold for every provider;
-/// leaf <c>*.Tests.Integration</c> classes attach <c>[Fact]</c>/<c>[Theory]</c> to <c>public override</c> delegations
-/// of these methods. The base intentionally carries no test attributes.
+/// Cross-provider conformance suite for <see cref="IBlobStorage"/>. Every scenario carries <c>[Fact]</c> directly on
+/// the base so concrete provider suites inherit all conformance cases automatically; provider-specific capability gaps
+/// opt out via the <c>Supports*</c> properties.
 /// </summary>
 public abstract class BlobStorageTestsBase : TestBase
 {
@@ -58,11 +59,21 @@ public abstract class BlobStorageTestsBase : TestBase
     /// </summary>
     protected virtual bool ExpectedRequiresContainerProvisioning => true;
 
+    /// <summary>
+    /// Whether <see cref="IBlobStorage.ListAsync"/> guarantees page-bounded ordinal ordering across continuation
+    /// tokens. Backends backed by unordered cursors (for example Redis <c>HSCAN</c>) override to <see langword="false"/>.
+    /// </summary>
+    protected virtual bool SupportsOrderedPaging => true;
+
+    /// <summary>
+    /// Whether <see cref="IBlobStorage.BulkDeleteAsync"/> reports <c>Ok(false)</c> for already-absent blobs against
+    /// this test backend. Azurite reports deleting an absent blob in a batch as success, so the Azure integration suite
+    /// overrides to <see langword="false"/> and pins the 404-to-<c>Ok(false)</c> mapping in unit tests.
+    /// </summary>
+    protected virtual bool SupportsBulkDeleteAbsentReporting => true;
+
     /// <summary>Builds a <see cref="BlobLocation"/> in <see cref="ContainerName"/> from the given path segments.</summary>
-    private BlobLocation _Loc(params string[] segments)
-    {
-        return new(ContainerName, segments);
-    }
+    private BlobLocation _Loc(params string[] segments) => new(ContainerName, segments);
 
     #region List / Round-trip
 
@@ -70,7 +81,6 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_get_empty_file_list_on_missing_directory()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var list = await storage.GetBlobsListAsync(new BlobQuery(ContainerName, $"{Guid.NewGuid()}/"));
@@ -82,31 +92,20 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_get_file_list_for_single_folder()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("archived", "archived.txt"), "archived", AbortToken);
-        await storage.UploadContentAsync(_Loc("q", "new.txt"), "new", AbortToken);
-        await storage.UploadContentAsync(
-            _Loc("long", "path", "in", "here", "1.hey.stuff-2.json"),
-            "archived",
-            AbortToken
+        await _UploadAllAsync(
+            storage,
+            (_Loc("archived", "archived.txt"), "archived"),
+            (_Loc("q", "new.txt"), "new"),
+            (_Loc("long", "path", "in", "here", "1.hey.stuff-2.json"), "archived")
         );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(3);
         (await storage.GetBlobsListAsync(Container, limit: 1)).Should().ContainSingle();
-
-        // Mid-pattern glob -> client-side glob extension.
-        (await _GlobListAsync(storage, "long/path/in/here/*stuff*.json"))
-            .Should()
-            .ContainSingle();
-
-        // Folder filters -> server-pushed prefix.
-        (await storage.GetBlobsListAsync(new BlobQuery(ContainerName, "archived/")))
-            .Should()
-            .ContainSingle();
+        (await _GlobListAsync(storage, "long/path/in/here/*stuff*.json")).Should().ContainSingle();
+        (await storage.GetBlobsListAsync(new BlobQuery(ContainerName, "archived/"))).Should().ContainSingle();
         (await storage.GetBlobsListAsync(new BlobQuery(ContainerName, "q/"))).Should().ContainSingle();
-
         (await storage.GetBlobContentAsync(_Loc("archived", "archived.txt"), AbortToken)).Should().Be("archived");
         (await storage.GetBlobContentAsync(_Loc("q", "new.txt"), AbortToken)).Should().Be("new");
     }
@@ -115,16 +114,14 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_get_file_list_for_single_file()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("archived", "archived.txt"), "archived", AbortToken);
-        await storage.UploadContentAsync(_Loc("archived", "archived.csv"), "archived", AbortToken);
-        await storage.UploadContentAsync(_Loc("q", "new.txt"), "new", AbortToken);
-        await storage.UploadContentAsync(
-            _Loc("long", "path", "in", "here", "1.hey.stuff-2.json"),
-            "archived",
-            AbortToken
+        await _UploadAllAsync(
+            storage,
+            (_Loc("archived", "archived.txt"), "archived"),
+            (_Loc("archived", "archived.csv"), "archived"),
+            (_Loc("q", "new.txt"), "new"),
+            (_Loc("long", "path", "in", "here", "1.hey.stuff-2.json"), "archived")
         );
 
         var list = await _GlobListAsync(storage, "archived/archived.txt");
@@ -139,74 +136,40 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_get_file_info()
     {
         await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        /* Not exist */
-        var missing = _Loc("folder", Guid.NewGuid().ToString());
-        (await storage.GetBlobInfoAsync(missing, AbortToken)).Should().BeNull();
-
-        /* Exist one */
-        var startTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromMinutes(1));
-        var blobName = $"{Guid.NewGuid()}-nested.txt";
-        var location = _Loc("folder", blobName);
-        await storage.UploadContentAsync(location, "test", AbortToken);
-
-        var fileInfo = await storage.GetBlobInfoAsync(location, AbortToken);
-        fileInfo.Should().NotBeNull();
-        fileInfo.BlobKey.Should().Be($"folder/{blobName}");
-        fileInfo.Size.Should().BePositive("Should have file size");
-
-        // NOTE: File creation time might not be accurate:
-        // http://stackoverflow.com/questions/2109152/unbelievable-strange-file-creation-time-problem
-        fileInfo
-            .Created.Should()
-            .BeAfter(DateTimeOffset.MinValue, "File creation time should be newer than the start time");
-
-        fileInfo
-            .Modified.Should()
-            .BeOnOrAfter(
-                startTime,
-                $"File {blobName} modified time {fileInfo.Modified:O} should be newer than the start time {startTime:O}."
-            );
-
-        /* Exist multiple */
-        blobName = $"{Guid.NewGuid()}-test.txt";
-        location = _Loc("folder", blobName);
-        await storage.UploadContentAsync(location, "test", AbortToken);
-        fileInfo = await storage.GetBlobInfoAsync(location, AbortToken);
-
-        fileInfo.Should().NotBeNull();
-        fileInfo.BlobKey.Should().EndWith($"folder/{blobName}", "Incorrect file");
-        fileInfo.Size.Should().BePositive("Incorrect file size");
-
-        fileInfo
-            .Created.Should()
-            .BeOnOrAfter(DateTimeOffset.MinValue, "File creation time should be newer than the start time.");
-
-        fileInfo
-            .Modified.Should()
-            .BeOnOrAfter(
-                startTime,
-                $"File {blobName} modified time {fileInfo.Modified:O} should be newer than the start time {startTime:O}."
-            );
-    }
-
-    [Fact]
-    public virtual async Task can_get_non_existent_file_info()
-    {
-        await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         (await storage.GetBlobInfoAsync(_Loc(Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
+        (await storage.GetBlobInfoAsync(_Loc("folder", Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
+
+        var startTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromMinutes(1));
+
+        var firstName = $"{Guid.NewGuid()}-nested.txt";
+        var firstLoc = _Loc("folder", firstName);
+        await storage.UploadContentAsync(firstLoc, "test", AbortToken);
+        _AssertBlobInfo(
+            await storage.GetBlobInfoAsync(firstLoc, AbortToken),
+            firstName,
+            $"folder/{firstName}",
+            startTime,
+            exactKey: true
+        );
+
+        var secondName = $"{Guid.NewGuid()}-test.txt";
+        var secondLoc = _Loc("folder", secondName);
+        await storage.UploadContentAsync(secondLoc, "test", AbortToken);
+        _AssertBlobInfo(
+            await storage.GetBlobInfoAsync(secondLoc, AbortToken),
+            secondName,
+            $"folder/{secondName}",
+            startTime,
+            exactKey: false
+        );
     }
 
     [Fact]
     public virtual async Task can_manage_files()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         await storage.UploadContentAsync(_Loc("test.txt"), "test", AbortToken);
@@ -214,7 +177,6 @@ public abstract class BlobStorageTestsBase : TestBase
         var file = (await storage.GetBlobsListAsync(Container)).Single();
         file.Should().NotBeNull();
         file.BlobKey.Should().Be("test.txt");
-
         (await storage.GetBlobContentAsync(_Loc("test.txt"), AbortToken)).Should().Be("test");
 
         (await storage.MoveAsync(_Loc("test.txt"), _Loc("new.txt"), AbortToken)).Should().BeTrue();
@@ -227,16 +189,14 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_move_files()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        // Move across folders
         await storage.UploadContentAsync(_Loc("test.txt"), "test", AbortToken);
         (await storage.MoveAsync(_Loc("test.txt"), _Loc("archive", "new.txt"), AbortToken)).Should().BeTrue();
         (await storage.GetBlobContentAsync(_Loc("archive", "new.txt"), AbortToken)).Should().Be("test");
         (await storage.GetBlobsListAsync(Container)).Should().ContainSingle();
 
-        // Move rejects an occupied destination (never overwrites): both blobs are left intact.
+        // Move rejects an occupied destination (never overwrites): both blobs stay intact.
         await storage.UploadContentAsync(_Loc("test2.txt"), "test2", AbortToken);
         (await storage.MoveAsync(_Loc("test2.txt"), _Loc("archive", "new.txt"), AbortToken)).Should().BeFalse();
         (await storage.GetBlobContentAsync(_Loc("archive", "new.txt"), AbortToken)).Should().Be("test");
@@ -248,24 +208,16 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_round_trip_seekable_stream()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var location = _Loc("user.xml");
-
-        // Create a stream of XML
         var element = XElement.Parse("<user>Blake</user>");
         await using var memoryStream = new MemoryStream();
-        Logger.LogInformation("Saving xml to stream with position {Position}", memoryStream.Position);
         await element.SaveAsync(memoryStream, SaveOptions.DisableFormatting, AbortToken);
         memoryStream.Seek(0, SeekOrigin.Begin);
 
-        // Save the stream to storage
-        Logger.LogInformation("Saving contents with position {Position}", memoryStream.Position);
         await storage.UploadAsync(location, memoryStream, cancellationToken: AbortToken);
-        Logger.LogInformation("Saved contents with position {Position}", memoryStream.Position);
 
-        // Download the stream from storage
         await using var downloadResult = await storage.OpenReadStreamAsync(location, AbortToken);
         downloadResult.Should().NotBeNull();
         var actual = await XElement.LoadAsync(downloadResult.Stream, LoadOptions.None, AbortToken);
@@ -276,12 +228,10 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task will_reset_stream_position()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         const string content = "EricBlake";
         var location = _Loc("test.txt");
-
         await using var memoryStream = new MemoryStream();
 
         await using (var writer = new StreamWriter(memoryStream, StringHelper.Utf8WithoutBom, 1024, true))
@@ -290,7 +240,7 @@ public abstract class BlobStorageTestsBase : TestBase
             await writer.FlushAsync(AbortToken);
         }
 
-        // Position stream at an offset (not at the start). Upload must rewind a seekable stream and store the full content.
+        // Upload must rewind a seekable stream positioned mid-stream and store the full content.
         memoryStream.Seek(4, SeekOrigin.Begin);
         await storage.UploadAsync(location, memoryStream, cancellationToken: AbortToken);
 
@@ -301,11 +251,9 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_save_over_existing_stored_content()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var location = _Loc("test.json");
-
         var longIdPost = new Post { ProjectId = "1234567890" };
         await storage.UploadContentAsync(location, longIdPost, AbortToken);
         (await storage.GetBlobContentAsync<Post>(location, cancellationToken: AbortToken))
@@ -323,20 +271,14 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task failed_overwrite_keeps_the_previous_blob_and_metadata()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var location = _Loc("kept", "report.txt");
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["version"] = "1" };
+        await _UploadBytesAsync(storage, location, "original"u8.ToArray(), metadata);
 
-        await using (var original = new MemoryStream("original"u8.ToArray()))
-        {
-            await storage.UploadAsync(location, original, metadata: metadata, cancellationToken: AbortToken);
-        }
-
-        // The replacement body yields some bytes and then faults, as a dropped client connection does.
         await using var failing = new FaultingStream("partial replacement"u8.ToArray());
-        var act = async () => await storage.UploadAsync(location, failing, cancellationToken: AbortToken);
+        var act = () => storage.UploadAsync(location, failing, cancellationToken: AbortToken).AsTask();
 
         await act.Should().ThrowAsync<Exception>();
         (await storage.GetBlobContentAsync(location, AbortToken)).Should().Be("original");
@@ -351,23 +293,17 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_concurrently_manage_files()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        // Ensure querying a missing blob returns null and does not throw.
-        (await storage.GetBlobInfoAsync(_Loc("nope"), AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetBlobInfoAsync(_Loc("nope"), AbortToken)).Should().BeNull();
 
         using var queueItems = new BlockingCollection<int>();
 
-        // Parallel upload 10 files under the "q/" folder.
         await Parallel.ForEachAsync(
             Enumerable.Range(1, 10),
             async (i, cancellationToken) =>
             {
                 var projectId = i.ToString(CultureInfo.InvariantCulture);
-
                 var post = new Post
                 {
                     ApiVersion = 2,
@@ -385,7 +321,6 @@ public abstract class BlobStorageTestsBase : TestBase
                     post,
                     cancellationToken
                 );
-
                 queueItems.Add(i, cancellationToken);
             }
         );
@@ -397,7 +332,6 @@ public abstract class BlobStorageTestsBase : TestBase
             async (_, _) =>
             {
                 var blobName = Random.Shared.GetItem(queueItems).ToString(CultureInfo.InvariantCulture) + ".json";
-
                 var eventPost = await _GetPostAndSetWorkMarkAsync(
                     storage,
                     Faker.Random.Int(0, 25).ToString(CultureInfo.InvariantCulture) + ".json"
@@ -428,12 +362,9 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task token_paging_round_trips_across_serialization()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         const int total = 5;
-        const int pageSize = 2;
-
         var expected = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < total; i++)
@@ -443,66 +374,39 @@ public abstract class BlobStorageTestsBase : TestBase
             await storage.UploadContentAsync(new BlobLocation(ContainerName, key), "x", AbortToken);
         }
 
-        var seen = new List<string>();
-        string? token = null;
-        var guard = 0;
+        var seen = await _DrainPagesAsync(storage, "page/", pageSize: 2, maxPages: total + 5);
 
-        do
-        {
-            // The continuation token is an opaque, serializable string (unlike the old closure cursor). Rebuild a
-            // fresh BlobQuery from it each iteration to prove it survives a web-request boundary.
-            var query = new BlobQuery(ContainerName, prefix: "page/", pageSize: pageSize, continuationToken: token);
-            var page = await storage.ListAsync(query, AbortToken);
-
-            seen.AddRange(page.Items.Select(b => b.BlobKey));
-            token = page.ContinuationToken;
-
-            guard++;
-            guard.Should().BeLessThanOrEqualTo(total + 5, "token paging must terminate");
-        } while (token is not null);
-
-        token.Should().BeNull("the final page returns a null continuation token");
         // Tolerate the documented duplicate-across-rescan behaviour of emulated cursors (e.g. Redis HSCAN).
         seen.Distinct(StringComparer.Ordinal).Should().BeEquivalentTo(expected);
     }
 
+    [Fact]
     public virtual async Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
     {
-        await using var storage = GetStorage();
+        Assert.SkipUnless(
+            SupportsOrderedPaging,
+            "The backend does not guarantee page-bounded ordinal ordering across continuation tokens."
+        );
 
+        await using var storage = GetStorage();
         await ResetAsync(storage);
 
-        // Uploaded in a shuffled order with far more keys than one page, so the bounded page window keeps replacing
-        // its largest key while it scans and must still hand back the smallest keys of each page, in ordinal order.
         const int total = 50;
         const int pageSize = 7;
 
-        var keys = Enumerable
-            .Range(0, total)
-            .Select(i => "window/file-" + i.ToString("00", CultureInfo.InvariantCulture) + ".txt")
-            .ToArray();
+        string[] keys =
+        [
+            .. Enumerable
+                .Range(0, total)
+                .Select(i => "window/file-" + i.ToString("00", CultureInfo.InvariantCulture) + ".txt"),
+        ];
 
         foreach (var index in Enumerable.Range(0, total).Select(i => i * 17 % total))
         {
             await storage.UploadContentAsync(new BlobLocation(ContainerName, keys[index]), "x", AbortToken);
         }
 
-        var seen = new List<string>();
-        string? token = null;
-        var guard = 0;
-
-        do
-        {
-            var query = new BlobQuery(ContainerName, prefix: "window/", pageSize: pageSize, continuationToken: token);
-            var page = await storage.ListAsync(query, AbortToken);
-
-            page.Items.Count.Should().BeLessThanOrEqualTo(pageSize);
-            seen.AddRange(page.Items.Select(b => b.BlobKey));
-            token = page.ContinuationToken;
-
-            guard++;
-            guard.Should().BeLessThanOrEqualTo(total, "token paging must terminate");
-        } while (token is not null);
+        var seen = await _DrainPagesAsync(storage, "window/", pageSize, maxPages: total, assertPageSize: true);
 
         seen.Should().Equal(keys.Order(StringComparer.Ordinal));
     }
@@ -511,16 +415,9 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task list_rejects_malformed_continuation_token()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        // Seed one blob so the container exists — providers that short-circuit a missing container into an empty
-        // listing (e.g. the file system) must still reach the token decode.
         await storage.UploadContentAsync(_Loc("page", "seed.txt"), "x", AbortToken);
-
-        // "###not-a-token###" is not valid base64 anywhere, so every provider's shared envelope decode must reject it
-        // as the contract's clean, catchable ArgumentException instead of leaking a raw backend exception (S3/Azure
-        // SDK error, Redis cursor error).
         var query = new BlobQuery(ContainerName, pageSize: 10, continuationToken: "###not-a-token###");
 
         var list = () => storage.ListAsync(query, AbortToken).AsTask();
@@ -536,47 +433,30 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task delete_by_prefix_removes_only_matching_blobs()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["k"] = "v" };
-
         await storage.UploadContentAsync(_Loc("keep", "a.txt"), "a", AbortToken);
-
-        // Upload the to-be-deleted blobs WITH metadata so the filesystem-like backends create a .hlmeta sidecar next
-        // to each. DeleteAllAsync must count the two blobs (not the blobs plus their sidecars) and remove the sidecars
-        // with them; GetBlobsListAsync must then return only the surviving blob (sidecars are never listed).
-        await using (var dropB = new MemoryStream("b"u8.ToArray()))
-        {
-            await storage.UploadAsync(_Loc("drop", "b.txt"), dropB, metadata: metadata, cancellationToken: AbortToken);
-        }
-
-        await using (var dropC = new MemoryStream("c"u8.ToArray()))
-        {
-            await storage.UploadAsync(
-                _Loc("drop", "nested", "c.txt"),
-                dropC,
-                metadata: metadata,
-                cancellationToken: AbortToken
-            );
-        }
+        await _UploadBytesAsync(storage, _Loc("drop", "b.txt"), "b"u8.ToArray(), metadata);
+        await _UploadBytesAsync(storage, _Loc("drop", "nested", "c.txt"), "c"u8.ToArray(), metadata);
 
         (await storage.DeleteAllAsync(new BlobQuery(ContainerName, "drop/"), AbortToken)).Should().Be(2);
 
         var remaining = await storage.GetBlobsListAsync(Container);
-        remaining.Should().ContainSingle();
-        remaining[0].BlobKey.Should().Be("keep/a.txt");
+        remaining.Should().ContainSingle().Which.BlobKey.Should().Be("keep/a.txt");
     }
 
     [Fact]
     public virtual async Task can_delete_entire_folder()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("x", "hello.txt"), "hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "world.csv"), "nested world", AbortToken);
+        await _UploadAllAsync(
+            storage,
+            (_Loc("x", "hello.txt"), "hello"),
+            (_Loc("x", "nested", "world.csv"), "nested world")
+        );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(2);
         (await storage.DeleteAllAsync(new BlobQuery(ContainerName, "x/"), AbortToken)).Should().Be(2);
@@ -587,17 +467,18 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_delete_entire_folder_with_wildcard()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("x", "hello.txt"), "hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "world.csv"), "nested world", AbortToken);
+        await _UploadAllAsync(
+            storage,
+            (_Loc("x", "hello.txt"), "hello"),
+            (_Loc("x", "nested", "world.csv"), "nested world")
+        );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(2);
         (await storage.GetBlobsListAsync(Container, limit: 1)).Should().ContainSingle();
         (await _GlobListAsync(storage, "x/*")).Should().HaveCount(2);
         (await _GlobListAsync(storage, "x/nested/*")).Should().ContainSingle();
-
         (await _GlobDeleteAsync(storage, "x/*")).Should().Be(2);
         (await storage.GetBlobsListAsync(Container)).Should().BeEmpty();
     }
@@ -606,7 +487,6 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_delete_folder_with_multi_folder_wildcards()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         const int filesPerMonth = 2;
@@ -632,16 +512,9 @@ public abstract class BlobStorageTestsBase : TestBase
             }
         }
 
-        Logger.LogInformation("List by glob: archive/*");
         (await _GlobListAsync(storage, "archive/*")).Should().HaveCount(2 * 12 * filesPerMonth);
-
-        Logger.LogInformation("List by glob: archive/*month-01*");
         (await _GlobListAsync(storage, "archive/*month-01*")).Should().HaveCount(2 * filesPerMonth);
-
-        Logger.LogInformation("List by glob: archive/year-2020/*month-01*");
         (await _GlobListAsync(storage, "archive/year-2020/*month-01*")).Should().HaveCount(filesPerMonth);
-
-        Logger.LogInformation("Delete by glob: archive/*month-01*");
         (await _GlobDeleteAsync(storage, "archive/*month-01*")).Should().Be(2 * filesPerMonth);
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(2 * 11 * filesPerMonth);
     }
@@ -650,12 +523,14 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task can_delete_specific_files()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("x", "hello.txt"), "hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "world.csv"), "nested world", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "hello.txt"), "nested hello", AbortToken);
+        await _UploadAllAsync(
+            storage,
+            (_Loc("x", "hello.txt"), "hello"),
+            (_Loc("x", "nested", "world.csv"), "nested world"),
+            (_Loc("x", "nested", "hello.txt"), "nested hello")
+        );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(3);
         (await _GlobListAsync(storage, "x/*")).Should().HaveCount(3);
@@ -665,44 +540,50 @@ public abstract class BlobStorageTestsBase : TestBase
         (await _GlobDeleteAsync(storage, "x/*.txt")).Should().Be(2);
 
         (await storage.GetBlobsListAsync(Container)).Should().ContainSingle();
-        (await storage.ExistsAsync(_Loc("x", "hello.txt"), AbortToken)).Should().BeFalse();
-        (await storage.ExistsAsync(_Loc("x", "nested", "hello.txt"), AbortToken)).Should().BeFalse();
-        (await storage.ExistsAsync(_Loc("x", "nested", "world.csv"), AbortToken)).Should().BeTrue();
+        await _AssertExistenceAsync(
+            storage,
+            present: [_Loc("x", "nested", "world.csv")],
+            absent: [_Loc("x", "hello.txt"), _Loc("x", "nested", "hello.txt")]
+        );
     }
 
     [Fact]
     public virtual async Task can_delete_nested_folder()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("x", "hello.txt"), "hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "world.csv"), "nested world", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "hello.txt"), "nested hello", AbortToken);
+        await _UploadAllAsync(
+            storage,
+            (_Loc("x", "hello.txt"), "hello"),
+            (_Loc("x", "nested", "world.csv"), "nested world"),
+            (_Loc("x", "nested", "hello.txt"), "nested hello")
+        );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(3);
-
         (await storage.DeleteAllAsync(new BlobQuery(ContainerName, "x/nested/"), AbortToken)).Should().Be(2);
-
         (await storage.GetBlobsListAsync(Container)).Should().ContainSingle();
-        (await storage.ExistsAsync(_Loc("x", "hello.txt"), AbortToken)).Should().BeTrue();
-        (await storage.ExistsAsync(_Loc("x", "nested", "hello.txt"), AbortToken)).Should().BeFalse();
-        (await storage.ExistsAsync(_Loc("x", "nested", "world.csv"), AbortToken)).Should().BeFalse();
+        await _AssertExistenceAsync(
+            storage,
+            present: [_Loc("x", "hello.txt")],
+            absent: [_Loc("x", "nested", "hello.txt"), _Loc("x", "nested", "world.csv")]
+        );
     }
 
     [Fact]
     public virtual async Task can_delete_specific_files_in_nested_folder()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        await storage.UploadContentAsync(_Loc("x", "hello.txt"), "hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "world.csv"), "world", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "world.csv"), "nested world", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "hello.txt"), "nested hello", AbortToken);
-        await storage.UploadContentAsync(_Loc("x", "nested", "again.txt"), "nested again", AbortToken);
+        await _UploadAllAsync(
+            storage,
+            (_Loc("x", "hello.txt"), "hello"),
+            (_Loc("x", "world.csv"), "world"),
+            (_Loc("x", "nested", "world.csv"), "nested world"),
+            (_Loc("x", "nested", "hello.txt"), "nested hello"),
+            (_Loc("x", "nested", "again.txt"), "nested again")
+        );
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(5);
         (await _GlobListAsync(storage, "x/*")).Should().HaveCount(5);
@@ -712,11 +593,11 @@ public abstract class BlobStorageTestsBase : TestBase
         (await _GlobDeleteAsync(storage, "x/nested/*.txt")).Should().Be(2);
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(3);
-        (await storage.ExistsAsync(_Loc("x", "hello.txt"), AbortToken)).Should().BeTrue();
-        (await storage.ExistsAsync(_Loc("x", "world.csv"), AbortToken)).Should().BeTrue();
-        (await storage.ExistsAsync(_Loc("x", "nested", "hello.txt"), AbortToken)).Should().BeFalse();
-        (await storage.ExistsAsync(_Loc("x", "nested", "again.txt"), AbortToken)).Should().BeFalse();
-        (await storage.ExistsAsync(_Loc("x", "nested", "world.csv"), AbortToken)).Should().BeTrue();
+        await _AssertExistenceAsync(
+            storage,
+            present: [_Loc("x", "hello.txt"), _Loc("x", "world.csv"), _Loc("x", "nested", "world.csv")],
+            absent: [_Loc("x", "nested", "hello.txt"), _Loc("x", "nested", "again.txt")]
+        );
     }
 
     #endregion
@@ -727,23 +608,16 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task metadata_round_trips_and_sidecar_is_hidden()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var location = _Loc("meta", "doc.txt");
-
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["author"] = "blake",
             ["category"] = "report",
         };
+        await _UploadBytesAsync(storage, location, "hello"u8.ToArray(), metadata);
 
-        await using (var content = new MemoryStream("hello"u8.ToArray()))
-        {
-            await storage.UploadAsync(location, content, metadata: metadata, cancellationToken: AbortToken);
-        }
-
-        // GetBlobInfoAsync surfaces the stored metadata.
         var info = await storage.GetBlobInfoAsync(location, AbortToken);
         info.Should().NotBeNull();
         info.Metadata.Should().NotBeNull();
@@ -751,8 +625,6 @@ public abstract class BlobStorageTestsBase : TestBase
         info.Metadata!["author"].Should().Be("blake");
         info.Metadata!["category"].Should().Be("report");
 
-        // OpenReadStreamAsync surfaces the stored metadata and the full container-relative key as FileName (every
-        // provider returns location.Path, not just the last "doc.txt" segment).
         await using (var download = await storage.OpenReadStreamAsync(location, AbortToken))
         {
             download.Should().NotBeNull();
@@ -760,28 +632,22 @@ public abstract class BlobStorageTestsBase : TestBase
             download.Metadata.Should().NotBeNull();
             download.Metadata!["author"].Should().Be("blake");
 
-            // A provider that reports a length reports the stored one; null means it reports none.
             if (download.ContentLength is { } contentLength)
             {
                 contentLength.Should().Be(5);
             }
         }
 
-        // A listing never surfaces a sidecar companion as a blob.
+        // Listings never surface a sidecar companion as a blob.
         var listed = await storage.GetBlobsListAsync(Container);
-        listed.Should().ContainSingle();
-        listed[0].BlobKey.Should().Be("meta/doc.txt");
+        listed.Should().ContainSingle().Which.BlobKey.Should().Be("meta/doc.txt");
         listed.Should().NotContain(b => b.BlobKey.EndsWith(BlobStorageHelpers.SidecarSuffix, StringComparison.Ordinal));
 
-        // Deleting the blob removes its sidecar; re-uploading the same key without metadata resurrects nothing.
+        // Deleting removes the sidecar; re-uploading without metadata resurrects nothing.
         (await storage.DeleteAsync(location, AbortToken))
             .Should()
             .BeTrue();
-
-        await using (var content2 = new MemoryStream("world"u8.ToArray()))
-        {
-            await storage.UploadAsync(location, content2, metadata: null, cancellationToken: AbortToken);
-        }
+        await _UploadBytesAsync(storage, location, "world"u8.ToArray(), metadata: null);
 
         var info2 = await storage.GetBlobInfoAsync(location, AbortToken);
         info2.Should().NotBeNull();
@@ -794,36 +660,27 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task list_metadata_is_opt_in()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["author"] = "blake" };
+        await _UploadBytesAsync(storage, _Loc("doc.txt"), "payload"u8.ToArray(), metadata);
 
-        await using (var content = new MemoryStream("payload"u8.ToArray()))
-        {
-            await storage.UploadAsync(_Loc("doc.txt"), content, metadata: metadata, cancellationToken: AbortToken);
-        }
-
-        // A default listing omits per-object metadata uniformly across providers — it is not free on every backend.
         var defaultList = await storage.GetBlobsListAsync(new BlobQuery(ContainerName));
-        defaultList.Should().ContainSingle();
-        defaultList[0].Metadata.Should().BeNull("listings omit metadata unless BlobQuery.IncludeMetadata is set");
+        defaultList
+            .Should()
+            .ContainSingle()
+            .Which.Metadata.Should()
+            .BeNull("listings omit metadata unless BlobQuery.IncludeMetadata is set");
 
-        // Opting in via IncludeMetadata populates it (at the documented per-object cost on some backends).
         var withMetadata = await storage.GetBlobsListAsync(new BlobQuery(ContainerName, includeMetadata: true));
         withMetadata.Should().ContainSingle();
         withMetadata[0].Metadata.Should().NotBeNull();
         withMetadata[0].Metadata!["author"].Should().Be("blake");
 
-        // IncludeMetadata must survive query cloning across pages: stream a second blob with pageSize 1 so the
-        // continuation-token clone is exercised, and assert every page still carries metadata.
-        await using (var content2 = new MemoryStream("payload2"u8.ToArray()))
-        {
-            await storage.UploadAsync(_Loc("doc2.txt"), content2, metadata: metadata, cancellationToken: AbortToken);
-        }
+        // IncludeMetadata survives continuation-token query cloning across pages.
+        await _UploadBytesAsync(storage, _Loc("doc2.txt"), "payload2"u8.ToArray(), metadata);
 
-        var streamed = new List<BlobInfo>();
-
+        List<BlobInfo> streamed = [];
         await foreach (
             var blob in storage.GetBlobsAsync(
                 new BlobQuery(ContainerName, pageSize: 1, includeMetadata: true),
@@ -842,21 +699,14 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task move_relocates_blob_and_metadata()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         var source = _Loc("src", "doc.txt");
         var destination = _Loc("dst", "moved.txt");
-
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["k"] = "v" };
-
-        await using (var content = new MemoryStream("payload"u8.ToArray()))
-        {
-            await storage.UploadAsync(source, content, metadata: metadata, cancellationToken: AbortToken);
-        }
+        await _UploadBytesAsync(storage, source, "payload"u8.ToArray(), metadata);
 
         (await storage.MoveAsync(source, destination, AbortToken)).Should().BeTrue();
-
         (await storage.ExistsAsync(source, AbortToken)).Should().BeFalse("the source is gone after a move");
         (await storage.ExistsAsync(destination, AbortToken)).Should().BeTrue();
         (await storage.GetBlobContentAsync(destination, AbortToken)).Should().Be("payload");
@@ -866,14 +716,12 @@ public abstract class BlobStorageTestsBase : TestBase
         info.Metadata.Should().NotBeNull();
         info.Metadata!["k"].Should().Be("v");
 
-        // A self-move / self-copy (source resolves to the same backend address as destination) must be a no-op that
-        // preserves the blob, NOT a copy-then-delete that destroys it.
+        // Self-move / self-copy must be a no-op that preserves the blob.
         (await storage.MoveAsync(destination, destination, AbortToken))
             .Should()
             .BeTrue();
         (await storage.ExistsAsync(destination, AbortToken)).Should().BeTrue("a self-move must not delete the blob");
         (await storage.GetBlobContentAsync(destination, AbortToken)).Should().Be("payload");
-
         (await storage.CopyAsync(destination, destination, AbortToken)).Should().BeTrue();
         (await storage.GetBlobContentAsync(destination, AbortToken))
             .Should()
@@ -888,17 +736,12 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task normalization_round_trips_through_bulk_and_info()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        // Upload, then bulk-delete and GetBlobInfo using the *same* (possibly un-normalized) container. Every op must
-        // route through the same resolve seam, so the un-normalized name still hits the real blob (H1/H2). With the
-        // default NormalizationSensitiveContainer == ContainerName this still proves the bulk/info round-trip.
         var container = NormalizationSensitiveContainer;
         var location = new BlobLocation(container, "norm.txt");
 
         await storage.UploadContentAsync(location, "data", AbortToken);
-
         (await storage.GetBlobInfoAsync(location, AbortToken)).Should().NotBeNull();
 
         var results = await storage.BulkDeleteAsync(container, ["norm.txt"], AbortToken);
@@ -918,17 +761,11 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task bulk_upload_reports_per_blob_results()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         await using var stream1 = new MemoryStream("one"u8.ToArray());
         await using var stream2 = new MemoryStream("two"u8.ToArray());
-
-        IReadOnlyCollection<BlobUploadRequest> blobs =
-        [
-            new BlobUploadRequest("one.txt", stream1),
-            new BlobUploadRequest("two.txt", stream2),
-        ];
+        IReadOnlyCollection<BlobUploadRequest> blobs = [new("one.txt", stream1), new("two.txt", stream2)];
 
         var results = await storage.BulkUploadAsync(ContainerName, blobs, AbortToken);
 
@@ -943,19 +780,16 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task bulk_upload_failure_does_not_abort_batch()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         await using var ok1 = new MemoryStream("a"u8.ToArray());
         await using var bad = new MemoryStream("b"u8.ToArray());
         await using var ok2 = new MemoryStream("c"u8.ToArray());
-
-        // The "../" entry cannot form a valid BlobLocation; it fails as a per-entry result without aborting the batch.
         IReadOnlyCollection<BlobUploadRequest> blobs =
         [
-            new BlobUploadRequest("good-1.txt", ok1),
-            new BlobUploadRequest("../escape.txt", bad),
-            new BlobUploadRequest("good-2.txt", ok2),
+            new("good-1.txt", ok1),
+            new("../escape.txt", bad),
+            new("good-2.txt", ok2),
         ];
 
         var results = await storage.BulkUploadAsync(ContainerName, blobs, AbortToken);
@@ -970,10 +804,15 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobContentAsync(_Loc("good-2.txt"), AbortToken)).Should().Be("c");
     }
 
+    [Fact]
     public virtual async Task bulk_delete_reports_per_entry_results()
     {
-        await using var storage = GetStorage();
+        Assert.SkipUnless(
+            SupportsBulkDeleteAbsentReporting,
+            "The backend emulator does not distinguish deleting an already-absent blob in a batch."
+        );
 
+        await using var storage = GetStorage();
         await ResetAsync(storage);
 
         await storage.UploadContentAsync(_Loc("present.txt"), "present", AbortToken);
@@ -981,8 +820,6 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkDeleteAsync(ContainerName, ["present.txt", "absent.txt"], AbortToken);
 
         results.Should().HaveCount(2);
-
-        // Correlate by identity (the new contract), not by position.
         var byPath = results.ToDictionary(r => r.Path, r => r.Result, StringComparer.Ordinal);
         byPath["present.txt"].IsSuccess.Should().BeTrue();
         byPath["present.txt"].Value.Should().BeTrue("the blob existed and was deleted");
@@ -991,16 +828,18 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.ExistsAsync(_Loc("present.txt"), AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
     public virtual async Task bulk_delete_reports_each_blob_by_identity()
     {
-        await using var storage = GetStorage();
+        Assert.SkipUnless(
+            SupportsBulkDeleteAbsentReporting,
+            "The backend emulator does not distinguish deleting an already-absent blob in a batch."
+        );
 
+        await using var storage = GetStorage();
         await ResetAsync(storage);
 
         const int count = 12;
-
-        // Upload only the even-indexed entries; the odd ones are never created. Each result correlates to its input by
-        // BlobLocation identity (not position): even -> Ok(true) deleted, odd -> Ok(false) not found.
         var names = new string[count];
 
         for (var i = 0; i < count; i++)
@@ -1016,7 +855,6 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkDeleteAsync(ContainerName, names, AbortToken);
 
         results.Should().HaveCount(count);
-
         var byPath = results.ToDictionary(r => r.Path, r => r.Result, StringComparer.Ordinal);
 
         for (var i = 0; i < count; i++)
@@ -1038,7 +876,6 @@ public abstract class BlobStorageTestsBase : TestBase
 
         if (!SupportsContainerManagement)
         {
-            // The capability is honestly absent (resolved, not cast) — e.g. Cloudflare R2.
             GetContainerManager().Should().BeNull("the backend does not support container management");
             return;
         }
@@ -1046,12 +883,10 @@ public abstract class BlobStorageTestsBase : TestBase
         var manager = GetContainerManager();
         manager.Should().NotBeNull("SupportsContainerManagement is true");
 
-        // EnsureContainerAsync creates the container and is idempotent.
         await manager.EnsureContainerAsync(ContainerName, AbortToken);
         await manager.EnsureContainerAsync(ContainerName, AbortToken);
         (await manager.ContainerExistsAsync(ContainerName, AbortToken)).Should().BeTrue();
 
-        // After ensuring, the container is usable for data-plane operations.
         await ResetAsync(storage);
         await storage.UploadContentAsync(_Loc("ensure.txt"), "ok", AbortToken);
         (await storage.GetBlobContentAsync(_Loc("ensure.txt"), AbortToken)).Should().Be("ok");
@@ -1087,20 +922,14 @@ public abstract class BlobStorageTestsBase : TestBase
 
         if (storage.RequiresContainerProvisioning)
         {
-            // The throw side (a write to a never-provisioned container fails) is pinned by the leaf
-            // upload_to_missing_container_throws_until_container_manager_ensures_it tests where the backend/env can
-            // observe it; duplicating the upload probe here would double-fail on test environments that cannot
-            // reproduce the missing-container failure (known limitation of the SFTP test image).
             return;
         }
 
-        // A lazy backend must honor the flag's promise: a write to a never-ensured container succeeds outright.
         var container = "lazy-" + Guid.NewGuid().ToString("N");
         var location = new BlobLocation(container, "probe.txt");
 
         await storage.UploadContentAsync(location, "payload", AbortToken);
         (await storage.GetBlobContentAsync(location, AbortToken)).Should().Be("payload");
-
         await storage.DeleteAllAsync(new BlobQuery(container), AbortToken);
     }
 
@@ -1109,132 +938,38 @@ public abstract class BlobStorageTestsBase : TestBase
     #region Empty / missing container (no throw)
 
     [Fact]
-    public virtual async Task can_call_delete_all_async_with_empty_container()
+    public virtual async Task operations_on_missing_container_do_not_throw()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
-        var query = new BlobQuery(Faker.Random.String2(5, 25));
+        string missingContainer() => Faker.Random.String2(5, 25);
+        BlobLocation missingLocation() => new(missingContainer(), Faker.Random.String2(5, 25));
 
-        var action = () => storage.DeleteAllAsync(query, AbortToken).AsTask();
+        (string Operation, Func<Task> Action)[] operations =
+        [
+            (
+                "DeleteAllAsync",
+                async () => _ = await storage.DeleteAllAsync(new BlobQuery(missingContainer()), AbortToken)
+            ),
+            ("DeleteAsync", async () => _ = await storage.DeleteAsync(missingLocation(), AbortToken)),
+            (
+                "BulkDeleteAsync",
+                async () =>
+                    _ = await storage.BulkDeleteAsync(missingContainer(), [Faker.Random.String2(5, 25)], AbortToken)
+            ),
+            ("MoveAsync", async () => _ = await storage.MoveAsync(missingLocation(), missingLocation(), AbortToken)),
+            ("CopyAsync", async () => _ = await storage.CopyAsync(missingLocation(), missingLocation(), AbortToken)),
+            ("ExistsAsync", async () => _ = await storage.ExistsAsync(missingLocation(), AbortToken)),
+            ("OpenReadStreamAsync", async () => _ = await storage.OpenReadStreamAsync(missingLocation(), AbortToken)),
+            ("GetBlobInfoAsync", async () => _ = await storage.GetBlobInfoAsync(missingLocation(), AbortToken)),
+            ("ListAsync", async () => _ = await storage.ListAsync(new BlobQuery(missingContainer()), AbortToken)),
+        ];
 
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_delete_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.DeleteAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_bulk_Delete_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var container = Faker.Random.String2(5, 25);
-        IReadOnlyCollection<string> paths = [Faker.Random.String2(5, 25)];
-
-        var action = () => storage.BulkDeleteAsync(container, paths, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_move_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var source = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-        var destination = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.MoveAsync(source, destination, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_copy_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var source = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-        var destination = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.CopyAsync(source, destination, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_exists_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.ExistsAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_download_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.OpenReadStreamAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_get_blob_info_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var location = new BlobLocation(Faker.Random.String2(5, 25), Faker.Random.String2(5, 25));
-
-        var action = () => storage.GetBlobInfoAsync(location, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
-    }
-
-    [Fact]
-    public virtual async Task can_call_list_with_empty_container()
-    {
-        await using var storage = GetStorage();
-
-        await ResetAsync(storage);
-
-        var query = new BlobQuery(Faker.Random.String2(5, 25));
-
-        var action = () => storage.ListAsync(query, AbortToken).AsTask();
-
-        await action.Should().NotThrowAsync();
+        foreach (var (operation, action) in operations)
+        {
+            await action.Should().NotThrowAsync("{0} on a missing container should not throw", operation);
+        }
     }
 
     #endregion
@@ -1245,13 +980,10 @@ public abstract class BlobStorageTestsBase : TestBase
     public virtual async Task bulk_delete_with_traversal_path_reports_failure()
     {
         await using var storage = GetStorage();
-
         await ResetAsync(storage);
 
         await storage.UploadContentAsync(_Loc("ok.txt"), "ok", AbortToken);
 
-        // A "../" item cannot form a valid BlobLocation; it surfaces as a per-entry failure, not a thrown exception,
-        // and must not abort the rest of the batch.
         var results = await storage.BulkDeleteAsync(ContainerName, ["ok.txt", "../escape.txt"], AbortToken);
 
         results.Should().HaveCount(2);
@@ -1271,8 +1003,6 @@ public abstract class BlobStorageTestsBase : TestBase
             return;
         }
 
-        // Ensure the container exists for backends that no longer auto-create it on upload. R2-style backends without
-        // lifecycle support (GetContainerManager() == null) rely on out-of-band provisioning by the leaf fixture.
         var manager = GetContainerManager();
 
         if (manager is not null)
@@ -1297,11 +1027,8 @@ public abstract class BlobStorageTestsBase : TestBase
         private bool _served;
 
         public override bool CanRead => true;
-
         public override bool CanSeek => false;
-
         public override bool CanWrite => false;
-
         public override long Length => throw new NotSupportedException();
 
         public override long Position
@@ -1310,10 +1037,7 @@ public abstract class BlobStorageTestsBase : TestBase
             set => throw new NotSupportedException();
         }
 
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            return Read(buffer.AsSpan(offset, count));
-        }
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
         public override int Read(Span<byte> buffer)
         {
@@ -1329,15 +1053,15 @@ public abstract class BlobStorageTestsBase : TestBase
             return length;
         }
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            return ValueTask.FromResult(Read(buffer.Span));
-        }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Read(buffer.Span));
 
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            return Task.FromResult(Read(buffer.AsSpan(offset, count)));
-        }
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken
+        ) => Task.FromResult(Read(buffer.AsSpan(offset, count)));
 
         public override void Flush() { }
 
@@ -1348,9 +1072,108 @@ public abstract class BlobStorageTestsBase : TestBase
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private static async Task _UploadBytesAsync(
+        IBlobStorage storage,
+        BlobLocation location,
+        byte[] bytes,
+        IReadOnlyDictionary<string, string>? metadata
+    )
+    {
+        await using var stream = new MemoryStream(bytes);
+        await storage.UploadAsync(location, stream, metadata: metadata, cancellationToken: AbortToken);
+    }
+
+    private static async Task _UploadAllAsync(
+        IBlobStorage storage,
+        params (BlobLocation Location, string Content)[] files
+    )
+    {
+        foreach (var (location, content) in files)
+        {
+            await storage.UploadContentAsync(location, content, AbortToken);
+        }
+    }
+
+    private static void _AssertBlobInfo(
+        BlobInfo? fileInfo,
+        string blobName,
+        string expectedKey,
+        DateTimeOffset startTime,
+        bool exactKey
+    )
+    {
+        fileInfo.Should().NotBeNull();
+
+        if (exactKey)
+        {
+            fileInfo.BlobKey.Should().Be(expectedKey);
+            fileInfo.Created.Should().BeAfter(DateTimeOffset.MinValue);
+        }
+        else
+        {
+            fileInfo.BlobKey.Should().EndWith(expectedKey, "Incorrect file");
+            fileInfo.Created.Should().BeOnOrAfter(DateTimeOffset.MinValue);
+        }
+
+        fileInfo.Size.Should().BePositive("Should have file size");
+        fileInfo
+            .Modified.Should()
+            .BeOnOrAfter(
+                startTime,
+                $"File {blobName} modified time {fileInfo.Modified:O} should be newer than the start time {startTime:O}."
+            );
+    }
+
+    private static async Task _AssertExistenceAsync(IBlobStorage storage, BlobLocation[] present, BlobLocation[] absent)
+    {
+        foreach (var location in present)
+        {
+            (await storage.ExistsAsync(location, AbortToken)).Should().BeTrue();
+        }
+
+        foreach (var location in absent)
+        {
+            (await storage.ExistsAsync(location, AbortToken)).Should().BeFalse();
+        }
+    }
+
+    private async Task<List<string>> _DrainPagesAsync(
+        IBlobStorage storage,
+        string prefix,
+        int pageSize,
+        int maxPages,
+        bool assertPageSize = false
+    )
+    {
+        List<string> seen = [];
+        string? token = null;
+        var guard = 0;
+
+        do
+        {
+            var query = new BlobQuery(ContainerName, prefix: prefix, pageSize: pageSize, continuationToken: token);
+            var page = await storage.ListAsync(query, AbortToken);
+
+            if (assertPageSize)
+            {
+                page.Items.Count.Should().BeLessThanOrEqualTo(pageSize);
+            }
+
+            seen.AddRange(page.Items.Select(b => b.BlobKey));
+            token = page.ContinuationToken;
+
+            guard++;
+            guard.Should().BeLessThanOrEqualTo(maxPages, "token paging must terminate");
+        } while (token is not null);
+
+        token.Should().BeNull("the final page returns a null continuation token");
+
+        return seen;
+    }
+
     private async Task<IReadOnlyList<BlobInfo>> _GlobListAsync(IBlobStorage storage, string globPattern)
     {
-        var files = new List<BlobInfo>();
+        List<BlobInfo> files = [];
 
         await foreach (var blob in storage.GetBlobsAsync(new BlobQuery(ContainerName), globPattern, AbortToken))
         {
@@ -1362,7 +1185,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
     private async Task<int> _GlobDeleteAsync(IBlobStorage storage, string globPattern)
     {
-        var keys = new List<string>();
+        List<string> keys = [];
 
         await foreach (var blob in storage.GetBlobsAsync(new BlobQuery(ContainerName), globPattern, AbortToken))
         {
@@ -1403,11 +1226,9 @@ public abstract class BlobStorageTestsBase : TestBase
 
     private async Task<Post?> _GetPostAndSetWorkMarkAsync(IBlobStorage storage, string path)
     {
-        Post? eventPost;
-
         try
         {
-            eventPost = await storage.GetBlobContentAsync<Post?>(_Loc(path), cancellationToken: AbortToken);
+            var eventPost = await storage.GetBlobContentAsync<Post?>(_Loc(path), cancellationToken: AbortToken);
 
             if (eventPost is null)
             {
@@ -1415,6 +1236,8 @@ public abstract class BlobStorageTestsBase : TestBase
             }
 
             await _AddWorkMarkerIfNotExistAsync(storage, path);
+
+            return eventPost;
         }
         catch (Exception e)
         {
@@ -1422,19 +1245,10 @@ public abstract class BlobStorageTestsBase : TestBase
 
             return null;
         }
-
-        return eventPost;
     }
 
-    private async Task _CompletePostAsync(
-        IBlobStorage storage,
-        string path,
-        string? projectId,
-        DateTime created,
-        bool shouldArchive = true
-    )
+    private async Task _CompletePostAsync(IBlobStorage storage, string path, string? projectId, DateTime created)
     {
-        // Don't move files that are already in the archive.
         if (path.StartsWith("archive", StringComparison.Ordinal))
         {
             return;
@@ -1445,19 +1259,9 @@ public abstract class BlobStorageTestsBase : TestBase
 
         try
         {
-            if (shouldArchive)
+            if (!await storage.MoveAsync(_Loc(path), _Loc(archivePath), AbortToken))
             {
-                if (!await storage.MoveAsync(_Loc(path), _Loc(archivePath), AbortToken))
-                {
-                    return;
-                }
-            }
-            else
-            {
-                if (!await storage.DeleteAsync(_Loc(path), AbortToken))
-                {
-                    return;
-                }
+                return;
             }
         }
         catch (Exception e)
@@ -1473,19 +1277,12 @@ public abstract class BlobStorageTestsBase : TestBase
     private sealed record Post
     {
         public int ApiVersion { get; init; }
-
         public string? CharSet { get; init; }
-
         public string? ContentEncoding { get; init; }
-
         public byte[]? Data { get; init; }
-
         public string? IpAddress { get; init; }
-
         public string? MediaType { get; init; }
-
         public string? ProjectId { get; init; }
-
         public string? UserAgent { get; init; }
     }
 

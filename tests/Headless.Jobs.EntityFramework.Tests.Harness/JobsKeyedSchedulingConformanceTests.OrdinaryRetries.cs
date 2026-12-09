@@ -3,7 +3,6 @@
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -12,10 +11,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Fact]
     public virtual async Task ordinary_write_transactions_support_retry_enabled_contexts()
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
-        using var host = Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>("ordinary-native-retry", ConfigureRetry);
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using var host = await _CreateNativeRetryHostAsync("ordinary-native-retry");
         var job = JobsKeyedSchedulingScenarios.Candidate();
         var definition = _OrdinaryRetryDefinition();
         await using (
@@ -29,11 +25,11 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
 
         job.Request = [4, 5];
-        (await store.UpdateTimeJobsAsync([job], AbortToken)).Should().Be(1);
-        (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!.Request.Should().Equal(4, 5);
+        (await host.Persistence.UpdateTimeJobsAsync([job], AbortToken)).Should().Be(1);
+        (await host.Persistence.GetTimeJobByIdAsync(job.Id, AbortToken))!.Request.Should().Equal(4, 5);
         var occurrence = _OrdinaryRetryOccurrence(definition);
-        (await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken)).Should().Be(1);
-        (await store.GetCronJobOccurrenceRequestAsync(occurrence.Id, AbortToken)).Should().Equal(6, 7);
+        (await host.Persistence.InsertCronJobOccurrencesAsync([occurrence], AbortToken)).Should().Be(1);
+        (await host.Persistence.GetCronJobOccurrenceRequestAsync(occurrence.Id, AbortToken)).Should().Equal(6, 7);
         occurrence.Function.Should().Be(definition.Function);
         occurrence.Request.Should().Equal(6, 7);
         occurrence.CronJob.Should().BeNull();
@@ -44,7 +40,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData(true)]
     public virtual async Task ordinary_write_retry_uses_fresh_context_and_entities(bool cron)
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var saves = new ArmedSaves();
         var fault = _FailFirstArmedSave(
             saves,
@@ -65,7 +60,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 }
             }
         );
-        using var host = _BuildRetryHost(fault);
+        await using var host = await _CreateRetryHostAsync(fault);
         var (job, occurrence) = await _SeedOrdinaryRetryAsync(host);
         var newChild = _RetryCandidate();
         newChild.Id = Guid.Empty;
@@ -75,7 +70,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         newChild.CorrelationId = "original-correlation";
         newChild.CausationId = "original-cause";
         job.Children.Add(newChild);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        var store = _RetryStore(host);
         saves.Armed = true;
 
         var affected = cron
@@ -86,9 +81,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         fault.MatchedCount.Should().Be(2);
         saves.Contexts.Should().HaveCount(2);
         saves.Entities.Should().OnlyHaveUniqueItems();
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
+        await using var context = await _CreateRetryContextAsync(host);
         if (cron)
         {
             var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().SingleAsync(AbortToken);
@@ -111,7 +104,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             }
 
             rows.Where(row => row.Id != job.Id).Should().OnlyContain(row => row.ParentId == job.Id);
-            job.Children.Should().OnlyContain(row => row.Request!.SequenceEqual(new byte[] { 4, 5 }));
+            job.Children.Should().AllSatisfy(row => row.Request.Should().Equal(4, 5));
         }
     }
 
@@ -122,11 +115,10 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData(true, true)]
     public virtual async Task ordinary_write_commit_fault_is_not_replayed(bool cron, bool afterCommit)
     {
-        await Fixture.ResetDatabaseAsync(AbortToken);
         var fault = new KeyedCommitFailureInterceptor(afterCommit);
-        using var host = _BuildRetryHost(fault);
+        await using var host = await _CreateRetryHostAsync(fault);
         var (job, occurrence) = await _SeedOrdinaryRetryAsync(host);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+        var store = _RetryStore(host);
         fault.Armed = true;
         Func<Task<int>> execute = cron
             ? () => store.InsertCronJobOccurrencesAsync([occurrence], AbortToken)
@@ -134,9 +126,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
         await execute.Should().ThrowAsync<KeyedTransientFailureException>();
         fault.Attempts.Should().Be(1);
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
+        await using var context = await _CreateRetryContextAsync(host);
         if (cron)
         {
             (await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().CountAsync(AbortToken))
@@ -160,9 +150,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     private static async Task<(
         RetryTimeJob Job,
         CronJobOccurrenceEntity<CronJobEntity> Occurrence
-    )> _SeedOrdinaryRetryAsync(IHost host)
+    )> _SeedOrdinaryRetryAsync(StartedJobsHost host)
     {
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<RetryJobsDbContext>(host, AbortToken);
         var job = _RetryCandidate();
         var child = _RetryCandidate();
         job.Children.Add(child);
@@ -174,11 +163,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             row.CausationId = "original-cause";
         }
 
-        await using var context = await host
-            .Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>()
-            .CreateDbContextAsync(AbortToken);
-        context.AddRange(job, definition);
-        await context.SaveChangesAsync(AbortToken);
+        await _SeedRetryRowsAsync(host, job, definition);
         foreach (var row in new[] { job, child })
         {
             row.Request = [4, 5];

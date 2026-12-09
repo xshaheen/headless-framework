@@ -148,7 +148,7 @@ public sealed class SettingValueStore(
         }
 
         await SettingValueCacheInvalidation
-            .SyncAsync(cache, _repository, [name], providerName, providerKey, _cacheExpiration, CancellationToken.None)
+            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, _cacheExpiration, logger)
             .ConfigureAwait(false);
     }
 
@@ -205,14 +205,14 @@ public sealed class SettingValueStore(
             }
 
             await SettingValueCacheInvalidation
-                .SyncAsync(
+                .SyncOrRemoveThenThrowAsync(
                     cache,
                     _repository,
                     names,
                     providerName,
                     providerKey,
                     _cacheExpiration,
-                    CancellationToken.None
+                    logger
                 )
                 .ConfigureAwait(false);
 
@@ -301,26 +301,36 @@ public sealed class SettingValueStore(
 
         foreach (var scope in scopes)
         {
-            try
+            if (scope == requestedScope)
             {
                 await SettingValueCacheInvalidation
-                    .SyncAsync(
+                    .SyncOrRemoveThenThrowAsync(
                         cache,
                         _repository,
                         [name],
                         scope.ProviderName,
                         scope.ProviderKey,
                         _cacheExpiration,
-                        CancellationToken.None
+                        logger
                     )
                     .ConfigureAwait(false);
+
+                continue;
             }
-#pragma warning disable CA1031 // A fault in one additional scope must leave the other scopes a chance to refresh.
-            catch (Exception exception) when (scope != requestedScope)
-#pragma warning restore CA1031
-            {
-                logger.LogFailedToInvalidateSettingCache(exception, 1);
-            }
+
+            // A fault in one additional scope must leave the other scopes a chance to refresh, so it is logged, not
+            // thrown, and its entry goes rather than serve the deleted value.
+            await SettingValueCacheInvalidation
+                .SyncOrRemoveAsync(
+                    cache,
+                    _repository,
+                    [name],
+                    scope.ProviderName,
+                    scope.ProviderKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
         }
     }
 
@@ -396,26 +406,10 @@ public sealed class SettingValueStore(
             )
             .ConfigureAwait(false);
 
-        try
-        {
-            await SettingValueCacheInvalidation
-                .SyncAsync(
-                    cache,
-                    _repository,
-                    names,
-                    providerName,
-                    providerKey,
-                    _cacheExpiration,
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // The write committed; cache maintenance must not report a rejected save.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            logger.LogFailedToInvalidateSettingCache(exception, names.Count);
-        }
+        // The write committed, so cache maintenance must not report a rejected save.
+        await SettingValueCacheInvalidation
+            .SyncOrRemoveAsync(cache, _repository, names, providerName, providerKey, _cacheExpiration, logger)
+            .ConfigureAwait(false);
 
         return committedVersion;
 

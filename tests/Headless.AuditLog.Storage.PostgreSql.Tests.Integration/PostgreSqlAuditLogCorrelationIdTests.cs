@@ -2,14 +2,12 @@
 
 using Headless.AuditLog;
 using Headless.Context;
-using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -22,6 +20,7 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
 {
     private const string _RawSchema = "audit_log_pg_correlation";
     private const string _EfSchema = "audit_log_pg_ef_correlation";
+    private static readonly DateTimeOffset _Timestamp = new(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(200, false)]
@@ -35,22 +34,13 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
     {
         // given
         var correlationId = new string('c', length);
-        var stored = correlationId[..Math.Min(length, 200)];
-        await PostgreSqlTestDatabase.ExecuteAsync(
+        using var host = await PostgreSqlTestDatabase.StartHostAsync(
             fixture.ConnectionString,
-            $"""DROP SCHEMA IF EXISTS "{_RawSchema}" CASCADE;""",
-            AbortToken
+            _RawSchema,
+            configureBuilder: builder =>
+                builder.Services.AddSingleton<ICorrelationIdProvider>(new FixedCorrelationIdProvider(correlationId)),
+            cancellationToken: AbortToken
         );
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddSingleton<ICorrelationIdProvider>(new FixedCorrelationIdProvider(correlationId));
-        builder.Services.AddHeadlessAuditLog(setup =>
-        {
-            setup.ConfigureStorage(options => options.Schema = _RawSchema);
-            setup.UsePostgreSql(fixture.ConnectionString);
-        });
-        builder.Services.AddDeployStepsOnStartup(o => o.Seed = false);
-        using var host = builder.Build();
-        await host.StartAsync(AbortToken);
         await using var scope = host.Services.CreateAsyncScope();
 
         // when
@@ -70,7 +60,7 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
                         {
                             Action = "correlation.kept",
                             CorrelationId = correlationId,
-                            CreatedAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero),
+                            CreatedAt = _Timestamp,
                         },
                     ],
                     savingContext: new object(),
@@ -78,15 +68,12 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
                 );
         }
 
-        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
-        var byStored = await reader.QueryAsync(new() { CorrelationId = stored }, cancellationToken: AbortToken);
-        // A query by the id as the caller had it finds the row only when it fit the column: a longer id is compared
-        // whole, so it never matches the row that stores its cut prefix.
-        var byFull = await reader.QueryAsync(new() { CorrelationId = correlationId }, cancellationToken: AbortToken);
-
         // then
-        byStored.Items.Should().ContainSingle().Which.CorrelationId.Should().Be(stored);
-        byFull.Items.Should().HaveCount(length > 200 ? 0 : 1);
+        await _AssertCorrelationRoundTripAsync(
+            scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>(),
+            correlationId,
+            length
+        );
     }
 
     [Theory]
@@ -101,7 +88,6 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
     {
         // given
         var correlationId = new string('c', length);
-        var stored = correlationId[..Math.Min(length, 200)];
         await using var services = _CreateEfServices(correlationId);
         var factory = services.GetRequiredService<IDbContextFactory<CorrelationAuditDbContext>>();
         await PostgreSqlTestDatabase.ExecuteAsync(
@@ -135,7 +121,7 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
                             {
                                 Action = "correlation.kept",
                                 CorrelationId = correlationId,
-                                CreatedAt = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero),
+                                CreatedAt = _Timestamp,
                             },
                         ],
                         savingContext: context,
@@ -145,13 +131,25 @@ public sealed class PostgreSqlAuditLogCorrelationIdTests(PostgreSqlAuditLogFixtu
             }
         }
 
-        var reader = services.GetRequiredService<IReadAuditLog<CorrelationAuditDbContext>>();
+        // then
+        await _AssertCorrelationRoundTripAsync(
+            services.GetRequiredService<IReadAuditLog<CorrelationAuditDbContext>>(),
+            correlationId,
+            length
+        );
+    }
+
+    private static async Task _AssertCorrelationRoundTripAsync<TContext>(
+        IReadAuditLog<TContext> reader,
+        string correlationId,
+        int length
+    )
+    {
+        var stored = correlationId[..Math.Min(length, 200)];
         var byStored = await reader.QueryAsync(new() { CorrelationId = stored }, cancellationToken: AbortToken);
-        // A query by the id as the caller had it finds the row only when it fit the column: a longer id is compared
-        // whole, so it never matches the row that stores its cut prefix.
+        // A query by the full id matches only when it fit the column; a longer id never matches its cut prefix.
         var byFull = await reader.QueryAsync(new() { CorrelationId = correlationId }, cancellationToken: AbortToken);
 
-        // then
         byStored.Items.Should().ContainSingle().Which.CorrelationId.Should().Be(stored);
         byFull.Items.Should().HaveCount(length > 200 ? 0 : 1);
     }

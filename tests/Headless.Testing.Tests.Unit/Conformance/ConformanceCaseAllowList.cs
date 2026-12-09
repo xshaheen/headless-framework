@@ -47,16 +47,6 @@ internal static class ConformanceCaseAllowList
             "SQS settles by the in-flight receipt-handle state the consumer handed out, so the case's arbitrary object sender cannot be a settlement value; AmazonSqsConsumerClientConformanceTests covers broker-observed reject with a real receipt handle."
         ),
         new(
-            "AzureStorageTests",
-            "bulk_delete_reports_each_blob_by_identity",
-            "Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not observable against the emulator; AzureBlobStorageDeleteMappingTests in Headless.Blobs.Azure.Tests.Unit pins the 404 to Ok(false) mapping."
-        ),
-        new(
-            "AzureStorageTests",
-            "bulk_delete_reports_per_entry_results",
-            "Azurite reports deleting an already-absent blob in a batch as success rather than 404, so Ok(false) is not observable against the emulator; AzureBlobStorageDeleteMappingTests in Headless.Blobs.Azure.Tests.Unit pins the 404 to Ok(false) mapping."
-        ),
-        new(
             "CacheIdempotencyConformanceTests",
             "should_admit_a_blocked_admission_when_the_enlisted_winner_rolls_back",
             "Needs an enlisted admission that a rollback undoes; the cache provider refuses enlistment."
@@ -270,11 +260,6 @@ internal static class ConformanceCaseAllowList
             "RabbitMqConsumerClientHarnessTests",
             "should_delegate_reject_callback_value",
             "RabbitMQ settles by the ulong delivery tag the consumer handed out, so the case's arbitrary object sender cannot be a settlement value; RabbitMqConsumerClientConformanceTests covers broker-observed reject with a real tag."
-        ),
-        new(
-            "RedisBlobStorageTests",
-            "token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted",
-            "Redis lists through an HSCAN cursor whose COUNT is only a hint, so a page is neither bounded by PageSize nor in ordinal order across pages; token_paging_round_trips_across_serialization covers its paging."
         ),
         new(
             "RedisDistributedLockConformanceTests",

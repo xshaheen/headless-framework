@@ -18,6 +18,8 @@ namespace Tests;
 public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
 {
     private const string _ContractVersion = "2";
+    private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _Poll = TimeSpan.FromMilliseconds(100);
 
     [Fact]
     public async Task should_consume_a_native_record_once_across_a_redelivery_when_its_contract_is_raw()
@@ -107,8 +109,6 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
 
         if (sharedStorage is not null)
         {
-            // Two processes share one durable inbox in production; the in-memory store stands in for it by handing
-            // the second host the first host's instance, which every storage service resolves through.
             services.AddSingleton(sharedStorage.GetType(), sharedStorage);
         }
 
@@ -139,9 +139,9 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
             new ConsumerConfig { BootstrapServers = fixture.ConnectionString, GroupId = group }
         ).Build();
 
-        var committed = consumer.Committed([new TopicPartition(topic, new Partition(0))], TimeSpan.FromSeconds(5));
-
-        return committed[0].Offset.Value;
+        return consumer
+            .Committed([new TopicPartition(topic, new Partition(0))], TimeSpan.FromSeconds(5))[0]
+            .Offset.Value;
     }
 
     private async Task _RewindGroupAsync(string group, string topic, long offset)
@@ -151,43 +151,33 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
         ).Build();
 
         // The group accepts new offsets only once the stopped consumer has left it.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-        while (true)
-        {
-            try
+        await _WaitUntilAsync(
+            async () =>
             {
-                await admin.AlterConsumerGroupOffsetsAsync([
-                    new ConsumerGroupTopicPartitionOffsets(
-                        group,
-                        [new TopicPartitionOffset(topic, new Partition(0), new Offset(offset))]
-                    ),
-                ]);
-
-                return;
-            }
-            catch (AlterConsumerGroupOffsetsException) when (DateTime.UtcNow < deadline)
-            {
-                // real-wait: the group coordinator rejects the alteration until its session timeout drops the stopped member; the admin client has no event for that
-                await Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken);
-            }
-        }
+                try
+                {
+                    await admin.AlterConsumerGroupOffsetsAsync([
+                        new ConsumerGroupTopicPartitionOffsets(
+                            group,
+                            [new TopicPartitionOffset(topic, new Partition(0), new Offset(offset))]
+                        ),
+                    ]);
+                    return true;
+                }
+                catch (AlterConsumerGroupOffsetsException)
+                {
+                    return false;
+                }
+            },
+            "group offset altered"
+        );
     }
 
     private static Task _WaitUntilAsync(Func<bool> predicate, string what) =>
-        Eventually.UntilAsync(
-            predicate,
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromMilliseconds(100),
-            conditionExpression: what
-        );
+        Eventually.UntilAsync(predicate, _Wait, _Poll, cancellationToken: AbortToken, conditionExpression: what);
 
     private static Task _WaitUntilAsync(Func<Task<bool>> predicate, string what) =>
-        Eventually.UntilAsync(
-            _ => predicate(),
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromMilliseconds(100),
-            conditionExpression: what
-        );
+        Eventually.UntilAsync(_ => predicate(), _Wait, _Poll, cancellationToken: AbortToken, conditionExpression: what);
 
     public sealed record RawRun(string RunId, int Score);
 
@@ -207,11 +197,7 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
 
         public async Task WaitForRunsAsync(int count, CancellationToken cancellationToken)
         {
-            var reached = await _handled.WaitUntilAsync(
-                () => Runs.Count >= count,
-                TimeSpan.FromSeconds(30),
-                cancellationToken
-            );
+            var reached = await _handled.WaitUntilAsync(() => Runs.Count >= count, _Wait, cancellationToken);
             reached.Should().BeTrue($"{count} handler run(s) should happen within 30 s; saw {Runs.Count}");
         }
 
@@ -227,7 +213,6 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
                 )
             );
             _handled.Notify();
-
             return ValueTask.CompletedTask;
         }
     }

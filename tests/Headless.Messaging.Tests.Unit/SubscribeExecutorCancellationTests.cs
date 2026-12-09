@@ -38,11 +38,15 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 
-    private static ConsumerExecutorDescriptor _CreateDescriptor(FailurePolicyDefinition? failurePolicy = null)
+    private static ConsumerExecutorDescriptor _CreateDescriptor(
+        FailurePolicyDefinition? failurePolicy = null,
+        ConsumerRateLimit? rateLimit = null,
+        string? consumerIdentity = null
+    )
     {
         return new ConsumerExecutorDescriptor
         {
@@ -52,7 +56,9 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             MessageType = typeof(CancellationExecutorTestMessage),
             MessageBinding = ConsumeMessageBinding.For<CancellationExecutorTestMessage>(),
             MessageName = "test.messageName",
-            SubscriptionName = "test",
+            SubscriptionName = consumerIdentity ?? "test",
+            ConsumerIdentity = consumerIdentity,
+            RateLimit = rateLimit,
         };
     }
 
@@ -60,7 +66,8 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         ISubscribeInvoker invoker,
         IDataStorage storage,
         MessagingOptions? messagingOptions = null,
-        ICircuitBreakerStateManager? circuitBreaker = null
+        ICircuitBreakerStateManager? circuitBreaker = null,
+        ConsumerRateLimiters? rateLimiters = null
     )
     {
         storage
@@ -101,6 +108,10 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
         });
+        if (rateLimiters is not null)
+        {
+            services.AddSingleton(rateLimiters);
+        }
 
         var provider = services.BuildServiceProvider();
         var logger = provider.GetRequiredService<ILogger<SubscribeExecutor>>();
@@ -146,7 +157,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
             .Returns<Task<ConsumerExecutedResult>>(_ => Task.FromException<ConsumerExecutedResult>(timeoutTce));
 
-        var executor = _CreateExecutor(invoker, storage);
+        await using var executor = _CreateExecutor(invoker, storage);
         var message = _CreateMediumMessage();
         var descriptor = _CreateDescriptor();
 
@@ -201,7 +212,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
                 throw shutdownOce;
             });
 
-        var executor = _CreateExecutor(
+        await using var executor = _CreateExecutor(
             invoker,
             storage,
             new MessagingOptions
@@ -275,7 +286,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             });
 
         var callbackInvoked = false;
-        var executor = _CreateExecutor(
+        await using var executor = _CreateExecutor(
             invoker,
             storage,
             _ExhaustingOptions(() => callbackInvoked = true),
@@ -317,7 +328,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
             });
 
         var callbackInvoked = false;
-        var executor = _CreateExecutor(
+        await using var executor = _CreateExecutor(
             invoker,
             storage,
             _ExhaustingOptions(() => callbackInvoked = true),
@@ -352,7 +363,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
                 throw new RequestNotSentException("Publish middleware suppressed the request, so it was not sent.");
             });
 
-        var executor = _CreateExecutor(invoker, storage, _ExhaustingOptions(() => { }));
+        await using var executor = _CreateExecutor(invoker, storage, _ExhaustingOptions(() => { }));
 
         // when
         await _CompleteAsShutdownAsync(
@@ -451,7 +462,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
                 throw requestedTce;
             });
 
-        var executor = _CreateExecutor(invoker, storage);
+        await using var executor = _CreateExecutor(invoker, storage);
         var message = _CreateMediumMessage();
         var descriptor = _CreateDescriptor();
 
@@ -483,28 +494,21 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         invoker
             .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null)));
-        var executor = _CreateExecutor(invoker, storage);
-        var descriptor = new ConsumerExecutorDescriptor
-        {
-            FailurePolicy = MessagingOptions.FrameworkDefaultFailurePolicy,
-            Lane = MessageLane.Bus,
-            ConsumerType = typeof(CancellationExecutorTestConsumer),
-            MessageType = typeof(CancellationExecutorTestMessage),
-            MessageBinding = ConsumeMessageBinding.For<CancellationExecutorTestMessage>(),
-            MessageName = "test.messageName",
-            SubscriptionName = CancellationExecutorTestConsumer.Identity,
-            ConsumerIdentity = CancellationExecutorTestConsumer.Identity,
-            RateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
-        };
+        using var rateLimiters = new ConsumerRateLimiters();
+        await using var executor = _CreateExecutor(invoker, storage, rateLimiters: rateLimiters);
+        var descriptor = _CreateDescriptor(
+            rateLimit: ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
+            consumerIdentity: CancellationExecutorTestConsumer.Identity
+        );
         await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, descriptor, AbortToken);
+        var throttledMessage = _CreateMediumMessage();
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
-        // when
+        // when — ExecuteAsync parks synchronously on the rate limiter before leasing, so IsWaiting is set immediately
 #pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
-        var throttled = executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, descriptor, shutdown.Token);
+        var throttled = executor.ExecuteAsync(throttledMessage, _EmptyScope, descriptor, shutdown.Token);
 #pragma warning restore AsyncFixer04
-        await Task.Delay(TimeSpan.FromMilliseconds(100), AbortToken);
-        var stillWaiting = !throttled.IsCompleted;
+        var stillWaiting = !throttled.IsCompleted && rateLimiters.IsWaiting(throttledMessage.StorageId);
         await shutdown.CancelAsync();
         var act = () => throttled.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
@@ -548,19 +552,11 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         invoker
             .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, null!, null, null)));
-        var executor = _CreateExecutor(invoker, storage);
-        var descriptor = new ConsumerExecutorDescriptor
-        {
-            FailurePolicy = MessagingOptions.FrameworkDefaultFailurePolicy,
-            Lane = MessageLane.Bus,
-            ConsumerType = typeof(CancellationExecutorTestConsumer),
-            MessageType = typeof(CancellationExecutorTestMessage),
-            MessageBinding = ConsumeMessageBinding.For<CancellationExecutorTestMessage>(),
-            MessageName = "test.messageName",
-            SubscriptionName = CancellationExecutorTestConsumer.Identity,
-            ConsumerIdentity = CancellationExecutorTestConsumer.Identity,
-            RateLimit = ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
-        };
+        await using var executor = _CreateExecutor(invoker, storage);
+        var descriptor = _CreateDescriptor(
+            rateLimit: ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)),
+            consumerIdentity: CancellationExecutorTestConsumer.Identity
+        );
         await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, descriptor, AbortToken);
         var retry = _CreateMediumMessage();
         retry.Retries = 1;

@@ -31,118 +31,65 @@ public sealed class IsInEnumTests
     }
 
     [Fact]
-    public void should_return_argument_when_is_in_enum_generic_valid()
+    public void should_return_argument_when_is_in_enum_valid()
     {
-        // given
         const SampleEnum validEnumValue = SampleEnum.Value2;
+        const int validIntValue = (int)SampleEnum.Value1;
+        const Permissions composite = Permissions.Read | Permissions.Write;
 
-        // when & then
         Argument.IsInEnum(validEnumValue).Should().Be(validEnumValue);
+        Argument.IsInEnum<SampleEnum>(validIntValue).Should().Be(validIntValue);
+        Argument.IsInEnum(composite).Should().Be(composite);
+#pragma warning disable RCS1257 // Use enum field explicitly
+        Argument.IsInEnum(Permissions.Read | Permissions.Write | Permissions.Execute).Should().Be((Permissions)7);
+#pragma warning restore RCS1257
+        Argument.IsInEnum<Permissions>(3).Should().Be(3);
+        Argument.IsInEnum(ByteFlags.A | ByteFlags.B).Should().Be(ByteFlags.A | ByteFlags.B);
     }
 
     [Fact]
-    public void should_throw_when_is_in_enum_generic()
+    public void should_throw_when_is_in_enum_generic_invalid()
     {
-        // given
         const SampleEnum argument = (SampleEnum)99;
         var customMessage = $"Error {nameof(argument)} = {argument} invalid for <SampleEnum>";
-        // when
-        Action action = () => Argument.IsInEnum(argument);
-        Action actionWithCustomMessage = () => Argument.IsInEnum(argument, customMessage);
 
-        // then
-        action
+        ((Action)(() => Argument.IsInEnum(argument)))
             .Should()
             .ThrowExactly<InvalidEnumArgumentException>()
             .WithMessage(
                 "The argument \"argument\" = 99 is not a valid value for Enum type <SampleEnum>. (Parameter: 'argument')"
             );
 
-        actionWithCustomMessage.Should().ThrowExactly<InvalidEnumArgumentException>().WithMessage($"{customMessage}");
-    }
-
-    [Fact]
-    public void should_return_argument_when_is_in_enum_int_valid()
-    {
-        // given
-        const int validEnumValue = (int)SampleEnum.Value1;
-
-        // when & then
-        Argument.IsInEnum<SampleEnum>(validEnumValue).Should().Be(validEnumValue);
+        ((Action)(() => Argument.IsInEnum(argument, customMessage)))
+            .Should()
+            .ThrowExactly<InvalidEnumArgumentException>()
+            .WithMessage(customMessage);
     }
 
     [Fact]
     public void should_throw_when_is_in_enum_int_invalid()
     {
-        // given
         const int argument = 99;
         var customMessage = $"Error {nameof(argument)} = {argument} invalid for {typeof(SampleEnum)}";
 
-        // when
-        Action action = () => Argument.IsInEnum<SampleEnum>(argument);
-        Action actionWithCustomMessage = () => Argument.IsInEnum<SampleEnum>(argument, customMessage);
-
-        // then
-        action
+        ((Action)(() => Argument.IsInEnum<SampleEnum>(argument)))
             .Should()
             .ThrowExactly<InvalidEnumArgumentException>()
             .WithMessage(
                 "The argument \"argument\" = 99 is not a valid value for Enum type <SampleEnum>. (Parameter: 'argument')"
             );
 
-        actionWithCustomMessage.Should().ThrowExactly<InvalidEnumArgumentException>().WithMessage($"{customMessage}");
+        ((Action)(() => Argument.IsInEnum<SampleEnum>(argument, customMessage)))
+            .Should()
+            .ThrowExactly<InvalidEnumArgumentException>()
+            .WithMessage(customMessage);
     }
 
     [Fact]
-    public void should_accept_composite_of_defined_flags_when_is_in_enum_flags()
+    public void should_throw_when_is_in_enum_flags_has_undefined_bits()
     {
-        // given - Read | Write (3) is a valid combination but not itself a named member
-        const Permissions composite = Permissions.Read | Permissions.Write;
-
-        // when & then
-        Argument.IsInEnum(composite).Should().Be(composite);
-#pragma warning disable RCS1257 // Use enum field explicitly
-        Argument.IsInEnum(Permissions.Read | Permissions.Write | Permissions.Execute).Should().Be((Permissions)7);
-#pragma warning restore RCS1257
-    }
-
-    [Fact]
-    public void should_throw_when_is_in_enum_flags_value_has_undefined_bits()
-    {
-        // given - bit 8 is not a defined flag
-        const Permissions argument = (Permissions)8;
-
-        // when
-        Action action = () => Argument.IsInEnum(argument);
-
-        // then
-        action.Should().ThrowExactly<InvalidEnumArgumentException>();
-    }
-
-    [Fact]
-    public void should_accept_composite_of_defined_flags_when_is_in_enum_int()
-    {
-        // when & then - 3 is Read | Write, a valid combination that is not a named member
-        Argument.IsInEnum<Permissions>(3).Should().Be(3);
-    }
-
-    [Fact]
-    public void should_throw_when_is_in_enum_int_flags_value_has_undefined_bits()
-    {
-        // when
-        Action action = () => Argument.IsInEnum<Permissions>(9);
-
-        // then
-        action.Should().ThrowExactly<InvalidEnumArgumentException>();
-    }
-
-    [Fact]
-    public void should_validate_flags_combination_when_enum_is_not_int_backed()
-    {
-        // when & then
-        Argument.IsInEnum(ByteFlags.A | ByteFlags.B).Should().Be(ByteFlags.A | ByteFlags.B);
-
-        Action action = () => Argument.IsInEnum((ByteFlags)4);
-        action.Should().ThrowExactly<InvalidEnumArgumentException>();
+        ((Action)(() => Argument.IsInEnum((Permissions)8))).Should().ThrowExactly<InvalidEnumArgumentException>();
+        ((Action)(() => Argument.IsInEnum<Permissions>(9))).Should().ThrowExactly<InvalidEnumArgumentException>();
+        ((Action)(() => Argument.IsInEnum((ByteFlags)4))).Should().ThrowExactly<InvalidEnumArgumentException>();
     }
 }

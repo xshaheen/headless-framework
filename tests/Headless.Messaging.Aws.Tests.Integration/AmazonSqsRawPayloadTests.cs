@@ -23,12 +23,15 @@ namespace Tests;
 [Collection<LocalStackTestFixture>]
 public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : TestBase
 {
+    private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan _Poll = TimeSpan.FromMilliseconds(100);
+
     [Fact]
     public async Task should_consume_a_headerless_queue_message_once_across_a_redelivery_and_poison_a_malformed_body()
     {
         // given
         var name = $"raw-{Guid.NewGuid():N}";
-        using var sqs = _CreateSqsClient();
+        using var sqs = AwsClientFactory.CreateSqsClient(_Options());
         var queueUrl = (
             await sqs.CreateQueueAsync(
                 AwsPhysicalAddress.QueueDestination("", name).ToSqsCreateQueueRequest(),
@@ -39,88 +42,53 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         await using var provider = await _StartHostAsync(
             messaging =>
             {
-                messaging.Message<QueueProbe>(name).OnQueue(queue => queue.RawPayload());
+                messaging.Message<RawProbe>(name).OnQueue(queue => queue.RawPayload());
                 messaging.AddModule<QueueProbeModule>();
             },
             message =>
             {
                 receives.Enqueue(message.MessageId);
 
-                // The core deletes a message once its inbox holds it, so the redelivery is forced on the first receive:
-                // the message is made visible again and this receive waits until the consumer has received it a
-                // second time, so the same SQS message reaches the core twice.
+                // The core deletes a message once its inbox holds it, so force redelivery on the first receive and
+                // wait until the consumer has received it a second time.
                 if (receives.Count == 1)
                 {
                     _ForceRedeliveryAsync(sqs, queueUrl, message.ReceiptHandle).GetAwaiter().GetResult();
                 }
             }
         );
-        var recorder = provider.GetRequiredService<ProbeRecorder>();
+        var consumer = provider.GetRequiredService<RawProbeConsumer>();
 
         // when: a foreign producer sends a JSON body with no message attributes
-        var sent = await sqs.SendMessageAsync(
-            new SendMessageRequest { QueueUrl = queueUrl, MessageBody = """{"value":"from-python"}""" },
-            AbortToken
-        );
-        await recorder.WaitForHandlerAsync(AbortToken);
+        var sent = await _SendRawAsync(sqs, queueUrl, """{"value":"from-python"}""");
+        await consumer.WaitForDeliveriesAsync(1, AbortToken);
 
         // then: the handler sees the message under the id SQS assigned at send
-        var delivery = recorder.Deliveries.First();
+        var delivery = consumer.Deliveries.First();
         delivery.Value.Should().Be("from-python");
         delivery.MessageId.Should().Be($"sqs:{sent.MessageId}");
 
         // then: the redelivery reached the core under the same SQS id, and the inbox did not run the handler again
-        await Eventually.UntilAsync(
-            _ =>
-                Task.FromResult(
-                    receives.Where(id => string.Equals(id, sent.MessageId, StringComparison.Ordinal)).Take(3).Count()
-                        == 2
-                ),
-            TimeSpan.FromSeconds(20),
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: AbortToken
+        await _WaitUntilAsync(() =>
+            receives.Where(id => string.Equals(id, sent.MessageId, StringComparison.Ordinal)).Take(3).Count() == 2
         );
-        await Eventually.UntilAsync(
-            async _ => await _PendingAsync(sqs, queueUrl) == 0,
-            TimeSpan.FromSeconds(20),
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: AbortToken
-        );
+        await _WaitUntilAsync(async () => await _PendingAsync(sqs, queueUrl) == 0);
 
         // The redelivery was received before this send, so a handler run it caused would land ahead of the sentinel.
-        await sqs.SendMessageAsync(
-            new SendMessageRequest { QueueUrl = queueUrl, MessageBody = """{"value":"sentinel-after-redelivery"}""" },
-            AbortToken
-        );
-        await recorder.WaitForDeliveriesAsync(2, AbortToken);
-        recorder.Deliveries.Select(d => d.Value).Should().Equal("from-python", "sentinel-after-redelivery");
+        await _SendRawAsync(sqs, queueUrl, """{"value":"sentinel-after-redelivery"}""");
+        await consumer.WaitForDeliveriesAsync(2, AbortToken);
+        consumer.Deliveries.Select(d => d.Value).Should().Equal("from-python", "sentinel-after-redelivery");
 
         // when: a foreign producer sends a body that is not JSON
-        await sqs.SendMessageAsync(
-            new SendMessageRequest { QueueUrl = queueUrl, MessageBody = "not-json" },
-            AbortToken
-        );
+        await _SendRawAsync(sqs, queueUrl, "not-json");
 
         // then: it is stored as poisoned, deleted, and never handled
         var storage = provider.GetRequiredService<IDataStorage>();
-        await Eventually.UntilAsync(
-            async _ => await _CountFailedAsync(storage, name) == 1,
-            TimeSpan.FromSeconds(20),
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: AbortToken
-        );
-        await Eventually.UntilAsync(
-            async _ => await _PendingAsync(sqs, queueUrl) == 0,
-            TimeSpan.FromSeconds(20),
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: AbortToken
-        );
-        await sqs.SendMessageAsync(
-            new SendMessageRequest { QueueUrl = queueUrl, MessageBody = """{"value":"sentinel-after-poison"}""" },
-            AbortToken
-        );
-        await recorder.WaitForDeliveriesAsync(3, AbortToken);
-        recorder
+        await _WaitUntilAsync(async () => await _CountFailedAsync(storage, name) == 1);
+        await _WaitUntilAsync(async () => await _PendingAsync(sqs, queueUrl) == 0);
+        await _SendRawAsync(sqs, queueUrl, """{"value":"sentinel-after-poison"}""");
+        await consumer.WaitForDeliveriesAsync(3, AbortToken);
+        consumer
             .Deliveries.Select(d => d.Value)
             .Should()
             .Equal("from-python", "sentinel-after-redelivery", "sentinel-after-poison");
@@ -135,12 +103,12 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         await using var provider = await _StartHostAsync(
             messaging =>
             {
-                messaging.Message<BusProbe>(name).OnBus(bus => bus.RawPayload());
+                messaging.Message<RawProbe>(name).OnBus(bus => bus.RawPayload());
                 messaging.AddModule<BusProbeModule>();
             },
             onReceive: null
         );
-        var recorder = provider.GetRequiredService<ProbeRecorder>();
+        var consumer = provider.GetRequiredService<RawProbeConsumer>();
         using var sns = AwsClientFactory.CreateSnsClient(_Options());
         var topicArn = (
             await sns.CreateTopicAsync(AwsPhysicalAddress.BusTopic("", name).ToSnsCreateTopicRequest(), AbortToken)
@@ -151,10 +119,10 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
             new PublishRequest { TopicArn = topicArn, Message = """{"value":"from-node"}""" },
             AbortToken
         );
-        await recorder.WaitForHandlerAsync(AbortToken);
+        await consumer.WaitForDeliveriesAsync(1, AbortToken);
 
         // then
-        var delivery = recorder.Deliveries.Single();
+        var delivery = consumer.Deliveries.Single();
         delivery.Value.Should().Be("from-node");
         delivery.MessageId.Should().StartWith("sqs:");
     }
@@ -166,16 +134,12 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton<ProbeRecorder>();
-        services.AddSingleton<QueueProbeConsumer>();
-        services.AddSingleton<BusProbeConsumer>();
+        services.AddSingleton<RawProbeConsumer>();
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseAws(options =>
             {
                 _Configure(options);
-
-                // Observes each receive of the native message, which the redelivery assertion counts.
                 options.CustomHeadersBuilder = (message, _) =>
                 {
                     onReceive?.Invoke(message);
@@ -183,19 +147,13 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
                 };
             });
             setup.UseInMemoryStorage();
-
-            // In-memory storage deduplicates within the process, which is all one host in a test needs.
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-
-            // The foreign producer writes camelCase JSON; the default options match property names exactly.
             setup.Options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;
         });
         services.ConfigureMessaging(configureMessaging);
 
         var provider = services.BuildServiceProvider();
-        // The host creates no topology, so the test runs the deploy step first, as the deployment would.
         await provider.SetupResourcesAndBootstrapAsync(AbortToken);
-
         return provider;
     }
 
@@ -215,26 +173,28 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
         options.ReceiveWaitTime = TimeSpan.FromSeconds(1);
     }
 
-    private async Task _ForceRedeliveryAsync(IAmazonSQS sqs, string queueUrl, string receiptHandle)
+    private static Task<SendMessageResponse> _SendRawAsync(IAmazonSQS sqs, string queueUrl, string body) =>
+        sqs.SendMessageAsync(new SendMessageRequest { QueueUrl = queueUrl, MessageBody = body }, AbortToken);
+
+    private static async Task _ForceRedeliveryAsync(IAmazonSQS sqs, string queueUrl, string receiptHandle)
     {
         await sqs.ChangeMessageVisibilityAsync(queueUrl, receiptHandle, 0, AbortToken);
-        await Eventually.UntilAsync(
-            async _ => await _CountAsync(sqs, queueUrl, "ApproximateNumberOfMessages") == 0,
-            TimeSpan.FromSeconds(20),
-            TimeSpan.FromMilliseconds(100)
-        );
+        await _WaitUntilAsync(async () => await _AttributeSumAsync(sqs, queueUrl, "ApproximateNumberOfMessages") == 0);
     }
 
-    private IAmazonSQS _CreateSqsClient() => AwsClientFactory.CreateSqsClient(_Options());
+    private static Task _WaitUntilAsync(Func<bool> condition) =>
+        Eventually.UntilAsync(condition, _Wait, _Poll, cancellationToken: AbortToken);
 
-    private static async Task<int> _PendingAsync(IAmazonSQS sqs, string queueUrl) =>
-        await _CountAsync(sqs, queueUrl, "ApproximateNumberOfMessages")
-        + await _CountAsync(sqs, queueUrl, "ApproximateNumberOfMessagesNotVisible");
+    private static Task _WaitUntilAsync(Func<Task<bool>> condition) =>
+        Eventually.UntilAsync(_ => condition(), _Wait, _Poll, cancellationToken: AbortToken);
 
-    private static async Task<int> _CountAsync(IAmazonSQS sqs, string queueUrl, string attribute)
+    private static Task<int> _PendingAsync(IAmazonSQS sqs, string queueUrl) =>
+        _AttributeSumAsync(sqs, queueUrl, "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible");
+
+    private static async Task<int> _AttributeSumAsync(IAmazonSQS sqs, string queueUrl, params string[] attributes)
     {
-        var response = await sqs.GetQueueAttributesAsync(queueUrl, [attribute]);
-        return int.Parse(response.Attributes[attribute], CultureInfo.InvariantCulture);
+        var response = await sqs.GetQueueAttributesAsync(queueUrl, [.. attributes], AbortToken);
+        return attributes.Sum(a => int.Parse(response.Attributes[a], CultureInfo.InvariantCulture));
     }
 
     private static async Task<long> _CountFailedAsync(IDataStorage storage, string name)
@@ -249,77 +209,54 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
                     StatusName = StatusName.Failed,
                     CurrentPage = 0,
                     PageSize = 10,
-                }
+                },
+                AbortToken
             );
 
         return page.TotalItems;
     }
 
-    public sealed record QueueProbe(string Value);
-
-    public sealed record BusProbe(string Value);
+    public sealed record RawProbe(string Value);
 
     public sealed record ProbeDelivery(string Value, string MessageId);
 
-    public sealed class ProbeRecorder
+    public sealed class RawProbeConsumer : IConsume<RawProbe>
     {
-        private readonly TaskCompletionSource _handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentQueue<ProbeDelivery> _deliveries = new();
         private readonly ChangeSignal _changed = new();
 
         public IReadOnlyCollection<ProbeDelivery> Deliveries => _deliveries;
 
-        public Task WaitForHandlerAsync(CancellationToken cancellationToken) =>
-            _handled.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
-
         public async Task WaitForDeliveriesAsync(int count, CancellationToken cancellationToken)
         {
-            var reached = await _changed.WaitUntilAsync(
-                () => _deliveries.Count >= count,
-                TimeSpan.FromSeconds(20),
-                cancellationToken
-            );
-
+            var reached = await _changed.WaitUntilAsync(() => _deliveries.Count >= count, _Wait, cancellationToken);
             reached.Should().BeTrue("the handler should have run {0} time(s)", count);
         }
 
-        public ValueTask RecordAsync(ProbeDelivery delivery)
+        public ValueTask ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
-            _deliveries.Enqueue(delivery);
-            _handled.TrySetResult();
+            _deliveries.Enqueue(new ProbeDelivery(context.Message.Value, context.MessageId));
             _changed.Notify();
             return ValueTask.CompletedTask;
         }
     }
 
-    public sealed class QueueProbeConsumer(ProbeRecorder recorder) : IConsume<QueueProbe>
-    {
-        public ValueTask ConsumeAsync(ConsumeContext<QueueProbe> context, CancellationToken cancellationToken) =>
-            recorder.RecordAsync(new ProbeDelivery(context.Message.Value, context.MessageId));
-    }
-
-    public sealed class BusProbeConsumer(ProbeRecorder recorder) : IConsume<BusProbe>
-    {
-        public ValueTask ConsumeAsync(ConsumeContext<BusProbe> context, CancellationToken cancellationToken) =>
-            recorder.RecordAsync(new ProbeDelivery(context.Message.Value, context.MessageId));
-    }
-
     public sealed class QueueProbeModule : IMessagingModule
     {
         public static void Register(MessagingCatalogBuilder catalog) =>
-            catalog.AddQueueConsumer<QueueProbeConsumer, QueueProbe>(
+            catalog.AddQueueConsumer<RawProbeConsumer, RawProbe>(
                 "tests.aws.raw-queue-probe",
-                TestConsumerDispatch.FromServices<QueueProbeConsumer, QueueProbe>()
+                TestConsumerDispatch.FromServices<RawProbeConsumer, RawProbe>()
             );
     }
 
     public sealed class BusProbeModule : IMessagingModule
     {
         public static void Register(MessagingCatalogBuilder catalog) =>
-            catalog.AddBusConsumer<BusProbeConsumer, BusProbe>(
+            catalog.AddBusConsumer<RawProbeConsumer, RawProbe>(
                 "tests.aws.raw-bus-probe",
                 everyInstance: false,
-                TestConsumerDispatch.FromServices<BusProbeConsumer, BusProbe>()
+                TestConsumerDispatch.FromServices<RawProbeConsumer, RawProbe>()
             );
     }
 }

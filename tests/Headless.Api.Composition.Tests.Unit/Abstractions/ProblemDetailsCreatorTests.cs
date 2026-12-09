@@ -15,6 +15,23 @@ namespace Tests.Abstractions;
 
 public sealed class ProblemDetailsCreatorTests : TestBase
 {
+    private static IHttpContextAccessor _CreateHttpContextAccessor(
+        string path = "/api/test",
+        string? traceIdentifier = null
+    )
+    {
+        var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
+        var httpContext = new DefaultHttpContext { Request = { Path = path } };
+
+        if (traceIdentifier is not null)
+        {
+            httpContext.TraceIdentifier = traceIdentifier;
+        }
+
+        httpContextAccessor.HttpContext.Returns(httpContext);
+        return httpContextAccessor;
+    }
+
     private static ProblemDetailsCreator _CreateCreator(
         TimeProvider? timeProvider = null,
         IBuildInformationAccessor? buildInfo = null,
@@ -30,13 +47,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             buildInfo.GetCommitNumber().Returns("abc123");
         }
 
-        if (httpContextAccessor is null)
-        {
-            httpContextAccessor = Substitute.For<IHttpContextAccessor>();
-            var httpContext = new DefaultHttpContext { Request = { Path = "/api/test" } };
-
-            httpContextAccessor.HttpContext.Returns(httpContext);
-        }
+        httpContextAccessor ??= _CreateHttpContextAccessor();
 
         var apiBehaviorOptions = Options.Create(new ApiBehaviorOptions());
 
@@ -49,31 +60,120 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         );
     }
 
+    private static void _AssertNormalized(ProblemDetails problemDetails)
+    {
+        problemDetails.Extensions.Should().ContainKey("traceId");
+        problemDetails.Extensions.Should().ContainKey("buildNumber");
+        problemDetails.Extensions.Should().ContainKey("commitNumber");
+        problemDetails.Extensions.Should().ContainKey("timestamp");
+    }
+
     #region Factory Methods
 
-    [Fact]
-    public void should_create_endpoint_not_found_with_404()
+    public static TheoryData<string, int, string, string?> DefaultSingleErrorFactories =>
+        new()
+        {
+            {
+                nameof(IProblemDetailsCreator.EndpointNotFound),
+                StatusCodes.Status404NotFound,
+                HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
+                null
+            },
+            {
+                nameof(IProblemDetailsCreator.EntityNotFound),
+                StatusCodes.Status404NotFound,
+                HeadlessProblemDetailsConstants.Titles.EntityNotFound,
+                Messages.problem_entity_not_found
+            },
+            {
+                nameof(IProblemDetailsCreator.BadRequest),
+                StatusCodes.Status400BadRequest,
+                HeadlessProblemDetailsConstants.Titles.BadRequest,
+                Messages.problem_bad_request
+            },
+            {
+                nameof(IProblemDetailsCreator.Forbidden),
+                StatusCodes.Status403Forbidden,
+                HeadlessProblemDetailsConstants.Titles.Forbidden,
+                Messages.problem_forbidden
+            },
+            {
+                nameof(IProblemDetailsCreator.Unauthorized),
+                StatusCodes.Status401Unauthorized,
+                HeadlessProblemDetailsConstants.Titles.Unauthorized,
+                Messages.problem_unauthorized
+            },
+            {
+                nameof(IProblemDetailsCreator.RequestTimeout),
+                StatusCodes.Status408RequestTimeout,
+                HeadlessProblemDetailsConstants.Titles.RequestTimeout,
+                Messages.problem_request_timeout
+            },
+            {
+                nameof(IProblemDetailsCreator.NotImplemented),
+                StatusCodes.Status501NotImplemented,
+                HeadlessProblemDetailsConstants.Titles.NotImplemented,
+                Messages.problem_not_implemented
+            },
+            {
+                nameof(IProblemDetailsCreator.TooManyRequests),
+                StatusCodes.Status429TooManyRequests,
+                HeadlessProblemDetailsConstants.Titles.TooManyRequests,
+                Messages.problem_too_many_requests
+            },
+            {
+                nameof(IProblemDetailsCreator.ServiceUnavailable),
+                StatusCodes.Status503ServiceUnavailable,
+                HeadlessProblemDetailsConstants.Titles.ServiceUnavailable,
+                Messages.problem_service_unavailable
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(DefaultSingleErrorFactories))]
+    public void should_create_default_problem_details_for_single_error_factories(
+        string factory,
+        int expectedStatus,
+        string expectedTitle,
+        string? expectedDetail
+    )
     {
         // given
         var creator = _CreateCreator();
 
         // when
-        var result = creator.EndpointNotFound();
+        var result = factory switch
+        {
+            nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(),
+            nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(),
+            nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(),
+            nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(),
+            nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(),
+            nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(),
+            nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(),
+            nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60),
+            nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(),
+            _ => throw new ArgumentOutOfRangeException(nameof(factory), factory, message: null),
+        };
 
         // then
-        result.Status.Should().Be(StatusCodes.Status404NotFound);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.EndpointNotFound);
+        result.Status.Should().Be(expectedStatus);
+        result.Title.Should().Be(expectedTitle);
+
+        if (expectedDetail is not null)
+        {
+            result.Detail.Should().Be(expectedDetail);
+        }
+
+        result.Extensions.Should().NotContainKey("error").And.NotContainKey("errors");
+        _AssertNormalized(result);
     }
 
     [Fact]
     public void should_include_request_path_in_endpoint_not_found()
     {
         // given
-        var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
-        var httpContext = new DefaultHttpContext { Request = { Path = "/api/users/123" } };
-
-        httpContextAccessor.HttpContext.Returns(httpContext);
-        var creator = _CreateCreator(httpContextAccessor: httpContextAccessor);
+        var creator = _CreateCreator(httpContextAccessor: _CreateHttpContextAccessor("/api/users/123"));
 
         // when
         var result = creator.EndpointNotFound();
@@ -83,223 +183,24 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     }
 
     [Fact]
-    public void should_create_entity_not_found_with_404()
+    public void should_include_retry_after_when_supplied_and_omit_when_service_unavailable_has_none()
     {
         // given
         var creator = _CreateCreator();
 
         // when
-        var result = creator.EntityNotFound();
+        var tooMany = creator.TooManyRequests(120);
+        var unavailableWithoutDuration = creator.ServiceUnavailable();
+        var unavailableWithDuration = creator.ServiceUnavailable(30);
 
-        // then
-        result.Status.Should().Be(StatusCodes.Status404NotFound);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.EntityNotFound);
-        result.Extensions.Should().NotContainKey("error");
+        // then - an absent key, not a zero, so a client cannot read a promise the server never made
+        tooMany.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(120);
+        unavailableWithoutDuration.Extensions.Should().NotContainKey("retryAfter");
+        unavailableWithDuration.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(30);
     }
 
     [Fact]
-    public void should_attach_supplied_error_to_entity_not_found()
-    {
-        // given
-        var creator = _CreateCreator();
-        var error = new ErrorDescriptor("custom-code", "custom description");
-
-        // when
-        var result = creator.EntityNotFound(error: error);
-
-        // then
-        result.Extensions.Should().ContainKey("error").WhoseValue.Should().BeEquivalentTo(error);
-    }
-
-    [Fact]
-    public void should_emit_default_detail_in_entity_not_found()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.EntityNotFound();
-
-        // then
-        result.Detail.Should().Be(Messages.problem_entity_not_found);
-    }
-
-    [Fact]
-    public void should_create_bad_request_with_400()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.BadRequest();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status400BadRequest);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
-        result.Detail.Should().Be(Messages.problem_bad_request);
-        result.Extensions.Should().NotContainKey("error");
-    }
-
-    [Fact]
-    public void should_use_supplied_detail_in_bad_request()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.BadRequest(detail: "custom detail");
-
-        // then
-        result.Detail.Should().Be("custom detail");
-    }
-
-    [Fact]
-    public void should_attach_supplied_error_to_bad_request()
-    {
-        // given
-        var creator = _CreateCreator();
-        var error = GeneralMessageDescriber.TenantRequired();
-
-        // when
-        var result = creator.BadRequest(error: error);
-
-        // then
-        result.Extensions.Should().ContainKey("error").WhoseValue.Should().BeEquivalentTo(error);
-    }
-
-    [Fact]
-    public void should_create_forbidden_with_custom_detail_and_singular_error()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.Forbidden(
-            detail: Messages.g_tenant_required,
-            error: GeneralMessageDescriber.TenantRequired()
-        );
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status403Forbidden);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        result.Detail.Should().Be(Messages.g_tenant_required);
-        result
-            .Extensions.Should()
-            .ContainKey("error")
-            .WhoseValue.Should()
-            .BeEquivalentTo(GeneralMessageDescriber.TenantRequired());
-        result.Extensions.Should().NotContainKey("errors");
-    }
-
-    [Fact]
-    public void should_create_too_many_requests_with_429()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.TooManyRequests(60);
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status429TooManyRequests);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.TooManyRequests);
-        result.Detail.Should().Be(Messages.problem_too_many_requests);
-    }
-
-    [Fact]
-    public void should_include_retry_after_in_too_many_requests()
-    {
-        // given
-        var creator = _CreateCreator();
-        const int retryAfterSeconds = 120;
-
-        // when
-        var result = creator.TooManyRequests(retryAfterSeconds);
-
-        // then
-        result.Extensions.Should().ContainKey("retryAfter");
-        result.Extensions["retryAfter"].Should().Be(retryAfterSeconds);
-    }
-
-    [Fact]
-    public void should_create_service_unavailable_with_503()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.ServiceUnavailable();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status503ServiceUnavailable);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.ServiceUnavailable);
-        result.Detail.Should().Be(Messages.problem_service_unavailable);
-    }
-
-    [Fact]
-    public void should_omit_retry_after_from_service_unavailable_when_no_duration_is_known()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.ServiceUnavailable();
-
-        // then an absent key, not a zero, so a client cannot read a promise the server never made
-        result.Extensions.Should().NotContainKey("retryAfter");
-    }
-
-    [Fact]
-    public void should_include_retry_after_in_service_unavailable_when_supplied()
-    {
-        // given
-        var creator = _CreateCreator();
-        const int retryAfterSeconds = 30;
-
-        // when
-        var result = creator.ServiceUnavailable(retryAfterSeconds);
-
-        // then
-        result.Extensions.Should().ContainKey("retryAfter");
-        result.Extensions["retryAfter"].Should().Be(retryAfterSeconds);
-    }
-
-    [Fact]
-    public void should_stamp_error_descriptor_on_service_unavailable()
-    {
-        // given
-        var creator = _CreateCreator();
-        var error = new ErrorDescriptor("identity_protection_unavailable", "Identity protection is unavailable.");
-
-        // when
-        var result = creator.ServiceUnavailable(error: error);
-
-        // then
-        result.Extensions.Should().ContainKey("error");
-        result.Extensions["error"].Should().Be(error);
-    }
-
-    [Fact]
-    public void should_create_unprocessable_entity_with_422()
-    {
-        // given
-        var creator = _CreateCreator();
-        var errors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-        {
-            ["Name"] = [new ErrorDescriptor("Name is required", "REQUIRED")],
-        };
-
-        // when
-        var result = creator.UnprocessableEntity(errors);
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.UnprocessableEntity);
-        result.Detail.Should().Be(Messages.problem_unprocessable_entity);
-    }
-
-    [Fact]
-    public void should_include_errors_in_unprocessable_entity()
+    public void should_create_unprocessable_entity_with_422_and_field_errors()
     {
         // given
         var creator = _CreateCreator();
@@ -313,28 +214,15 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         var result = creator.UnprocessableEntity(errors);
 
         // then
-        result.Extensions.Should().ContainKey("errors");
-        result.Extensions["errors"].Should().BeEquivalentTo(errors);
+        result.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
+        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.UnprocessableEntity);
+        result.Detail.Should().Be(Messages.problem_unprocessable_entity);
+        result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
+        _AssertNormalized(result);
     }
 
     [Fact]
-    public void should_create_conflict_with_409()
-    {
-        // given
-        var creator = _CreateCreator();
-        var errors = new List<ErrorDescriptor> { new("Duplicate entry", "DUPLICATE") };
-
-        // when
-        var result = creator.Conflict(errors);
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status409Conflict);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        result.Detail.Should().Be(Messages.problem_conflict);
-    }
-
-    [Fact]
-    public void should_include_errors_in_conflict()
+    public void should_create_conflict_with_409_and_errors()
     {
         // given
         var creator = _CreateCreator();
@@ -348,133 +236,64 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         var result = creator.Conflict(errors);
 
         // then
-        result.Extensions.Should().ContainKey("errors");
-        result.Extensions["errors"].Should().BeEquivalentTo(errors);
-    }
-
-    [Fact]
-    public void should_create_unauthorized_with_401()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.Unauthorized();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status401Unauthorized);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Unauthorized);
-        result.Detail.Should().Be(Messages.problem_unauthorized);
-    }
-
-    [Fact]
-    public void should_create_forbidden_with_403()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.Forbidden();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status403Forbidden);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        result.Detail.Should().Be(Messages.problem_forbidden);
-        result.Extensions.Should().NotContainKey("error");
-        result.Extensions.Should().NotContainKey("errors");
-    }
-
-    [Fact]
-    public void should_normalize_bad_request_response_when_error_supplied()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.BadRequest(
-            detail: Messages.g_tenant_required,
-            error: GeneralMessageDescriber.TenantRequired()
-        );
-
-        // then - Normalize ran (traceId/buildNumber/commitNumber/timestamp present)
-        result.Extensions.Should().ContainKey("traceId");
-        result.Extensions.Should().ContainKey("buildNumber");
-        result.Extensions.Should().ContainKey("commitNumber");
-        result.Extensions.Should().ContainKey("timestamp");
-    }
-
-    [Fact]
-    public void should_normalize_forbidden_response_when_error_supplied()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.Forbidden(
-            detail: Messages.g_tenant_required,
-            error: GeneralMessageDescriber.TenantRequired()
-        );
-
-        // then - Normalize ran (traceId/buildNumber/commitNumber/timestamp present)
-        result.Extensions.Should().ContainKey("traceId");
-        result.Extensions.Should().ContainKey("buildNumber");
-        result.Extensions.Should().ContainKey("commitNumber");
-        result.Extensions.Should().ContainKey("timestamp");
-    }
-
-    [Fact]
-    public void should_create_request_timeout_with_408()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.RequestTimeout();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status408RequestTimeout);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.RequestTimeout);
-        result.Detail.Should().Be(Messages.problem_request_timeout);
-        result.Extensions.Should().NotContainKey("errors");
-        result.Extensions.Should().NotContainKey("error");
-        result.Extensions.Should().ContainKey("traceId");
-        result.Extensions.Should().ContainKey("buildNumber");
-        result.Extensions.Should().ContainKey("commitNumber");
-        result.Extensions.Should().ContainKey("timestamp");
-    }
-
-    [Fact]
-    public void should_create_not_implemented_with_501()
-    {
-        // given
-        var creator = _CreateCreator();
-
-        // when
-        var result = creator.NotImplemented();
-
-        // then
-        result.Status.Should().Be(StatusCodes.Status501NotImplemented);
-        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.NotImplemented);
-        result.Detail.Should().Be(Messages.problem_not_implemented);
-        result.Extensions.Should().NotContainKey("errors");
-        result.Extensions.Should().NotContainKey("error");
-        result.Extensions.Should().ContainKey("traceId");
-        result.Extensions.Should().ContainKey("buildNumber");
-        result.Extensions.Should().ContainKey("commitNumber");
-        result.Extensions.Should().ContainKey("timestamp");
+        result.Status.Should().Be(StatusCodes.Status409Conflict);
+        result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
+        result.Detail.Should().Be(Messages.problem_conflict);
+        result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
+        _AssertNormalized(result);
     }
 
     [Theory]
-    [InlineData(nameof(IProblemDetailsCreator.EndpointNotFound), StatusCodes.Status404NotFound)]
-    [InlineData(nameof(IProblemDetailsCreator.EntityNotFound), StatusCodes.Status404NotFound)]
-    [InlineData(nameof(IProblemDetailsCreator.BadRequest), StatusCodes.Status400BadRequest)]
-    [InlineData(nameof(IProblemDetailsCreator.Forbidden), StatusCodes.Status403Forbidden)]
-    [InlineData(nameof(IProblemDetailsCreator.Unauthorized), StatusCodes.Status401Unauthorized)]
-    [InlineData(nameof(IProblemDetailsCreator.RequestTimeout), StatusCodes.Status408RequestTimeout)]
-    [InlineData(nameof(IProblemDetailsCreator.NotImplemented), StatusCodes.Status501NotImplemented)]
-    [InlineData(nameof(IProblemDetailsCreator.TooManyRequests), StatusCodes.Status429TooManyRequests)]
-    [InlineData(nameof(IProblemDetailsCreator.ServiceUnavailable), StatusCodes.Status503ServiceUnavailable)]
-    public void should_use_supplied_detail_and_error_in_single_error_factories(string factory, int expectedStatus)
+    [InlineData(
+        nameof(IProblemDetailsCreator.EndpointNotFound),
+        StatusCodes.Status404NotFound,
+        HeadlessProblemDetailsConstants.Titles.EndpointNotFound
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.EntityNotFound),
+        StatusCodes.Status404NotFound,
+        HeadlessProblemDetailsConstants.Titles.EntityNotFound
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.BadRequest),
+        StatusCodes.Status400BadRequest,
+        HeadlessProblemDetailsConstants.Titles.BadRequest
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.Forbidden),
+        StatusCodes.Status403Forbidden,
+        HeadlessProblemDetailsConstants.Titles.Forbidden
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.Unauthorized),
+        StatusCodes.Status401Unauthorized,
+        HeadlessProblemDetailsConstants.Titles.Unauthorized
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.RequestTimeout),
+        StatusCodes.Status408RequestTimeout,
+        HeadlessProblemDetailsConstants.Titles.RequestTimeout
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.NotImplemented),
+        StatusCodes.Status501NotImplemented,
+        HeadlessProblemDetailsConstants.Titles.NotImplemented
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.TooManyRequests),
+        StatusCodes.Status429TooManyRequests,
+        HeadlessProblemDetailsConstants.Titles.TooManyRequests
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.ServiceUnavailable),
+        StatusCodes.Status503ServiceUnavailable,
+        HeadlessProblemDetailsConstants.Titles.ServiceUnavailable
+    )]
+    public void should_use_supplied_detail_and_error_in_single_error_factories(
+        string factory,
+        int expectedStatus,
+        string expectedTitle
+    )
     {
         // given
         var creator = _CreateCreator();
@@ -498,8 +317,11 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         // then
         result.Status.Should().Be(expectedStatus);
+        result.Title.Should().Be(expectedTitle);
         result.Detail.Should().Be(detail);
-        result.Extensions.Should().ContainKey("error").WhoseValue.Should().BeEquivalentTo(error);
+        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
+        result.Extensions.Should().NotContainKey("errors");
+        _AssertNormalized(result);
     }
 
     #endregion
@@ -519,8 +341,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         creator.Normalize(problemDetails);
 
         // then
-        problemDetails.Extensions.Should().ContainKey("traceId");
-        problemDetails.Extensions["traceId"].Should().Be(activity.Id);
+        problemDetails.Extensions.Should().ContainKey("traceId").WhoseValue.Should().Be(activity.Id);
     }
 
     [Fact]
@@ -528,94 +349,40 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         // given - ensure no activity is running
         Activity.Current?.Stop();
-
-        var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
-        var httpContext = new DefaultHttpContext
-        {
-            TraceIdentifier = "http-trace-123",
-            Request = { Path = "/api/test" },
-        };
-
-        httpContextAccessor.HttpContext.Returns(httpContext);
-        var creator = _CreateCreator(httpContextAccessor: httpContextAccessor);
+        var creator = _CreateCreator(
+            httpContextAccessor: _CreateHttpContextAccessor(traceIdentifier: "http-trace-123")
+        );
         var problemDetails = new ProblemDetails { Status = 400 };
 
         // when
         creator.Normalize(problemDetails);
 
         // then
-        problemDetails.Extensions.Should().ContainKey("traceId");
-        problemDetails.Extensions["traceId"].Should().Be("http-trace-123");
+        problemDetails.Extensions.Should().ContainKey("traceId").WhoseValue.Should().Be("http-trace-123");
     }
 
     [Fact]
-    public void should_add_build_number()
+    public void should_populate_build_commit_timestamp_and_instance_during_normalize()
     {
         // given
         var buildInfo = Substitute.For<IBuildInformationAccessor>();
         buildInfo.GetVersion().Returns("2.5.0");
-        buildInfo.GetCommitNumber().Returns("xyz789");
-        var creator = _CreateCreator(buildInfo: buildInfo);
-        var problemDetails = new ProblemDetails { Status = 400 };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
-        problemDetails.Extensions.Should().ContainKey("buildNumber");
-        problemDetails.Extensions["buildNumber"].Should().Be("2.5.0");
-    }
-
-    [Fact]
-    public void should_add_commit_number()
-    {
-        // given
-        var buildInfo = Substitute.For<IBuildInformationAccessor>();
-        buildInfo.GetVersion().Returns("1.0.0");
         buildInfo.GetCommitNumber().Returns("def456");
-        var creator = _CreateCreator(buildInfo: buildInfo);
-        var problemDetails = new ProblemDetails { Status = 400 };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
-        problemDetails.Extensions.Should().ContainKey("commitNumber");
-        problemDetails.Extensions["commitNumber"].Should().Be("def456");
-    }
-
-    [Fact]
-    public void should_add_timestamp_in_iso_format()
-    {
-        // given
         var fixedTime = new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero);
-        var timeProvider = new FakeTimeProvider(fixedTime);
-        var creator = _CreateCreator(timeProvider: timeProvider);
+        var creator = _CreateCreator(
+            timeProvider: new FakeTimeProvider(fixedTime),
+            buildInfo: buildInfo,
+            httpContextAccessor: _CreateHttpContextAccessor("/api/orders/42")
+        );
         var problemDetails = new ProblemDetails { Status = 400 };
 
         // when
         creator.Normalize(problemDetails);
 
         // then
-        problemDetails.Extensions.Should().ContainKey("timestamp");
-        problemDetails.Extensions["timestamp"].Should().Be(fixedTime.ToString("O"));
-    }
-
-    [Fact]
-    public void should_set_instance_from_request_path()
-    {
-        // given
-        var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
-        var httpContext = new DefaultHttpContext { Request = { Path = "/api/orders/42" } };
-
-        httpContextAccessor.HttpContext.Returns(httpContext);
-        var creator = _CreateCreator(httpContextAccessor: httpContextAccessor);
-        var problemDetails = new ProblemDetails { Status = 400 };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
+        problemDetails.Extensions.Should().ContainKey("buildNumber").WhoseValue.Should().Be("2.5.0");
+        problemDetails.Extensions.Should().ContainKey("commitNumber").WhoseValue.Should().Be("def456");
+        problemDetails.Extensions.Should().ContainKey("timestamp").WhoseValue.Should().Be(fixedTime.ToString("O"));
         problemDetails.Instance.Should().Be("/api/orders/42");
     }
 
@@ -648,111 +415,62 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         problemDetails.Extensions["traceId"].Should().Be("existing-trace-id");
     }
 
-    [Fact]
-    public void should_fill_request_timeout_title_type_and_detail_for_408_when_unset()
-    {
-        // given - bare 408 (e.g., from RequestTimeoutsMiddleware via UseStatusCodePages)
-        var creator = _CreateCreator();
-        var problemDetails = new ProblemDetails { Status = 408 };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
-        problemDetails.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.RequestTimeout);
-        problemDetails.Type.Should().Be(HeadlessProblemDetailsConstants.Types.RequestTimeout);
-        problemDetails.Detail.Should().Be(Messages.problem_request_timeout);
-    }
-
-    [Fact]
-    public void should_preserve_existing_title_type_and_detail_for_408()
-    {
-        // given - factory-built 408 (TimeoutException path) already has fields set
-        var creator = _CreateCreator();
-        var problemDetails = new ProblemDetails
+    public static TheoryData<int, string, string, string> BackfilledStatuses =>
+        new()
         {
-            Status = 408,
-            Title = "custom-title",
-            Type = "custom-type",
-            Detail = "custom-detail",
+            {
+                StatusCodes.Status408RequestTimeout,
+                HeadlessProblemDetailsConstants.Titles.RequestTimeout,
+                HeadlessProblemDetailsConstants.Types.RequestTimeout,
+                Messages.problem_request_timeout
+            },
+            {
+                StatusCodes.Status413PayloadTooLarge,
+                HeadlessProblemDetailsConstants.Titles.PayloadTooLarge,
+                HeadlessProblemDetailsConstants.Types.PayloadTooLarge,
+                Messages.problem_payload_too_large
+            },
+            {
+                StatusCodes.Status501NotImplemented,
+                HeadlessProblemDetailsConstants.Titles.NotImplemented,
+                HeadlessProblemDetailsConstants.Types.NotImplemented,
+                Messages.problem_not_implemented
+            },
         };
 
-        // when
-        creator.Normalize(problemDetails);
-
-        // then - Normalize must not overwrite caller-supplied values
-        problemDetails.Title.Should().Be("custom-title");
-        problemDetails.Type.Should().Be("custom-type");
-        problemDetails.Detail.Should().Be("custom-detail");
-    }
-
-    [Fact]
-    public void should_fill_not_implemented_title_type_and_detail_for_501_when_unset()
+    [Theory]
+    [MemberData(nameof(BackfilledStatuses))]
+    public void should_backfill_title_type_and_detail_when_unset(
+        int status,
+        string expectedTitle,
+        string expectedType,
+        string expectedDetail
+    )
     {
-        // given
+        // given - bare status codes absent from ASP.NET Core's default ClientErrorMapping
         var creator = _CreateCreator();
-        var problemDetails = new ProblemDetails { Status = 501 };
+        var problemDetails = new ProblemDetails { Status = status };
 
         // when
         creator.Normalize(problemDetails);
 
         // then
-        problemDetails.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.NotImplemented);
-        problemDetails.Type.Should().Be(HeadlessProblemDetailsConstants.Types.NotImplemented);
-        problemDetails.Detail.Should().Be(Messages.problem_not_implemented);
+        problemDetails.Title.Should().Be(expectedTitle);
+        problemDetails.Type.Should().Be(expectedType);
+        problemDetails.Detail.Should().Be(expectedDetail);
     }
 
-    [Fact]
-    public void should_preserve_existing_title_type_and_detail_for_501()
+    [Theory]
+    [InlineData(StatusCodes.Status408RequestTimeout)]
+    [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    [InlineData(StatusCodes.Status501NotImplemented)]
+    public void should_preserve_existing_title_type_and_detail_for_backfilled_statuses(int status)
     {
-        // given
+        // given - caller-supplied fields must not be overwritten by Normalize
         var creator = _CreateCreator();
         var problemDetails = new ProblemDetails
         {
-            Status = 501,
-            Title = "custom-title",
-            Type = "custom-type",
-            Detail = "custom-detail",
-        };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
-        problemDetails.Title.Should().Be("custom-title");
-        problemDetails.Type.Should().Be("custom-type");
-        problemDetails.Detail.Should().Be("custom-detail");
-    }
-
-    [Fact]
-    public void should_fill_payload_too_large_title_type_and_detail_for_413_when_unset()
-    {
-        // given - bare 413 (e.g., IdempotencyMiddleware oversize-Reject path constructs
-        // ProblemDetails inline and runs it through Normalize since IProblemDetailsCreator
-        // intentionally has no PayloadTooLarge factory). ASP.NET Core's default
-        // ApiBehaviorOptions.ClientErrorMapping does not include 413, so the lookup
-        // leaves Title/Type null; the explicit case in _Normalize backfills them.
-        var creator = _CreateCreator();
-        var problemDetails = new ProblemDetails { Status = 413 };
-
-        // when
-        creator.Normalize(problemDetails);
-
-        // then
-        problemDetails.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
-        problemDetails.Type.Should().Be(HeadlessProblemDetailsConstants.Types.PayloadTooLarge);
-        problemDetails.Detail.Should().Be(Messages.problem_payload_too_large);
-    }
-
-    [Fact]
-    public void should_preserve_existing_title_type_and_detail_for_413()
-    {
-        // given - caller-built 413 already has fields set (e.g., a custom domain
-        // descriptor passed through Normalize). Normalize must not overwrite them.
-        var creator = _CreateCreator();
-        var problemDetails = new ProblemDetails
-        {
-            Status = 413,
+            Status = status,
             Title = "custom-title",
             Type = "custom-type",
             Detail = "custom-detail",

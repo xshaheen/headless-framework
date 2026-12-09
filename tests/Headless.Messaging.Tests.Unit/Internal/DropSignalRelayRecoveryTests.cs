@@ -120,12 +120,12 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
             return innerPublish(messageOptions, cancellationToken);
         }
 
-        public bool HasMiddleware<T>(
+        public ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
             T? content,
             MessageLane lane,
             MessageOptions? options,
             DeliveryDecision decision
-        ) => false;
+        ) => ValueTask.FromResult(false);
     }
 
     private sealed class TestDbTransaction : DbTransaction

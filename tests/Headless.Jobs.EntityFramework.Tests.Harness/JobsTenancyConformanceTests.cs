@@ -5,382 +5,233 @@ using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
 /// <summary>
-/// Cross-provider conformance for Jobs tenant propagation: the tenant resolved or captured at schedule time is
-/// persisted atomically with the row, survives the pickup projection after a lease timeout, and is resolved per node
-/// across a chain. Proves the schedule-side capture, the EF <c>TenantId</c> mapping + pickup projection, and
-/// the tenancy seam hold identically on every relational backend:
-/// <list type="bullet">
-/// <item>Single and batch, direct and commit-coordinated enqueue persist the explicit tenant atomically.</item>
-/// <item>An ambient tenant is captured through the seam and persisted in the same write that created the row.</item>
-/// <item>Regression guard — pickup after a lease timeout re-materializes <c>TenantId</c> through the EF projection
-/// (the RetryCount-class silent-drop bug).</item>
-/// <item>Chain descendants persist per-node tenants: an unset child inherits the root's resolved tenant, a
-/// pre-set explicit child keeps its own.</item>
-/// <item>Rollback — a coordinated enqueue carrying a tenant discards with the caller's transaction, leaving no row
-/// (tenant capture has no post-commit step that could strand a direct-path row).</item>
-/// </list>
-/// Each leaf derives a sealed class with <c>[Collection&lt;TFixture&gt;]</c> and re-declares the methods with
-/// <c>[Fact]</c> so the runner discovers them per provider.
+/// Cross-provider conformance for Jobs tenant propagation: schedule-time capture (explicit, ambient, options, chain),
+/// atomic persistence and rollback, pickup projection after lease timeout, and tenant preservation across updates.
 /// </summary>
 public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    // Single, direct: a direct enqueue with an explicit entity tenant (direct-entity-API parity) persists it.
-    [Fact]
-    public virtual async Task direct_single_enqueue_persists_explicit_tenant()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public virtual async Task enqueue_persists_explicit_tenants(bool coordinated, bool batch)
     {
         var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: coordinated,
+            cancellationToken: ct
+        );
+        List<TimeJobEntity> jobs = batch
+            ? [_TenantTimeJob("tenant-a"), _TenantTimeJob("tenant-b")]
+            : [_TenantTimeJob("tenant-a")];
 
-        try
+        async Task enqueueAsync(ITimeJobManager<TimeJobEntity> manager, CancellationToken innerCt)
         {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var job = _TenantTimeJob("tenant-a");
-
-            (await manager.AddAsync(job, ct)).Should().NotBeNull();
-
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-            (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-a");
+            if (batch)
+            {
+                (await manager.AddBatchAsync(jobs, innerCt)).Should().HaveCount(2);
+            }
+            else
+            {
+                (await manager.AddAsync(jobs[0], innerCt)).Should().NotBeNull();
+            }
         }
-        finally
+
+        if (coordinated)
         {
-            await host.StopAsync(ct);
-        }
-    }
-
-    // Batch, direct: every row in a direct batch carries its own explicit tenant.
-    [Fact]
-    public virtual async Task direct_batch_enqueue_persists_explicit_tenants()
-    {
-        var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
-
-        try
-        {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var first = _TenantTimeJob("tenant-a");
-            var second = _TenantTimeJob("tenant-b");
-
-            (await manager.AddBatchAsync([first, second], ct)).Should().HaveCount(2);
-
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
-            (await fixture.ReadTimeJobTenantAsync(first.Id, ct)).Should().Be("tenant-a");
-            (await fixture.ReadTimeJobTenantAsync(second.Id, ct)).Should().Be("tenant-b");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    // Single, coordinated: the tenant column commits inside the caller's transaction alongside the domain write.
-    [Fact]
-    public virtual async Task coordinated_single_enqueue_persists_explicit_tenant_atomically()
-    {
-        var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
-
-        try
-        {
-            var job = _TenantTimeJob("tenant-a");
-
             await fixture.RunCoordinatedTransactionAsync(
                 host.Services,
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
                     await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    (await manager.AddAsync(job, innerCt)).Should().NotBeNull();
+                    await enqueueAsync(unitOfWork.TimeJobs<TimeJobEntity>(), innerCt);
                 },
                 ct
             );
-
             (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-            (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-a");
         }
-        finally
+        else
         {
-            await host.StopAsync(ct);
+            await enqueueAsync(host.TimeJobs, ct);
+        }
+
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(jobs.Count);
+        foreach (var job in jobs)
+        {
+            (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be(job.TenantId);
         }
     }
 
-    // Batch, coordinated: a batched enqueue commits every row's tenant with the caller's transaction.
-    [Fact]
-    public virtual async Task coordinated_batch_enqueue_persists_explicit_tenants_atomically()
-    {
-        var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
-
-        try
-        {
-            var first = _TenantTimeJob("tenant-a");
-            var second = _TenantTimeJob("tenant-b");
-
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, connection, transaction, innerCt) =>
-                {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    (await manager.AddBatchAsync([first, second], innerCt)).Should().HaveCount(2);
-                },
-                ct
-            );
-
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(2);
-            (await fixture.ReadTimeJobTenantAsync(first.Id, ct)).Should().Be("tenant-a");
-            (await fixture.ReadTimeJobTenantAsync(second.Id, ct)).Should().Be("tenant-b");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
-    }
-
-    // Via the IJobScheduler surface: JobOptions.TenantId is copied onto the entity and persisted coordinated.
     [Fact]
     public virtual async Task coordinated_scheduler_enqueue_persists_options_tenant()
     {
         var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: true,
+            cancellationToken: ct
+        );
+        var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "tenant scheduler");
+        var options = new JobOptions { TenantId = "tenant-a" };
+        var scheduledId = Guid.Empty;
 
-        try
-        {
-            var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "tenant scheduler");
-            var options = new JobOptions { TenantId = "tenant-a" };
-            var scheduledId = Guid.Empty;
+        await fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, connection, transaction, innerCt) =>
+            {
+                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                scheduledId = await unitOfWork.Jobs.EnqueueAsync(request, options, innerCt);
+                scheduledId.Should().NotBeEmpty();
+            },
+            ct
+        );
 
-            await fixture.RunCoordinatedTransactionAsync(
-                host.Services,
-                async (_, unitOfWork, connection, transaction, innerCt) =>
-                {
-                    var scheduler = unitOfWork.Jobs;
-                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    scheduledId = await scheduler.EnqueueAsync(request, options, innerCt);
-                    scheduledId.Should().NotBeEmpty();
-                },
-                ct
-            );
-
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-            (await fixture.ReadTimeJobTenantAsync(scheduledId, ct)).Should().Be("tenant-a");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
+        (await fixture.ReadTimeJobTenantAsync(scheduledId, ct)).Should().Be("tenant-a");
     }
 
-    // With the seam propagating and an ambient tenant set via ICurrentTenant.Change, an enqueue that supplies no
-    // explicit tenant captures the ambient tenant and persists it in the same write — end-to-end capture proof.
     [Fact]
     public virtual async Task coordinated_ambient_enqueue_captures_and_persists_tenant()
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildTenantPropagationEnqueueHost("tenant-ambient-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
+        await using var host = new StartedJobsHost(
+            fixture.BuildTenantPropagationEnqueueHost("tenant-ambient-a"),
+            started: false
+        );
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host.Host, ct);
         await fixture.CreateProbeTableAsync(ct);
-        await host.StartAsync(ct);
+        await host.Host.StartAsync(ct);
+        host.MarkStarted();
 
-        try
+        var currentTenant = host.Services.GetRequiredService<ICurrentTenant>();
+        var job = _TenantTimeJob(tenantId: null);
+
+        using (currentTenant.Change("tenant-ambient"))
         {
-            var currentTenant = host.Services.GetRequiredService<ICurrentTenant>();
-            var job = _TenantTimeJob(tenantId: null);
-
-            using (currentTenant.Change("tenant-ambient"))
-            {
-                await fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, connection, transaction, innerCt) =>
-                    {
-                        var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                        (await manager.AddAsync(job, innerCt)).Should().NotBeNull();
-                    },
-                    ct
-                );
-            }
-
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-            (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-ambient");
+            await fixture.RunCoordinatedTransactionAsync(
+                host.Services,
+                async (_, unitOfWork, connection, transaction, innerCt) =>
+                {
+                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                    (await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt)).Should().NotBeNull();
+                },
+                ct
+            );
         }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
+        (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-ambient");
     }
 
-    // Regression guard (RetryCount-class): a timed-out row re-materialized through the EF pickup projection
-    // (ForQueueTimeJobs) must carry TenantId, or a job restored after a lease timeout silently runs system scope.
+    // Regression guard: a timed-out row re-materialized through the EF pickup projection must carry TenantId.
     [Fact]
     public virtual async Task pickup_after_lease_timeout_rematerializes_tenant()
     {
         var ct = AbortToken;
-        await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost("pickup-tenant-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        await host.StartAsync(ct);
-
-        try
+        await using var host = await fixture.StartHostAsync("pickup-tenant-a", ct);
+        var job = new TimeJobEntity
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var job = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = "pickup-tenant",
-                TenantId = "tenant-a",
-                // Past execution time so the timed-out sweep claims it immediately.
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-5),
-            };
-            await persistence.AddTimeJobsAsync([job], ct);
+            Id = Guid.NewGuid(),
+            Function = "pickup-tenant",
+            TenantId = "tenant-a",
+            ExecutionTime = DateTime.UtcNow.AddMinutes(-5),
+        };
+        await host.Persistence.AddTimeJobsAsync([job], ct);
 
-            var claimed = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        var claimed = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
 
-            claimed.Should().ContainSingle().Which.TenantId.Should().Be("tenant-a");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        claimed.Should().ContainSingle().Which.TenantId.Should().Be("tenant-a");
     }
 
-    // A chain persists a per-node tenant — an unset descendant inherits the root's resolved tenant, a descendant
-    // that carries its own explicit tenant keeps it. The chain walk lives in JobsManager (the middleware sees only the
-    // BaseJobEntity root), so this is the integration-grade proof it runs before persistence on every backend.
     [Fact]
     public virtual async Task chain_descendants_persist_resolved_tenants()
     {
         var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
-
-        try
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
+        var inheritingChild = new TimeJobEntity
         {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var inheritingChild = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                Request = [],
-                RunCondition = RunCondition.OnSuccess,
-            };
-            var explicitChild = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                Request = [],
-                TenantId = "tenant-b",
-                RunCondition = RunCondition.OnSuccess,
-            };
-            var root = new TimeJobEntity
-            {
-                Id = Guid.NewGuid(),
-                Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
-                Request = [],
-                TenantId = "tenant-a",
-                // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row state.
-                ExecutionTime = DateTime.UtcNow.AddHours(1),
-                Children = [inheritingChild, explicitChild],
-            };
-
-            (await manager.AddAsync(root, ct)).Should().NotBeNull();
-
-            (await fixture.ReadTimeJobTenantAsync(root.Id, ct)).Should().Be("tenant-a");
-            (await fixture.ReadTimeJobTenantAsync(inheritingChild.Id, ct)).Should().Be("tenant-a");
-            (await fixture.ReadTimeJobTenantAsync(explicitChild.Id, ct)).Should().Be("tenant-b");
-        }
-        finally
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Request = [],
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var explicitChild = new TimeJobEntity
         {
-            await host.StopAsync(ct);
-        }
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Request = [],
+            TenantId = "tenant-b",
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var root = _TenantTimeJob("tenant-a");
+        root.Children.Add(inheritingChild);
+        root.Children.Add(explicitChild);
+
+        (await host.TimeJobs.AddAsync(root, ct)).Should().NotBeNull();
+
+        (await fixture.ReadTimeJobTenantAsync(root.Id, ct)).Should().Be("tenant-a");
+        (await fixture.ReadTimeJobTenantAsync(inheritingChild.Id, ct)).Should().Be("tenant-a");
+        (await fixture.ReadTimeJobTenantAsync(explicitChild.Id, ct)).Should().Be("tenant-b");
     }
 
-    // Rollback: a coordinated enqueue carrying a tenant discards with the caller's transaction — a stranded direct-path
-    // capture would have auto-committed the row and left it behind, so both writes must be gone.
     [Fact]
     public virtual async Task coordinated_rollback_with_tenant_leaves_no_row()
     {
         var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            createProbeTable: true,
+            cancellationToken: ct
+        );
+        var job = _TenantTimeJob("tenant-a");
+        var sentinel = new InvalidOperationException("force rollback");
 
-        try
-        {
-            var job = _TenantTimeJob("tenant-a");
-            var sentinel = new InvalidOperationException("force rollback");
+        var act = () =>
+            fixture.RunCoordinatedTransactionAsync(
+                host.Services,
+                async (_, unitOfWork, connection, transaction, innerCt) =>
+                {
+                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
+                    await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
 
-            var act = () =>
-                fixture.RunCoordinatedTransactionAsync(
-                    host.Services,
-                    async (_, unitOfWork, connection, transaction, innerCt) =>
-                    {
-                        var manager = unitOfWork.TimeJobs<TimeJobEntity>();
-                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                        await manager.AddAsync(job, innerCt);
+                    throw sentinel;
+                },
+                ct
+            );
 
-                        throw sentinel;
-                    },
-                    ct
-                );
-
-            (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
-            (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
-            (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
+        (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
     }
 
-    // Regression guard: the generic update API must never clear a stored tenant — dashboard-style update payloads
-    // omit TenantId, and a full-row update would silently downgrade the job to system scope on its next run.
+    // Regression guard: dashboard-style updates that omit TenantId must never downgrade a stored tenant to system scope.
     [Fact]
     public virtual async Task update_preserves_stored_tenant_when_the_payload_omits_it()
     {
         var ct = AbortToken;
-        using var host = await _StartCoordinatedHostAsync(ct);
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
+        var job = _TenantTimeJob("tenant-a");
+        (await host.TimeJobs.AddAsync(job, ct)).Should().NotBeNull();
 
-        try
-        {
-            var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-            var job = _TenantTimeJob("tenant-a");
-            (await manager.AddAsync(job, ct)).Should().NotBeNull();
+        job.TenantId = null;
+        job.Description = "edited";
+        (await host.TimeJobs.UpdateAsync(job, ct)).Should().NotBeNull();
 
-            job.TenantId = null; // dashboard-style payload omits the tenant
-            job.Description = "edited";
-            (await manager.UpdateAsync(job, ct)).Should().NotBeNull();
-
-            (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-a");
-        }
-        finally
-        {
-            await host.StopAsync(ct);
-        }
+        (await fixture.ReadTimeJobTenantAsync(job.Id, ct)).Should().Be("tenant-a");
     }
 
-    private async Task<IHost> _StartCoordinatedHostAsync(CancellationToken cancellationToken)
-    {
-        await fixture.ResetDatabaseAsync(cancellationToken);
-        var host = fixture.BuildCoordinatedEnqueueHost("node-a");
-        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, cancellationToken);
-        await fixture.CreateProbeTableAsync(cancellationToken);
-        await host.StartAsync(cancellationToken);
-
-        return host;
-    }
-
-    private static TimeJobEntity _TenantTimeJob(string? tenantId)
-    {
-        return new()
+    private static TimeJobEntity _TenantTimeJob(string? tenantId) =>
+        new()
         {
             Id = Guid.NewGuid(),
             Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
@@ -390,5 +241,4 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
             // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row presence.
             ExecutionTime = DateTime.UtcNow.AddHours(1),
         };
-    }
 }

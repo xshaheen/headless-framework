@@ -5,7 +5,9 @@ using Headless.Messaging;
 using Headless.Messaging.InMemory;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -42,35 +44,44 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
     public async Task should_time_out_without_a_reply_when_the_request_arrives_after_its_deadline()
     {
         // given — the responder's clock runs an hour ahead, so every request it receives has already expired
+        var callerClock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var responderClock = new FakeTimeProvider(callerClock.GetUtcNow() + TimeSpan.FromHours(1));
+        using var expiredOnReceive = new LogEventSignal("RequestExpiredOnReceive");
         var transport = new MemoryQueue(NullLogger<MemoryQueue>.Instance);
-        await using var responder = await _StartResponderAsync(
-            transport,
-            new SkewedTimeProvider(TimeSpan.FromHours(1))
-        );
-        await using var caller = await _StartCallerAsync(transport);
+        await using var responder = await _StartResponderAsync(transport, responderClock, expiredOnReceive);
+        await using var caller = await _StartCallerAsync(transport, timeProvider: callerClock);
 
         // when
-        var act = () =>
-            caller
-                .GetRequiredService<IRequestClient>()
-                .RequestAsync<GetQuote, Quote>(
-                    new GetQuote("sku-1"),
-                    new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
-                    AbortToken
-                );
+        var call = caller
+            .GetRequiredService<IRequestClient>()
+            .RequestAsync<GetQuote, Quote>(
+                new GetQuote("sku-1"),
+                new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
+                AbortToken
+            );
+
+        await expiredOnReceive.Seen.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        callerClock.Advance(TimeSpan.FromSeconds(1));
 
         // then — the responder drops it unanswered and never runs the handler; only the caller's timer ends the call
-        await act.Should().ThrowAsync<RequestTimeoutException>();
+        await call.Awaiting(x => x).Should().ThrowAsync<RequestTimeoutException>();
         responder.GetRequiredService<ResponderProbe>().Handled.Should().BeEmpty();
     }
 
     private static async Task<ServiceProvider> _StartResponderAsync(
         MemoryQueue transport,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        ILoggerProvider? loggerProvider = null
     )
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        services.AddLogging(logging =>
+        {
+            if (loggerProvider is not null)
+            {
+                logging.AddProvider(loggerProvider);
+            }
+        });
         services.AddSingleton<ResponderProbe>();
         services.ConfigureMessaging(messaging =>
         {
@@ -96,7 +107,11 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
         return provider;
     }
 
-    private static async Task<ServiceProvider> _StartCallerAsync(MemoryQueue transport, string legacyQuoteVersion = "1")
+    private static async Task<ServiceProvider> _StartCallerAsync(
+        MemoryQueue transport,
+        string legacyQuoteVersion = "1",
+        TimeProvider? timeProvider = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -109,6 +124,10 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
             setup.AddRequestReply();
         });
         services.AddSingleton(transport);
+        if (timeProvider is not null)
+        {
+            services.AddSingleton(timeProvider);
+        }
 
         var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -122,13 +141,34 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
         messaging.Message<Quote>("pricing.quote");
     }
 
-    /// <summary>The system clock moved by a fixed skew, as on a host whose clock drifted.</summary>
-    private sealed class SkewedTimeProvider(TimeSpan skew) : TimeProvider
+    private sealed class LogEventSignal(string eventName) : ILoggerProvider, ILogger
     {
-        public override DateTimeOffset GetUtcNow()
+        private readonly TaskCompletionSource _seen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Seen => _seen.Task;
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
         {
-            return base.GetUtcNow() + skew;
+            if (string.Equals(eventId.Name, eventName, StringComparison.Ordinal))
+            {
+                _seen.TrySetResult();
+            }
         }
+
+        public void Dispose() { }
     }
 }
 

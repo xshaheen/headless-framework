@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using HeadlessApiExceptionHandler = Headless.Api.HeadlessApiExceptionHandler;
@@ -28,74 +27,122 @@ namespace Tests;
 
 public sealed class HeadlessApiExceptionHandlerTests : TestBase
 {
-    [Fact]
-    public async Task should_return_false_for_unknown_exception()
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("unwrapped-unique-violation")]
+    [InlineData("non-abort-cancellation")]
+    public async Task should_return_false_for_unhandled_exceptions(string scenario)
     {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var creator = Substitute.For<IProblemDetailsCreator>();
-        var handler = _CreateHandler(problemDetailsService, creator);
-        var httpContext = new DefaultHttpContext();
+        // given - unknown, unwrapped EF provider errors, and non-abort OCEs are left to the next handler
+        var harness = _CreateHarness();
+        Exception exception = scenario switch
+        {
+            "unknown" => new InvalidOperationException("not framework-known"),
+            "unwrapped-unique-violation" => new Tests.Fakes.SqlStateDbException("23505"),
+            "non-abort-cancellation" => new OperationCanceledException(),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
 
         // when
-        var result = await handler.TryHandleAsync(
-            httpContext,
-            new InvalidOperationException("not framework-known"),
-            AbortToken
-        );
+        var result = await harness.Handler.TryHandleAsync(new DefaultHttpContext(), exception, AbortToken);
 
         // then
         result.Should().BeFalse();
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
-    [Fact]
-    public async Task should_map_missing_tenant_context_exception_to_403()
+    [Theory]
+    [InlineData(
+        "missing-tenant",
+        StatusCodes.Status403Forbidden,
+        HeadlessProblemDetailsConstants.Titles.Forbidden,
+        "error",
+        GeneralErrorCodes.TenantRequired,
+        null
+    )]
+    [InlineData("conflict", StatusCodes.Status409Conflict, null, "errors", null, null)]
+    [InlineData("db-concurrency", StatusCodes.Status409Conflict, null, null, null, 5003)]
+    [InlineData("validation", StatusCodes.Status422UnprocessableEntity, null, "errors", null, null)]
+    [InlineData("entity-not-found", StatusCodes.Status404NotFound, null, null, null, null)]
+    [InlineData("not-implemented", StatusCodes.Status501NotImplemented, null, null, null, null)]
+    public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
+        string scenario,
+        int expectedStatus,
+        string? expectedTitle,
+        string? expectedExtensionKey,
+        string? expectedErrorCode,
+        int? expectedWarningLogEventId
+    )
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
+        Exception exception = scenario switch
+        {
+            "missing-tenant" => new MissingTenantContextException(),
+            "conflict" => new ConflictException([new ErrorDescriptor("conflict_code", "conflict description")]),
+            "db-concurrency" => new DbUpdateConcurrencyException("Concurrency conflict"),
+            "validation" => new FluentValidation.ValidationException([
+                new ValidationFailure("Name", "Name is required") { ErrorCode = "NotEmpty" },
+            ]),
+            "entity-not-found" => new EntityNotFoundException("User", "123"),
+            "not-implemented" => new NotImplementedException(),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
 
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 403
-                    && c.ProblemDetails.Title == HeadlessProblemDetailsConstants.Titles.Forbidden
-                    && ((ErrorDescriptor)c.ProblemDetails.Extensions["error"]!).Code == GeneralErrorCodes.TenantRequired
-                )
-            );
+        if (expectedTitle is not null)
+        {
+            problem.Title.Should().Be(expectedTitle);
+        }
+
+        if (expectedExtensionKey is not null)
+        {
+            problem.Extensions.Should().ContainKey(expectedExtensionKey);
+        }
+
+        if (expectedErrorCode is not null)
+        {
+            problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be(expectedErrorCode);
+        }
+
+        if (expectedWarningLogEventId.HasValue)
+        {
+            harness
+                .Logger.Entries.Should()
+                .Contain(e => e.EventId.Id == expectedWarningLogEventId.Value && e.Level == LogLevel.Warning);
+        }
     }
 
     [Fact]
     public async Task should_describe_missing_tenant_context_in_the_culture_of_each_request()
     {
         // given
-        var written = new List<ProblemDetails>();
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written.Add(c.ProblemDetails)))
-            .Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var originalUiCulture = CultureInfo.CurrentUICulture;
 
         // when: the first request runs under English, the next under Arabic
         try
         {
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en");
-            await handler.TryHandleAsync(new DefaultHttpContext(), new MissingTenantContextException(), AbortToken);
+            await harness.Handler.TryHandleAsync(
+                new DefaultHttpContext(),
+                new MissingTenantContextException(),
+                AbortToken
+            );
 
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
-            await handler.TryHandleAsync(new DefaultHttpContext(), new MissingTenantContextException(), AbortToken);
+            await harness.Handler.TryHandleAsync(
+                new DefaultHttpContext(),
+                new MissingTenantContextException(),
+                AbortToken
+            );
         }
         finally
         {
@@ -103,19 +150,20 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         }
 
         // then
-        written.Should().HaveCount(2);
+        harness.Written.Should().HaveCount(2);
         var arabicDescription = Messages.ResourceManager.GetString(
             GeneralErrorCodes.TenantRequired,
             CultureInfo.GetCultureInfo("ar")
         );
-        written[1].Detail.Should().Be(arabicDescription);
-        written[1]
+        harness.Written[1].Detail.Should().Be(arabicDescription);
+        harness
+            .Written[1]
             .Extensions["error"]
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Description.Should()
             .Be(arabicDescription);
-        written[1].Detail.Should().NotBe(written[0].Detail);
+        harness.Written[1].Detail.Should().NotBe(harness.Written[0].Detail);
     }
 
     [Fact]
@@ -123,12 +171,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     {
         // given - request localization chose Arabic, but the exception has unwound past it, so the flow is
         // back on the server's English culture when the handler runs
-        var written = new List<ProblemDetails>();
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written.Add(c.ProblemDetails)))
-            .Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var arabic = CultureInfo.GetCultureInfo("ar");
         var english = CultureInfo.GetCultureInfo("en");
         var httpContext = new DefaultHttpContext();
@@ -138,43 +181,19 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         using var serverCulture = CultureHelper.Use(english);
 
         // when
-        await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         var arabicDescription = Messages.ResourceManager.GetString(GeneralErrorCodes.TenantRequired, arabic);
-        written.Should().ContainSingle().Which.Detail.Should().Be(arabicDescription);
-        written[0]
+        var written = harness.Written.Should().ContainSingle().Subject;
+        written.Detail.Should().Be(arabicDescription);
+        written
             .Extensions["error"]
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Description.Should()
             .Be(arabicDescription);
         CultureInfo.CurrentUICulture.Should().Be(english, "the request culture applies only while the handler runs");
-    }
-
-    [Fact]
-    public async Task should_map_conflict_exception_to_409_with_errors_extension()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-        var errors = new[] { new ErrorDescriptor("conflict_code", "conflict description") };
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new ConflictException(errors), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 409 && c.ProblemDetails.Extensions.ContainsKey("errors")
-                )
-            );
     }
 
     [Theory]
@@ -186,78 +205,23 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     )
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var error = new ErrorDescriptor("otp_attempts_exceeded", "Too many codes.");
         var exception = new TooManyRequestsException(TimeSpan.FromMilliseconds(retryAfterMilliseconds), error);
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, exception, AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status429TooManyRequests);
         httpContext
             .Response.Headers.RetryAfter.ToString()
             .Should()
             .Be(expectedSeconds.ToString(CultureInfo.InvariantCulture));
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 429
-                    && Equals(c.ProblemDetails.Extensions["retryAfter"], expectedSeconds)
-                    && Equals(c.ProblemDetails.Extensions["error"], error)
-                )
-            );
-    }
-
-    [Fact]
-    public async Task should_map_validation_exception_to_422_with_field_errors_extension()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-        var failures = new[] { new ValidationFailure("Name", "Name is required") { ErrorCode = "NotEmpty" } };
-
-        // when
-        var result = await handler.TryHandleAsync(
-            httpContext,
-            new FluentValidation.ValidationException(failures),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 422 && c.ProblemDetails.Extensions.ContainsKey("errors")
-                )
-            );
-    }
-
-    [Fact]
-    public async Task should_map_entity_not_found_exception_to_404()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new EntityNotFoundException("User", "123"), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        problem.Extensions["retryAfter"].Should().Be(expectedSeconds);
+        problem.Extensions["error"].Should().Be(error);
     }
 
     [Fact]
@@ -285,21 +249,16 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         foreach (var (thrown, returned) in pairs)
         {
-            ProblemDetails? written = null;
-            var problemDetailsService = Substitute.For<IProblemDetailsService>();
-            problemDetailsService
-                .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-                .Returns(true);
-            var handler = _CreateHandler(problemDetailsService, creator);
+            var harness = _CreateHarness(creator: creator);
             var httpContext = new DefaultHttpContext();
 
             // when
-            await handler.TryHandleAsync(httpContext, thrown, AbortToken);
+            await harness.Handler.TryHandleAsync(httpContext, thrown, AbortToken);
 
             // then
             var expected = ApiResultErrorProblemDetails.Create(returned, creator, mappings: null);
             httpContext.Response.StatusCode.Should().Be(expected.Status, thrown.GetType().Name);
-            written.Should().BeEquivalentTo(expected, thrown.GetType().Name);
+            harness.Written.Should().ContainSingle().Which.Should().BeEquivalentTo(expected, thrown.GetType().Name);
         }
     }
 
@@ -307,20 +266,15 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_answer_an_exception_the_application_mapped_with_its_status_and_description()
     {
         // given - the base type is mapped, so the derived exception the service throws takes the mapping
-        ProblemDetails? written = null;
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-            .Returns(true);
         var mappings = new HeadlessProblemDetailsOptions().MapException<PaymentException>(
             StatusCodes.Status402PaymentRequired,
             e => new ErrorDescriptor("billing:declined", e.Reason)
         );
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), mappings: mappings);
+        var harness = _CreateHarness(mappings: mappings);
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             httpContext,
             new CardDeclinedException("The card was declined."),
             AbortToken
@@ -328,8 +282,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status402PaymentRequired);
-        written!.Status.Should().Be(StatusCodes.Status402PaymentRequired);
+        var written = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status402PaymentRequired);
         written.Detail.Should().Be("The card was declined.");
         written.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("billing:declined");
     }
@@ -338,21 +291,17 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_write_only_the_standard_fields_for_a_mapped_exception_without_a_description()
     {
         // given
-        ProblemDetails? written = null;
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-            .Returns(true);
         var mappings = new HeadlessProblemDetailsOptions().MapException<PaymentException>(
             StatusCodes.Status402PaymentRequired
         );
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), mappings: mappings);
+        var harness = _CreateHarness(mappings: mappings);
+        var httpContext = new DefaultHttpContext();
 
         // when
-        await handler.TryHandleAsync(new DefaultHttpContext(), new CardDeclinedException("secret detail"), AbortToken);
+        await harness.Handler.TryHandleAsync(httpContext, new CardDeclinedException("secret detail"), AbortToken);
 
         // then - the exception's own message stays in the logs
-        written!.Status.Should().Be(StatusCodes.Status402PaymentRequired);
+        var written = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status402PaymentRequired);
         written.Extensions.Should().NotContainKey("error");
         written.Detail.Should().NotBe("secret detail");
     }
@@ -361,14 +310,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_leave_an_exception_no_mapping_covers_to_the_next_handler()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
         var mappings = new HeadlessProblemDetailsOptions().MapException<PaymentException>(
             StatusCodes.Status402PaymentRequired
         );
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), mappings: mappings);
+        var harness = _CreateHarness(mappings: mappings);
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             new DefaultHttpContext(),
             new InvalidOperationException("not mapped"),
             AbortToken
@@ -376,7 +324,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         result.Should().BeFalse();
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     private class PaymentException(string reason) : Exception(reason)
@@ -385,27 +333,6 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     }
 
     private sealed class CardDeclinedException(string reason) : PaymentException(reason);
-
-    [Fact]
-    public async Task should_map_db_update_concurrency_exception_to_409_via_type_name_match()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        var result = await handler.TryHandleAsync(
-            httpContext,
-            new DbUpdateConcurrencyException("Concurrency conflict"),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-    }
 
     public static TheoryData<string, string> UniqueViolations =>
         new()
@@ -442,14 +369,11 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     )
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             httpContext,
             new DbUpdateException("save failed", _CreateProviderException(provider, code)),
             AbortToken
@@ -457,22 +381,21 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status409Conflict);
         // the provider message can carry the duplicate value, so neither the exception nor its text is logged
-        logger
-            .Entries.Should()
+        harness
+            .Logger.Entries.Should()
             .ContainSingle(e => e.EventId.Id == 5013 && e.Level == LogLevel.Warning)
             .Which.Exception.Should()
             .BeNull();
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 409
-                    && ((IEnumerable<ErrorDescriptor>)c.ProblemDetails.Extensions["errors"]!).Single().Code
-                        == "g:unique_violation"
-                )
-            );
+        problem
+            .Extensions["errors"]
+            .Should()
+            .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+            .Which.Should()
+            .ContainSingle()
+            .Which.Code.Should()
+            .Be("g:unique_violation");
     }
 
     public static TheoryData<string, string> OtherDatabaseFailures =>
@@ -492,86 +415,58 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     )
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
+        var harness = _CreateHarness();
 
         // when
-        var result = await handler.TryHandleAsync(
-            httpContext,
+        var result = await harness.Handler.TryHandleAsync(
+            new DefaultHttpContext(),
             new DbUpdateException("save failed", _CreateProviderException(provider, code)),
             AbortToken
         );
 
         // then
         result.Should().BeFalse();
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
-    public async Task should_not_handle_provider_unique_violation_when_not_wrapped_by_ef()
+    public async Task should_map_lock_acquisition_timeout_to_503_resource_busy_without_retry_after_or_resource_name()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             httpContext,
-            new Tests.Fakes.SqlStateDbException("23505"),
+            new LockAcquisitionTimeoutException("Wallet:secret-42"),
             AbortToken
         );
 
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task should_map_lock_acquisition_timeout_to_503_resource_busy_without_retry_after()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        var result = await handler.TryHandleAsync(
-            httpContext,
-            new LockAcquisitionTimeoutException("Wallet:42"),
-            AbortToken
-        );
-
-        // then — contention on the server, not a slow client, and no invented Retry-After
+        // then — contention on the server, no invented Retry-After, and the resource name stays in the logs
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status503ServiceUnavailable);
         httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 503
-                    && !c.ProblemDetails.Extensions.ContainsKey("retryAfter")
-                    && c.ProblemDetails.Extensions["error"] is ErrorDescriptor
-                    && ((ErrorDescriptor)c.ProblemDetails.Extensions["error"]!).Code == GeneralErrorCodes.ResourceBusy
-                )
-            );
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5014 && e.Level == LogLevel.Warning);
+        problem.Extensions.Should().NotContainKey("retryAfter");
+        problem
+            .Extensions["error"]
+            .Should()
+            .BeOfType<ErrorDescriptor>()
+            .Which.Code.Should()
+            .Be(GeneralErrorCodes.ResourceBusy);
+        problem.Detail.Should().NotContain("secret-42");
+        problem
+            .Extensions.Values.OfType<ErrorDescriptor>()
+            .Should()
+            .AllSatisfy(e => e.Description.Should().NotContain("secret-42"));
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5014 && e.Level == LogLevel.Warning);
     }
 
     [Fact]
     public async Task should_map_service_unavailable_to_503_with_no_store_and_without_retry_after()
     {
         // given
-        ProblemDetails? written = null;
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-            .Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var error = new ErrorDescriptor("otp_unavailable", "Codes cannot be sent right now.");
         var exception = new ServiceUnavailableException(
@@ -581,32 +476,27 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         );
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, exception, AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        var written = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status503ServiceUnavailable);
         httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
         httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
-        written!.Extensions["error"].Should().BeSameAs(error);
+        written.Extensions["error"].Should().BeSameAs(error);
         written.Detail.Should().NotContain("redis-prod-01");
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5016 && e.Level == LogLevel.Warning);
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5016 && e.Level == LogLevel.Warning);
     }
 
     [Fact]
     public async Task should_map_tenant_mismatch_to_403_without_either_tenant_id()
     {
         // given
-        ProblemDetails? written = null;
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-            .Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             httpContext,
             new TenantMismatchException("charity-b", "charity-a"),
             AbortToken
@@ -614,78 +504,32 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
-        ((ErrorDescriptor)written!.Extensions["error"]!).Code.Should().Be(GeneralErrorCodes.TenantMismatch);
+        var written = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status403Forbidden);
+        written
+            .Extensions["error"]
+            .Should()
+            .BeOfType<ErrorDescriptor>()
+            .Which.Code.Should()
+            .Be(GeneralErrorCodes.TenantMismatch);
         written.Detail.Should().NotContain("charity-a").And.NotContain("charity-b");
     }
 
     [Fact]
-    public async Task should_not_leak_the_locked_resource_name_into_the_response()
+    public async Task should_map_timeout_exception_to_503_without_retry_after_and_log_5004()
     {
         // given
-        ProblemDetails? written = null;
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService
-            .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written = c.ProblemDetails))
-            .Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-
-        // when
-        await handler.TryHandleAsync(
-            new DefaultHttpContext(),
-            new LockAcquisitionTimeoutException("Wallet:secret-42"),
-            AbortToken
-        );
-
-        // then — the resource name describes server internals, so it stays in the logs
-        written.Should().NotBeNull();
-        written!.Detail.Should().NotContain("secret-42");
-        written
-            .Extensions.Values.OfType<ErrorDescriptor>()
-            .Should()
-            .AllSatisfy(e => e.Description.Should().NotContain("secret-42"));
-    }
-
-    [Fact]
-    public async Task should_map_timeout_exception_to_503_without_retry_after()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new TimeoutException("timed out"), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new TimeoutException("timed out"), AbortToken);
 
         // then - a dependency that timed out on the server, not a client that was slow to send (408)
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status503ServiceUnavailable);
         httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == 503 && !c.ProblemDetails.Extensions.ContainsKey("retryAfter")
-                )
-            );
-    }
-
-    [Fact]
-    public async Task should_map_not_implemented_exception_to_501()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new NotImplementedException(), AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status501NotImplemented);
+        problem.Extensions.Should().NotContainKey("retryAfter");
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5004 && e.Level == LogLevel.Warning);
     }
 
     [Theory]
@@ -698,14 +542,11 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     {
         // given
         const string sentinel = "LEAKED-BINDING-DETAIL";
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
 
         // when
-        var result = await handler.TryHandleAsync(
+        var result = await harness.Handler.TryHandleAsync(
             httpContext,
             new BadHttpRequestException(sentinel, statusCode),
             AbortToken
@@ -713,142 +554,64 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(statusCode);
-        await problemDetailsService
-            .Received(1)
-            .TryWriteAsync(
-                Arg.Is<ProblemDetailsContext>(c =>
-                    c.ProblemDetails.Status == statusCode
-                    && c.ProblemDetails.Title == expectedTitle
-                    && c.ProblemDetails.Detail != null
-                    && !c.ProblemDetails.Detail.Contains(sentinel, StringComparison.Ordinal)
-                )
-            );
+        var problem = _AssertWrittenProblem(harness, httpContext, statusCode);
+        problem.Title.Should().Be(expectedTitle);
+        problem.Detail.Should().NotBeNull().And.NotContain(sentinel);
 
         // the reason the body leaves out reaches the log instead
-        logger
-            .Entries.Should()
+        harness
+            .Logger.Entries.Should()
             .Contain(e =>
                 e.EventId.Id == 5015
                 && e.Level == LogLevel.Information
                 && e.Exception is BadHttpRequestException
-                && e.Exception.Message == sentinel
+                && string.Equals(e.Exception.Message, sentinel, StringComparison.Ordinal)
             );
     }
 
-    [Fact]
-    public async Task should_map_operation_canceled_exception_to_499_with_no_body_when_request_aborted()
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("inner")]
+    [InlineData("aggregate-non-first")]
+    [InlineData("aggregate-nested-non-first")]
+    public async Task should_map_canceled_exceptions_to_499_with_no_body_when_request_aborted(string scenario)
     {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        // given - includes non-first and nested aggregate children to ensure recursive unwrapping
+        var harness = _CreateHarness();
         await using var aborted = _CreateAbortedContext();
         var httpContext = aborted.HttpContext;
-        var responseBody = new MemoryStream();
+        await using var responseBody = new MemoryStream();
         httpContext.Response.Body = responseBody;
+        Exception exception = scenario switch
+        {
+            "direct" => new OperationCanceledException(),
+            "inner" => new InvalidOperationException("outer", new OperationCanceledException("inner")),
+            "aggregate-non-first" => new AggregateException(
+                new InvalidOperationException("first inner is not cancellation"),
+                new OperationCanceledException("second inner is cancellation")
+            ),
+            "aggregate-nested-non-first" => new AggregateException(
+                new InvalidOperationException("first"),
+                new InvalidOperationException("second wraps cancellation", new OperationCanceledException())
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new OperationCanceledException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
 
         // then
         result.Should().BeTrue();
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status499ClientClosedRequest);
-        responseBody.Length.Should().Be(0); // No body for cancellation
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
-    [Fact]
-    public async Task should_return_false_for_canceled_when_request_was_not_aborted()
-    {
-        // given - OCE thrown but RequestAborted not signaled (server-side cancellation, e.g.
-        // RequestTimeouts middleware fired its own token, or a library threw OCE for a non-abort
-        // reason). 499 ("Client Closed Request") would be misleading; let the default handler render.
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new OperationCanceledException(), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
-    [Fact]
-    public async Task should_map_inner_operation_canceled_to_499_with_no_body()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        await using var aborted = _CreateAbortedContext();
-        var httpContext = aborted.HttpContext;
-        var inner = new OperationCanceledException("inner");
-        var outer = new InvalidOperationException("outer", inner);
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, outer, AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status499ClientClosedRequest);
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
-    [Fact]
-    public async Task should_map_aggregate_with_non_first_canceled_to_499()
-    {
-        // given - AggregateException whose first inner is NOT OCE; OCE is the second inner.
-        // Reproduces a Task.WhenAll(taskA, taskB) where taskA failed and taskB cancelled.
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        await using var aborted = _CreateAbortedContext();
-        var httpContext = aborted.HttpContext;
-        var aggregate = new AggregateException(
-            new InvalidOperationException("first inner is not cancellation"),
-            new OperationCanceledException("second inner is cancellation")
-        );
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, aggregate, AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status499ClientClosedRequest);
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
-    [Fact]
-    public async Task should_map_aggregate_with_canceled_nested_in_non_first_child_to_499()
-    {
-        // given - AggregateException whose second inner is a non-AggregateException wrapping OCE.
-        // Flatten() alone would not unwrap a regular Exception's InnerException, so this asserts
-        // the recursive helper looks inside non-aggregate inners too.
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        await using var aborted = _CreateAbortedContext();
-        var httpContext = aborted.HttpContext;
-        var aggregate = new AggregateException(
-            new InvalidOperationException("first"),
-            new InvalidOperationException("second wraps cancellation", new OperationCanceledException())
-        );
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, aggregate, AbortToken);
-
-        // then
-        result.Should().BeTrue();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status499ClientClosedRequest);
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        responseBody.Length.Should().Be(0);
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
     public async Task should_log_event_id_5002_and_add_activity_event_when_request_aborted()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness();
         await using var aborted = _CreateAbortedContext();
         var httpContext = aborted.HttpContext;
         using var activity = new Activity("TestActivity");
@@ -858,12 +621,14 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         httpContext.Features.Set(activityFeature);
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new OperationCanceledException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new OperationCanceledException(), AbortToken);
 
         // then
         result.Should().BeTrue();
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5002);
-        activity.Events.Should().ContainSingle(e => e.Name == "Client cancelled the request");
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5002);
+        activity
+            .Events.Should()
+            .ContainSingle(e => string.Equals(e.Name, "Client cancelled the request", StringComparison.Ordinal));
         activity.Stop();
     }
 
@@ -871,14 +636,16 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_return_false_when_canceled_after_response_started()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness();
         await using var aborted = _CreateAbortedContext();
-        var httpContext = aborted.HttpContext;
-        httpContext.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        aborted.HttpContext.Features.Set<IHttpResponseFeature>(new FakeResponseFeature(hasStarted: true));
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new OperationCanceledException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(
+            aborted.HttpContext,
+            new OperationCanceledException(),
+            AbortToken
+        );
 
         // then
         result.Should().BeFalse();
@@ -888,15 +655,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     public async Task should_fall_back_to_write_as_json_when_problem_details_service_returns_false()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(false);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness(tryWriteResult: false);
         var httpContext = new DefaultHttpContext();
-        var responseBody = new MemoryStream();
+        await using var responseBody = new MemoryStream();
         httpContext.Response.Body = responseBody;
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeTrue();
@@ -913,23 +678,6 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_false_when_problem_details_service_fails_after_response_started()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(false);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-        httpContext.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    [Fact]
     public async Task should_not_leak_inner_exception_or_message_in_fallback_response()
     {
         // given - exception with sensitive inner exception and custom message
@@ -938,16 +686,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         {
             Data = { ["Sensitive.Layer.Tag"] = "SENSITIVE_LAYER_TAG" },
         };
-
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(false);
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        var harness = _CreateHarness(tryWriteResult: false);
         var httpContext = new DefaultHttpContext();
-        var responseBody = new MemoryStream();
+        await using var responseBody = new MemoryStream();
         httpContext.Response.Body = responseBody;
 
         // when
-        await handler.TryHandleAsync(httpContext, exception, AbortToken);
+        await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
 
         // then - response body must not contain any exception-internal content
         responseBody.Position = 0;
@@ -961,100 +706,63 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         body.Should().Contain(GeneralErrorCodes.TenantRequired);
     }
 
-    [Fact]
-    public async Task should_return_false_when_accept_header_is_html_only()
-    {
-        // given - Accept-header gate must run BEFORE TryWriteAsync. Browser-style requests that
-        // only accept HTML must yield false so the platform's default page renders.
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Accept = "text/html"; // Explicit non-JSON accept
-
-        // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
-
-        // then
-        result.Should().BeFalse();
-        // Body never written; status not mutated; primary writer not invoked.
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
     [Theory]
+    [InlineData("text/html")]
     [InlineData("application/json;q=0")]
     [InlineData("application/problem+json;q=0")]
     [InlineData("application/problem+json;q=0, */*;q=1")]
     [InlineData("application/json;q=1, application/problem+json;q=0")]
     [InlineData("application/json;q=0, application/problem+json;q=0, */*;q=1")]
     [InlineData("*/*;q=0")]
-    public async Task should_return_false_when_accept_header_rejects_json_with_zero_quality(string acceptHeader)
+    public async Task should_return_false_when_accept_header_rejects_problem_json(string acceptHeader)
     {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator());
+        // given - Accept-header gate must run BEFORE TryWriteAsync
+        var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers.Accept = acceptHeader;
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeFalse();
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
     public async Task should_log_5007_when_fallback_write_fails()
     {
-        // given - TryWriteAsync fails, but WriteAsJsonAsync (the manual fallback) throws
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(false);
-
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
-
+        // given - TryWriteAsync fails, and WriteAsJsonAsync (the manual fallback) throws
+        var harness = _CreateHarness(tryWriteResult: false);
         var httpContext = new DefaultHttpContext();
-        // Force WriteAsJsonAsync to fail by providing a body that throws on write
-        var failingStream = Substitute.For<Stream>();
-        failingStream.CanWrite.Returns(true);
-        failingStream
-            .WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
-            .Returns(_ => ValueTask.FromException(new IOException("disk full")));
+        await using var failingStream = _CreateFailingBodyStream(new IOException("disk full"));
         httpContext.Response.Body = failingStream;
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeFalse();
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5007 && e.Level == LogLevel.Error);
-        logger.Entries.Should().Contain(e => e.Message.Contains("IOException"));
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5007 && e.Level == LogLevel.Error);
+        harness.Logger.Entries.Should().Contain(e => e.Message.Contains("IOException", StringComparison.Ordinal));
     }
 
     [Fact]
     public async Task should_return_false_when_fallback_write_is_canceled()
     {
         // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(false);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness(tryWriteResult: false);
         var httpContext = new DefaultHttpContext();
-
-        var failingStream = Substitute.For<Stream>();
-        failingStream.CanWrite.Returns(true);
-        failingStream
-            .WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
-            .Returns(_ => ValueTask.FromException(new OperationCanceledException()));
+        await using var failingStream = _CreateFailingBodyStream(new OperationCanceledException());
         httpContext.Response.Body = failingStream;
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeFalse();
         // Should not log 5007 for cancellation (it has its own catch block)
-        logger.Entries.Should().NotContain(e => e.EventId.Id == 5007);
+        harness.Logger.Entries.Should().NotContain(e => e.EventId.Id == 5007);
     }
 
     [Fact]
@@ -1065,25 +773,28 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         problemDetailsService
             .TryWriteAsync(Arg.Any<ProblemDetailsContext>())
             .Returns<ValueTask<bool>>(_ => throw new InvalidOperationException("primary write failure"));
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
-        var httpContext = new DefaultHttpContext();
+        var harness = _CreateHarness(problemDetailsService: problemDetailsService);
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(
+            new DefaultHttpContext(),
+            new MissingTenantContextException(),
+            AbortToken
+        );
 
         // then
         result.Should().BeFalse();
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5008 && e.Level == LogLevel.Warning);
-        // The Exception parameter is passed to the logger so the stack trace is captured.
-        logger.Entries.Single(e => e.EventId.Id == 5008).Exception.Should().BeOfType<InvalidOperationException>();
+        harness
+            .Logger.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == 5008 && e.Level == LogLevel.Warning)
+            .Which.Exception.Should()
+            .BeOfType<InvalidOperationException>();
     }
 
     [Fact]
     public async Task should_return_false_and_log_event_id_5009_when_creator_throws()
     {
         // given - IProblemDetailsCreator factory throws while building the ProblemDetails
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
             .Forbidden(
@@ -1091,53 +802,24 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
             )
             .Returns(_ => throw new InvalidOperationException("creator failure"));
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, creator, logger);
-        var httpContext = new DefaultHttpContext();
+        var harness = _CreateHarness(creator: creator);
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(
+            new DefaultHttpContext(),
+            new MissingTenantContextException(),
+            AbortToken
+        );
 
         // then
         result.Should().BeFalse();
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5009 && e.Level == LogLevel.Warning);
-        logger.Entries.Single(e => e.EventId.Id == 5009).Exception.Should().BeOfType<InvalidOperationException>();
+        harness
+            .Logger.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == 5009 && e.Level == LogLevel.Warning)
+            .Which.Exception.Should()
+            .BeOfType<InvalidOperationException>();
         // Primary writer never invoked because the creator failed before it.
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
-    }
-
-    [Fact]
-    public async Task should_log_db_concurrency_exception_with_event_id_5003()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        await handler.TryHandleAsync(httpContext, new DbUpdateConcurrencyException("conflict"), AbortToken);
-
-        // then
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
-    }
-
-    [Fact]
-    public async Task should_log_timeout_exception_with_event_id_5004()
-    {
-        // given
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
-        var httpContext = new DefaultHttpContext();
-
-        // when
-        await handler.TryHandleAsync(httpContext, new TimeoutException("timed out"), AbortToken);
-
-        // then - Fix 11 raised the level from Debug to Warning so timeouts appear in default sinks.
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5004 && e.Level == LogLevel.Warning);
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
@@ -1145,25 +827,23 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     {
         // given - response has already started before the handler runs; the early guard must
         // short-circuit before attempting to mutate StatusCode or call TryWriteAsync.
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness(tryWriteResult: false);
         var httpContext = new DefaultHttpContext();
-        httpContext.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        httpContext.Features.Set<IHttpResponseFeature>(new FakeResponseFeature(hasStarted: true));
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeFalse();
-        logger
-            .Entries.Should()
+        harness
+            .Logger.Entries.Should()
             .Contain(e =>
                 e.EventId.Id == 5006
                 && e.Level == LogLevel.Error
-                && e.Message.Contains(nameof(MissingTenantContextException))
+                && e.Message.Contains(nameof(MissingTenantContextException), StringComparison.Ordinal)
             );
-        await problemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
@@ -1171,7 +851,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     {
         // given - HasStarted is false at entry (early guard passes), but TryWriteAsync flips it to
         // true mid-write and then returns false. The fallback guard must catch this and log 5006.
-        var responseFeature = new MutableResponseFeature();
+        var responseFeature = new FakeResponseFeature();
         var problemDetailsService = Substitute.For<IProblemDetailsService>();
         problemDetailsService
             .TryWriteAsync(Arg.Any<ProblemDetailsContext>())
@@ -1180,43 +860,33 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 responseFeature.HasStarted = true;
                 return ValueTask.FromResult(false);
             });
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(problemDetailsService, _CreateRealCreator(), logger);
+        var harness = _CreateHarness(problemDetailsService: problemDetailsService);
         var httpContext = new DefaultHttpContext();
         httpContext.Features.Set<IHttpResponseFeature>(responseFeature);
 
         // when
-        var result = await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        var result = await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
         result.Should().BeFalse();
-        logger.Entries.Should().Contain(e => e.EventId.Id == 5006 && e.Level == LogLevel.Error);
-        await problemDetailsService.Received(1).TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5006 && e.Level == LogLevel.Error);
+        await harness.ProblemDetailsService.Received(1).TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 
     [Fact]
     public async Task should_log_the_request_path_with_a_declared_credential_replaced()
     {
         // given: a signed-URL style path whose last segment is a credential
-        var problemDetailsService = Substitute.For<IProblemDetailsService>();
-        problemDetailsService.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(true);
-        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
-        var handler = _CreateHandler(
-            problemDetailsService,
-            _CreateRealCreator(),
-            logger,
-            pathRedactors: [new BlobsPathRedactor()]
-        );
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Path = "/blobs/live-token";
+        var harness = _CreateHarness(pathRedactors: [new BlobsPathRedactor()]);
+        var httpContext = new DefaultHttpContext { Request = { Path = "/blobs/live-token" } };
 
         // when
-        await handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
+        await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
-        logger.Entries.Should().NotBeEmpty();
-        logger.Entries.Should().OnlyContain(e => !e.Message.Contains("live-token", StringComparison.Ordinal));
-        logger.Entries.Should().Contain(e => e.Message.Contains("/blobs/***", StringComparison.Ordinal));
+        harness.Logger.Entries.Should().NotBeEmpty();
+        harness.Logger.Entries.Should().OnlyContain(e => !e.Message.Contains("live-token", StringComparison.Ordinal));
+        harness.Logger.Entries.Should().Contain(e => e.Message.Contains("/blobs/***", StringComparison.Ordinal));
     }
 
     private sealed class BlobsPathRedactor : ILogPathRedactor
@@ -1229,23 +899,70 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         }
     }
 
-    private static HeadlessApiExceptionHandler _CreateHandler(
+    private sealed class HandlerHarness(
+        HeadlessApiExceptionHandler handler,
         IProblemDetailsService problemDetailsService,
-        IProblemDetailsCreator creator,
-        ILogger<HeadlessApiExceptionHandler>? logger = null,
+        CapturingLogger<HeadlessApiExceptionHandler> logger,
+        List<ProblemDetails> written
+    )
+    {
+        public HeadlessApiExceptionHandler Handler { get; } = handler;
+        public IProblemDetailsService ProblemDetailsService { get; } = problemDetailsService;
+        public CapturingLogger<HeadlessApiExceptionHandler> Logger { get; } = logger;
+        public List<ProblemDetails> Written { get; } = written;
+    }
+
+    private static HandlerHarness _CreateHarness(
+        bool tryWriteResult = true,
+        IProblemDetailsService? problemDetailsService = null,
+        IProblemDetailsCreator? creator = null,
         HeadlessProblemDetailsOptions? mappings = null,
         ILogPathRedactor[]? pathRedactors = null
     )
     {
-        var jsonOptions = Options.Create(new JsonOptions());
-        return new HeadlessApiExceptionHandler(
-            jsonOptions,
+        var written = new List<ProblemDetails>();
+
+        if (problemDetailsService is null)
+        {
+            problemDetailsService = Substitute.For<IProblemDetailsService>();
+            problemDetailsService
+                .TryWriteAsync(Arg.Do<ProblemDetailsContext>(c => written.Add(c.ProblemDetails)))
+                .Returns(tryWriteResult);
+        }
+
+        var logger = new CapturingLogger<HeadlessApiExceptionHandler>();
+        var handler = new HeadlessApiExceptionHandler(
+            Options.Create(new JsonOptions()),
             problemDetailsService,
-            creator,
+            creator ?? _CreateRealCreator(),
             Options.Create(mappings ?? new HeadlessProblemDetailsOptions()),
-            logger ?? NullLogger<HeadlessApiExceptionHandler>.Instance,
+            logger,
             pathRedactors ?? []
         );
+
+        return new HandlerHarness(handler, problemDetailsService, logger, written);
+    }
+
+    private static ProblemDetails _AssertWrittenProblem(
+        HandlerHarness harness,
+        HttpContext httpContext,
+        int expectedStatus
+    )
+    {
+        httpContext.Response.StatusCode.Should().Be(expectedStatus);
+        var problem = harness.Written.Should().ContainSingle().Subject;
+        problem.Status.Should().Be(expectedStatus);
+        return problem;
+    }
+
+    private static Stream _CreateFailingBodyStream(Exception failure)
+    {
+        var stream = Substitute.For<Stream>();
+        stream.CanWrite.Returns(true);
+        stream
+            .WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromException(failure));
+        return stream;
     }
 
     private static AbortedContext _CreateAbortedContext()
@@ -1288,26 +1005,13 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         );
     }
 
-    private sealed class StartedResponseFeature : IHttpResponseFeature
+    private sealed class FakeResponseFeature(bool hasStarted = false) : IHttpResponseFeature
     {
         public int StatusCode { get; set; } = 200;
         public string? ReasonPhrase { get; set; }
         public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
         public Stream Body { get; set; } = Stream.Null;
-        public bool HasStarted => true;
-
-        public void OnStarting(Func<object, Task> callback, object state) { }
-
-        public void OnCompleted(Func<object, Task> callback, object state) { }
-    }
-
-    private sealed class MutableResponseFeature : IHttpResponseFeature
-    {
-        public int StatusCode { get; set; } = 200;
-        public string? ReasonPhrase { get; set; }
-        public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
-        public Stream Body { get; set; } = Stream.Null;
-        public bool HasStarted { get; set; }
+        public bool HasStarted { get; set; } = hasStarted;
 
         public void OnStarting(Func<object, Task> callback, object state) { }
 

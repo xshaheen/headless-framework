@@ -68,16 +68,8 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         var deleted = await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
 
         deleted.Should().Be(chain.Length);
-        foreach (var node in chain)
-        {
-            (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().BeNull();
-        }
-
-        // An unrelated chain is untouched — the walk follows ParentId, it does not clear the table.
-        foreach (var node in survivor)
-        {
-            (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().NotBeNull();
-        }
+        await _AssertRowsDeletedAsync(sut, chain);
+        await _AssertRowsRemainAsync(sut, survivor);
     }
 
     [Fact]
@@ -91,53 +83,30 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         var deleted = await sut.RemoveTimeJobsAsync([chain[2].Id], AbortToken);
 
         deleted.Should().Be(2);
-        (await sut.GetTimeJobByIdAsync(chain[0].Id, AbortToken)).Should().NotBeNull();
-        (await sut.GetTimeJobByIdAsync(chain[1].Id, AbortToken)).Should().NotBeNull();
-        (await sut.GetTimeJobByIdAsync(chain[2].Id, AbortToken)).Should().BeNull();
-        (await sut.GetTimeJobByIdAsync(chain[3].Id, AbortToken)).Should().BeNull();
+        await _AssertRowsRemainAsync(sut, chain[..2]);
+        await _AssertRowsDeletedAsync(sut, chain[2..]);
     }
 
     [Fact]
     public async Task ef_remove_time_jobs_async_retries_the_whole_scope_then_deletes_the_tree_once()
     {
         await using var fixture = await EfFixture.CreateAsync();
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
         var (sut, chain, logger) = await _SeedChainAsync(fixture, timeProvider);
         var survivor = _LinearChain(depth: 2);
         await sut.AddTimeJobsAsync(survivor, AbortToken);
         var attempts = 0;
         sut.OnTreeDeleteBeforeFirstDelete = () =>
-        {
-            if (Interlocked.Increment(ref attempts) == 1)
-            {
-                throw new TransientDbException();
-            }
+            Interlocked.Increment(ref attempts) == 1 ? throw new TransientDbException() : Task.CompletedTask;
 
-            return Task.CompletedTask;
-        };
+        var deletion = sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
+        await _AdvancePastRetriesAsync(logger, timeProvider, expectedRetries: 1);
 
-        try
-        {
-            var deletion = sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
-            await _AdvancePastRetriesAsync(logger, timeProvider, expectedRetries: 1);
-
-            (await deletion).Should().Be(chain.Length);
-            attempts.Should().Be(2);
-            logger.RetryCount.Should().Be(1);
-            foreach (var node in chain)
-            {
-                (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().BeNull();
-            }
-
-            foreach (var node in survivor)
-            {
-                (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().NotBeNull();
-            }
-        }
-        finally
-        {
-            sut.OnTreeDeleteBeforeFirstDelete = null;
-        }
+        (await deletion).Should().Be(chain.Length);
+        attempts.Should().Be(2);
+        logger.RetryCount.Should().Be(1);
+        await _AssertRowsDeletedAsync(sut, chain);
+        await _AssertRowsRemainAsync(sut, survivor);
     }
 
     [Fact]
@@ -154,26 +123,19 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
             throw new OperationCanceledException(cancellation.Token);
         };
 
-        try
-        {
-            var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], cancellation.Token);
+        var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], cancellation.Token);
 
-            await action.Should().ThrowAsync<OperationCanceledException>();
-            attempts.Should().Be(1);
-            logger.RetryCount.Should().Be(0);
-            await _AssertRowsRemainAsync(sut, chain);
-        }
-        finally
-        {
-            sut.OnTreeDeleteBeforeFirstDelete = null;
-        }
+        await action.Should().ThrowAsync<OperationCanceledException>();
+        attempts.Should().Be(1);
+        logger.RetryCount.Should().Be(0);
+        await _AssertRowsRemainAsync(sut, chain);
     }
 
     [Fact]
     public async Task ef_remove_time_jobs_async_rethrows_after_retry_exhaustion_and_preserves_the_tree()
     {
         await using var fixture = await EfFixture.CreateAsync();
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
         var (sut, chain, logger) = await _SeedChainAsync(fixture, timeProvider);
         var failure = new TransientDbException();
         var attempts = 0;
@@ -183,21 +145,14 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
             throw failure;
         };
 
-        try
-        {
-            var deletion = sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
-            await _AdvancePastRetriesAsync(logger, timeProvider, expectedRetries: 3);
+        var deletion = sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
+        await _AdvancePastRetriesAsync(logger, timeProvider, expectedRetries: 3);
 
-            var action = async () => await deletion;
-            (await action.Should().ThrowAsync<TransientDbException>()).Which.Should().BeSameAs(failure);
-            attempts.Should().Be(4);
-            logger.RetryCount.Should().Be(3);
-            await _AssertRowsRemainAsync(sut, chain);
-        }
-        finally
-        {
-            sut.OnTreeDeleteBeforeFirstDelete = null;
-        }
+        var action = async () => await deletion;
+        (await action.Should().ThrowAsync<TransientDbException>()).Which.Should().BeSameAs(failure);
+        attempts.Should().Be(4);
+        logger.RetryCount.Should().Be(3);
+        await _AssertRowsRemainAsync(sut, chain);
     }
 
     [Fact]
@@ -213,19 +168,12 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
             throw failure;
         };
 
-        try
-        {
-            var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
+        var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
 
-            (await action.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
-            attempts.Should().Be(1);
-            logger.RetryCount.Should().Be(0);
-            await _AssertRowsRemainAsync(sut, chain);
-        }
-        finally
-        {
-            sut.OnTreeDeleteBeforeFirstDelete = null;
-        }
+        (await action.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        attempts.Should().Be(1);
+        logger.RetryCount.Should().Be(0);
+        await _AssertRowsRemainAsync(sut, chain);
     }
 
     [Fact]
@@ -243,9 +191,8 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     [Fact]
     public async Task in_memory_remove_time_jobs_async_deletes_every_descendant_level()
     {
-        // Provider parity: the in-memory store also stopped at the direct children.
         var services = new ServiceCollection();
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
         await using var serviceProvider = services.BuildServiceProvider();
@@ -258,15 +205,8 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         var deleted = await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
 
         deleted.Should().Be(chain.Length);
-        foreach (var node in chain)
-        {
-            (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().BeNull();
-        }
-
-        foreach (var node in survivor)
-        {
-            (await sut.GetTimeJobByIdAsync(node.Id, AbortToken)).Should().NotBeNull();
-        }
+        await _AssertRowsDeletedAsync(sut, chain);
+        await _AssertRowsRemainAsync(sut, survivor);
     }
 
     private sealed class EfFixture : IAsyncDisposable
@@ -318,7 +258,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
             ILogger? logger = null
         )
         {
-            timeProvider ??= TimeProvider.System;
+            timeProvider ??= new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
             logger ??= NullLogger.Instance;
             var dbContextFactory = new TestDbContextFactory(_options);
             _dbContextFactory = dbContextFactory;
@@ -394,14 +334,29 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         return (sut, chain, logger);
     }
 
-    private static async Task _AssertRowsRemainAsync(
-        JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> sut,
-        IEnumerable<TimeJobEntity> jobs
+    private static async Task _AssertRowsRemainAsync<TTimeJob, TCronJob>(
+        IJobPersistenceProvider<TTimeJob, TCronJob> sut,
+        IEnumerable<TTimeJob> jobs
     )
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+        where TCronJob : CronJobEntity, new()
     {
         foreach (var job in jobs)
         {
             (await sut.GetTimeJobByIdAsync(job.Id, AbortToken)).Should().NotBeNull();
+        }
+    }
+
+    private static async Task _AssertRowsDeletedAsync<TTimeJob, TCronJob>(
+        IJobPersistenceProvider<TTimeJob, TCronJob> sut,
+        IEnumerable<TTimeJob> jobs
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+        where TCronJob : CronJobEntity, new()
+    {
+        foreach (var job in jobs)
+        {
+            (await sut.GetTimeJobByIdAsync(job.Id, AbortToken)).Should().BeNull();
         }
     }
 

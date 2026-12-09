@@ -14,299 +14,163 @@ namespace Tests;
 
 public sealed class RecordingInfrastructureTests : TestBase
 {
-    // ─── helpers ─────────────────────────────────────────────────────────────
+    private static readonly ReadOnlyMemory<byte> _NonEmptyBody = new byte[] { 1 };
 
-    private static IDictionary<string, string?> _BaseHeaders(
-        string id = "msg-1",
-        string name = "test-messageName",
-        string? correlationId = null,
-        string? typeName = null
-    )
+    private readonly List<IAsyncDisposable> _disposables = [];
+
+    protected override async ValueTask DisposeAsyncCore()
     {
-        var h = new Dictionary<string, string?>(StringComparer.Ordinal)
+        foreach (var disposable in _disposables)
         {
-            [Headers.MessageId] = id,
-            [Headers.MessageName] = name,
-        };
-
-        if (correlationId != null)
-        {
-            h[Headers.CorrelationId] = correlationId;
+            await disposable.DisposeAsync();
         }
 
-        if (typeName != null)
-        {
-            h[Headers.Type] = typeName;
-        }
-
-        return h;
-    }
-
-    private static MediumMessage _MakeMediumMessage(
-        string id = "msg-1",
-        string name = "test-messageName",
-        string? correlationId = null
-    )
-    {
-        return new MediumMessage
-        {
-            StorageId = Guid.NewGuid(),
-            Content = "{}",
-            Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
-            Origin = new Message(_BaseHeaders(id, name, correlationId), value: null),
-        };
-    }
-
-    private static ConsumerContext _MakeConsumerContext(MediumMessage medium) =>
-        _MakeConsumerContext(medium, typeof(SimplePayload));
-
-    private static ConsumerContext _MakeConsumerContext(MediumMessage medium, Type? messageType)
-    {
-        var descriptor = new ConsumerExecutorDescriptor
-        {
-            Lane = MessageLane.Bus,
-            ConsumerType = typeof(RecordingInfrastructureTests),
-            MessageName = medium.Origin.Headers[Headers.MessageName]!,
-            SubscriptionName = "test-group",
-            MessageType = messageType,
-        };
-
-        return new ConsumerContext(descriptor, medium);
+        await base.DisposeAsyncCore();
     }
 
     // ═══════════════════════════════════════════════════════════════════════
     // RecordingBusTransport
     // ═══════════════════════════════════════════════════════════════════════
 
-    [Fact]
-    public async Task recording_bus_transport_records_published_message_on_success()
+    [Theory]
+    [InlineData("id-42", "my-messageName", "corr-99")]
+    [InlineData("msg-1", "test-messageName", null)]
+    public async Task recording_bus_transport_forwards_and_records_published_metadata(
+        string id,
+        string name,
+        string? correlationId
+    )
     {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
+        var (store, inner, transport) = _CreateTransport();
 
-        // when
-        await transport.SendAsync(new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty), AbortToken);
+        await transport.SendAsync(_TransportMessage(id, name, correlationId), AbortToken);
 
-        // then
-        store.Published.Should().ContainSingle();
+        await inner.ReceivedWithAnyArgs(1).SendAsync(default, AbortToken);
         store.Consumed.Should().BeEmpty();
         store.Faulted.Should().BeEmpty();
+        var recorded = store.Published.Should().ContainSingle().Subject;
+        recorded.MessageId.Should().Be(id);
+        recorded.MessageName.Should().Be(name);
+        recorded.CorrelationId.Should().Be(correlationId);
     }
 
     [Fact]
     public async Task recording_bus_transport_does_not_record_on_failure()
     {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Failed(new Exception("broker error")));
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
+        var (store, _, transport) = _CreateTransport(OperateResult.Failed(new Exception("broker error")));
 
-        // when
-        await transport.SendAsync(new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty), AbortToken);
+        await transport.SendAsync(_TransportMessage(), AbortToken);
 
-        // then
         store.Published.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task recording_bus_transport_extracts_message_id_and_topic_from_headers()
-    {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
-        // when
-        await transport.SendAsync(
-            new TransportMessage(_BaseHeaders(id: "id-42", name: "my-messageName"), ReadOnlyMemory<byte>.Empty),
-            AbortToken
-        );
-
-        // then
-        var recorded = store.Published.Single();
-        recorded.MessageId.Should().Be("id-42");
-        recorded.MessageName.Should().Be("my-messageName");
-    }
-
-    [Fact]
-    public async Task recording_bus_transport_extracts_correlation_id_from_headers()
-    {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
-        // when
-        await transport.SendAsync(
-            new TransportMessage(_BaseHeaders(correlationId: "corr-99"), ReadOnlyMemory<byte>.Empty),
-            AbortToken
-        );
-
-        // then
-        store.Published.Single().CorrelationId.Should().Be("corr-99");
-    }
-
-    [Fact]
-    public async Task recording_bus_transport_sets_null_correlation_id_when_absent()
-    {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
-        // when
-        await transport.SendAsync(new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty), AbortToken);
-
-        // then
-        store.Published.Single().CorrelationId.Should().BeNull();
     }
 
     [Fact]
     public async Task recording_bus_transport_deserializes_body_when_type_header_present()
     {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
         var payload = new SimplePayload { Value = "hello" };
-        var typeName = typeof(SimplePayload).AssemblyQualifiedName!;
-        var headers = _BaseHeaders(typeName: typeName);
+        var headers = _BaseHeaders(typeName: typeof(SimplePayload).AssemblyQualifiedName);
         var body = new ReadOnlyMemory<byte>(JsonSerializer.SerializeToUtf8Bytes(payload));
-        var transportMsg = new TransportMessage(headers, body);
-        var serializer = new FakeSerializer(new Message(headers, payload));
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
+        var (store, _, transport) = _CreateTransport(serializer: _Serializer(new Message(headers, payload)));
 
-        // when
-        await transport.SendAsync(transportMsg, AbortToken);
+        await transport.SendAsync(new TransportMessage(headers, body), AbortToken);
 
-        // then
-        var recorded = store.Published.Single();
+        var recorded = store.Published.Should().ContainSingle().Subject;
         recorded.MessageType.Should().Be<SimplePayload>();
         recorded.Message.Should().BeOfType<SimplePayload>().Which.Value.Should().Be("hello");
     }
 
-    [Fact]
-    public async Task recording_bus_transport_falls_back_to_transport_message_when_type_unresolvable()
+    [Theory]
+    [InlineData("Nonexistent.Type, NonexistentAssembly", false)]
+    [InlineData(null, true)]
+    public async Task recording_bus_transport_falls_back_to_transport_message_on_unresolvable_or_throwing_deserialization(
+        string? typeName,
+        bool throwOnDeserialize
+    )
     {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
+        var serializer = throwOnDeserialize
+            ? _Serializer(failure: new InvalidOperationException("serializer exploded"))
+            : null;
+        var (store, _, transport) = _CreateTransport(serializer: serializer);
 
-        var headers = _BaseHeaders(typeName: "Nonexistent.Type, NonexistentAssembly");
+        await transport.SendAsync(
+            _TransportMessage(typeName: typeName ?? typeof(SimplePayload).AssemblyQualifiedName!, body: _NonEmptyBody),
+            AbortToken
+        );
 
-        // when
-        await transport.SendAsync(new TransportMessage(headers, new byte[] { 1 }), AbortToken);
-
-        // then
-        var recorded = store.Published.Single();
+        var recorded = store.Published.Should().ContainSingle().Subject;
         recorded.MessageType.Should().Be<TransportMessage>();
         recorded.Message.Should().BeOfType<TransportMessage>();
     }
 
     [Fact]
-    public async Task recording_bus_transport_falls_back_gracefully_when_deserialization_throws()
-    {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = new FakeSerializer(new InvalidOperationException("serializer exploded"));
-        var typeName = typeof(SimplePayload).AssemblyQualifiedName!;
-        var headers = _BaseHeaders(typeName: typeName);
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
-        // when — must not throw
-        await transport.SendAsync(new TransportMessage(headers, new byte[] { 1 }), AbortToken);
-
-        // then — still records, just with fallback type
-        store.Published.Should().ContainSingle();
-        store.Published.Single().MessageType.Should().Be<TransportMessage>();
-    }
-
-    [Fact]
-    public async Task recording_bus_transport_forwards_to_inner_transport()
-    {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
-        // when
-        await transport.SendAsync(new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty), AbortToken);
-
-        // then
-        inner.CallCount.Should().Be(1);
-    }
-
-    [Fact]
     public async Task recording_bus_transport_sets_timestamp_to_utc_now()
     {
-        // given
-        var store = new MessageObservationStore();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        var serializer = Substitute.For<IMessageSerializer>();
-        await using var transport = new RecordingBusTransport(inner, store, serializer);
-
+        var (store, _, transport) = _CreateTransport();
         var before = DateTimeOffset.UtcNow;
 
-        // when
-        await transport.SendAsync(new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty), AbortToken);
+        await transport.SendAsync(_TransportMessage(), AbortToken);
         var after = DateTimeOffset.UtcNow;
 
-        // then
         store.Published.Single().Timestamp.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
+    }
+
+    [Fact]
+    public async Task recording_bus_transport_stamps_the_current_reset_generation()
+    {
+        var store = new MessageObservationStore();
+        store.Clear();
+        var (_, _, transport) = _CreateTransport(store: store);
+        var message = _TransportMessage();
+
+        await transport.SendAsync(message, AbortToken);
+
+        message
+            .Headers.Should()
+            .Contain(RecordingHeaders.ResetGeneration, store.Generation.ToString(CultureInfo.InvariantCulture));
     }
 
     // ═══════════════════════════════════════════════════════════════════════
     // RecordingConsumeMiddlewarePipeline
     // ═══════════════════════════════════════════════════════════════════════
 
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_records_consumed_on_success()
+    [Theory]
+    [InlineData("ctx-id-7", "ctx-messageName", "corr-abc")]
+    [InlineData("msg-1", "test-messageName", null)]
+    public async Task recording_consume_middleware_pipeline_forwards_and_records_consumed_metadata(
+        string id,
+        string name,
+        string? correlationId
+    )
     {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage();
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload { Value = "ok" };
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
+        var (store, inner, pipeline) = _CreatePipeline();
+        var context = _MakeConsumerContext(_MakeMediumMessage(id, name, correlationId));
 
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
+        await pipeline.ExecuteAsync(context, new SimplePayload { Value = "ok" }, AbortToken);
 
-        // then
-        store.Consumed.Should().ContainSingle();
+        inner.CallCount.Should().Be(1);
         store.Faulted.Should().BeEmpty();
         store.Published.Should().BeEmpty();
+        var recorded = store.Consumed.Should().ContainSingle().Subject;
+        recorded.MessageId.Should().Be(id);
+        recorded.MessageName.Should().Be(name);
+        recorded.CorrelationId.Should().Be(correlationId);
+        recorded.MessageType.Should().Be<SimplePayload>();
     }
 
-    [Fact]
-    public async Task recording_bus_transport_stamps_the_current_reset_generation()
+    [Theory]
+    [InlineData(typeof(SimplePayload), typeof(SimplePayload))]
+    [InlineData(null, typeof(DerivedPayload))]
+    public async Task recording_consume_middleware_pipeline_prefers_declared_message_type_over_runtime_type(
+        Type? declaredType,
+        Type expectedType
+    )
     {
-        // given
-        var store = new MessageObservationStore();
-        store.Clear();
-        await using var inner = new FakeBusTransport(OperateResult.Success);
-        await using var transport = new RecordingBusTransport(inner, store, Substitute.For<IMessageSerializer>());
-        var message = new TransportMessage(_BaseHeaders(), ReadOnlyMemory<byte>.Empty);
+        var (store, _, pipeline) = _CreatePipeline();
+        var context = _MakeConsumerContext(_MakeMediumMessage(), declaredType);
 
-        // when
-        await transport.SendAsync(message, AbortToken);
+        await pipeline.ExecuteAsync(context, new DerivedPayload(), AbortToken);
 
-        // then
-        message
-            .Headers.Should()
-            .Contain(RecordingHeaders.ResetGeneration, store.Generation.ToString(CultureInfo.InvariantCulture));
+        store.Consumed.Should().ContainSingle().Which.MessageType.Should().Be(expectedType);
     }
 
     [Fact]
@@ -317,18 +181,16 @@ public sealed class RecordingInfrastructureTests : TestBase
         var medium = _MakeMediumMessage();
         medium.Origin.Headers[RecordingHeaders.ResetGeneration] = "0";
         store.Clear();
-        var context = _MakeConsumerContext(medium);
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(
-            inner,
-            store,
+        var (_, inner, pipeline) = _CreatePipeline(
+            store: store,
             awaitPublishedRecord: true,
             publishedRecordTimeout: TimeSpan.FromSeconds(30)
         );
 
         // when: no Published record ever arrives for it
-        var execute = pipeline.ExecuteAsync(context, new SimplePayload { Value = "late" }, AbortToken);
-        await execute.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await pipeline
+            .ExecuteAsync(_MakeConsumerContext(medium), new SimplePayload { Value = "late" }, AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
         // then: the consumer ran, nothing was recorded, and the pipeline did not sit out the wait budget
         inner.CallCount.Should().Be(1);
@@ -339,28 +201,24 @@ public sealed class RecordingInfrastructureTests : TestBase
     [Fact]
     public async Task recording_consume_middleware_pipeline_runs_the_consumer_when_the_published_record_wait_elapses()
     {
-        // given: a current-round message (no ResetGeneration stamp mismatch, no Clear) whose Published record never
-        // arrives, so WaitForPublishedRecordAsync must run out its full budget rather than short-circuit. The store
-        // waits on the injected clock, so the budget is spent by advancing it — no wall-clock time is involved.
+        // given: a current-round message whose Published record never arrives, so WaitForPublishedRecordAsync must
+        // spend its full budget on the injected clock — no wall-clock time is involved.
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var store = new MessageObservationStore(timeProvider);
-        var medium = _MakeMediumMessage(id: "never-published");
-        var context = _MakeConsumerContext(medium);
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "never-published", null, null));
         var waitBudget = TimeSpan.FromMilliseconds(200);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(
-            inner,
-            store,
+        var (_, inner, pipeline) = _CreatePipeline(
+            result: new ConsumerExecutedResult(null, null, "never-published", null, null),
+            store: store,
             awaitPublishedRecord: true,
             publishedRecordTimeout: waitBudget
         );
+        var context = _MakeConsumerContext(_MakeMediumMessage(id: "never-published"));
 
         // when
         var execution = pipeline.ExecuteAsync(context, new SimplePayload { Value = "orphan" }, AbortToken);
 
         // The budget's timer exists only once the wait has started, and nothing but this clock can end that wait,
-        // so a consumer that has not run here proves the budget genuinely gates it — a cleared-round short-circuit
-        // would have reached the consumer without ever arming a timer.
+        // so a consumer that has not run here proves the budget genuinely gates it.
         await timeProvider.WhenTimersCreated(1).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         inner.CallCount.Should().Be(0);
 
@@ -376,200 +234,31 @@ public sealed class RecordingInfrastructureTests : TestBase
     [Fact]
     public async Task recording_consume_middleware_pipeline_does_not_record_a_message_when_a_reset_lands_during_consumption()
     {
-        // given: a consumer whose execution straddles a reset
         var store = new MessageObservationStore();
         var medium = _MakeMediumMessage();
         medium.Origin.Headers[RecordingHeaders.ResetGeneration] = store.Generation.ToString(
             CultureInfo.InvariantCulture
         );
-        var context = _MakeConsumerContext(medium);
-        var inner = new FakePipeline(
-            new ConsumerExecutedResult(null, null, "msg-1", null, null),
-            onExecute: store.Clear
-        );
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
+        var (_, inner, pipeline) = _CreatePipeline(onExecute: store.Clear, store: store);
 
-        // when
-        await pipeline.ExecuteAsync(context, new SimplePayload { Value = "ok" }, AbortToken);
+        await pipeline.ExecuteAsync(_MakeConsumerContext(medium), new SimplePayload { Value = "ok" }, AbortToken);
 
-        // then
         inner.CallCount.Should().Be(1);
         store.Consumed.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task recording_consume_middleware_pipeline_records_faulted_and_rethrows_on_handler_failure()
+    public async Task recording_consume_middleware_pipeline_records_faulted_with_exception_and_rethrows_on_failure()
     {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage();
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
         var ex = new InvalidOperationException("handler blew up");
-        var inner = new FakePipeline(ex);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
+        var (store, _, pipeline) = _CreatePipeline(failure: ex);
+        var context = _MakeConsumerContext(_MakeMediumMessage());
 
-        // when
-        var act = async () => await pipeline.ExecuteAsync(context, payload, AbortToken);
+        var act = async () => _ = await pipeline.ExecuteAsync(context, new SimplePayload(), AbortToken);
 
-        // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler blew up");
-        store.Faulted.Should().ContainSingle();
+        store.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(ex);
         store.Consumed.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_faulted_entry_carries_exception()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage();
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var ex = new InvalidOperationException("boom");
-        var inner = new FakePipeline(ex);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        try
-        {
-            await pipeline.ExecuteAsync(context, payload, AbortToken);
-        }
-#pragma warning disable ERP022 // Unobserved exception in generic exception handler
-        catch
-        {
-            /* expected */
-        }
-#pragma warning restore ERP022
-
-        // then
-        store.Faulted.Single().Exception.Should().BeSameAs(ex);
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_extracts_message_id_and_topic_from_context()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage(id: "ctx-id-7", name: "ctx-messageName");
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "ctx-id-7", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        var recorded = store.Consumed.Single();
-        recorded.MessageId.Should().Be("ctx-id-7");
-        recorded.MessageName.Should().Be("ctx-messageName");
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_extracts_correlation_id_from_context()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage(correlationId: "corr-abc");
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        store.Consumed.Single().CorrelationId.Should().Be("corr-abc");
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_sets_correct_message_type()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage();
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        store.Consumed.Single().MessageType.Should().Be<SimplePayload>();
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_records_the_declared_message_type_over_the_runtime_type()
-    {
-        // given: the consumer declares a base type and the delivered instance is a subtype of it
-        var store = new MessageObservationStore();
-        var context = _MakeConsumerContext(_MakeMediumMessage(), typeof(SimplePayload));
-        var payload = new DerivedPayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        store.Consumed.Single().MessageType.Should().Be<SimplePayload>();
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_records_the_runtime_type_when_the_descriptor_declares_none()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var context = _MakeConsumerContext(_MakeMediumMessage(), messageType: null);
-        var payload = new DerivedPayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        store.Consumed.Single().MessageType.Should().Be<DerivedPayload>();
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_forwards_to_inner_pipeline()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage();
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        inner.CallCount.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task recording_consume_middleware_pipeline_sets_null_correlation_id_when_absent()
-    {
-        // given
-        var store = new MessageObservationStore();
-        var medium = _MakeMediumMessage(); // no correlationId
-        var context = _MakeConsumerContext(medium);
-        var payload = new SimplePayload();
-        var inner = new FakePipeline(new ConsumerExecutedResult(null, null, "msg-1", null, null));
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-
-        // when
-        await pipeline.ExecuteAsync(context, payload, AbortToken);
-
-        // then
-        store.Consumed.Single().CorrelationId.Should().BeNull();
     }
 
     [Fact]
@@ -580,11 +269,9 @@ public sealed class RecordingInfrastructureTests : TestBase
         await using var root = services.BuildServiceProvider();
         await using var scope = root.CreateAsyncScope();
         var scopeInstance = scope.ServiceProvider.GetRequiredService<SimplePayload>();
-        var store = new MessageObservationStore();
         var medium = _MakeMediumMessage(id: "scope-message", name: "scope.message", correlationId: "root-id");
         medium.Lane = MessageLane.Queue;
         medium.Origin.Headers[Headers.CausationId] = "parent-id";
-        var context = _MakeConsumerContext(medium);
         var payload = new SimplePayload { Value = "scoped" };
         var expected = new ConsumerExecutedResult(
             payload,
@@ -594,10 +281,14 @@ public sealed class RecordingInfrastructureTests : TestBase
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["custom-response"] = "value" },
             "next.response"
         );
-        var inner = new FakePipeline(expected);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
+        var (store, inner, pipeline) = _CreatePipeline(result: expected);
 
-        var result = await pipeline.ExecuteInScopeAsync(context, payload, scope.ServiceProvider, AbortToken);
+        var result = await pipeline.ExecuteInScopeAsync(
+            _MakeConsumerContext(medium),
+            payload,
+            scope.ServiceProvider,
+            AbortToken
+        );
 
         result.Should().BeSameAs(expected);
         inner.ScopedCallCount.Should().Be(1);
@@ -617,138 +308,157 @@ public sealed class RecordingInfrastructureTests : TestBase
         store.Published.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task recording_scoped_pipeline_records_and_rethrows_the_original_failure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task recording_scoped_pipeline_rethrows_and_records_fault_unless_cancelled(bool isCancellation)
     {
         await using var root = new ServiceCollection().BuildServiceProvider();
         await using var scope = root.CreateAsyncScope();
-        var store = new MessageObservationStore();
+        Exception exception = isCancellation
+            ? new OperationCanceledException(AbortToken)
+            : new InvalidOperationException("scoped handler failed");
+        var (store, inner, pipeline) = _CreatePipeline(failure: exception);
         var context = _MakeConsumerContext(_MakeMediumMessage());
-        var exception = new InvalidOperationException("scoped handler failed");
-        var inner = new FakePipeline(exception);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-        var payload = new SimplePayload();
 
-        var act = async () => await pipeline.ExecuteInScopeAsync(context, payload, scope.ServiceProvider, AbortToken);
+        var act = async () =>
+            _ = await pipeline.ExecuteInScopeAsync(context, new SimplePayload(), scope.ServiceProvider, AbortToken);
 
-        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(exception);
-        store.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(exception);
-        store.Consumed.Should().BeEmpty();
-        inner.Provider.Should().BeSameAs(scope.ServiceProvider);
-        inner.CallCount.Should().Be(0);
-        scope.ServiceProvider.GetRequiredService<IServiceProvider>().Should().BeSameAs(scope.ServiceProvider);
-    }
-
-    [Fact]
-    public async Task recording_scoped_pipeline_propagates_cancellation_without_recording_fault()
-    {
-        await using var root = new ServiceCollection().BuildServiceProvider();
-        await using var scope = root.CreateAsyncScope();
-        var store = new MessageObservationStore();
-        var context = _MakeConsumerContext(_MakeMediumMessage());
-        var exception = new OperationCanceledException(AbortToken);
-        var inner = new FakePipeline(exception);
-        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, store);
-        var payload = new SimplePayload();
-
-        var act = async () => await pipeline.ExecuteInScopeAsync(context, payload, scope.ServiceProvider, AbortToken);
-
-        (await act.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(exception);
-        store.Faulted.Should().BeEmpty();
-        store.Consumed.Should().BeEmpty();
-        inner.Provider.Should().BeSameAs(scope.ServiceProvider);
-        inner.CallCount.Should().Be(0);
-        scope.ServiceProvider.GetRequiredService<IServiceProvider>().Should().BeSameAs(scope.ServiceProvider);
-    }
-
-    // ─── fakes ───────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Stub <see cref="IMessageSerializer"/> that either returns a fixed <see cref="Message"/> or throws a fixed exception
-    /// from <see cref="DeserializeAsync"/>.
-    /// </summary>
-    private sealed class FakeSerializer : IMessageSerializer
-    {
-        private readonly Message? _result;
-        private readonly Exception? _exception;
-
-        public FakeSerializer(Message result) => _result = result;
-
-        public FakeSerializer(Exception exception) => _exception = exception;
-
-        public ValueTask<Message> DeserializeAsync(
-            TransportMessage transportMessage,
-            Type? valueType,
-            CancellationToken cancellationToken = default
-        )
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(exception);
+        if (isCancellation)
         {
-            if (_exception != null)
+            store.Faulted.Should().BeEmpty();
+        }
+        else
+        {
+            store.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(exception);
+        }
+
+        store.Consumed.Should().BeEmpty();
+        inner.Provider.Should().BeSameAs(scope.ServiceProvider);
+        inner.CallCount.Should().Be(0);
+        scope.ServiceProvider.GetRequiredService<IServiceProvider>().Should().BeSameAs(scope.ServiceProvider);
+    }
+
+    // ─── helpers ─────────────────────────────────────────────────────────────
+
+    private (MessageObservationStore Store, IBusTransport Inner, RecordingBusTransport Transport) _CreateTransport(
+        OperateResult? result = null,
+        IMessageSerializer? serializer = null,
+        MessageObservationStore? store = null
+    )
+    {
+        var s = store ?? new MessageObservationStore();
+        var inner = Substitute.For<IBusTransport>();
+        inner.SendAsync(default, AbortToken).ReturnsForAnyArgs(result ?? OperateResult.Success);
+        var transport = new RecordingBusTransport(inner, s, serializer ?? Substitute.For<IMessageSerializer>());
+        _disposables.Add(transport);
+        return (s, inner, transport);
+    }
+
+    private static IMessageSerializer _Serializer(Message? result = null, Exception? failure = null)
+    {
+        var serializer = Substitute.For<IMessageSerializer>();
+        serializer
+            .DeserializeAsync(default, default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                failure is not null ? ValueTask.FromException<Message>(failure) : ValueTask.FromResult(result!)
+            );
+        return serializer;
+    }
+
+    private static TransportMessage _TransportMessage(
+        string id = "msg-1",
+        string name = "test-messageName",
+        string? correlationId = null,
+        string? typeName = null,
+        ReadOnlyMemory<byte> body = default
+    ) => new(_BaseHeaders(id, name, correlationId, typeName), body);
+
+    private static (
+        MessageObservationStore Store,
+        FakePipeline Inner,
+        RecordingConsumeMiddlewarePipeline Pipeline
+    ) _CreatePipeline(
+        Exception? failure = null,
+        Action? onExecute = null,
+        ConsumerExecutedResult? result = null,
+        MessageObservationStore? store = null,
+        bool awaitPublishedRecord = false,
+        TimeSpan? publishedRecordTimeout = null
+    )
+    {
+        var s = store ?? new MessageObservationStore();
+        var inner = failure is not null
+            ? new FakePipeline(failure)
+            : new FakePipeline(result ?? new ConsumerExecutedResult(null, null, "msg-1", null, null), onExecute);
+        var pipeline = new RecordingConsumeMiddlewarePipeline(inner, s, awaitPublishedRecord, publishedRecordTimeout);
+        return (s, inner, pipeline);
+    }
+
+    private static IDictionary<string, string?> _BaseHeaders(
+        string id = "msg-1",
+        string name = "test-messageName",
+        string? correlationId = null,
+        string? typeName = null
+    )
+    {
+        var h = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = id,
+            [Headers.MessageName] = name,
+        };
+
+        if (correlationId is not null)
+        {
+            h[Headers.CorrelationId] = correlationId;
+        }
+
+        if (typeName is not null)
+        {
+            h[Headers.Type] = typeName;
+        }
+
+        return h;
+    }
+
+    private static MediumMessage _MakeMediumMessage(
+        string id = "msg-1",
+        string name = "test-messageName",
+        string? correlationId = null
+    ) =>
+        new()
+        {
+            StorageId = Guid.NewGuid(),
+            Content = "{}",
+            Lane = MessageLane.Bus,
+            Added = DateTimeOffset.UtcNow,
+            Origin = new Message(_BaseHeaders(id, name, correlationId), value: null),
+        };
+
+    private static ConsumerContext _MakeConsumerContext(MediumMessage medium) =>
+        _MakeConsumerContext(medium, typeof(SimplePayload));
+
+    private static ConsumerContext _MakeConsumerContext(MediumMessage medium, Type? messageType) =>
+        new(
+            new ConsumerExecutorDescriptor
             {
-                return ValueTask.FromException<Message>(_exception);
-            }
+                Lane = MessageLane.Bus,
+                ConsumerType = typeof(RecordingInfrastructureTests),
+                MessageName = medium.Origin.Headers[Headers.MessageName]!,
+                SubscriptionName = "test-group",
+                MessageType = messageType,
+            },
+            medium
+        );
 
-            return new ValueTask<Message>(_result!);
-        }
+    // ─── fakes & fixtures ────────────────────────────────────────────────────
 
-        // Remaining members are not used by RecordingBusTransport
-        public string Serialize(Message message)
-        {
-            throw new NotSupportedException();
-        }
-
-        public ValueTask<TransportMessage> SerializeToTransportMessageAsync(
-            Message message,
-            CancellationToken cancellationToken = default
-        )
-        {
-            throw new NotSupportedException();
-        }
-
-        public Message Deserialize(string json)
-        {
-            throw new NotSupportedException();
-        }
-
-        public object Deserialize(object value, Type valueType)
-        {
-            throw new NotSupportedException();
-        }
-
-        public bool IsJsonType(object jsonObject)
-        {
-            throw new NotSupportedException();
-        }
-    }
-
-    /// <summary>Stub <see cref="IBusTransport"/> that always returns a fixed <see cref="OperateResult"/>.</summary>
-    private sealed class FakeBusTransport(OperateResult result) : IBusTransport
-    {
-        public int CallCount { get; private set; }
-
-        public BrokerAddress BrokerAddress => new();
-
-        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default)
-        {
-            CallCount++;
-            return Task.FromResult(result);
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    /// <summary>
-    /// Stub <see cref="IConsumeMiddlewarePipeline"/> that either returns a fixed result or throws a fixed exception.
-    /// </summary>
     private sealed class FakePipeline : IConsumeMiddlewarePipeline
     {
         private readonly ConsumerExecutedResult? _result;
         private readonly Exception? _exception;
         private readonly Action? _onExecute;
-
-        public int CallCount { get; private set; }
 
         public FakePipeline(ConsumerExecutedResult result, Action? onExecute = null)
         {
@@ -756,11 +466,15 @@ public sealed class RecordingInfrastructureTests : TestBase
             _onExecute = onExecute;
         }
 
-        public int ScopedCallCount { get; private set; }
-        public IServiceProvider? Provider { get; private set; }
-        public CancellationToken CancellationToken { get; private set; }
-
         public FakePipeline(Exception exception) => _exception = exception;
+
+        public int CallCount { get; private set; }
+
+        public int ScopedCallCount { get; private set; }
+
+        public IServiceProvider? Provider { get; private set; }
+
+        public CancellationToken CancellationToken { get; private set; }
 
         public Task<ConsumerExecutedResult> ExecuteAsync(
             ConsumerContext context,
@@ -786,18 +500,9 @@ public sealed class RecordingInfrastructureTests : TestBase
             return _Execute();
         }
 
-        private Task<ConsumerExecutedResult> _Execute()
-        {
-            if (_exception != null)
-            {
-                throw _exception;
-            }
-
-            return Task.FromResult(_result!);
-        }
+        private Task<ConsumerExecutedResult> _Execute() =>
+            _exception is not null ? throw _exception : Task.FromResult(_result!);
     }
-
-    // ─── fixtures ────────────────────────────────────────────────────────────
 
     private class SimplePayload
     {

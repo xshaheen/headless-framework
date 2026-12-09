@@ -109,34 +109,6 @@ public sealed class S3CompatibleRustFsBlobStorageTests(RustFsFixture fixture) : 
         (await storage.ExistsAsync(location, AbortToken)).Should().BeFalse();
     }
 
-    #endregion
-
-    #region Token paging
-
-    [Fact]
-    public override Task token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted()
-    {
-        return base.token_paging_returns_every_key_once_in_ordinal_order_when_uploads_are_unsorted();
-    }
-
-    #endregion
-
-    #region Bulk operations
-
-    [Fact]
-    public override Task bulk_delete_reports_per_entry_results()
-    {
-        return base.bulk_delete_reports_per_entry_results();
-    }
-
-    [Fact]
-    public override Task bulk_delete_reports_each_blob_by_identity()
-    {
-        return base.bulk_delete_reports_each_blob_by_identity();
-    }
-
-    #endregion
-
     [Fact]
     public async Task presigned_upload_url_enforces_the_signed_content_type()
     {
@@ -168,4 +140,6 @@ public sealed class S3CompatibleRustFsBlobStorageTests(RustFsFixture fixture) : 
         rejected.IsSuccessStatusCode.Should().BeFalse();
         accepted.IsSuccessStatusCode.Should().BeTrue();
     }
+
+    #endregion
 }

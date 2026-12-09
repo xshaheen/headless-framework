@@ -15,6 +15,12 @@ public abstract class TransportRequestReplyConformanceTestsBase : TestBase
     /// <summary>Creates the driver one scenario runs against.</summary>
     protected abstract ValueTask<TransportProviderConformanceDriver> CreateDriverAsync();
 
+    /// <summary>
+    /// Optional timeout override for timeout/late-reply scenarios; <see langword="null"/> uses the harness default
+    /// (3 seconds for real brokers, shorter for in-process drivers).
+    /// </summary>
+    protected virtual TimeSpan? ImpatientTimeout => null;
+
     [Fact]
     public async Task should_return_the_typed_response_of_a_request() =>
         await TransportRequestReplyConformance.AssertRoundTripAsync(await CreateDriverAsync(), AbortToken);
@@ -57,13 +63,18 @@ public abstract class TransportRequestReplyConformanceTestsBase : TestBase
     public async Task should_time_out_a_request_whose_responder_stopped() =>
         await TransportRequestReplyConformance.AssertTimeoutWithoutRunningResponderAsync(
             await CreateDriverAsync(),
+            ImpatientTimeout,
             AbortToken
         );
 
     [Fact]
     [Guarantee("MSG-RR-04")]
     public async Task should_drop_a_reply_that_arrives_after_its_call_timed_out() =>
-        await TransportRequestReplyConformance.AssertLateReplyIsDroppedAsync(await CreateDriverAsync(), AbortToken);
+        await TransportRequestReplyConformance.AssertLateReplyIsDroppedAsync(
+            await CreateDriverAsync(),
+            ImpatientTimeout,
+            AbortToken
+        );
 
     [Fact]
     [Guarantee("MSG-RR-02")]

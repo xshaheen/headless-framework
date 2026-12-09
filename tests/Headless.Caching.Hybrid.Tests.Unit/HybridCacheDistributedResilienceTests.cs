@@ -1,41 +1,37 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
-using Headless.Testing.Tests;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
-public sealed class HybridCacheDistributedResilienceTests : TestBase
+public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
 {
-    private readonly FakeTimeProvider _timeProvider = new();
+    private static CacheEntryOptions _FailSafeOptions() => CreateFailSafeOptions(duration: TimeSpan.FromMinutes(1));
 
     [Fact]
     public async Task should_apply_l2_soft_timeout_and_serve_l1_stale_without_running_factory()
     {
         // given
-        var timeProvider = TimeProvider.System;
-        var softTimeout = TimeSpan.FromMilliseconds(50);
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider)
-        {
-            ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, l1, l2, _) = CreateGatedCache(
             new HybridCacheOptions
             {
-                DistributedCacheSoftTimeout = softTimeout,
+                DistributedCacheSoftTimeout = TimeSpan.FromMilliseconds(50),
                 DistributedCacheHardTimeout = TimeSpan.FromSeconds(5),
             },
-            timeProvider
+            timeProvider: TimeProvider.System
         );
-        await using var _ = cache;
+        l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var key = Faker.Random.AlphaNumeric(10);
         var staleValue = Faker.Random.Int(1, 100);
-        await _PlantStaleEntryAsync(l1, key, staleValue, timeProvider);
+        await PlantEntryAsync(
+            l1,
+            key,
+            staleValue,
+            TimeSpan.FromMinutes(-1),
+            TimeSpan.FromHours(1),
+            TimeProvider.System
+        );
 
         var factoryCalls = 0;
         var task = cache
@@ -52,8 +48,8 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
             .AsTask();
 
         // when
-        await l2.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        var result = await task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await l2.ReadStarted.Task.Bounded();
+        var result = await task.Bounded();
 
         // then
         result.HasValue.Should().BeTrue();
@@ -67,25 +63,18 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
     public async Task should_apply_l2_hard_timeout_when_no_l1_fallback_exists()
     {
         // given
-        var timeProvider = new TimerSignalingTimeProvider(_timeProvider);
+        var timeProvider = new TimerSignalingTimeProvider(FakeTime);
         var softTimeout = TimeSpan.FromMilliseconds(50);
         var hardTimeout = TimeSpan.FromSeconds(3);
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider)
-        {
-            ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, _, l2, _) = CreateGatedCache(
             new HybridCacheOptions
             {
                 DistributedCacheSoftTimeout = softTimeout,
                 DistributedCacheHardTimeout = hardTimeout,
             },
-            timeProvider
+            timeProvider: timeProvider
         );
-        await using var _ = cache;
+        l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var key = Faker.Random.AlphaNumeric(10);
         var factoryCalls = 0;
@@ -105,15 +94,14 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
 
         await l2.ReadStarted.Task.Bounded();
 
-        // when — no L1 reserve exists, so the soft timeout must not be selected for the factory-store read: the read
-        // waits on a timer of the hard timeout, and moving the clock past the soft timeout leaves it pending
+        // when — no L1 reserve exists, so the read waits for the hard timeout
         await hardTimerArmed.Bounded();
-        _timeProvider.Advance(softTimeout + TimeSpan.FromMilliseconds(25));
+        FakeTime.Advance(softTimeout + TimeSpan.FromMilliseconds(25));
 
         // then
         task.IsCompleted.Should().BeFalse("without a local fallback the L2 read should wait for the hard timeout");
 
-        _timeProvider.Advance(hardTimeout);
+        FakeTime.Advance(hardTimeout);
         var act = async () => await task.Bounded();
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("origin unavailable");
         factoryCalls.Should().Be(1);
@@ -125,30 +113,21 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
     public async Task should_return_miss_from_plain_get_when_l2_soft_timeout_elapses()
     {
         // given
-        var timeProvider = TimeProvider.System;
-        var softTimeout = TimeSpan.FromMilliseconds(50);
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider)
-        {
-            ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, _, l2, _) = CreateGatedCache(
             new HybridCacheOptions
             {
-                DistributedCacheSoftTimeout = softTimeout,
+                DistributedCacheSoftTimeout = TimeSpan.FromMilliseconds(50),
                 DistributedCacheHardTimeout = TimeSpan.FromSeconds(5),
             },
-            timeProvider
+            timeProvider: TimeProvider.System
         );
-        await using var _ = cache;
+        l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var task = cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken).AsTask();
 
         // when
-        await l2.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-        var result = await task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await l2.ReadStarted.Task.Bounded();
+        var result = await task.Bounded();
 
         // then
         result.HasValue.Should().BeFalse();
@@ -160,36 +139,24 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
     {
         // given
         var circuitDuration = TimeSpan.FromSeconds(5);
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new TogglableRemoteCache(_timeProvider);
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, l1, l2, _) = CreateTogglableCache(
             new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = circuitDuration }
         );
-        await using var _ = cache;
-
         var key = Faker.Random.AlphaNumeric(10);
         await l2.UpsertAsync(key, 42, TimeSpan.FromMinutes(5), AbortToken);
 
-        // when — the first L2 read fails and opens the circuit
+        // when — first L2 read fails and opens the circuit
         l2.FailReads = true;
-        var failedRead = await cache.GetAsync<int>(key, AbortToken);
-
-        // then
-        failedRead.HasValue.Should().BeFalse();
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
         l2.ReadAttempts.Should().Be(1);
 
-        // when — L2 recovers but the circuit is still open
+        // when — L2 recovers but circuit is still open
         l2.FailReads = false;
-        var skippedRead = await cache.GetAsync<int>(key, AbortToken);
-
-        // then — no second L2 call is made while the circuit is open
-        skippedRead.HasValue.Should().BeFalse();
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
         l2.ReadAttempts.Should().Be(1);
 
-        // when — the breaker duration elapses
-        _timeProvider.Advance(circuitDuration + TimeSpan.FromTicks(1));
+        // when — breaker duration elapses
+        FakeTime.Advance(circuitDuration + TimeSpan.FromTicks(1));
         var recoveredRead = await cache.GetAsync<int>(key, AbortToken);
 
         // then — Hybrid probes L2 again and promotes the recovered value
@@ -201,16 +168,10 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
     [Fact]
     public async Task should_keep_l1_tag_invalidation_and_trip_circuit_when_l2_marker_bump_fails()
     {
-        // given — an entry tagged and present in both tiers
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new TogglableRemoteCache(_timeProvider);
-        var cache = _CreateCache(
-            l1,
-            l2,
+        // given — tagged entry in both tiers
+        var (cache, l1, l2, _) = CreateTogglableCache(
             new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(5) }
         );
-        await using var _ = cache;
-
         var key = Faker.Random.AlphaNumeric(10);
         var tag = Faker.Random.AlphaNumeric(8);
         await cache.UpsertEntryAsync(
@@ -220,84 +181,53 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
             AbortToken
         );
 
-        // when — the L2 marker bump throws (advance so the marker postdates the write)
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        // when — L2 marker bump throws
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
         l2.FailMarkerBumps = true;
         var act = async () => await cache.RemoveByTagAsync(tag, AbortToken);
 
-        // then — the call is best-effort (does not throw), and the L1 marker was bumped first so this node's own
-        // read already misses even though the L2 bump failed (the #1 L1-first guarantee)
+        // then — best-effort call does not throw, L1 already invalidated, and circuit opened
         await act.Should().NotThrowAsync();
         (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
-
-        // and the failed L2 bump tripped the distributed-cache circuit: a subsequent L2 read is skipped
         l2.FailMarkerBumps = false;
-        var other = Faker.Random.AlphaNumeric(10);
-        await l2.UpsertAsync(other, 7, TimeSpan.FromMinutes(5), AbortToken);
-        (await cache.GetAsync<int>(other, AbortToken))
-            .HasValue.Should()
-            .BeFalse("the circuit opened when the L2 marker bump failed, so L2 reads are skipped until it closes");
-        l2.ReadAttempts.Should().Be(0);
+        await _AssertCircuitSkipsNextL2ReadAsync(cache, l2);
     }
 
-    [Fact]
-    public async Task should_rethrow_l2_read_exception_on_direct_get_when_enabled()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_handle_l2_read_exception_on_direct_get_according_to_rethrow_policy(bool rethrow)
     {
         // given
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider) { ReadFault = new InvalidOperationException("l2 read down") };
-        var cache = _CreateCache(
-            l1,
-            l2,
-            new HybridCacheOptions { ReThrowDistributedCacheExceptions = true },
-            timeProvider
+        var (cache, _, l2, _) = CreateGatedCache(
+            new HybridCacheOptions { ReThrowDistributedCacheExceptions = rethrow },
+            timeProvider: TimeProvider.System
         );
-        await using var _ = cache;
+        l2.ReadFault = new InvalidOperationException("l2 read down");
 
-        // when
-        var act = async () => await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("l2 read down");
-    }
-
-    [Fact]
-    public async Task should_swallow_l2_read_exception_on_direct_get_by_default()
-    {
-        // given
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider) { ReadFault = new InvalidOperationException("l2 read down") };
-        var cache = _CreateCache(l1, l2, new HybridCacheOptions(), timeProvider);
-        await using var _ = cache;
-
-        // when — default policy degrades an L2 read fault to a miss
-        var result = await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
-
-        // then
-        result.HasValue.Should().BeFalse();
+        // when / then
+        if (rethrow)
+        {
+            var act = async () => await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("l2 read down");
+        }
+        else
+        {
+            (await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken)).HasValue.Should().BeFalse();
+        }
     }
 
     [Fact]
     public async Task should_rethrow_l2_write_exception_on_factory_write_when_enabled()
     {
         // given
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider)
-        {
-            WriteFault = new InvalidOperationException("l2 write down"),
-        };
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, _, l2, _) = CreateGatedCache(
             new HybridCacheOptions { ReThrowDistributedCacheExceptions = true },
-            timeProvider
+            timeProvider: TimeProvider.System
         );
-        await using var _ = cache;
+        l2.WriteFault = new InvalidOperationException("l2 write down");
 
-        // when — the factory produces a value but the L2 store-write faults
+        // when
         var act = async () =>
             await cache.GetOrAddAsync(
                 Faker.Random.AlphaNumeric(10),
@@ -310,222 +240,117 @@ public sealed class HybridCacheDistributedResilienceTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("l2 write down");
     }
 
-    [Fact]
-    public async Task should_rethrow_backplane_exception_on_write_when_enabled()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_handle_backplane_exception_on_write_according_to_rethrow_policy(bool rethrow)
     {
         // given
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider);
-        var cache = new HybridCache(
-            l1,
-            l2,
-            _FaultingPublisher("backplane down"),
-            new HybridCacheOptions { ReThrowBackplaneExceptions = true },
-            timeProvider: timeProvider
+        var (cache, _, _, _) = CreateGatedCache(
+            new HybridCacheOptions { ReThrowBackplaneExceptions = rethrow },
+            backplane: CreateFaultingBackplane("backplane down"),
+            timeProvider: TimeProvider.System
         );
-        await using var _ = cache;
 
         // when
         var act = async () =>
             await cache.UpsertAsync(Faker.Random.AlphaNumeric(10), 7, TimeSpan.FromMinutes(5), AbortToken);
 
         // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("backplane down");
-    }
-
-    [Fact]
-    public async Task should_swallow_backplane_exception_on_write_by_default()
-    {
-        // given
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new GatedRemoteCache(timeProvider);
-        var cache = new HybridCache(
-            l1,
-            l2,
-            _FaultingPublisher("backplane down"),
-            new HybridCacheOptions(),
-            timeProvider: timeProvider
-        );
-        await using var _ = cache;
-
-        // when — default policy keeps a publish failure non-fatal (eventual consistency)
-        var act = async () =>
-            await cache.UpsertAsync(Faker.Random.AlphaNumeric(10), 7, TimeSpan.FromMinutes(5), AbortToken);
-
-        // then
-        await act.Should().NotThrowAsync();
+        if (rethrow)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("backplane down");
+        }
+        else
+        {
+            await act.Should().NotThrowAsync();
+        }
     }
 
     [Fact]
     public async Task should_rearm_l1_and_open_circuit_when_l2_refresh_throws()
     {
-        // given — a sliding entry in both tiers; L1's local ceiling is wide enough to re-arm within
-        var localExpiration = TimeSpan.FromSeconds(1);
-        var duration = TimeSpan.FromSeconds(2);
+        // given — sliding entry in both tiers; L1 ceiling is wide enough to re-arm within
         var slidingExpiration = TimeSpan.FromMilliseconds(400);
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new TogglableRemoteCache(_timeProvider);
-        var cache = _CreateCache(
-            l1,
-            l2,
+        var (cache, l1, l2, _) = CreateTogglableCache(
             new HybridCacheOptions
             {
-                DefaultLocalExpiration = localExpiration,
+                DefaultLocalExpiration = TimeSpan.FromSeconds(1),
                 DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(5),
             }
         );
-        await using var _ = cache;
-
         var key = Faker.Random.AlphaNumeric(10);
         await cache.UpsertEntryAsync(
             key,
             Faker.Random.Int(),
-            new CacheEntryOptions { Duration = duration, SlidingExpiration = slidingExpiration },
+            new CacheEntryOptions { Duration = TimeSpan.FromSeconds(2), SlidingExpiration = slidingExpiration },
             AbortToken
         );
 
-        // advance past the re-arm tolerance (40ms for a 400ms window) so the re-arm fires, then capture the re-arm instant
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(300));
-        var rearmedAt = _timeProvider.GetUtcNow().UtcDateTime;
+        FakeTime.Advance(TimeSpan.FromMilliseconds(300));
+        var rearmedAt = FakeTime.GetUtcNow().UtcDateTime;
 
-        // when — the L2 sliding re-arm throws
+        // when — L2 sliding re-arm throws
         l2.FailRefresh = true;
         var act = async () => await cache.RefreshAsync(key, AbortToken);
 
-        // then — the refresh is best-effort (does not throw) and L1 was still re-armed despite the L2 failure
+        // then — best-effort refresh does not throw, L1 re-arms, and the circuit trips
         await act.Should().NotThrowAsync();
-
         var l1Entry = await ((IFactoryCacheStore)l1).TryGetEntryAsync<int>(key, cancellationToken: AbortToken);
         l1Entry.Found.Should().BeTrue();
         l1Entry
             .LogicalExpiresAt.Should()
             .Be(rearmedAt.Add(slidingExpiration), "L1 must re-arm even when the L2 refresh fails");
 
-        // and the failed L2 refresh tripped the distributed-cache circuit: a subsequent L2 read is skipped
         l2.FailRefresh = false;
+        await _AssertCircuitSkipsNextL2ReadAsync(cache, l2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_degrade_prefix_and_count_reads_to_empty_when_l2_unavailable(bool viaOpenCircuit)
+    {
+        // given — either a down L2 whose prefix/count reads throw (circuit disabled) or a healthy L2 behind an open circuit
+        var prefix = Faker.Random.AlphaNumeric(6);
+        HybridCache cache;
+
+        if (viaOpenCircuit)
+        {
+            var (togglableCache, _, l2, _) = CreateTogglableCache(
+                new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) }
+            );
+            await l2.UpsertAsync(prefix + "-a", 1, TimeSpan.FromMinutes(5), AbortToken);
+            await l2.UpsertAsync(prefix + "-b", 2, TimeSpan.FromMinutes(5), AbortToken);
+            (await l2.GetCountAsync(prefix, AbortToken)).Should().Be(2);
+
+            l2.FailReads = true;
+            await togglableCache.GetAsync<int>(prefix + "-a", AbortToken);
+            l2.FailReads = false;
+            cache = togglableCache;
+        }
+        else
+        {
+            (cache, _) = CreateThrowingReadCache(timeProvider: TimeProvider.System);
+        }
+
+        // when / then — each rerouted read degrades to its empty shape without throwing
+        (await cache.GetByPrefixAsync<int>(prefix, AbortToken))
+            .Should()
+            .BeEmpty();
+        (await cache.GetAllKeysByPrefixAsync(prefix, AbortToken)).Should().BeEmpty();
+        (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
+    }
+
+    private async ValueTask _AssertCircuitSkipsNextL2ReadAsync(HybridCache cache, TogglableRemoteCache l2)
+    {
         var other = Faker.Random.AlphaNumeric(10);
         await l2.UpsertAsync(other, 7, TimeSpan.FromMinutes(5), AbortToken);
-        var attemptsBeforeSkippedRead = l2.ReadAttempts;
+        var attemptsBefore = l2.ReadAttempts;
 
         var skipped = await cache.GetAsync<int>(other, AbortToken);
 
-        skipped.HasValue.Should().BeFalse("the circuit opened on the L2 refresh failure, so L2 reads are skipped");
-        l2.ReadAttempts.Should().Be(attemptsBeforeSkippedRead, "an open circuit must not issue the L2 read");
-    }
-
-    [Fact]
-    public async Task should_degrade_prefix_and_count_reads_to_empty_when_l2_read_faults()
-    {
-        // given — an L2 whose prefix/count reads throw (a down store); default policy swallows the fault. The circuit
-        // is disabled (duration 0), so each of the three reads genuinely exercises the fault -> degrade path.
-        var timeProvider = TimeProvider.System;
-        using var l1 = new InMemoryCache(timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new ThrowingReadRemoteCache(timeProvider);
-        var cache = _CreateCache(l1, l2, new HybridCacheOptions(), timeProvider);
-        await using var _ = cache;
-
-        var prefix = Faker.Random.AlphaNumeric(6);
-
-        // when / then — each rerouted read degrades to its empty shape instead of surfacing the L2 fault. Before the
-        // fix these calls hit l2Cache directly and threw during an L2 outage.
-        (await cache.GetByPrefixAsync<int>(prefix, AbortToken))
-            .Should()
-            .BeEmpty();
-        (await cache.GetAllKeysByPrefixAsync(prefix, AbortToken)).Should().BeEmpty();
-        (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task should_degrade_prefix_and_count_reads_to_empty_when_distributed_circuit_is_open()
-    {
-        // given — a healthy L2 that genuinely holds matching entries, but the distributed circuit is tripped by a
-        // prior read fault, so the rerouted prefix/count reads must skip L2 and degrade instead of throwing.
-        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions { CloneValues = true });
-        using var l2 = new TogglableRemoteCache(_timeProvider);
-        var cache = _CreateCache(
-            l1,
-            l2,
-            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) }
-        );
-        await using var _ = cache;
-
-        var prefix = Faker.Random.AlphaNumeric(6);
-        await l2.UpsertAsync(prefix + "-a", 1, TimeSpan.FromMinutes(5), AbortToken);
-        await l2.UpsertAsync(prefix + "-b", 2, TimeSpan.FromMinutes(5), AbortToken);
-        // Premise: L2 really does hold matching entries, so an empty hybrid result can only come from the open circuit.
-        (await l2.GetCountAsync(prefix, AbortToken))
-            .Should()
-            .Be(2);
-
-        // trip the circuit via a failing L2 read
-        l2.FailReads = true;
-        await cache.GetAsync<int>(prefix + "-a", AbortToken);
-        l2.FailReads = false;
-
-        // when / then — while the circuit is open the three rerouted reads return their empty shape without touching L2
-        (await cache.GetByPrefixAsync<int>(prefix, AbortToken))
-            .Should()
-            .BeEmpty();
-        (await cache.GetAllKeysByPrefixAsync(prefix, AbortToken)).Should().BeEmpty();
-        (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
-    }
-
-    private static IHybridCacheBackplane _FaultingPublisher(string message)
-    {
-        var publisher = Substitute.For<IHybridCacheBackplane>();
-        publisher
-            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
-            .Returns(_ => ValueTask.FromException(new InvalidOperationException(message)));
-
-        return publisher;
-    }
-
-    private HybridCache _CreateCache(
-        IInMemoryCache l1,
-        IRemoteCache l2,
-        HybridCacheOptions options,
-        TimeProvider? timeProvider = null
-    )
-    {
-        var publisher = Substitute.For<IHybridCacheBackplane>();
-        publisher
-            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.CompletedTask);
-
-        return new HybridCache(l1, l2, publisher, options, timeProvider: timeProvider ?? _timeProvider);
-    }
-
-    private async ValueTask _PlantStaleEntryAsync<T>(
-        IInMemoryCache cache,
-        string key,
-        T value,
-        TimeProvider timeProvider
-    )
-    {
-        var now = timeProvider.GetUtcNow().UtcDateTime;
-        await ((IFactoryCacheStore)cache).SetEntryAsync(
-            key,
-            new CacheStoreEntryWrite<T>
-            {
-                Value = value,
-                IsNull = false,
-                LogicalExpiresAt = now.AddMinutes(-1),
-                PhysicalExpiresAt = now.AddHours(1),
-            },
-            AbortToken
-        );
-    }
-
-    private static CacheEntryOptions _FailSafeOptions()
-    {
-        return new()
-        {
-            Duration = TimeSpan.FromMinutes(1),
-            IsFailSafeEnabled = true,
-            FailSafeMaxDuration = TimeSpan.FromHours(1),
-            FailSafeThrottleDuration = TimeSpan.FromSeconds(30),
-        };
+        skipped.HasValue.Should().BeFalse("an open circuit skips L2 reads until it closes");
+        l2.ReadAttempts.Should().Be(attemptsBefore, "an open circuit must not issue the L2 read");
     }
 }

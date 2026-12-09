@@ -14,8 +14,8 @@ public sealed class ConnekioSetupTests
     public void action_overload_configures_options()
     {
         var services = new ServiceCollection();
-        services.AddHeadlessSms(setup =>
-            setup.UseConnekio(options =>
+        services.AddHeadlessSms(static setup =>
+            setup.UseConnekio(static options =>
             {
                 options.Sender = "SENDER";
                 options.AccountId = "account";
@@ -23,11 +23,9 @@ public sealed class ConnekioSetupTests
                 options.Password = "password";
             })
         );
-
         using var provider = services.BuildServiceProvider();
 
         var options = provider.GetRequiredService<IOptionsMonitor<ConnekioSmsOptions>>().CurrentValue;
-
         options.Sender.Should().Be("SENDER");
         options.AccountId.Should().Be("account");
         options.UserName.Should().Be("user");
@@ -37,32 +35,24 @@ public sealed class ConnekioSetupTests
     [Fact]
     public void should_register_bulk_sender_through_setup()
     {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["SingleSmsEndpoint"] = "https://example.test/sms/single",
+                    ["BatchSmsEndpoint"] = "https://example.test/sms/batch",
+                    ["Sender"] = "SENDER",
+                    ["AccountId"] = "account",
+                    ["UserName"] = "user",
+                    ["Password"] = "password",
+                }
+            )
+            .Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessSms(setup =>
-            setup.UseConnekio(
-                _Config(
-                    ("SingleSmsEndpoint", "https://example.test/sms/single"),
-                    ("BatchSmsEndpoint", "https://example.test/sms/batch"),
-                    ("Sender", "SENDER"),
-                    ("AccountId", "account"),
-                    ("UserName", "user"),
-                    ("Password", "password")
-                )
-            )
-        );
-
+        services.AddHeadlessSms(setup => setup.UseConnekio(config));
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IBulkSmsSender>().Should().BeSameAs(provider.GetRequiredService<ISmsSender>());
-    }
-
-    private static IConfiguration _Config(params (string Key, string Value)[] values)
-    {
-        return new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                values.Select(static item => new KeyValuePair<string, string?>(item.Key, item.Value))
-            )
-            .Build();
     }
 }
