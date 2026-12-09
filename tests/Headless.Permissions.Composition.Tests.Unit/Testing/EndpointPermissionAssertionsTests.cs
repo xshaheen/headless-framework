@@ -1,0 +1,268 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Reflection;
+using Headless.Dashboard;
+using Headless.Permissions;
+using Headless.Permissions.Testing;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Tests.Testing;
+
+public sealed class EndpointPermissionAssertionsTests : TestBase
+{
+    private const string _Permission = "Orders.Edit";
+    private const string _RegisteredPolicy = "Admins";
+
+    [Fact]
+    public async Task should_pass_when_every_minimal_api_endpoint_declares_its_authorization()
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
+            app.MapGet("/health", () => "ok").AllowAnonymous();
+            app.MapGet("/me", () => "me")
+                .RequireAuthorization()
+                .WithMetadata(new ExemptFromPermissionsAttribute("own profile"));
+            app.MapGet("/admin", () => "admin").RequireAuthorization(_RegisteredPolicy);
+            app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
+        });
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_pass_when_every_controller_action_declares_its_authorization()
+    {
+        // given
+        await using var app = await _StartAsync(controllers: [typeof(DeclaredOrdersController)]);
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Theory]
+    [InlineData("none", "no authorization metadata")]
+    [InlineData("bare", "[Authorize] names no policy")]
+    [InlineData("roles", "[Authorize] names no policy")]
+    [InlineData("unknown", "policy 'Orders.Typo' is neither a defined permission nor a registered policy")]
+    public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
+        string shape,
+        string reason
+    )
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
+
+            var reports = app.MapGet("/reports", () => "reports");
+
+            _ = shape switch
+            {
+                "none" => reports,
+                "bare" => reports.RequireAuthorization(),
+                "roles" => reports.WithMetadata(new AuthorizeAttribute { Roles = "ops" }),
+                _ => reports.RequireAuthorization("Orders.Typo"),
+            };
+        });
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        var failure = (await act.Should().ThrowAsync<Exception>()).Which.Message;
+        failure.Should().Contain("1 endpoint(s) declare none").And.Contain($"GET /reports: {reason}");
+        failure.Should().NotContain("/orders/");
+    }
+
+    [Fact]
+    public async Task should_fail_naming_route_and_method_when_controller_action_has_only_bare_authorize()
+    {
+        // given
+        await using var app = await _StartAsync(
+            controllers: [typeof(DeclaredOrdersController), typeof(UndeclaredReportsController)]
+        );
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        var failure = (await act.Should().ThrowAsync<Exception>()).Which.Message;
+        failure
+            .Should()
+            .Contain("2 endpoint(s) declare none")
+            .And.Contain("POST /mvc/reports (")
+            .And.Contain("GET /mvc/reports/summary (")
+            .And.Contain("[Authorize] names no policy");
+        failure.Should().NotContain("/mvc/orders");
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("basic")]
+    [InlineData("api-key")]
+    [InlineData("none")]
+    public async Task should_pass_when_host_maps_the_headless_dashboard(string mode)
+    {
+        // given
+        await using var app = await _StartAsync(
+            app =>
+            {
+                app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
+                app.MapHeadlessDashboard();
+            },
+            configure: services =>
+            {
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                services.AddHeadlessDashboard(dashboard =>
+                    _ = mode switch
+                    {
+                        "host" => dashboard.WithHostAuthentication(),
+                        "basic" => dashboard.WithBasicAuth("ops", "a-long-dashboard-password"),
+                        "api-key" => dashboard.WithApiKey("a-long-dashboard-api-key-value"),
+                        _ => dashboard.WithNoAuth(),
+                    }
+                );
+            }
+        );
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_fail_when_host_lists_no_endpoints()
+    {
+        // given — the endpoints are mapped but the host never started, so routing has not collected them.
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        await using var app = builder.Build();
+        app.MapGet("/reports", () => "reports");
+
+        // when
+        var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("lists none");
+    }
+
+    private static async Task<WebApplication> _StartAsync(
+        Action<WebApplication>? map = null,
+        Type[]? controllers = null,
+        Action<IServiceCollection>? configure = null
+    )
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+
+        var definitions = Substitute.For<IPermissionDefinitionManager>();
+        definitions
+            .FindAsync(_Permission, Arg.Any<CancellationToken>())
+            .Returns(new PermissionGroupDefinition("Orders").AddChild(_Permission));
+
+        builder.Services.AddAuthorizationBuilder().AddPolicy(_RegisteredPolicy, policy => policy.RequireRole("admin"));
+        builder.Services.AddSingleton(definitions);
+        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+
+        if (controllers is not null)
+        {
+            builder
+                .Services.AddControllers()
+                .ConfigureApplicationPartManager(manager =>
+                {
+                    manager.ApplicationParts.Clear();
+                    manager.FeatureProviders.Add(new FixedControllers(controllers));
+                });
+        }
+
+        configure?.Invoke(builder.Services);
+
+        var app = builder.Build();
+
+        try
+        {
+            map?.Invoke(app);
+
+            if (controllers is not null)
+            {
+                app.MapControllers();
+            }
+
+            await app.StartAsync(AbortToken);
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+
+        return app;
+    }
+
+    private sealed class FixedControllers(Type[] controllers) : IApplicationFeatureProvider<ControllerFeature>
+    {
+        public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+        {
+            foreach (var controller in controllers)
+            {
+                feature.Controllers.Add(controller.GetTypeInfo());
+            }
+        }
+    }
+
+    [Route("mvc/orders")]
+    [Authorize]
+    public sealed class DeclaredOrdersController : ControllerBase
+    {
+        [HttpPut("{id:int}")]
+        [Authorize(_Permission)]
+        public int Edit(int id) => id;
+
+        [HttpGet("public")]
+        [AllowAnonymous]
+        public string Public() => "public";
+
+        [HttpGet("mine")]
+        [ExemptFromPermissions("every signed-in user lists their own orders")]
+        public string Mine() => "mine";
+    }
+
+    [Route("mvc/reports")]
+    [Authorize]
+    public sealed class UndeclaredReportsController : ControllerBase
+    {
+        [HttpPost]
+        public string Create() => "created";
+
+        [HttpGet("summary")]
+        public string Summary() => "summary";
+
+        [HttpGet("admin")]
+        [Authorize(_RegisteredPolicy)]
+        public string Admin() => "admin";
+    }
+}
