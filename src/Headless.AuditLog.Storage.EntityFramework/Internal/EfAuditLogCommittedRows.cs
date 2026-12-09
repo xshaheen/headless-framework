@@ -133,20 +133,25 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
 
         /// <summary>
         /// Moves the rows the save is about to insert into the save. A row no longer in the added state was detached
-        /// (a discarded capture, a cleared tracker) or already saved, so no save will write it and it is dropped.
+        /// (a discarded capture, a cleared tracker) or already saved, so no save will write it and it is dropped. Rows
+        /// still held by an earlier save that reported no outcome, such as one canceled before it ran, are judged again
+        /// the same way.
         /// </summary>
         public void BeginSave(DbContext context)
         {
             lock (_gate)
             {
-                foreach (var row in _pending)
+                List<AuditLogEntry> saving = [];
+
+                foreach (var row in _saving.Concat(_pending))
                 {
                     if (context.Entry(row).State == EntityState.Added)
                     {
-                        _saving.Add(row);
+                        saving.Add(row);
                     }
                 }
 
+                _saving = saving;
                 _pending = [];
             }
         }

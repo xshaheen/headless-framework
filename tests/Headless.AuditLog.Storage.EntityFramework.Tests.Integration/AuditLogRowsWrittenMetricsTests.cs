@@ -122,6 +122,56 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_count_a_row_left_by_a_canceled_save_when_a_later_save_commits()
+    {
+        // given — a save canceled before it ran, then its row discarded with the tracker
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync();
+        await using var _ = conn;
+        await using var __ = sp;
+        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
+        await auditLog.LogAsync(new() { Action = "canceled.save" }, AbortToken);
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        var canceledSave = () => db.SaveChangesAsync(canceled.Token);
+        await canceledSave.Should().ThrowAsync<OperationCanceledException>();
+        db.ChangeTracker.Clear();
+
+        // when
+        await auditLog.LogAsync(new() { Action = "later.save" }, AbortToken);
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
+            .Should()
+            .Be(1);
+        capture.Total.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_count_rows_a_synchronous_save_commits()
+    {
+        // given
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
+        await using var _ = conn;
+        await using var __ = sp;
+        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
+        await auditLog.LogAsync(new() { Action = "pii.revealed" }, AbortToken);
+        db.Orders.Add(_NewOrder());
+
+        // when
+        db.SaveChanges();
+
+        // then
+        capture.Total.Should().Be(2);
+    }
+
+    [Fact]
     public async Task should_count_a_standalone_write_once_it_commits()
     {
         // given

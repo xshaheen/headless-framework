@@ -100,6 +100,47 @@ public sealed class PostgreSqlAuditLogRowsWrittenMetricsTests(PostgreSqlAuditLog
     }
 
     [Fact]
+    public async Task should_count_a_captured_row_when_a_synchronous_save_commits()
+    {
+        // given
+        using var host = await _StartHostAsync();
+        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MetricsAuditDbContext>();
+
+        // when
+        db.Notes.Add(new MetricsAuditedNote { Id = Guid.NewGuid(), Title = "saved" });
+        db.SaveChanges();
+
+        // then
+        capture.Total.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_count_rows_committed_by_a_transaction_begun_outside_a_unit()
+    {
+        // given
+        using var host = await _StartHostAsync();
+        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MetricsAuditDbContext>();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<MetricsAuditDbContext>>();
+
+        // when
+        await using (var transaction = await db.Database.BeginTransactionAsync(AbortToken))
+        {
+            await auditLog.LogAsync(new AuditLogWriteRequest { Action = "metrics.outside_unit" }, AbortToken);
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        // then
+        (await _CountAuditRowsAsync())
+            .Should()
+            .Be(1);
+        capture.Total.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_count_a_standalone_write_once_it_commits()
     {
         // given
