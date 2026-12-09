@@ -16,8 +16,9 @@ namespace Headless.Testing;
 /// <para>
 /// The assertion reads the framework's problem body. A code counts wherever the framework puts one: the single
 /// <c>error</c> descriptor (401, 403, 404, 428, and similar answers), the <c>errors</c> list of a 409 conflict, or the
-/// <c>errors</c> map of a 422 validation problem, keyed by camelCase field path such as <c>name</c> or
-/// <c>address.street</c>. Only that map carries fields, so naming a field asserts a validation error on it.
+/// <c>errors</c> map of a 422 validation problem. That map is keyed by camelCase property path, such as <c>name</c> or
+/// <c>address.street</c>, for a FluentValidation failure, and by the field name the application wrote for a failure
+/// returned as an <c>ApiResult</c>. Only that map carries fields, so naming a field asserts a validation error on it.
 /// </para>
 /// <para>
 /// Every failure message quotes the response body, and a missing code or field lists the errors the body does carry.
@@ -35,7 +36,7 @@ public static class ProblemDetailsHttpAssertions
     /// <param name="statusCode">The expected status, such as <see cref="HttpStatusCode.UnprocessableEntity"/>.</param>
     /// <param name="errorCode">The expected error code, such as <c>g:required</c>, compared ordinally.</param>
     /// <param name="field">
-    /// The camelCase field path the code must be reported on, compared ordinally, such as <c>name</c>; or
+    /// The 422 <c>errors</c> key the code must be reported on, compared ordinally, such as <c>name</c>; or
     /// <see langword="null"/> to accept the code anywhere in the body.
     /// </param>
     /// <param name="cancellationToken">Cancels reading the body.</param>

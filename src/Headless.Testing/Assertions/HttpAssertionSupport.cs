@@ -13,7 +13,7 @@ internal static class HttpAssertionSupport
 {
     /// <summary>
     /// Reads the three places the framework puts error codes: a single <c>error</c> descriptor, a conflict's
-    /// <c>errors</c> list, and a validation problem's <c>errors</c> map from camelCase field path to its descriptors.
+    /// <c>errors</c> list, and a validation problem's <c>errors</c> map from field to its descriptors.
     /// </summary>
     public static List<ProblemError> ReadErrors(JsonObject problem)
     {

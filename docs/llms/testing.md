@@ -175,8 +175,8 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 ```
 
 - The response must answer `statusCode` with content type `application/problem+json`.
-- The code counts wherever the framework puts one: the single `error` descriptor a 401, 403, 404, or 428 answer can carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
-- `field` names a key of the 422 `errors` map. Keys are camelCase property paths, such as `name` or `address.street`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
+- The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- `field` names a key of the 422 `errors` map. A FluentValidation failure is keyed by its camelCase property path, such as `name` or `address.street`. A failure returned through `ApiResult.ValidationFailed` is keyed by the field name the application wrote. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
 - The body stays readable after the call, so you can assert more of it, such as an error's `params`.
