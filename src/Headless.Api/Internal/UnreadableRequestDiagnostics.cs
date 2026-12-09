@@ -34,7 +34,7 @@ internal sealed class UnreadableRequestDiagnostics : IPostConfigureOptions<Excep
         options.SuppressDiagnosticsCallback = context =>
             IsUnreadableRequest(context.Exception)
             // ASP.NET Core's default when no callback is set: only what an IExceptionHandler handled is suppressed.
-            || (next?.Invoke(context) ?? context.ExceptionHandledBy == ExceptionHandledType.ExceptionHandlerService);
+            || (next?.Invoke(context) ?? (context.ExceptionHandledBy == ExceptionHandledType.ExceptionHandlerService));
     }
 
     /// <summary>
