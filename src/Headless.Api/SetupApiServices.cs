@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Api;
 
@@ -89,10 +90,19 @@ public static class SetupApiServices
         /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, without <c>Retry-After</c></description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
-        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one)</description></item>
+        /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
+        /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>
         /// <item><description>Client-cancelled (<see cref="OperationCanceledException"/> with <c>RequestAborted</c>) → 499</description></item>
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
+        /// <para>
+        /// Once <c>UseHeadless</c> adds the exception handler middleware, it also turns on
+        /// <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API binding failure
+        /// reaches the handler instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to
+        /// <see langword="false"/> on the resolved options after <c>UseHeadless</c>; a <c>Configure</c> call is
+        /// overwritten. Without that step (no <c>UseHeadless</c>, or its exception handler step off) ASP.NET Core's
+        /// default stays, because a thrown binding failure needs that middleware.
+        /// </para>
         /// </remarks>
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessProblemDetails()
@@ -136,6 +146,15 @@ public static class SetupApiServices
             // handler placed first re-applies the request culture for the app's own handlers, wherever they were
             // registered.
             RequestCultureSeedExceptionHandler.Register(services);
+
+            // An unreadable request is the client's fault: it must not reach the error log, even when the handler
+            // leaves a client that takes no JSON to the application's error page.
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IPostConfigureOptions<ExceptionHandlerOptions>,
+                    UnreadableRequestDiagnostics
+                >()
+            );
 
             return services;
         }

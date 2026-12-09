@@ -379,6 +379,39 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_normalized_problem_details_for_413()
+    {
+        // given - a component answered a body over a size limit with a bare 413
+        var problemCreator = _CreateProblemDetailsCreator();
+        problemCreator
+            .When(x => x.Normalize(Arg.Is<ProblemDetails>(p => p.Status == StatusCodes.Status413PayloadTooLarge)))
+            .Do(x => x.Arg<ProblemDetails>().Title = HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+        var middleware = _CreateMiddleware(problemCreator);
+        var context = _CreateContext();
+        Task next(HttpContext ctx)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return Task.CompletedTask;
+        }
+
+        // when
+        await middleware.InvokeAsync(context, next);
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        context.Response.ContentType.Should().StartWith("application/problem+json");
+
+        context.Response.Body.Position = 0;
+        using var reader = new StreamReader(context.Response.Body, leaveOpen: true);
+        using var doc = JsonDocument.Parse(await reader.ReadToEndAsync(AbortToken));
+        doc.RootElement.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status413PayloadTooLarge);
+        doc.RootElement.GetProperty("title")
+            .GetString()
+            .Should()
+            .Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+    }
+
+    [Fact]
     public async Task should_not_rewrite_when_status_is_401_and_tenant_feature_set()
     {
         // given - the tenant feature is scoped to 403; a 401 with the feature set must not be
