@@ -1,8 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 
 namespace Headless.Api;
 
@@ -111,5 +116,35 @@ public static class RouteBuilderExtensions
         builder.Finally(static endpoint => EnumNumberGuard.Apply(endpoint));
 
         return builder;
+    }
+
+    /// <summary>
+    /// Maps a GET route that returns the localized display values for enum <typeparamref name="TEnum"/> wrapped in a
+    /// <see cref="CollectionEnvelope{T}"/> (<c>{ "items": [...] }</c>), varying responses by <c>Accept-Language</c>.
+    /// </summary>
+    /// <typeparam name="TEnum">The enum type to retrieve locale values for.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapGetLocaleValues<TEnum>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TEnum : struct, Enum
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapGet(pattern, _GetLocaleValues<TEnum>).VaryByAcceptLanguage();
+    }
+
+    // Static method group instead of a lambda: avoids allocating a closure per mapping while preserving OpenAPI metadata.
+    private static Ok<CollectionEnvelope<EnumLocale<TEnum>>> _GetLocaleValues<TEnum>(
+        [FromServices] IEnumLocaleAccessor localeAccessor
+    )
+        where TEnum : struct, Enum
+    {
+        return TypedResults.Ok(CollectionEnvelope.FromArray(localeAccessor.GetLocale<TEnum>()));
     }
 }
