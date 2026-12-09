@@ -164,7 +164,9 @@ internal static class JobsKeyLock
             )
         )
         {
-            // One JSON parameter avoids SQL Server's parameter limit for large bulk writes.
+            // One JSON parameter avoids SQL Server's parameter limit for large bulk writes. A lock-timeout result (-1)
+            // retries the same lock until the server clock spends the budget, because the engine's wait timer can
+            // fire hundreds of milliseconds early (observed on Azure SQL Edge), which would end the wait short.
             command.CommandText = """
                 DECLARE @started datetime2 = SYSUTCDATETIME(), @position int = 0,
                     @resource nvarchar(255), @result int, @remaining int, @count int;
@@ -178,16 +180,13 @@ internal static class JobsKeyLock
                     SELECT @resource = resource FROM @locks WHERE position = @position;
                     EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode='Exclusive',
                         @LockOwner='Transaction', @LockTimeout=@remaining;
-                    IF @result < 0
+                    IF @result >= 0
+                        SET @position += 1;
+                    ELSE IF @result <> -1
                     BEGIN
-                        IF @result <> -1
-                        BEGIN
-                            SELECT @result;
-                            RETURN;
-                        END;
-                        BREAK;
+                        SELECT @result;
+                        RETURN;
                     END;
-                    SET @position += 1;
                 END;
                 SELECT @position;
                 """;
