@@ -17,7 +17,8 @@ namespace Headless.Api;
 /// ignores CORS: an origin a CORS policy allows is still refused. For Minimal API endpoints, route groups, or every
 /// controller at once, use the <c>RequireSameOrigin()</c> endpoint convention from <c>Headless.Api</c>. When both
 /// apply, the attribute's <see cref="MissingOriginPolicy"/> wins, and an action's attribute wins over its
-/// controller's.
+/// controller's. MVC runs the attribute as a filter, so on a Minimal API handler it guards nothing: use the
+/// convention there.
 /// </remarks>
 [PublicAPI]
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]

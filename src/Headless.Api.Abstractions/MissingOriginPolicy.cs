@@ -17,7 +17,9 @@ public enum MissingOriginPolicy
 
     /// <summary>
     /// Passes every method. Use it on an endpoint that native apps, servers, or scripts also call, which send neither
-    /// header; a browser's cross-site request is still refused, because every current browser sends one of them.
+    /// header. A browser's cross-site write is still refused, because every current browser sends <c>Origin</c> on it.
+    /// A cross-site <c>GET</c> over plain HTTP carries neither header, because browsers send <c>Sec-Fetch-Site</c> only
+    /// to HTTPS and localhost origins, so it passes under either policy.
     /// </summary>
     Allow = 1,
 }

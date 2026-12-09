@@ -551,8 +551,12 @@ The guard answers 403 `g:cross_origin_request_refused` before model binding and 
 | Neither header | `MissingOriginPolicy.AllowSafeMethods` (default): `GET`, `HEAD`, `OPTIONS`, and `TRACE` pass, other methods get 403. `MissingOriginPolicy.Allow`: every method passes. |
 
 - The match is exact and ignores CORS. An origin a CORS policy admits, through `AllowedOrigins` or `AllowedOriginTemplates`, is still refused.
+- A page served with `Referrer-Policy: no-referrer` sends `Origin: null` on its own form posts, and the guard refuses them. `AddHeadless()` sends `strict-origin-when-cross-origin`, so keep that policy, or at least an origin-preserving one, on pages that post to a guarded endpoint.
+- A blanket guard refuses every cross-site request to the endpoints under it, a third-party callback that posts from the browser included, such as a payment or sign-in provider redirect. Map such an endpoint outside the guarded group or `MapControllers()` call.
+- Browsers send `Sec-Fetch-Site` only to HTTPS and localhost origins. Over plain HTTP, a cross-site `GET` carries neither header and passes, so guard reads that must not leak over HTTPS only.
 - Behind a reverse proxy, the request's own origin is the one the host sees after forwarded headers apply. Configure the proxies as [Agent Rules](#agent-rules) says. Without them, every browser request is refused, because the browser's origin never matches the proxy's internal one.
 - When a group and an endpoint inside it both opt in, the endpoint's policy decides. When `MapControllers().RequireSameOrigin()` and `[RequireSameOrigin]` both apply, the attribute decides, and an action's attribute wins over its controller's.
+- `[RequireSameOrigin]` runs as an MVC filter. On a Minimal API handler it guards nothing, so mark Minimal API endpoints with `.RequireSameOrigin()`.
 - The guard is not a CSRF token. It relies on `Origin` and `Sec-Fetch-Site`, which current browsers send. Keep antiforgery on a cookie-authenticated form that must also resist older browsers.
 - To check a request yourself, as in a middleware, call `SameOriginRequest.IsAllowed(context.Request, policy)`.
 

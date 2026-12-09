@@ -13,6 +13,7 @@ public sealed class SameOriginRequestTests : TestBase
     [InlineData("POST", "https", "app.example.com:8443", "https://app.example.com:8443")]
     [InlineData("POST", "http", "localhost:5000", "http://LOCALHOST:5000")]
     [InlineData("DELETE", "http", "[::1]:5000", "http://[::1]:5000")]
+    [InlineData("POST", "https", "app.example.com:443", "https://app.example.com")] // a Host that spells out the port
     public void should_pass_a_request_whose_origin_is_its_own(string method, string scheme, string host, string origin)
     {
         var request = _Request(method, scheme, host, origin: origin);

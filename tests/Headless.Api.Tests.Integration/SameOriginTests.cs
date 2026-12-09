@@ -42,13 +42,17 @@ public sealed class SameOriginTests : TestBase
     [Theory]
     [InlineData("en")]
     [InlineData("ar")]
+    [InlineData("ar-EG")]
     public async Task should_refuse_a_post_from_a_foreign_origin_with_a_localized_problem(string language)
     {
         // given
         await using var app = await _CreateAppAsync(application =>
         {
             application.UseRequestLocalization(options =>
-                options.SetDefaultCulture("en").AddSupportedCultures("en", "ar").AddSupportedUICultures("en", "ar")
+                options
+                    .SetDefaultCulture("en")
+                    .AddSupportedCultures("en", "ar", "ar-EG")
+                    .AddSupportedUICultures("en", "ar", "ar-EG")
             );
             application.MapPost("/write", _Ok).RequireSameOrigin();
         });
@@ -61,11 +65,18 @@ public sealed class SameOriginTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
-        var expected = Messages.ResourceManager.GetString(
-            "g:cross_origin_request_refused",
-            CultureInfo.GetCultureInfo(language)
-        );
+        var culture = CultureInfo.GetCultureInfo(language);
+        var expected = Messages.ResourceManager.GetString("g:cross_origin_request_refused", culture);
         expected.Should().NotBeNullOrWhiteSpace();
+
+        if (!string.Equals(language, "en", StringComparison.Ordinal))
+        {
+            // Read without parent fallback, so a culture missing its own string fails instead of borrowing formal Arabic.
+            var own = Messages.ResourceManager.GetResourceSet(culture, createIfNotExists: true, tryParents: false);
+            own.Should().NotBeNull();
+            own!.GetString("g:cross_origin_request_refused").Should().Be(expected);
+        }
+
         body.RootElement.GetProperty("error")
             .GetProperty("code")
             .GetString()
