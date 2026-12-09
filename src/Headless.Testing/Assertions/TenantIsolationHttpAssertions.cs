@@ -1,10 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AwesomeAssertions;
 using Headless.Checks;
 
 namespace Headless.Testing;
@@ -108,14 +106,14 @@ public static class TenantIsolationHttpAssertions
 
         if (_DescribeTenantContext(missing) is { } missingContext)
         {
-            _Fail(missingContext);
+            HttpAssertionSupport.Fail(missingContext);
         }
 
         if (missing.Status != HttpStatusCode.NotFound)
         {
-            _Fail(
+            HttpAssertionSupport.Fail(
                 $"Expected the missing-id control {missing.Target} to answer 404, but it answered "
-                    + $"{_Format(missing.Status)}. The route does not answer 404 for an id that does not exist, so "
+                    + $"{HttpAssertionSupport.Format(missing.Status)}. The route does not answer 404 for an id that does not exist, so "
                     + "comparing the cross-tenant answer with it proves nothing."
             );
         }
@@ -124,17 +122,17 @@ public static class TenantIsolationHttpAssertions
 
         if (_DescribeTenantContext(cross) is { } crossContext)
         {
-            _Fail(crossContext);
+            HttpAssertionSupport.Fail(crossContext);
         }
 
         if (cross.Status != HttpStatusCode.NotFound)
         {
-            _Fail(_DescribeStatus(cross));
+            HttpAssertionSupport.Fail(_DescribeStatus(cross));
         }
 
         if (!string.Equals(cross.MediaType, missing.MediaType, StringComparison.OrdinalIgnoreCase))
         {
-            _Fail(
+            HttpAssertionSupport.Fail(
                 $"Expected {cross.Target} to answer like the missing id {missing.Target}, but the content types "
                     + $"differ: \"{cross.MediaType}\" versus \"{missing.MediaType}\". A difference lets a caller tell "
                     + "another tenant's id from a missing one."
@@ -146,7 +144,7 @@ public static class TenantIsolationHttpAssertions
 
         if (!_BodiesEqual(crossBody, missingBody))
         {
-            _Fail(
+            HttpAssertionSupport.Fail(
                 $"Expected {cross.Target} to answer like the missing id {missing.Target}, but the 404 bodies differ "
                     + $"after removing [{string.Join(", ", ignored)}] and replacing each request's path with "
                     + $"{_PathPlaceholder}. A difference lets a caller tell another "
@@ -158,8 +156,8 @@ public static class TenantIsolationHttpAssertions
 
     private static string _DescribeStatus(Answer cross)
     {
-        var code = _ErrorCodes(cross.Body);
-        var status = _Format(cross.Status);
+        var code = HttpAssertionSupport.ReadErrorCodes(cross.Body);
+        var status = HttpAssertionSupport.Format(cross.Status);
         var prefix = $"Expected {cross.Target} to answer 404 like a missing id, but it answered {status}";
 
         if (cross.Status.IsSuccessStatusCode())
@@ -187,8 +185,8 @@ public static class TenantIsolationHttpAssertions
     // test-setup problems, not leaks, and a 404 one would otherwise match the other request and pass.
     private static string? _DescribeTenantContext(Answer answer)
     {
-        var codes = _ErrorCodes(answer.Body);
-        var status = _Format(answer.Status);
+        var codes = HttpAssertionSupport.ReadErrorCodes(answer.Body);
+        var status = HttpAssertionSupport.Format(answer.Status);
 
         if (codes.Contains(_TenantRequiredCode, StringComparer.Ordinal))
         {
@@ -317,52 +315,6 @@ public static class TenantIsolationHttpAssertions
     }
 
     private static string _Display(object body) => body is JsonNode node ? node.ToJsonString() : $"\"{body}\"";
-
-    // Reads the framework's single `error.code` descriptor and every `errors[].code` entry.
-    private static List<string> _ErrorCodes(string body)
-    {
-        List<string> codes = [];
-
-        try
-        {
-            if (JsonNode.Parse(body) is not JsonObject json)
-            {
-                return codes;
-            }
-
-            if (json["error"] is JsonObject error && error["code"] is JsonValue single)
-            {
-                codes.Add(single.ToString());
-            }
-
-            if (json["errors"] is JsonArray errors)
-            {
-                foreach (var entry in errors)
-                {
-                    if (entry is JsonObject item && item["code"] is JsonValue value)
-                    {
-                        codes.Add(value.ToString());
-                    }
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            // A non-JSON body carries no framework code.
-        }
-
-        return codes;
-    }
-
-    private static string _Format(HttpStatusCode status) =>
-        ((int)status).ToString(CultureInfo.InvariantCulture) + " " + status;
-
-    [DoesNotReturn]
-    private static void _Fail(string message)
-    {
-        AssertionEngine.TestFramework.Throw(message);
-        throw new InvalidOperationException(message);
-    }
 
     private sealed record Answer(string Target, string Path, HttpStatusCode Status, string? MediaType, string Body);
 }

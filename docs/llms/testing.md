@@ -13,7 +13,7 @@ Pick the package by the kind of test you write:
 
 | Package | Use for | Main types |
 | --- | --- | --- |
-| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `TenantWorld`, `TenantIsolationHttpAssertions` |
+| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, and the other fixtures |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
@@ -37,6 +37,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - To run code as a tenant in an integration test, call `App.ExecuteScopeAsync(sp => ..., tenantId: "t1")`. Do not open `ICurrentTenant.Change(...)` by hand around a scope: a throwing action then leaks the tenant into the next test unless you add the `try`/`finally` yourself.
 - To test code that reads the client IP, send the request through `App.CreateClient(IPAddress.Parse("10.0.0.7"))`. Do not fake it with an `X-Forwarded-For` header: the in-memory server sets no remote address, and that header counts only when the application's forwarded-headers settings trust the sender.
 - To wait for a log line that another thread, a hosted service, or a handler writes, `await logs.WaitForEntryAsync(entry => ..., timeout, AbortToken)`. Do not poll `logs.Entries` with `Eventually` or a delay loop: the wait completes on the `Log` call itself.
+- To assert an error response, `await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, HttpStatusCode.UnprocessableEntity, "g:must_be_not_empty", "name", AbortToken)`. Do not deserialize the body and search `errors` by hand: the framework puts codes in three shapes, and the assertion reads all of them and quotes the body when it fails.
 - Share the test server through an xUnit collection fixture, not a class fixture. Reset shared state from `IntegrationTestBase.InitializeAsync()` so tests run in any order.
 - `ResetDatabaseAsync()` clears database rows only. Reset distributed caches, singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
@@ -99,6 +100,7 @@ public sealed class OrderServiceTests : TestBase
 | `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
+| `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
 | `TenantWorld`, `TenantIsolationHttpAssertions` | `Headless.Testing` | See [Tenant isolation](#tenant-isolation). |
 
 ### Controllable time
@@ -152,6 +154,35 @@ entry["InvoiceId"].Should().Be(42);
 - The predicate runs on the logging thread for each new entry. Keep it cheap. A predicate that throws fails the wait with that exception and never fails the code that logged.
 
 **Verify:** the awaited call returns the entry, and a wait for a message the code never logs throws `TimeoutException` after `timeout`.
+
+### Asserting a problem response
+
+Use `ProblemDetailsHttpAssertions.ShouldBeProblemAsync` to check a framework error response in one call:
+
+```csharp
+using System.Net;
+using Headless.Testing;
+
+using var response = await client.PostAsJsonAsync("/orders", new { name = "" }, AbortToken);
+
+await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
+    response,
+    HttpStatusCode.UnprocessableEntity,
+    "g:must_be_not_empty",
+    field: "name",
+    cancellationToken: AbortToken
+);
+```
+
+- The response must answer `statusCode` with content type `application/problem+json`.
+- The code counts wherever the framework puts one: the single `error` descriptor a 401, 403, 404, or 428 answer can carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- `field` names a key of the 422 `errors` map. Keys are camelCase property paths, such as `name` or `address.street`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
+- Codes match exactly, including app codes such as `orders:already_shipped`.
+- Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
+- The body stays readable after the call, so you can assert more of it, such as an error's `params`.
+- A Development host that answers exceptions with the developer error page sends HTML, not a problem. Build the test host with a production-style environment, as for the [HTTP assertion](#http-assertion).
+
+**Verify:** the call passes for the response you expect, and fails with a message that quotes the body when you change `errorCode` to a code the endpoint does not return.
 
 ### Telemetry assertions
 
