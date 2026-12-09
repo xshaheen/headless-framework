@@ -28,7 +28,8 @@ public static class VaryByAcceptLanguageEndpointConventionBuilderExtensions
         /// just before the response sends its headers, so a <c>Vary</c> value the handler assigns outright keeps its
         /// names and still gains <c>Accept-Language</c> once on the wire. Works on Minimal API endpoints, route groups, and
         /// <c>MapControllers()</c>; for one MVC action, use <c>[VaryByAcceptLanguage]</c> from
-        /// <c>Headless.Api.Mvc</c>. It sets only the response header: ASP.NET Core output caching ignores
+        /// <c>Headless.Api.Mvc</c>. MVC's <c>[ResponseCache]</c> clears <c>Vary</c> after the first append, so mark an
+        /// action that carries it with the attribute, which runs after it. It sets only the response header: ASP.NET Core output caching ignores
         /// <c>Vary</c>, so vary an output-cache policy with <c>SetVaryByHeader("Accept-Language")</c> instead.
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
