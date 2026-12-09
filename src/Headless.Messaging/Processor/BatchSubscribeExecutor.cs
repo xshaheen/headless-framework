@@ -473,6 +473,9 @@ internal sealed class BatchSubscribeExecutor(
         var handlerReturned = false;
         MessageLeaseRenewal? renewal = null;
 
+        // Read by the catches below: planning a failure moves its row's counters in memory before anything is written.
+        BatchSettlement? planned = null;
+
         try
         {
             // The attempt's scope: a scoped service a failed attempt left dirty never carries into the retry, and on the
@@ -509,7 +512,6 @@ internal sealed class BatchSubscribeExecutor(
                     row.ExpiresAt = succeededExpiresAt;
                 }
 
-                BatchSettlement? planned = null;
                 await attemptServices
                     .GetRequiredService<IInboxTransactionRunner>()
                     .ExecuteBatchAsync(
@@ -566,7 +568,8 @@ internal sealed class BatchSubscribeExecutor(
                 await renewal.StopAsync().ConfigureAwait(false);
                 renewal.ThrowIfLost();
                 handlerReturned = true;
-                settlement = _Plan(run, invocation);
+                planned = _Plan(run, invocation);
+                settlement = planned;
 
                 if (!await _SettleDurableAsync(run, settlement).ConfigureAwait(false))
                 {
@@ -617,15 +620,24 @@ internal sealed class BatchSubscribeExecutor(
             when (rows.TrueForAll(row => row.PreEntryFailures < _retryPolicy.MaxPreEntryFailures))
         {
             // The handler never ran, so the attempt goes back unspent; past the pre-entry bound it is charged instead.
-            await _HandBackAsync(run, rows, exception.Fault, countsAsPreEntryFailure: true).ConfigureAwait(false);
+            // No consumer failure either: the circuit neither counts it nor stays held by it.
+            await _HandBackAsync(run, rows, exception.Fault).ConfigureAwait(false);
+            _ReleaseProbes(rows);
             return [];
         }
         catch (Exception exception)
-            when (handlerReturned && RelationalTransientFaults.IsTransient(exception, run.CancellationToken))
+            when (handlerReturned
+                && RelationalTransientFaults.IsTransient(exception, run.CancellationToken)
+                && rows.TrueForAll(row => row.PreEntryFailures < _retryPolicy.MaxPreEntryFailures)
+            )
         {
-            // The handler finished and the store failed while settling its rows: no row failed, so none is charged.
-            // The outage still counts once toward the circuit, which is how a lasting outage pauses the consumer.
-            await _HandBackAsync(run, rows, exception, countsAsPreEntryFailure: false).ConfigureAwait(false);
+            // The handler finished and the store failed while settling its rows, usually a blip that clears: the
+            // attempt goes back unspent. It counts toward the pre-entry bound, because the fault may come from the
+            // handler's own writes and recur on every pass; past the bound the attempt is charged instead, so such a
+            // batch still reaches its retry budget. The outage counts once toward the circuit, which is how a lasting
+            // outage pauses the consumer.
+            _RestorePlannedCounters(planned);
+            await _HandBackAsync(run, rows, exception).ConfigureAwait(false);
             await _ReportFailureAsync(rows[0], exception, run.CancellationToken).ConfigureAwait(false);
             _ReleaseProbes(rows.Skip(1));
             return [];
@@ -641,6 +653,7 @@ internal sealed class BatchSubscribeExecutor(
         catch (Exception exception)
         {
             var thrown = exception is InboxAttemptNotStartedException notStarted ? notStarted.Fault : exception;
+            _RestorePlannedCounters(planned);
             return await _FailWholeBatchAsync(run, rows, thrown).ConfigureAwait(false);
         }
 #pragma warning restore ERP022
@@ -989,22 +1002,11 @@ internal sealed class BatchSubscribeExecutor(
     }
 
     /// <summary>
-    /// Gives back an attempt the store kept from settling, without charging it: each row's reserved attempt is returned
-    /// and its retries stay, and the row is due again shortly.
+    /// Gives back an attempt the store kept from running or settling, without charging it: each row's reserved attempt
+    /// is returned and its retries stay, and the row is due again shortly. Each row counts the hand-back toward its
+    /// pre-entry bound, so a fault that never clears still ends it. The caller settles the rows' circuit probes.
     /// </summary>
-    /// <param name="run">The batch.</param>
-    /// <param name="rows">The rows the attempt reserved.</param>
-    /// <param name="fault">What stopped the attempt.</param>
-    /// <param name="countsAsPreEntryFailure">
-    /// Whether the fault came before the handler ran, which the row counts toward its pre-entry bound so a fault that
-    /// never clears still ends it.
-    /// </param>
-    private async Task _HandBackAsync(
-        BatchRun run,
-        List<MediumMessage> rows,
-        Exception fault,
-        bool countsAsPreEntryFailure
-    )
+    private async Task _HandBackAsync(BatchRun run, List<MediumMessage> rows, Exception fault)
     {
         logger.ConsumeBatchHandedBack(fault, run.Descriptor.ResolvedConsumerIdentity, rows.Count);
 
@@ -1012,11 +1014,7 @@ internal sealed class BatchSubscribeExecutor(
         var changes = rows.ConvertAll(row =>
         {
             var reservedInlineAttempts = row.InlineAttempts;
-            if (countsAsPreEntryFailure)
-            {
-                row.PreEntryFailures++;
-            }
-
+            row.PreEntryFailures++;
             row.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
             row.Origin.AddOrUpdateException(fault);
             row.HasUnpersistedOriginChanges = true;
@@ -1062,11 +1060,24 @@ internal sealed class BatchSubscribeExecutor(
         {
             logger.ConsumeBatchAttemptAbandoned(exception, run.Descriptor.ResolvedConsumerIdentity, rows.Count);
         }
+    }
 
-        if (countsAsPreEntryFailure)
+    /// <summary>
+    /// Puts back the counters a planned failure moved in memory, before a later write of the same attempt is fenced on
+    /// them. When the planned write never landed, the store still holds what the attempt read, so only those values let
+    /// the next write through; when it did land, the fence refuses the next write instead of charging the row twice.
+    /// </summary>
+    private static void _RestorePlannedCounters(BatchSettlement? planned)
+    {
+        if (planned is null)
         {
-            // No consumer failure: the circuit neither counts it nor stays held by it.
-            _ReleaseProbes(rows);
+            return;
+        }
+
+        foreach (var write in planned.Failed)
+        {
+            write.Message.Retries = write.OriginalRetries;
+            write.Message.InlineAttempts = write.OriginalInlineAttempts;
         }
     }
 

@@ -169,7 +169,8 @@ public abstract class ConsumeBatchContext
 /// <remarks>
 /// <para>
 /// A handler that returns normally commits the batch: every message it did not <see cref="Fail"/> is consumed. A handler
-/// that throws rolls the batch back, and every message in it is retried on its own.
+/// that throws rolls the batch back, and every message in it is charged the attempt: the batch retries together while
+/// immediate retries remain, and then each message retries alone.
 /// </para>
 /// <para>
 /// No consume context is ambient while the batch runs, because no single message caused it. To keep a follow-up message

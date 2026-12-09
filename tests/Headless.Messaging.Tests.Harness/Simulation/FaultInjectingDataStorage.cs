@@ -599,7 +599,14 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         var results = await _RunAsync(
                 StorageOperation.LeaseReceivesAndReserveAttempts,
                 () => Inner.LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, cancellationToken),
-                cancellationToken
+                cancellationToken,
+                refused =>
+                    _RefuseRowsAsync(
+                        messages,
+                        static message => message.StorageId,
+                        refused,
+                        passed => Inner.LeaseReceivesAndReserveAttemptsAsync(passed, leaseDuration, cancellationToken)
+                    )
             )
             .ConfigureAwait(false);
 
@@ -638,7 +645,14 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         return _RunAsync(
             StorageOperation.ChangeReceiveRetryStates,
             () => Inner.ChangeReceiveRetryStatesAsync(changes, transaction, cancellationToken),
-            cancellationToken
+            cancellationToken,
+            refused =>
+                _RefuseRowsAsync(
+                    changes,
+                    static change => change.Message.StorageId,
+                    refused,
+                    passed => Inner.ChangeReceiveRetryStatesAsync(passed, transaction, cancellationToken)
+                )
         );
     }
 
@@ -1018,7 +1032,8 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
     private async ValueTask<T> _RunAsync<T>(
         StorageOperation operation,
         Func<ValueTask<T>> call,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<IReadOnlySet<Guid>, ValueTask<T>>? refuseRows = null
     )
     {
         try
@@ -1047,6 +1062,13 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
                     throw new InvalidOperationException(
                         $"{operation} does not report whether it took effect, so the simulation cannot refuse it."
                     );
+                case StoreFaultKind.RefuseRows when refuseRows is not null && fault.Rows is not null:
+                    _applied.Enqueue(new AppliedStoreFault(fault, WithheldResult: null));
+                    return await refuseRows(fault.Rows).ConfigureAwait(false);
+                case StoreFaultKind.RefuseRows:
+                    throw new InvalidOperationException(
+                        $"{operation} is not a bulk received-row write, so the simulation cannot refuse some of its rows."
+                    );
                 default:
                     _applied.Enqueue(new AppliedStoreFault(fault, WithheldResult: null));
                     await _clock.DelayAsync(fault.Delay, cancellationToken).ConfigureAwait(false);
@@ -1057,6 +1079,34 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         {
             _CallFinished(operation);
         }
+    }
+
+    /// <summary>
+    /// Refuses the rows <paramref name="refused"/> names as stale and passes the rest to <paramref name="call"/>, then
+    /// returns one result per item in the caller's order.
+    /// </summary>
+    private static async ValueTask<IReadOnlyList<ReceivedRowResult>> _RefuseRowsAsync<TItem>(
+        IReadOnlyList<TItem> items,
+        Func<TItem, Guid> storageIdOf,
+        IReadOnlySet<Guid> refused,
+        Func<IReadOnlyList<TItem>, ValueTask<IReadOnlyList<ReceivedRowResult>>> call
+    )
+    {
+        var passed = items.Where(item => !refused.Contains(storageIdOf(item))).ToList();
+        IReadOnlyList<ReceivedRowResult> passedResults =
+            passed.Count > 0 ? await call(passed).ConfigureAwait(false) : [];
+
+        var results = new ReceivedRowResult[items.Count];
+        var next = 0;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var storageId = storageIdOf(items[i]);
+            results[i] = refused.Contains(storageId)
+                ? new ReceivedRowResult { StorageId = storageId, Outcome = ReceivedRowOutcome.Stale }
+                : passedResults[next++];
+        }
+
+        return results;
     }
 
     private void _CallFinished(StorageOperation operation)

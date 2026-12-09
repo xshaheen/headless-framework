@@ -1,0 +1,502 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Concurrent;
+using Headless.Messaging;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
+using Headless.Messaging.Processor;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using Tests.Simulation;
+
+namespace Tests.Consume;
+
+/// <summary>
+/// The batch executor when the store refuses or fails a row write around the handler: a refused lease, a success or
+/// failure write that throws or refuses a row, a transactional attempt that does not commit, and a host that stops
+/// mid-batch. Each test runs the real executor over rows admitted straight into the simulated store, with a circuit
+/// that records how every row's half-open probe was settled.
+/// </summary>
+public sealed class BatchSettlementFaultTests : TestBase
+{
+    private static readonly TimeSpan _RetryDelay = TimeSpan.FromSeconds(5);
+
+    private readonly BatchExecutionProbe _probe = new();
+    private readonly StateWrites _states = new();
+    private readonly ScriptedInboxTransactionRunner _runner = new();
+    private readonly ICircuitBreakerStateManager _circuit = Substitute.For<ICircuitBreakerStateManager>();
+
+    [Fact]
+    public async Task should_run_only_the_rows_the_bulk_lease_granted_and_leave_a_refused_row_untouched()
+    {
+        // given: another host holds m-2, so the bulk lease refuses it
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.RefuseStoreRows(StorageOperation.LeaseReceivesAndReserveAttempts, [rows[1].StorageId]);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the handler ran the other two, and m-2 was neither reserved, run, nor written
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-1", "m-3");
+        rows[1].InlineAttempts.Should().Be(0);
+        var refused = _Row(await _RowsAsync(host), "m-2");
+        refused.StatusName.Should().NotBe(StatusName.Succeeded);
+        refused.Retries.Should().Be(0);
+        refused.LockedUntil.Should().BeNull();
+        _states.Of(rows[1]).Should().BeEmpty();
+
+        // then: its probe was given back, and every row's probe was settled once
+        _circuit.Received(1).ReleaseHalfOpenProbe(Arg.Any<string>(), rows[1].ProbeEpoch);
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
+    public async Task should_leave_every_row_uncharged_for_the_retry_pickup_when_the_success_write_fails()
+    {
+        // given: the store drops the connection on the success write
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.FailStore(StorageOperation.ChangeReceiveRetryStates);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: nothing more was written, so no row was charged, ended, or let go before its lease ends
+        _probe.Calls.Should().ContainSingle();
+        host.Storage.CallsFinished(StorageOperation.ChangeReceiveRetryStates).Should().Be(1);
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(0);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row =>
+                row.StatusName == StatusName.Scheduled && row.Retries == 0 && row.LockedUntil != null
+            );
+        _probe.Terminal.Should().BeEmpty();
+        _states.All.Should().BeEmpty();
+
+        // then: the handler's work is no consumer failure, so the circuit heard none
+        await _circuit
+            .DidNotReceive()
+            .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
+    public async Task should_not_report_a_row_completed_when_the_success_write_refuses_it()
+    {
+        // given: another writer moved m-2 on, so the success write refuses it
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.RefuseStoreRows(StorageOperation.ChangeReceiveRetryStates, [rows[1].StorageId]);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: only the rows the write applied to are reported succeeded
+        _states.Of(rows[0]).Should().Equal(StatusName.Succeeded);
+        _states.Of(rows[2]).Should().Equal(StatusName.Succeeded);
+        _states.Of(rows[1]).Should().BeEmpty();
+        _Row(await _RowsAsync(host), "m-2").StatusName.Should().NotBe(StatusName.Succeeded);
+    }
+
+    [Fact]
+    public async Task should_charge_a_failed_member_once_when_the_durable_failure_write_then_throws()
+    {
+        // given: the handler fails m-2 under a policy with no immediate retries, and the failure write then throws a
+        // fault that is not transient
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.FailStore(
+            StorageOperation.ChangeReceiveRetryStates,
+            onCall: 2,
+            new InvalidOperationException("the failure write was rejected")
+        );
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: m-2 is charged its attempt exactly once and waits for its delayed retry, not leased until it expires
+        var failed = _Row(await _RowsAsync(host), "m-2");
+        failed.Retries.Should().Be(1);
+        failed.NextRetryAt.Should().NotBeNull();
+        failed.LockedUntil.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_charge_a_failed_member_once_when_the_transactional_attempt_then_fails_to_commit()
+    {
+        // given: the handler fails m-2 under a policy with no immediate retries, and its own writes then fail to flush
+        // with a fault that is not transient, so the attempt rolls back
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        _runner.FaultAfterHandler = static _ => new InvalidOperationException("a unique constraint was violated");
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the thrown attempt charges every row once, m-2 included, and none stays leased
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.Retries == 1 && row.NextRetryAt != null && row.LockedUntil == null);
+    }
+
+    [Fact]
+    public async Task should_hand_back_a_failed_member_when_the_transactional_attempt_then_hits_a_transient_fault()
+    {
+        // given: the handler fails m-2 under a policy with no immediate retries, and the store then drops the
+        // connection before the attempt commits
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        _runner.FaultAfterHandler = static _ => new SimulatedStoreException("the connection dropped");
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: every row, m-2 included, is handed back unspent and due again, none left leased
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.Retries == 0 && row.NextRetryAt != null && row.LockedUntil == null);
+        rows.Should().OnlyContain(row => _states.Of(row).SequenceEqual(new StatusName?[] { StatusName.Scheduled }));
+        rows.Should().OnlyContain(static row => row.PreEntryFailures == 1);
+    }
+
+    [Fact]
+    public async Task should_charge_a_transactional_batch_once_its_post_handler_fault_outlasts_the_pre_entry_bound()
+    {
+        // given: the handler returns, and its writes fail to flush with a transient fault on every pass; two hand-backs
+        // are allowed before the attempt is charged
+        _runner.FaultAfterHandler = static _ => new SimulatedStoreException("the flush timed out");
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host, _TransactionalOptions(maxPreEntryFailures: 2));
+
+        // when: the first two passes are handed back
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: no row was charged yet
+        (await _RowsAsync(host))
+            .Should()
+            .OnlyContain(static row => row.Retries == 0);
+        rows.Should().OnlyContain(static row => row.PreEntryFailures == 2);
+
+        // when: the fault is still there on the third pass
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the attempt is charged, so the rows move toward their retry budget instead of running forever
+        _runner.Passes.Should().Be(3);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.Retries == 1 && row.NextRetryAt != null && row.LockedUntil == null);
+
+        // then: each pass counted one circuit failure and settled every row's probe exactly once
+        await _circuit
+            .Received(3)
+            .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 3);
+    }
+
+    [Fact]
+    public async Task should_write_nothing_and_release_every_probe_when_the_commit_outcome_is_unknown()
+    {
+        // given: the commit failed and neither the probe nor the rollback could tell whether it landed
+        _runner.FaultAfterHandler = static _ => new IndeterminateInboxCommitException(
+            Guid.Empty,
+            new TimeoutException("the commit reply was lost"),
+            new TimeoutException("the rollback timed out")
+        );
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: no outcome or release is written, so recovery settles the rows once their leases end
+        host.Storage.CallsFinished(StorageOperation.ChangeReceiveRetryStates).Should().Be(0);
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(0);
+        (await _RowsAsync(host)).Should().OnlyContain(static row => row.Retries == 0 && row.LockedUntil != null);
+        foreach (var row in rows)
+        {
+            _circuit.Received(1).ReleaseHalfOpenProbe(Arg.Any<string>(), row.ProbeEpoch);
+        }
+
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
+    public async Task should_release_every_row_uncharged_when_the_host_stops_during_the_handler()
+    {
+        // given: the host starts stopping while the handler runs
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _probe.Behavior = (_, _, cancellationToken) =>
+        {
+            stopping.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), stopping.Token);
+
+        // then: the attempt is no failure, and its rows are let go for the next host at once
+        host.Storage.CallsFinished(StorageOperation.ChangeReceiveRetryStates).Should().Be(0);
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(1);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.Retries == 0 && row.LockedUntil == null);
+        _probe.Terminal.Should().BeEmpty();
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
+    public async Task should_take_one_rate_limit_permit_per_row_of_a_batch()
+    {
+        // given: a window of four permits that does not renew during the test
+        await using var host = await _StartAsync(consumer =>
+            consumer.RateLimit(ConsumerRateLimit.FixedWindow(4, TimeSpan.FromHours(1)))
+        );
+        var rows = await _AdmitAsync(host, 3);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the batch of three spent three permits, leaving one
+        _probe.Calls.Should().ContainSingle();
+        var limiters = host.GetRequiredService<ConsumerRateLimiters>();
+        limiters.TryAcquire(_Descriptor(host)).Should().BeTrue();
+        limiters.TryAcquire(_Descriptor(host)).Should().BeFalse();
+    }
+
+    private Task<SimulationHost> _StartAsync(Action<ConsumerTuningBuilder>? tune = null)
+    {
+        return SimulationHost.StartAsync(
+            setup =>
+            {
+                setup.AddModule<BatchExecutionModule>();
+                PipelineHosts.QuietRetryPickup(setup);
+                setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
+                setup.Tune(
+                    BatchExecutionConsumer.Identity,
+                    consumer =>
+                    {
+                        consumer
+                            .Batch(10, TimeSpan.FromSeconds(2))
+                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
+                        tune?.Invoke(consumer);
+                    }
+                );
+            },
+            services =>
+            {
+                services.AddSingleton(_probe);
+                services.AddSingleton<IMessageStateObserver>(_states);
+                services.AddSingleton<IInboxTransactionRunner>(_runner);
+                services.ConfigureMessaging(messaging =>
+                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                );
+            },
+            broker: null,
+            AbortToken
+        );
+    }
+
+    // The executor under test, apart from the host's own: it reports to the recording circuit, and it may run on the
+    // transactional tier, which the simulated store cannot take part in, through the scripted runner.
+    private BatchSubscribeExecutor _Executor(SimulationHost host, MessagingOptions? options = null)
+    {
+        var resolved = options is null
+            ? host.GetRequiredService<IOptions<MessagingOptions>>()
+            : Options.Create(options);
+
+        return ActivatorUtilities.CreateInstance<BatchSubscribeExecutor>(host.Services, resolved, _circuit);
+    }
+
+    private MessagingOptions _TransactionalOptions(int maxPreEntryFailures = 10)
+    {
+        var options = new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.Transactional };
+        options.RetryPolicy.MaxPreEntryFailures = maxPreEntryFailures;
+        options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
+        return options;
+    }
+
+    private static ClosedConsumeBatch _Batch(SimulationHost host, List<MediumMessage> rows) =>
+        new(_Descriptor(host), rows, TenantId: null, ConsumeBatchCompletion.Size);
+
+    // How many times each row's half-open probe was settled: released, or reported as a success or a failure.
+    private List<int> _SettledProbes(List<MediumMessage> rows)
+    {
+        var settled = _circuit
+            .ReceivedCalls()
+            .Where(static call =>
+                call.GetMethodInfo().Name
+                    is nameof(ICircuitBreakerStateManager.ReleaseHalfOpenProbe)
+                        or nameof(ICircuitBreakerStateManager.ReportFailureAsync)
+                        or nameof(ICircuitBreakerStateManager.ReportSuccessAsync)
+            )
+            .Select(static call => (long)call.GetArguments()[1]!)
+            .ToList();
+
+        return rows.ConvertAll(row => settled.Count(epoch => epoch == row.ProbeEpoch));
+    }
+
+    private static ConsumerExecutorDescriptor _Descriptor(SimulationHost host) =>
+        host.GetRequiredService<MethodMatcherCache>()
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(static descriptors => descriptors)
+            .Single(static descriptor =>
+                string.Equals(descriptor.ConsumerIdentity, BatchExecutionConsumer.Identity, StringComparison.Ordinal)
+            );
+
+    // Rows stored before the handover, each with a probe epoch of its own so the circuit's calls tell them apart.
+    private static async Task<List<MediumMessage>> _AdmitAsync(SimulationHost host, int count)
+    {
+        var descriptor = _Descriptor(host);
+        var rows = new List<MediumMessage>(count);
+        for (var i = 1; i <= count; i++)
+        {
+            var id = $"m-{i}";
+            var origin = new Message(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = id,
+                    [Headers.MessageName] = descriptor.MessageName,
+                    [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
+                },
+                new BatchExecutionOrder(id)
+            );
+            var admitted = await host.Storage.AdmitReceivedMessageAsync(
+                descriptor.MessageName,
+                descriptor.ConsumerIdentity!,
+                descriptor.MessageContractVersion!,
+                new MediumMessage
+                {
+                    StorageId = Guid.Empty,
+                    Origin = origin,
+                    Content = string.Empty,
+                    Lane = descriptor.Lane,
+                },
+                cancellationToken: AbortToken
+            );
+
+            admitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+            admitted.Message.ProbeEpoch = i;
+            rows.Add(admitted.Message);
+        }
+
+        return rows;
+    }
+
+    private static MessageView _Row(IReadOnlyList<MessageView> rows, string id) =>
+        rows.Single(row => string.Equals(row.MessageId, id, StringComparison.Ordinal));
+
+    private static async Task<IReadOnlyList<MessageView>> _RowsAsync(SimulationHost host)
+    {
+        var page = await host
+            .Storage.GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = BatchExecutionOrder.Name,
+                    CurrentPage = 0,
+                    PageSize = 100,
+                },
+                AbortToken
+            );
+
+        return page.Items;
+    }
+
+    /// <summary>Every received-row state write that landed, in the order the executor reported them.</summary>
+    private sealed class StateWrites : IMessageStateObserver
+    {
+        private readonly ConcurrentQueue<(Guid StorageId, StatusName? Status)> _writes = new();
+
+        public IReadOnlyList<(Guid StorageId, StatusName? Status)> All => [.. _writes];
+
+        public IReadOnlyList<StatusName?> Of(MediumMessage row) =>
+            [.. _writes.Where(write => write.StorageId == row.StorageId).Select(static write => write.Status)];
+
+        public void OnStateWritten(
+            MessageType messageType,
+            MediumMessage message,
+            StatusName? status = null,
+            bool isTerminal = false
+        )
+        {
+            if (messageType == MessageType.Subscribe)
+            {
+                _writes.Enqueue((message.StorageId, status));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A transactional inbox runner that runs the handler and then fails the attempt the way the test scripts, as a
+    /// relational runner does when the handler's own writes fail to flush or the commit fails: nothing commits.
+    /// </summary>
+    private sealed class ScriptedInboxTransactionRunner : IInboxTransactionRunner
+    {
+        private int _passes;
+
+        /// <summary>The fault an attempt fails with after its handler returned, given the attempt's number from one.</summary>
+        public Func<int, Exception> FaultAfterHandler { get; set; } =
+            static _ => new InvalidOperationException("The test scripted no fault for the attempt.");
+
+        public int Passes => Volatile.Read(ref _passes);
+
+        public Task ExecuteAsync(
+            MediumMessage message,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        )
+        {
+            throw new NotSupportedException("Batch settlement tests run batches only.");
+        }
+
+        public async Task ExecuteBatchAsync(
+            IReadOnlyList<MediumMessage> messages,
+            Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
+            CancellationToken cancellationToken
+        )
+        {
+            var pass = Interlocked.Increment(ref _passes);
+            await handler(Substitute.For<IUnitOfWork>(), cancellationToken);
+            throw FaultAfterHandler(pass);
+        }
+    }
+}

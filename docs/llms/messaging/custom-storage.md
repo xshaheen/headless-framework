@@ -102,7 +102,7 @@ Every member keeps these rules:
 - **Narrow terminal guard.** Never rewrite a row that is `Succeeded`, or `Failed` with no `NextRetryAt`. A `Failed` row with a retry due is not terminal.
 - **Commit.** Each member commits on its own, except `ChangeReceiveRetryStatesAsync` with a `transaction`, whose writes join it and land or roll back with it. Without one, write all its rows in one transaction of the store's own. A store with no transactions writes each row on its own.
 - **`SettleWitness`.** When a change carries one, record it as the row's current inbox attempt identity and set it on the message's `InboxAttemptFence`. Core sets it only inside the transactional inbox, which a custom store cannot host.
-- **Call size.** A lease, renew, or state call carries at most one batch, up to 1,000 rows (`ConsumerTuningBuilder.MaxBatchSize`). A defer can carry every row the host holds in its batch buffers, which can be more. Pass the storage ids as one array or table parameter, not one parameter per row.
+- **Call size.** Every bulk member, `DeferReceivedDispatchesAsync` included, carries at most 1,000 rows (`ConsumerTuningBuilder.MaxBatchSize`). The host splits a larger deferral into calls of that size. Pass the storage ids as one array or table parameter, not one parameter per row.
 
 This sample renews leases for a store that keeps its received rows in process. A database store runs one statement instead of the loop, under the same rules:
 
