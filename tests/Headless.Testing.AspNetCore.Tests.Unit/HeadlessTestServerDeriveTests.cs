@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Context;
 using Headless.Hosting;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
@@ -86,6 +87,104 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
         // then
         variant.TimeProvider.Should().BeSameAs(_server.TimeProvider);
         variant.Services.GetRequiredService<TimeProvider>().GetUtcNow().Should().Be(advanced);
+    }
+
+    [Fact]
+    public async Task should_run_the_variant_on_the_clock_it_was_given()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var variantClock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var variantStart = variantClock.GetUtcNow();
+
+        // when
+        await using var variant = await _server.DeriveAsync(timeProvider: variantClock);
+        _server.AdvanceTime(TimeSpan.FromHours(3));
+
+        // then
+        variant.TimeProvider.Should().BeSameAs(variantClock);
+        variant.Services.GetRequiredService<TimeProvider>().Should().BeSameAs(variantClock);
+        variantClock.GetUtcNow().Should().Be(variantStart);
+        variant.AdvanceTime(TimeSpan.FromMinutes(5)).Should().Be(variantStart.AddMinutes(5));
+        _server.TimeProvider.Should().NotBeSameAs(variantClock);
+    }
+
+    [Fact]
+    public async Task should_run_the_variant_on_the_given_clock_when_base_host_configuration_registers_its_own()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>(configureHost: builder =>
+            builder.ConfigureServices(services => services.AddSingleton<TimeProvider>(new FakeTimeProvider()))
+        );
+        await _server.InitializeAsync();
+        var variantClock = new FakeTimeProvider();
+
+        // when
+        await using var variant = await _server.DeriveAsync(timeProvider: variantClock);
+
+        // then
+        variant.Services.GetRequiredService<TimeProvider>().Should().BeSameAs(variantClock);
+    }
+
+    [Fact]
+    public async Task should_give_the_variant_its_own_host_name()
+    {
+        // given - the application registers its host identity, and the variant re-runs that registration
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            services.AddHeadlessHostIdentity(options => options.ApplicationName = "orders")
+        );
+        await _server.InitializeAsync();
+        var parentIdentity = _server.Services.GetRequiredService<IHostIdentityAccessor>();
+
+        // when
+        await using var first = await _server.DeriveAsync();
+        await using var second = await _server.DeriveAsync();
+
+        // then
+        var firstIdentity = first.Services.GetRequiredService<IHostIdentityAccessor>();
+        var secondIdentity = second.Services.GetRequiredService<IHostIdentityAccessor>();
+        firstIdentity.HostName.Should().NotBe(parentIdentity.HostName);
+        secondIdentity.HostName.Should().NotBe(parentIdentity.HostName).And.NotBe(firstIdentity.HostName);
+        firstIdentity.ApplicationName.Should().Be("orders");
+        secondIdentity.ApplicationName.Should().Be("orders");
+    }
+
+    [Fact]
+    public async Task should_give_the_variant_its_own_host_name_when_variant_services_register_an_identity()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            services.AddHeadlessHostIdentity()
+        );
+        await _server.InitializeAsync();
+        var parentHostName = _server.Services.GetRequiredService<IHostIdentityAccessor>().HostName;
+
+        // when - a host-configuration delegate runs after the test services
+        await using var variant = await _server.DeriveAsync(configureHost: builder =>
+            builder.ConfigureServices(services =>
+                services.AddHeadlessHostIdentity(options => options.HostName = parentHostName)
+            )
+        );
+
+        // then
+        variant.Services.GetRequiredService<IHostIdentityAccessor>().HostName.Should().NotBe(parentHostName);
+    }
+
+    [Fact]
+    public async Task should_dispose_an_undisposed_variant_with_the_server()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var variant = await _server.DeriveAsync();
+
+        // when
+        await _server.DisposeAsync();
+
+        // then
+        var act = () => variant.Services;
+        act.Should().ThrowExactly<ObjectDisposedException>();
     }
 
     [Fact]

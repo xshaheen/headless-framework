@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Net;
 using System.Net.Sockets;
 using System.Security.Claims;
 using Headless.Checks;
+using Headless.Context;
 using Headless.Hosting;
+using Headless.MultiTenancy;
 using Headless.Testing.DependencyInjection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Mvc.Testing.Handlers;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -81,6 +86,10 @@ public sealed class HeadlessTestServer<TProgram>(
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
     private volatile bool _disposed;
     private TimeProvider? _sharedClock;
+    private HostIdentityOptions? _hostIdentity;
+    private HeadlessTestServer<TProgram>? _owner;
+    private int _variantCount;
+    private readonly ConcurrentDictionary<HeadlessTestServer<TProgram>, byte> _variants = new();
 
     internal Func<DatabaseReset, DbConnection, CancellationToken, Task> ResetAction { get; set; } =
         (reset, connection, cancellationToken) => reset.ResetAsync(connection, cancellationToken);
@@ -122,6 +131,50 @@ public sealed class HeadlessTestServer<TProgram>(
     public HttpClient CreateClient(WebApplicationFactoryClientOptions options)
     {
         return Factory.CreateClient(options);
+    }
+
+    /// <summary>
+    /// Creates an <see cref="HttpClient"/> whose requests reach the application with
+    /// <see cref="Microsoft.AspNetCore.Http.ConnectionInfo.RemoteIpAddress"/> set to <paramref name="remoteIpAddress"/>,
+    /// for code that reads the client IP, such as rate limiting, audit, or IP allow-lists.
+    /// </summary>
+    /// <remarks>
+    /// The in-memory server sets no remote address, so without this every request reaches the application with a
+    /// <see langword="null"/> <see cref="Microsoft.AspNetCore.Http.ConnectionInfo.RemoteIpAddress"/>. Middleware that
+    /// rewrites the address, such as forwarded-headers handling, still runs after it.
+    /// </remarks>
+    /// <param name="remoteIpAddress">The client address every request from this client carries.</param>
+    /// <param name="options">
+    /// The base address, redirect, and cookie handling. Defaults to <see cref="WebApplicationFactory{TEntryPoint}.ClientOptions"/>,
+    /// the options <see cref="CreateClient()"/> uses.
+    /// </param>
+    /// <returns>The client. Dispose it when the test ends.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the server is not initialized.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when the server has been disposed.</exception>
+    public HttpClient CreateClient(IPAddress remoteIpAddress, WebApplicationFactoryClientOptions? options = null)
+    {
+        Argument.IsNotNull(remoteIpAddress);
+
+        var factory = Factory;
+        options ??= factory.ClientOptions;
+
+        // The same handler chain WebApplicationFactory builds for CreateClient(options), over a server handler that
+        // stamps the address on each request's HttpContext before the application pipeline runs.
+        var handler = factory.Server.CreateHandler(context => context.Connection.RemoteIpAddress = remoteIpAddress);
+
+#pragma warning disable CA2000 // Each handler is owned by the one that wraps it, and the outermost by the returned client
+        if (options.HandleCookies)
+        {
+            handler = new CookieContainerHandler { InnerHandler = handler };
+        }
+
+        if (options.AllowAutoRedirect)
+        {
+            handler = new RedirectHandler(options.MaxAutomaticRedirections) { InnerHandler = handler };
+        }
+#pragma warning restore CA2000
+
+        return new HttpClient(handler) { BaseAddress = options.BaseAddress };
     }
 
     /// <summary>Advances <see cref="TimeProvider"/> by the specified duration.</summary>
@@ -205,19 +258,31 @@ public sealed class HeadlessTestServer<TProgram>(
     /// The variant runs this server's <c>configureTestServices</c>, <c>configureWebHost</c>, and <c>configureHost</c>
     /// delegates first, then <paramref name="configureTestServices"/>, <paramref name="configureWebHost"/>, and
     /// <paramref name="configureHost"/>, so the extra settings win and the variant reaches the same containers and
-    /// databases. It shares this server's <see cref="TimeProvider"/>, registered after both service delegates so
-    /// neither can replace it: advancing either clock advances both, so rows one host writes and the other reads
-    /// agree on the time.
+    /// databases. It shares this server's <see cref="TimeProvider"/> unless <paramref name="timeProvider"/> gives it
+    /// its own, registered after every delegate so none can replace it: advancing either shared clock advances both,
+    /// so rows one host writes and the other reads agree on the time.
     /// </para>
     /// <para>
-    /// The variant is a separate host with its own background services, connection pools, and DI container. The
-    /// caller owns it: dispose it at the end of the test (<c>await using</c>) to stop its host and release its
-    /// connections. Disposing it never affects this server.
+    /// The variant always gets its own <see cref="IHostIdentityAccessor"/>, registered after every delegate: the same
+    /// <see cref="IHostIdentityAccessor.ApplicationName"/> as this server, and a
+    /// <see cref="IHostIdentityAccessor.HostName"/> of this server's host name followed by <c>-variant-</c> and a
+    /// number. Two hosts with one host name are one cluster node to Coordination, so a variant on this server's name
+    /// would take over its membership.
+    /// </para>
+    /// <para>
+    /// The variant is a separate host with its own background services, connection pools, and DI container. Dispose it
+    /// at the end of the test (<c>await using</c>) to stop its host and release its connections. Disposing it never
+    /// affects this server. Disposing this server disposes every variant still running.
     /// </para>
     /// </remarks>
     /// <param name="configureTestServices">DI registrations applied after this server's own.</param>
     /// <param name="configureWebHost">Web host configuration applied after this server's own.</param>
     /// <param name="configureHost">Generic host configuration applied after this server's own.</param>
+    /// <param name="timeProvider">
+    /// The clock the variant runs on instead of this server's, such as a separate <see cref="FakeTimeProvider"/> for a
+    /// node whose time must not move with this one. When <see langword="null"/>, the variant shares this server's
+    /// clock.
+    /// </param>
     /// <returns>The initialized variant.</returns>
     /// <exception cref="InvalidOperationException">
     /// Thrown when this server is not initialized, or when the variant's initialization fails (see
@@ -230,7 +295,8 @@ public sealed class HeadlessTestServer<TProgram>(
     public async Task<HeadlessTestServer<TProgram>> DeriveAsync(
         Action<IServiceCollection>? configureTestServices = null,
         Action<IWebHostBuilder>? configureWebHost = null,
-        Action<IHostBuilder>? configureHost = null
+        Action<IHostBuilder>? configureHost = null,
+        TimeProvider? timeProvider = null
     )
     {
         Ensure.NotDisposed(_disposed, this);
@@ -239,6 +305,17 @@ public sealed class HeadlessTestServer<TProgram>(
         {
             throw new InvalidOperationException("Server not initialized. Call InitializeAsync() before DeriveAsync().");
         }
+
+        var parentIdentity = Services.GetService<IHostIdentityAccessor>();
+        var ordinal = Interlocked.Increment(ref _variantCount);
+        var hostIdentity = new HostIdentityOptions
+        {
+            ApplicationName = parentIdentity?.ApplicationName,
+            HostName = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{parentIdentity?.HostName ?? Environment.MachineName}-variant-{ordinal}"
+            ),
+        };
 
         var baseConfigureTestServices = _configureTestServices;
         var baseConfigureWebHost = _configureWebHost;
@@ -265,8 +342,10 @@ public sealed class HeadlessTestServer<TProgram>(
             seed
         )
         {
-            _sharedClock = TimeProvider,
+            _sharedClock = timeProvider ?? TimeProvider,
+            _hostIdentity = hostIdentity,
             _configureDatabaseReset = _configureDatabaseReset,
+            _owner = this,
         };
         variant._readinessChecks.AddRange(_readinessChecks);
 
@@ -278,6 +357,15 @@ public sealed class HeadlessTestServer<TProgram>(
         {
             await variant.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+
+        _variants.TryAdd(variant, 0);
+
+        // This server may have been disposed while the variant started; it would then never dispose the variant.
+        if (_disposed)
+        {
+            await variant.DisposeAsync().ConfigureAwait(false);
+            Ensure.NotDisposed(_disposed, this);
         }
 
         return variant;
@@ -450,6 +538,22 @@ public sealed class HeadlessTestServer<TProgram>(
         return await action(scope.ServiceProvider).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Creates a DI scope, makes <paramref name="tenantId"/> the current tenant through the scope's
+    /// <see cref="ICurrentTenant"/>, invokes <paramref name="action"/>, and disposes the scope. The tenant that was
+    /// current before the call is restored afterwards, also when <paramref name="action"/> throws.
+    /// </summary>
+    /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
+    /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
+    /// <returns>The value returned by <paramref name="action"/>.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the host registers no <see cref="ICurrentTenant"/>.</exception>
+    public async Task<T> ExecuteScopeAsync<T>(Func<IServiceProvider, Task<T>> action, string? tenantId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        using var tenantScope = _ChangeTenant(scope.ServiceProvider, tenantId);
+        return await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
     /// <summary>Creates a DI scope, invokes <paramref name="action"/>, and disposes the scope.</summary>
     /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
     public async Task ExecuteScopeAsync(Func<IServiceProvider, Task> action)
@@ -470,6 +574,33 @@ public sealed class HeadlessTestServer<TProgram>(
         await using var scope = Services.CreateAsyncScope();
         scope.ServiceProvider.SetHttpContext(principal, (System.Net.IPAddress?)null);
         await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a DI scope, makes <paramref name="tenantId"/> the current tenant through the scope's
+    /// <see cref="ICurrentTenant"/>, invokes <paramref name="action"/>, and disposes the scope. The tenant that was
+    /// current before the call is restored afterwards, also when <paramref name="action"/> throws.
+    /// </summary>
+    /// <param name="action">Delegate that receives the scoped <see cref="IServiceProvider"/>.</param>
+    /// <param name="tenantId">The tenant to run as, or <see langword="null"/> to run with no current tenant.</param>
+    /// <exception cref="InvalidOperationException">Thrown when the host registers no <see cref="ICurrentTenant"/>.</exception>
+    public async Task ExecuteScopeAsync(Func<IServiceProvider, Task> action, string? tenantId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        using var tenantScope = _ChangeTenant(scope.ServiceProvider, tenantId);
+        await action(scope.ServiceProvider).ConfigureAwait(false);
+    }
+
+    private static IDisposable _ChangeTenant(IServiceProvider scopedServices, string? tenantId)
+    {
+        var currentTenant =
+            scopedServices.GetService<ICurrentTenant>()
+            ?? throw new InvalidOperationException(
+                $"Running a scope as a tenant needs an {nameof(ICurrentTenant)} registration in the test host. "
+                    + "Register the application's tenancy, or a TestCurrentTenant in configureTestServices."
+            );
+
+        return currentTenant.Change(tenantId);
     }
 
     /// <summary>Starts the test host, registers the fake time provider, and runs readiness checks.</summary>
@@ -510,6 +641,7 @@ public sealed class HeadlessTestServer<TProgram>(
                 _configureWebHost,
                 _configureHost,
                 _sharedClock,
+                _hostIdentity,
                 setupResources,
                 seed
             );
@@ -575,12 +707,21 @@ public sealed class HeadlessTestServer<TProgram>(
         }
     }
 
-    /// <summary>Disposes the underlying factory, database connection, and test host. Idempotent.</summary>
+    /// <summary>
+    /// Disposes every variant <see cref="DeriveAsync"/> started that is still running, then the underlying factory,
+    /// database connection, and test host. Idempotent.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
         {
             return;
+        }
+
+        // Variants first: they run against the same containers and databases, and stop cleanly only while those exist.
+        foreach (var variant in _variants.Keys)
+        {
+            await variant.DisposeAsync().ConfigureAwait(false);
         }
 
         // Acquire both gates to ensure no initialization or reset is in flight.
@@ -607,6 +748,8 @@ public sealed class HeadlessTestServer<TProgram>(
                 await _factory.DisposeAsync().ConfigureAwait(false);
                 _factory = null;
             }
+
+            _owner?._variants.TryRemove(this, out _);
         }
         finally
         {
@@ -622,6 +765,7 @@ public sealed class HeadlessTestServer<TProgram>(
         Action<IWebHostBuilder>? configureWebHost,
         Action<IHostBuilder>? configureHost,
         TimeProvider? sharedClock,
+        HostIdentityOptions? hostIdentity,
         bool setupResources,
         bool seed
     ) : WebApplicationFactory<TProgram>
@@ -653,11 +797,7 @@ public sealed class HeadlessTestServer<TProgram>(
 
                 // A derived server re-runs the base delegates, and a delegate that constructs its clock inline would
                 // otherwise give the variant a second clock that advancing the base server never moves.
-                if (sharedClock is not null)
-                {
-                    services.RemoveAll<TimeProvider>();
-                    services.AddSingleton(sharedClock);
-                }
+                _ApplyVariantOverrides(services);
             });
 
             configureWebHost?.Invoke(builder);
@@ -667,18 +807,35 @@ public sealed class HeadlessTestServer<TProgram>(
         {
             configureHost?.Invoke(builder);
 
-            // Service callbacks a configureHost delegate adds run after the test services above, so a clock it
-            // registers would otherwise replace the shared one in a derived server.
-            if (sharedClock is not null)
+            // Service callbacks a configureHost delegate adds run after the test services above, so a clock or host
+            // identity it registers would otherwise replace the variant's own.
+            if (sharedClock is not null || hostIdentity is not null)
             {
-                builder.ConfigureServices(services =>
-                {
-                    services.RemoveAll<TimeProvider>();
-                    services.AddSingleton(sharedClock);
-                });
+                builder.ConfigureServices(services => _ApplyVariantOverrides(services));
             }
 
             return base.CreateHost(builder);
+        }
+
+        private void _ApplyVariantOverrides(IServiceCollection services)
+        {
+            if (sharedClock is not null)
+            {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton(sharedClock);
+            }
+
+            // The application's own call registers the identity with TryAdd, and re-running it in the variant would
+            // keep the base server's host name, so the variant's identity replaces it.
+            if (hostIdentity is not null)
+            {
+                services.RemoveAll<IHostIdentityAccessor>();
+                services.AddHeadlessHostIdentity(options =>
+                {
+                    options.ApplicationName = hostIdentity.ApplicationName;
+                    options.HostName = hostIdentity.HostName;
+                });
+            }
         }
     }
 }

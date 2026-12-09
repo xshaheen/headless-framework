@@ -598,6 +598,17 @@
       "headless.checks": {
         "type": "Project"
       },
+      "headless.context": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.15, )",
+          "Microsoft.Extensions.Logging.Abstractions": "[10.0.15, )"
+        }
+      },
       "headless.context.abstractions": {
         "type": "Project",
         "dependencies": {
@@ -707,6 +718,7 @@
       "headless.testing.aspnetcore": {
         "type": "Project",
         "dependencies": {
+          "Headless.Context": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
           "Microsoft.AspNetCore.Mvc.Testing": "[10.0.15, )",

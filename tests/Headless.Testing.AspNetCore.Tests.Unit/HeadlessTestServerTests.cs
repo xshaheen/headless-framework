@@ -2,6 +2,8 @@
 
 using System.Collections.Concurrent;
 using Headless.Hosting;
+using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -152,6 +154,118 @@ public sealed class HeadlessTestServerTests : TestBase
         );
 
         result.Should().Be("user-1");
+    }
+
+    [Fact]
+    public async Task should_execute_scope_as_tenant_and_restore_the_outer_tenant()
+    {
+        // given
+        var currentTenant = new TestCurrentTenant();
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            services.AddSingleton<ICurrentTenant>(currentTenant)
+        );
+        await _server.InitializeAsync();
+        using var outer = currentTenant.Change("outer");
+
+        // when
+        var inside = await _server.ExecuteScopeAsync(
+            sp => Task.FromResult(sp.GetRequiredService<ICurrentTenant>().Id),
+            tenantId: "t1"
+        );
+
+        // then
+        inside.Should().Be("t1");
+        currentTenant.Id.Should().Be("outer");
+    }
+
+    [Fact]
+    public async Task should_restore_the_outer_tenant_when_the_tenant_scope_action_throws()
+    {
+        // given
+        var currentTenant = new TestCurrentTenant();
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            services.AddSingleton<ICurrentTenant>(currentTenant)
+        );
+        await _server.InitializeAsync();
+        using var outer = currentTenant.Change("outer");
+        string? inside = null;
+
+        // when
+        var act = () =>
+            _server.ExecuteScopeAsync(
+                sp =>
+                {
+                    inside = sp.GetRequiredService<ICurrentTenant>().Id;
+                    throw new InvalidOperationException("boom");
+                },
+                tenantId: "t1"
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("boom");
+        inside.Should().Be("t1");
+        currentTenant.Id.Should().Be("outer");
+    }
+
+    [Fact]
+    public async Task should_throw_when_executing_a_tenant_scope_without_a_current_tenant()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var invoked = false;
+
+        // when
+        var act = () =>
+            _server.ExecuteScopeAsync(
+                _ =>
+                {
+                    invoked = true;
+                    return Task.CompletedTask;
+                },
+                tenantId: "t1"
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*ICurrentTenant*");
+        invoked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_send_requests_from_the_given_remote_ip_address()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var remoteIp = System.Net.IPAddress.Parse("10.0.0.7");
+
+        // when
+        using var client = _server.CreateClient(remoteIp);
+        var seen = await client.GetStringAsync("/remote-ip", AbortToken);
+
+        // then
+        seen.Should().Be("10.0.0.7");
+    }
+
+    [Fact]
+    public async Task should_keep_client_options_when_sending_from_a_remote_ip_address()
+    {
+        // given
+        _server = new HeadlessTestServer<Program>();
+        await _server.InitializeAsync();
+        var options = new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("http://tenant-a.localhost"),
+            AllowAutoRedirect = false,
+        };
+
+        // when
+        using var client = _server.CreateClient(System.Net.IPAddress.IPv6Loopback, options);
+        var seen = await client.GetStringAsync("/remote-ip", AbortToken);
+
+        // then
+        client.BaseAddress.Should().Be(options.BaseAddress);
+        seen.Should().Be("::1");
     }
 
     [Fact]
