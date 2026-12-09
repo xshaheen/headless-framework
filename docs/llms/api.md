@@ -55,6 +55,7 @@ Other packages:
 - For MVC, inherit from `ApiControllerBase` and call `ConfigureHeadlessMvc()`. Do not configure `MvcOptions` by hand for what it covers.
 - Use the `Headless.Api.FluentValidation` rules (`FileNotEmpty()`, `LessThanOrEqualTo()`, `ContentTypes()`, `HaveSignatures()`, `PhoneNumber()`, `GeoCoordinate()`, `PageMetadata()`, `IndexPage()`) instead of hand-written file or request-contract validation.
 - In a distributed or containerized deployment, persist Data Protection keys with `PersistKeysToBlobStorage()` and give the key container a name unique to the app and environment.
+- Count authorization denials with the `headless.api.requests.denied` counter, which `AddHeadless()` registers. Do not turn on `AddHeadlessAuthorizationDenialAudit<TContext>()` to get counts: it writes a row per denial. See [Metrics](#metrics).
 - Do not add middleware that pushes the user, account, correlation ID, client IP, or request headers into a log scope. `AddHeadless()` adds them to every entry written during a request. Classify a field by name with `ClassifyProperty` to redact it.
 
 ## Core Concepts
@@ -288,6 +289,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
 - `AddHeadlessAuthorizationDenialAudit<TContext>()`: opt-in. Writes an `authorization.challenged` or `authorization.forbidden` audit entry (method, route template, policy names, never the body or path) through `IAuditLogWriter<TContext>`. It needs an audit log storage provider. See [Authorization denial entries](audit-log.md#authorization-denial-entries).
+- `AddHeadlessAuthorizationDenialMetrics()`: counts every challenge and forbid on `headless.api.requests.denied`, with or without the denial audit. `AddHeadless()` calls it. See [Metrics](#metrics).
 - `AddHeadlessCors(...)`, `AddHeadlessAllowAnyCors(...)`, and `AddHeadlessCorsOriginSource<TSource>(...)`: opt-in CORS registration. `AddHeadless()` calls none of them. See [CORS](#cors).
 - Single-claim authorization: `RequireSingleClaimValue(claimType, value)`, `RequireSingleClaim(claimType, predicate)`, and `SingleClaimRequirement`.
 - HTTP edge rate limiting: `RateLimiterOptions.UseHeadlessProblemDetails()` rejects with a 429 problem (`g:rate_limit_exceeded`, `Retry-After`, `Cache-Control: no-store`). `HttpContext.GetIpAddressPartition(ipv6PrefixLength = 64)` keys anonymous callers by IPv4 address or IPv6 /64. The application owns the limiter. See [HTTP edge limits](rate-limiting.md#http-edge-limits).
@@ -660,6 +662,22 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 - `AddRouteSource` calls `AddRouting()`.
 - `ConfigureHeadlessDefaultApi()` configures Kestrel limits, turns off the `Server` header, sets lowercase routes with no trailing slash, sets form and HSTS options, and registers the `self` liveness check tagged `live`.
 - `AddHeadlessApiResponseCompression()` configures the Brotli and Gzip providers.
+
+### Metrics
+
+The API building blocks record their metrics under the `Headless.Api` meter (`ApiDiagnostics.MeterName`). Subscribe with `metrics.AddApiInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.api.requests.denied` | Counter | `{request}` | `headless.api.authorization.reason` (`unauthenticated`, `forbidden`), `headless.api.authorization.requirement`, `headless.api.authorization.policy` | A request the authorization policy evaluator challenged (`unauthenticated`, usually 401) or forbade (`forbidden`, usually 403). |
+
+- `headless.api.authorization.requirement` is the kind of the first requirement a forbidden request failed: the requirement's type name without its `AuthorizationRequirement` or `Requirement` suffix, in snake case. A Headless permission is `permission` (`permissions` when one requirement lists several), a Headless feature is `feature`, `RequireRole` is `roles`, `RequireClaim` is `claims`, and `TenantRequirement` is `tenant`. A challenge has no requirement attribute.
+- `headless.api.authorization.policy` holds the endpoint's named policies, sorted and joined with a comma (`Admins,Orders.Edit`). A permission endpoint (`RequireAuthorization("Orders.Edit")`) carries the permission name, prefixed when you set `PolicyNamePrefix`. An endpoint that names no policy (`[Authorize]`, the fallback policy) has no policy attribute.
+- No measurement carries a user id, a tenant id, a path, or a resource key. For who was denied, turn on [Authorization denial entries](audit-log.md#authorization-denial-entries).
+- `AddHeadless()` registers the counter. A host that composes `Headless.Api` by hand calls `services.AddHeadlessAuthorizationDenialMetrics()`. It does not need the denial audit, and a host with both counts each denial once.
+- The counter decorates `IPolicyEvaluator`, as the denial audit does. It counts denials from the authorization middleware, MVC's `AuthorizeFilter`, and your own calls to `IPolicyEvaluator.AuthorizeAsync`. It does not count a `Results.Forbid()` returned by an endpoint or a failed `IAuthorizationService.AuthorizeAsync` call. An `IPolicyEvaluator` you register after it replaces it and stops the count.
+
+**Verify:** run the host with `metrics.AddApiInstrumentation()` and the console or OTLP exporter, request a permission endpoint without signing in, and read one `headless.api.requests.denied` point with `headless.api.authorization.reason` `unauthenticated` and the permission name as `headless.api.authorization.policy`. In a test, record the meter with `TelemetryRecorder(ApiDiagnostics.MeterName)` from `Headless.Testing`, send a request that fails a policy, and assert one point on `recorder.Of("headless.api.requests.denied")` whose policy attribute is that policy's name. The recorder hears every host in the process, so give the policy a name unique to the test.
 
 ---
 

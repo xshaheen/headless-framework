@@ -161,6 +161,7 @@ public static class SetupApi
             builder.Services.AddHeadlessApiResponseCompression();
             builder.Services.AddHeadlessProblemDetails();
             builder.Services.AddStatusCodesRewriterMiddleware();
+            builder.Services.AddHeadlessAuthorizationDenialMetrics();
             builder.Services.ConfigureHeadlessDefaultApi();
 
             if (options.Antiforgery.Enabled)

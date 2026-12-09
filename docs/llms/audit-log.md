@@ -184,6 +184,8 @@ do
 - A denial from MVC's `AuthorizeFilter`, such as one added with `options.Filters.Add(new AuthorizeFilter(policy))`, is audited, because the filter evaluates through `IPolicyEvaluator` too.
 - A denial that never goes through `IPolicyEvaluator` is not audited: a `Results.Forbid()` or `Forbid()` returned by an endpoint, or a failed `IAuthorizationService.AuthorizeAsync` call your code makes.
 
+To count denials without writing a row for each, use the `headless.api.requests.denied` counter instead. See [Metrics](api.md#metrics).
+
 Query denials with `new AuditLogQuery { TenantId = tenantId, Action = "authorization.forbidden" }`, or both kinds with `ActionPrefix = "authorization."`.
 
 **Verify:** in an integration test, send a request that fails a policy, assert a 403, then assert that `IReadAuditLog<TContext>.QueryAsync(new AuditLogQuery { Action = "authorization.forbidden" })` returns one entry with the endpoint's route.

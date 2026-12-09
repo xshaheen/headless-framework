@@ -6,6 +6,7 @@ using Headless.Api.ServiceDefaults;
 using Headless.MultiTenancy;
 using Headless.Security;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -131,6 +132,29 @@ public sealed class SetupApiTests
         builder.Services.Should().Contain(descriptor => descriptor.ServiceType == typeof(IStartupFilter));
         healthReport.Entries.Should().ContainKey("self");
         healthReport.Status.Should().Be(HealthStatus.Healthy);
+    }
+
+    [Fact]
+    public void should_count_authorization_denials_when_add_headless()
+    {
+        // given
+        var builder = WebApplication.CreateBuilder();
+
+        // when
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+        });
+        builder.Services.AddAuthorization();
+
+        // then: the counting decorator wraps the evaluator the authorization middleware resolves, with no denial
+        // audit registered.
+        using var serviceProvider = builder.Services.BuildServiceProvider();
+        serviceProvider
+            .GetRequiredService<IPolicyEvaluator>()
+            .Should()
+            .BeOfType<AuthorizationDenialMetricsPolicyEvaluator>();
     }
 
     [Fact]
