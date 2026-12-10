@@ -60,13 +60,14 @@ prove_case() {
     > "$scratch/$name.out" 2>&1 || code=$?
 }
 
-# make exits 2 for any failing recipe, so a nonzero verdict is read from the `Error <code>` line make prints.
+# make exits 2 for any failing recipe, so a nonzero verdict is read from the `Error <code>` line make prints:
+# `[prove] Error 3` from make 3.81 (macOS), `[<Makefile>:<line>: prove] Error 3` from make 4 (CI).
 expect() {
   local name="$1" want="$2" text="$3"
   if [[ "$want" == 0 ]]; then
     [[ "$code" == 0 ]] || { cat "$scratch/$name.out" >&2; fail "$name: exit $code, want 0"; }
   else
-    grep -qE "\[prove\] Error $want\$" "$scratch/$name.out" || { cat "$scratch/$name.out" >&2; fail "$name: recipe did not exit $want"; }
+    grep -qE "[[ ]prove\] Error $want\$" "$scratch/$name.out" || { cat "$scratch/$name.out" >&2; fail "$name: recipe did not exit $want"; }
   fi
   grep -qF -- "$text" "$scratch/$name.out" || { cat "$scratch/$name.out" >&2; fail "$name: output lacks '$text'"; }
   pass "$name: exit $want"
