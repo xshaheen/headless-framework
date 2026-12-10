@@ -256,6 +256,52 @@ public sealed class KafkaConsumerClientBackpressureTests : TestBase
         _handled.Should().Contain(6);
     }
 
+    [Fact]
+    public async Task should_fail_the_listener_when_a_reject_cannot_seek_back()
+    {
+        // given: the reject's seek fails, and nothing more arrives on the partition
+        var log = new FakePartitionLog(_Record(5));
+        log.FailNextSeek();
+        await using var client = _CreateClient(log, concurrency: 1, release: null);
+        client.OnMessageCallback = (_, sender) => client.RejectAsync(sender, AbortToken).AsTask();
+
+        // when
+        using var stop = new CancellationTokenSource();
+        var listening = Task.Run(
+            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), stop.Token).AsTask(),
+            AbortToken
+        );
+
+        // then: the listener fails, so the client is rebuilt and reads the record again from the committed offset
+        var listened = async () => await listening.Bounded();
+        await listened.Should().ThrowAsync<KafkaException>();
+    }
+
+    [Fact]
+    public async Task should_fail_the_listener_when_a_freed_slot_cannot_resume_the_assignment()
+    {
+        // given: record 6 waits for the only slot, so the assignment is paused
+        var log = new FakePartitionLog(_Record(5), _Record(6));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(log, concurrency: 1, release);
+        var paused = log.NextPauseAsync(_Partition);
+        using var stop = new CancellationTokenSource();
+        var listening = Task.Run(
+            () => client.ListeningAsync(TimeSpan.FromMilliseconds(10), stop.Token).AsTask(),
+            AbortToken
+        );
+        await paused.Bounded();
+
+        // when: the handler finishes and the resume fails
+        log.Consumer.When(c => c.Resume(Arg.Any<IEnumerable<TopicPartition>>()))
+            .Do(_ => throw new KafkaException(ErrorCode.Local_State));
+        release.SetResult();
+
+        // then: nothing else would resume the assignment, so the listener fails instead of polling it paused forever
+        var listened = async () => await listening.Bounded();
+        await listened.Should().ThrowAsync<KafkaException>();
+    }
+
     /// <summary>Completes once <paramref name="count"/> handlers have started in total.</summary>
     private async Task _HandledAsync(int count)
     {

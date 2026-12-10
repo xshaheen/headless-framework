@@ -122,12 +122,22 @@ internal sealed class FakePartitionLog
         }
     }
 
+    /// <summary>Makes the next <c>Seek</c> throw without moving the fetch position, as a failed librdkafka seek does.</summary>
+    public void FailNextSeek()
+    {
+        lock (_lock)
+        {
+            _failNextSeek = true;
+        }
+    }
+
     /// <summary>Unpauses <paramref name="partition"/>, as librdkafka does for a partition it assigns again.</summary>
     public void Reassign(TopicPartition partition) => _SetPaused([partition], paused: false);
 
     private readonly List<(TopicPartition Partition, TaskCompletionSource Signal)> _pauseWaiters = [];
     private readonly List<(int Remaining, TaskCompletionSource Signal)> _pollWaiters = [];
     private readonly Queue<(ConsumeResult<string, byte[]> Record, Action? WhileServing)> _stale = new();
+    private bool _failNextSeek;
     private readonly ConcurrentDictionary<long, TaskCompletionSource> _storeSignals = new();
 
     private ConsumeResult<string, byte[]>? _Next()
@@ -178,6 +188,13 @@ internal sealed class FakePartitionLog
     {
         lock (_lock)
         {
+            if (_failNextSeek)
+            {
+                _failNextSeek = false;
+
+                throw new KafkaException(ErrorCode.Local_State);
+            }
+
             // Like a real log, a seek to an offset that no longer exists lands on the next record after it.
             var records = _records[target.TopicPartition];
             var position = records.FindIndex(record => record.Offset >= target.Offset);

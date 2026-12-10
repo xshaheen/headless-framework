@@ -472,7 +472,19 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 return ValueTask.CompletedTask;
             }
 
-            consumerClient.Seek(delivery.ConsumerResult.TopicPartitionOffset);
+            try
+            {
+                consumerClient.Seek(delivery.ConsumerResult.TopicPartitionOffset);
+            }
+            catch (KafkaException e)
+            {
+                // The tracker already waits for a replay this seek never started, and on a partition that receives
+                // nothing more no later record arrives to repair it. Failing the listener rebuilds the client, which
+                // reads again from the last committed offset, at or below the rejected record.
+                Interlocked.CompareExchange(ref _handlerFailure, ExceptionDispatchInfo.Capture(e), comparand: null);
+
+                throw;
+            }
         }
 
         return ValueTask.CompletedTask;
