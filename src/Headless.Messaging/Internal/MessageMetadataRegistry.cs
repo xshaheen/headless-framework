@@ -61,7 +61,9 @@ internal sealed class MessageMetadataRegistry(
                 providerConfigs,
                 group.Any(static registration => registration.RequiresRoutingAffinity),
                 group.Any(static registration => registration.RawPayload),
-                routingAffinityKeySelector
+                routingAffinityKeySelector,
+                // Only contracts set it, and the declaration fold already refused two contracts that disagree.
+                group.LastOrDefault(static registration => registration.DeliverWithin is not null)?.DeliverWithin
             );
         }
 

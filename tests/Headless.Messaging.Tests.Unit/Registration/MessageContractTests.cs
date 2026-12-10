@@ -302,6 +302,48 @@ public sealed class MessageContractTests : TestBase
     }
 
     [Fact]
+    public void should_fail_naming_both_values_when_declarations_differ_only_in_deliver_within()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").DeliverWithin(TimeSpan.FromMinutes(2))
+        );
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").DeliverWithin(TimeSpan.FromMinutes(5))
+        );
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*conflicting*deliver within 00:02:00*deliver within 00:05:00*");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_a_non_positive_contract_deliver_within(int seconds)
+    {
+        // given
+        var services = new ServiceCollection();
+
+        // when
+        var declare = () =>
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<OrderPlaced>(_OrderPlacedName).DeliverWithin(TimeSpan.FromSeconds(seconds))
+            );
+
+        // then
+        declare.Should().Throw<ArgumentOutOfRangeException>().WithMessage("*DeliverWithin*positive*");
+    }
+
+    [Fact]
     public void should_reject_configuring_a_contract_after_its_contribution_returns()
     {
         // given

@@ -219,15 +219,15 @@ internal sealed class MessagePublishRequestFactory(
             Argument.IsPositive(requestedDelay);
         }
 
-        // The delivery deadline is measured from the publish call, not the schedule's due time, so the same
-        // DeliverWithin bounds immediate, delayed, and absolutely scheduled publishes alike. A request already carries
-        // its own deadline, and dropping it anywhere would leave its caller waiting out the timeout for a reply that
-        // cannot come, so a DeliverWithin that publish middleware set on one is ignored.
-        var deliverBy = request is null ? _ResolveDeliverBy(options, publishAt, delayTime) : null;
-
         var messageName = _ResolveMessageName(declaredMessageType, lane, options?.MessageName);
         MessageMetadata? metadata = null;
         metadataRegistry?.TryGet(new MessageRouteKey(declaredMessageType, messageName, lane), out metadata);
+
+        // The delivery deadline is measured from the publish call, not the schedule's due time, so the same
+        // DeliverWithin bounds immediate, delayed, and absolutely scheduled publishes alike. A request already carries
+        // its own deadline, and dropping it anywhere would leave its caller waiting out the timeout for a reply that
+        // cannot come, so neither a contract default nor a DeliverWithin that publish middleware set applies to one.
+        var deliverBy = request is null ? _ResolveDeliverBy(options, metadata, publishAt, delayTime) : null;
 
         var headers = _CreateHeaders(
             declaredMessageType,
@@ -769,30 +769,46 @@ internal sealed class MessagePublishRequestFactory(
     }
 
     /// <summary>
-    /// The absolute delivery deadline for a publish, or <see langword="null"/> when the caller set no
-    /// <see cref="MessageOptions.DeliverWithin"/>. Rejects a non-positive period before any side effect, and a
+    /// The absolute delivery deadline for a publish, or <see langword="null"/> when neither the caller's
+    /// <see cref="MessageOptions.DeliverWithin"/> nor the contract's default sets one. Rejects a non-positive per-call
+    /// period before any side effect (the contract builder already rejected a non-positive default), and a
     /// schedule whose due time (<paramref name="publishAt"/>) lands at or after the deadline: such a message could
     /// never be delivered, so accepting it would only move the drop into the relay.
     /// </summary>
-    private DateTimeOffset? _ResolveDeliverBy(MessageOptions? options, DateTimeOffset publishAt, TimeSpan? delayTime)
+    private DateTimeOffset? _ResolveDeliverBy(
+        MessageOptions? options,
+        MessageMetadata? metadata,
+        DateTimeOffset publishAt,
+        TimeSpan? delayTime
+    )
     {
-        if (options?.DeliverWithin is not { } deliverWithin)
+        // A per-call value wins over the contract default, shorter or longer.
+        string source;
+        TimeSpan deliverWithin;
+        if (options?.DeliverWithin is { } perCall)
+        {
+            Argument.IsPositive(
+                perCall,
+                "Options.DeliverWithin must be a positive period; the message is dropped once it passes."
+            );
+            (source, deliverWithin) = ("Options.DeliverWithin", perCall);
+        }
+        else if (metadata?.DeliverWithin is { } contractDefault)
+        {
+            (source, deliverWithin) = ("The contract's DeliverWithin", contractDefault);
+        }
+        else
         {
             return null;
         }
-
-        Argument.IsPositive(
-            deliverWithin,
-            "Options.DeliverWithin must be a positive period; the message is dropped once it passes."
-        );
 
         var deliverBy = timeProvider.GetUtcNow().Add(deliverWithin);
         if (publishAt >= deliverBy)
         {
             var dueIn = delayTime is { } delay ? $"delayed by {delay}" : $"scheduled at {publishAt:O}";
             throw new ArgumentException(
-                $"Options.DeliverWithin ({deliverWithin}) ends at or after the message becomes deliverable ({dueIn}), "
-                    + "so it could never be delivered. Lengthen DeliverWithin or shorten the delay or schedule.",
+                $"{source} ({deliverWithin}) ends at or after the message becomes deliverable ({dueIn}), "
+                    + "so it could never be delivered. Pass a longer Options.DeliverWithin or shorten the delay or schedule.",
                 nameof(options)
             );
         }
