@@ -155,6 +155,26 @@ public sealed class RabbitMqTransportTests : TestBase
         _SinglePublishedCall().Properties.Expiration.Should().Be("20000");
     }
 
+    [Theory]
+    [InlineData(MessagingHeaders.DeliverBy, false)]
+    [InlineData(MessagingHeaders.RequestDeadline, true)]
+    public async Task should_send_no_expiration_when_dead_lettering_is_on(string deadlineHeader, bool isRequest)
+    {
+        // given — a broker-expired message would dead-letter into a queue nothing reads, so the consumer drops it instead
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
+        await using var transport = _CreateTransport(MessageLane.Queue, clock, deadLettering: true);
+        (string Key, string? Value)[] headers = isRequest
+            ? [(deadlineHeader, "2026-10-15T12:00:20.0000000+00:00"), (MessagingHeaders.ReplyTo, "reply-address")]
+            : [(deadlineHeader, "2026-10-15T12:00:20.0000000+00:00")];
+
+        // when
+        var result = await transport.SendAsync(_CreateMessage(extraHeaders: headers), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _SinglePublishedCall().Properties.Expiration.Should().BeNull();
+    }
+
     [Fact]
     public async Task should_return_failed_result_with_inner_exception_and_return_channel_on_publish_error()
     {
@@ -323,8 +343,11 @@ public sealed class RabbitMqTransportTests : TestBase
         _pool.Received(1).Return(_channel);
     }
 
-    private RabbitMqTransport _CreateTransport(MessageLane lane = MessageLane.Bus, TimeProvider? timeProvider = null) =>
-        new(_logger, _pool, lane, timeProvider);
+    private RabbitMqTransport _CreateTransport(
+        MessageLane lane = MessageLane.Bus,
+        TimeProvider? timeProvider = null,
+        bool deadLettering = false
+    ) => new(_logger, _pool, lane, timeProvider, deadLettering);
 
     private void _FailPublishWith(Exception exception)
     {

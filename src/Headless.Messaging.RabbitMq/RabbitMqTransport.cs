@@ -12,7 +12,8 @@ internal sealed class RabbitMqTransport(
     ILogger<RabbitMqTransport> logger,
     IConnectionChannelPool connectionChannelPool,
     MessageLane lane = MessageLane.Bus,
-    TimeProvider? timeProvider = null
+    TimeProvider? timeProvider = null,
+    bool deadLettering = false
 ) : IBusTransport, IQueueTransport
 {
     private readonly IConnectionChannelPool _connectionChannelPool = connectionChannelPool;
@@ -74,7 +75,12 @@ internal sealed class RabbitMqTransport(
             // A deadline the broker can enforce itself: with a per-message TTL an undelivered message, or a request
             // whose caller stopped waiting, expires inside the queue instead of lingering past the instant nobody may
             // consume it at.
-            if (DeliverByEnvelope.GetTimeToLive(_lane, message.Headers, _timeProvider.GetUtcNow()) is { } remaining)
+            // With dead-lettering on, a message the broker expires moves to a dead-letter queue nothing reads, so the
+            // host sets no TTL and the consumer's deadline check drops the message when it reads it instead.
+            if (
+                !deadLettering
+                && DeliverByEnvelope.GetTimeToLive(_lane, message.Headers, _timeProvider.GetUtcNow()) is { } remaining
+            )
             {
                 // RabbitMQ takes the TTL in milliseconds as a string. A sub-millisecond remainder would truncate to
                 // "0", which RabbitMQ reads as "expire unless a consumer takes it at once", so it rounds up.
