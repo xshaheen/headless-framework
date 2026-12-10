@@ -359,6 +359,9 @@
           "Microsoft.Extensions.Http.Resilience": "[10.11.1, )"
         }
       },
+      "headless.ipgeolocation.abstractions": {
+        "type": "Project"
+      },
       "headless.logging.redaction": {
         "type": "Project",
         "dependencies": {

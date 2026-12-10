@@ -5,7 +5,7 @@ packages: Cloudflare, Cloudflare.AspNetCore
 
 # Cloudflare
 
-> Name Cloudflare's request and response headers, tell a Cloudflare edge address from any other, purge a zone's cache by URL, tag, prefix, host, or everything, and, in an ASP.NET Core host, take the visitor's address and location from a verified Cloudflare request, set Cloudflare's cache headers, and sign users in from Cloudflare Access tokens.
+> Name Cloudflare's request and response headers, tell a Cloudflare edge address from any other, purge a zone's cache by URL, tag, prefix, host, or everything, and, in an ASP.NET Core host, take the visitor's address and location from a verified Cloudflare request, set Cloudflare's cache headers, sign users in from Cloudflare Access tokens, and serve the visitor's location as `ICloudflareIpLocation`.
 
 ## Orientation
 
@@ -27,7 +27,7 @@ builder.Services.AddHeadlessCloudflare(cf =>
 
 **Verify:** the host starts. A malformed `ZoneId`, an empty `ApiToken`, or a plain-HTTP `ApiBaseUrl` that is not loopback fails startup with an `OptionsValidationException`.
 
-`Headless.Cloudflare.AspNetCore` adds the web host's side: `UseCloudflareProxy` on the same builder, the `app.UseCloudflareProxy()` middleware that verifies a request came through Cloudflare, the `Cloudflare-CDN-Cache-Control` and `Cache-Tag` response helpers, and `AddCloudflareAccess`, an ASP.NET Core authentication scheme for apps behind Cloudflare Zero Trust Access. See [Headless.Cloudflare.AspNetCore](#headlesscloudflareaspnetcore) and [Cloudflare Access authentication](#cloudflare-access-authentication).
+`Headless.Cloudflare.AspNetCore` adds the web host's side: `UseCloudflareProxy` on the same builder, the `app.UseCloudflareProxy()` middleware that verifies a request came through Cloudflare, the `Cloudflare-CDN-Cache-Control` and `Cache-Tag` response helpers, `UseCloudflareGeolocation`, which serves the verified visitor location as `ICloudflareIpLocation`, and `AddCloudflareAccess`, an ASP.NET Core authentication scheme for apps behind Cloudflare Zero Trust Access. See [Headless.Cloudflare.AspNetCore](#headlesscloudflareaspnetcore), [Request location](#request-location), [Cloudflare Access authentication](#cloudflare-access-authentication), and [Compose every feature on one host](#compose-every-feature-on-one-host).
 
 ## Agent Rules
 
@@ -44,6 +44,8 @@ builder.Services.AddHeadlessCloudflare(cf =>
 - Unset `ASPNETCORE_FORWARDEDHEADERS_ENABLED` on hosts that run `UseCloudflareProxy()`, or configure `OriginSecretHeader` and `OriginSecrets`. When `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, ASP.NET Core processes `X-Forwarded-For` with cleared `KnownProxies` ahead of the pipeline, letting any direct client spoof a Cloudflare edge IP; `UseCloudflareProxy()` throws `InvalidOperationException` at startup when `OriginSecrets` is empty.
 - Do not put `[CloudflareCacheControl]`, `[NoCloudflareCache]`, or `[CloudflareCacheTags]` on a Minimal API handler. They are MVC resource filters; Minimal API endpoints and groups use `.WithCloudflareCacheControl(...)`, `.WithNoCloudflareCache()`, and `.WithCloudflareCacheTags(...)`.
 - Read Cloudflare data through `HttpContext.GetCloudflareRequest()` and check `IsFromCloudflare`, not through `CF-*` request headers. The middleware leaves an unverified request's headers in place, and any client can send them.
+- Read the visitor's location through `ICloudflareIpLocation`, registered with `UseCloudflareGeolocation`, not through `CF-IPCountry` or `ICloudflareRequestFeature.Country`. It maps Cloudflare's `XX` (unknown) and `T1` (Tor) markers to no country, and reads Cloudflare's values only on a verified request.
+- Register `UseCloudflareProxy` in the same `AddHeadlessCloudflare` call as `UseCloudflareGeolocation` (omitting it throws `InvalidOperationException`), and call `app.UseCloudflareProxy()` in the pipeline. Without the middleware, no request is verified and `IIpGeolocator` locates the socket peer (the Cloudflare edge behind Cloudflare).
 - Set an origin secret (`OriginSecretHeader` and `OriginSecrets`) whenever the origin is reachable from outside Cloudflare. Cloudflare's addresses are shared by every Cloudflare customer, so the address check alone proves only that some Cloudflare zone sent the request, not yours.
 - Leave `TrustTrueClientIpHeader` off unless the zone has Cloudflare's Enterprise "True-Client-IP Header" setting on. Otherwise the header is whatever the client sent.
 - Authenticate users of an app behind Cloudflare Access with `AddCloudflareAccess` on the `AuthenticationBuilder`, never by reading `Cf-Access-Authenticated-User-Email` or decoding `Cf-Access-Jwt-Assertion` without checking its signature. Any client that reaches the origin directly can send both headers.
@@ -274,7 +276,7 @@ In topology B, pin `ForwardedHeaders` strictly to `ForwardedHeaders.XForwardedFo
 - A request is verified when its peer is a Cloudflare edge address, an `AdditionalTrustedProxies` network, or loopback under `TrustLoopbackProxy`, and, when `OriginSecrets` is set, it carries exactly one `OriginSecretHeader` value equal to one of them. The peer check and the secret are both required.
 - An IPv4 peer that a dual-stack socket reports as `::ffff:a.b.c.d`, and a `CF-Connecting-IP` in that form, are read as the IPv4 address.
 - The middleware removes `OriginSecretHeader` from every request, verified or not, so later code and request logs never see the secret.
-- A verified request gets its `RemoteIpAddress` from `CF-Connecting-IP`, its scheme from `CF-Visitor` (strictly `http` or `https`), and an `ICloudflareRequestFeature` with `RayId`, `Colo` (the data center, split from a sanitized, 64-character-capped `CF-Ray`), `Country`, `City`, `Region`, `RegionCode`, `PostalCode`, `Latitude`, `Longitude`, `Timezone`, and `IsTorExitNode` (country `T1`). `CF-IPCountry` follows the zone's IP Geolocation setting; the other location headers arrive only when its "Add visitor location headers" Managed Transform is on.
+- A verified request gets its `RemoteIpAddress` from `CF-Connecting-IP`, its scheme from `CF-Visitor` (strictly `http` or `https`), and an `ICloudflareRequestFeature` with `RayId`, `Colo` (the data center, split from a sanitized, 64-character-capped `CF-Ray`), `Country`, `City`, `Region`, `RegionCode`, `PostalCode`, `Latitude`, `Longitude` (parsed in the invariant culture; `null` when malformed, not finite, or outside -90 to 90 and -180 to 180), `Timezone`, and `IsTorExitNode` (country `T1`). `CF-IPCountry` follows the zone's IP Geolocation setting; the other location headers arrive only when its "Add visitor location headers" Managed Transform is on.
 - An unverified request keeps its peer address and scheme, and its feature has `IsFromCloudflare = false` and no other value. When a trusted Cloudflare peer arrives with a missing or mismatched origin secret, a Warning entry is logged (without secret material) so broken secret rotations stand out from scanner traffic.
 - With `RejectUnverifiedRequests = true`, an unverified request gets a 403 `application/problem+json` response with `Cache-Control: no-store`, and an Information log entry (for untrusted peers). `ExcludedPaths` (default `/health` and `/alive`, matched by whole segment and case-insensitively) and peers in `BypassNetworks` pass unverified, so a platform's health probe still reaches the app. Setting an empty `ExcludedPaths` list excludes nothing and requires the `Action<CloudflareProxyOptions>` overload (an empty JSON array in `IConfiguration` binds to `null`, which uses the defaults).
 - Options are validated at startup: a secret under 32 UTF-8 bytes, a header without secrets (or the reverse), an excluded path without a leading `/`, equal to `/`, ending with `/`, or containing `//`, whitespace, `?`, or `#`, a CIDR entry with host bits set (`10.0.0.1/8`), and `0.0.0.0/0` or `::/0` each fail the start with `OptionsValidationException`.
@@ -317,6 +319,37 @@ public sealed class ProductsController : ControllerBase { }
 - Cloudflare keys its cache by URL. Do not cache a response that varies by tenant, by `Accept-Language` or another request culture, or by any other header, unless the zone's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
 
 **Verify:** `curl -sI https://<host>/catalog/products/1` through Cloudflare shows `CF-Cache-Status: MISS` and then `HIT` on the second call. Sent to the origin, the response shows `Cloudflare-CDN-Cache-Control: max-age=600` and `Cache-Tag: catalog,product-1`. Cloudflare removes `Cache-Tag` before the response reaches the visitor.
+
+### Request location
+
+Use `UseCloudflareGeolocation` to inject the visitor's location as `ICloudflareIpLocation` (returning `IpLocation?` from `Headless.IpGeolocation.Abstractions`). It reads the location Cloudflare added to a verified request and, when the host also registers an `IIpGeolocator` (MaxMind, see [IP Geolocation](ip-geolocation.md)), fills or replaces it as `FallbackMode` says.
+
+```csharp
+builder.Services.AddHeadlessIpGeolocation(geo => geo.UseMaxMind(builder.Configuration.GetSection("MaxMind")));
+builder.Services.AddHeadlessCloudflare(cf => cf
+    .UseCloudflareProxy(builder.Configuration.GetSection("Cloudflare:Proxy"))
+    .UseCloudflareGeolocation(options => options.FallbackMode = CloudflareGeolocationFallbackMode.EnrichWithGeolocator));
+
+app.MapGet("/region", (ICloudflareIpLocation location) => Results.Ok(location.Current));
+```
+
+- `UseCloudflareGeolocation` takes the overloads every provider takes: none, `IConfiguration`, `Action<CloudflareGeolocationOptions>`, and `Action<CloudflareGeolocationOptions, IServiceProvider>`. It requires `UseCloudflareProxy` in the same `AddHeadlessCloudflare` call (in either order; omitting it throws `InvalidOperationException`) and registers `ICloudflareIpLocation` as a scoped service, replacing any earlier registration. A second call throws `InvalidOperationException`. An undefined `FallbackMode` fails startup with `OptionsValidationException`.
+- Turn on the zone's "Add visitor location headers" Managed Transform for the city, region, postal code, coordinates, and time zone. Without it, Cloudflare sends only `CF-IPCountry`.
+- Cloudflare's `Region` becomes `IpLocation.SubdivisionName`, and `RegionCode` becomes `SubdivisionCode`. Cloudflare sends no country name, accuracy radius, or autonomous system. A latitude without a valid longitude, or the reverse, gives no coordinates.
+
+| `FallbackMode` | Verified request with a location | Verified request without one, or unverified | Calls `IIpGeolocator` |
+| --- | --- | --- | --- |
+| `CloudflareOnly` | Cloudflare's values | `null` | Never |
+| `FallbackWhenUnavailable` | Cloudflare's values | The geolocator's location | Only when Cloudflare has none |
+| `EnrichWithGeolocator` (default) | Cloudflare's values, enriched from the geolocator without mixing places | The geolocator's location | On every request it is read |
+
+- `CF-IPCountry: XX` (unknown) and `T1` (Tor exit node) give `CountryCode = null`, never the marker. Other country codes are normalized to upper-case ISO 3166-1 alpha-2. `T1` also sets `ICloudflareRequestFeature.IsTorExitNode`.
+- For a Tor exit node, in every mode, the geolocator adds only `AutonomousSystemNumber` and `AutonomousSystemOrganization`, never a country, city, or coordinates: its database locates the exit relay, not the visitor.
+- Under `EnrichWithGeolocator`, when Cloudflare and the geolocator name different countries (compared without case) or Cloudflare sent a place without a country (such as `XX` with a city), the geolocator adds only the two autonomous system values. When both agree on the country and Cloudflare sent any sub-country place detail (city, subdivision, postal code, or coordinates), Cloudflare's place details stay intact and the geolocator adds only `CountryName`, `TimeZone` (when absent), and the two autonomous system values, so sub-country places are never mixed. When Cloudflare sent only a matching country (such as without the Managed Transform), the geolocator fills the remaining place fields and coordinates as one point.
+- An unverified request never reads its `CF-*` headers. The geolocator looks up the socket peer, its IPv4 form when a dual-stack socket reports `::ffff:a.b.c.d`.
+- `Current` is `null` outside an HTTP request, and when every value would be empty. Within a request it is computed once per client address, so a read in middleware that runs before `app.UseCloudflareProxy()` does not decide the location the endpoint reads.
+
+**Verify:** through Cloudflare, `GET /region` returns the visitor's `countryCode`, and with `EnrichWithGeolocator` and MaxMind registered, also `autonomousSystemNumber`. `curl -H "CF-IPCountry: US" http://<origin-ip>/region` sent straight to the origin returns the MaxMind location of the caller's own address, or `null` under `CloudflareOnly`.
 
 ### Cloudflare Access authentication
 
@@ -438,6 +471,57 @@ Register a `FakeTimeProvider` as `TimeProvider` and a stub key endpoint, then si
 - Sign with `JsonWebTokenHandler.CreateToken` and an `RsaSecurityKey` or `ECDsaSecurityKey` whose `KeyId` matches the JWK, with `iss` = `https://{TeamDomain}`, `aud` = an allowed AUD tag, `type` = `app`, and `sub` and `email`. Set `IssuedAt`, `NotBefore`, and `Expires` from the fake clock, and set `SetDefaultTimesOnTokenCreation = false`, or the token carries wall-clock times.
 - Send the token in `Cf-Access-Jwt-Assertion`, and advance the fake clock past the expiry to test expiry.
 
+### Compose every feature on one host
+
+Register the features in this order. Each part keeps its own rules from the sections above; only the order of the middleware is shared.
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.AddHeadless();
+
+builder.Services.AddHeadlessIpGeolocation(geo => geo.UseMaxMind(builder.Configuration.GetSection("MaxMind")));
+builder.Services.AddHeadlessCloudflare(cf => cf
+    .UseCloudflareProxy(builder.Configuration.GetSection("Cloudflare:Proxy"))
+    .UseCloudflareGeolocation());
+builder.Services
+    .AddAuthentication(CloudflareAccessDefaults.AuthenticationScheme)
+    .AddCloudflareAccess(builder.Configuration.GetSection("Cloudflare:Access"));
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("dashboard-view", policy => policy
+        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+        .RequireClaim(CloudflareAccessDefaults.IdentityTypeClaimType, CloudflareAccessDefaults.UserIdentityType));
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddCloudflareInstrumentation());
+builder.Services.AddHeadlessDashboard(dashboard =>
+    dashboard.WithHostAuthentication(host => host.ViewPolicy = "dashboard-view"));
+
+var app = builder.Build();
+app.UseCloudflareProxy();
+app.UseHeadless(options => options.UseForwardedHeaders = false);
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapHeadlessEndpoints();
+app.MapHeadlessDashboard();
+
+app.MapGet("/me", (ClaimsPrincipal user, ICloudflareIpLocation location) =>
+        Results.Ok(new { user.Identity?.Name, location.Current?.CountryCode }))
+    .RequireAuthorization();
+app.MapGet("/catalog", GetCatalog)
+    .WithCloudflareCacheControl(new CdnCacheControlOptions { MaxAge = TimeSpan.FromMinutes(10) })
+    .WithCloudflareCacheTags("catalog");
+
+app.Run();
+```
+
+- `app.UseCloudflareProxy()` runs first, so `UseHeadless()`'s steps, authentication, the dashboard's `Secure` session cookie, and `ICloudflareIpLocation` all see the visitor's address and `https` scheme.
+- `AddCloudflareInstrumentation()` adds to the tracer provider `AddHeadless()` builds; no second provider starts.
+
+**Verify:** through Cloudflare, signed in to Access:
+
+- `GET /me` answers 200 with your name and country. Its request span and every span under it carry `headless.cloudflare.ray_id`, its log entries carry `CfRay`, the Ray ID from the `CF-Ray` response header without its `-<colo>` suffix, and it goes out with `Cloudflare-CDN-Cache-Control: no-store` if it has edge cache settings, because it belongs to a signed-in user.
+- `GET /catalog` without Access shows `Cloudflare-CDN-Cache-Control: max-age=600` and `Cache-Tag: catalog` at the origin.
+- `GET /headless/auth/sign-in` answers 302 with a `__Host-headless-dashboard-<application>` cookie.
+- `curl -H "CF-Connecting-IP: 1.2.3.4" -H "CF-IPCountry: US" http://<origin-ip>/catalog` sent straight to the origin is served with the caller's own address and location, and no `CfRay` in its log entries, or a 403 under Origin Lock.
+
 ### Test
 
-Start the app on `TestServer` and send requests with `server.SendAsync(context => context.Connection.RemoteIpAddress = IPAddress.Parse("173.245.48.10"))` to act as a Cloudflare edge, or any other address to act as a direct client. `173.245.48.0/20` is in the compiled-in ranges, so no network call is needed. Assert on `context.GetCloudflareRequest()`, `context.Connection.RemoteIpAddress`, and the response status.
+Start the app on `TestServer` and send requests with `server.SendAsync(context => context.Connection.RemoteIpAddress = IPAddress.Parse("173.245.48.10"))` to act as a Cloudflare edge, or any other address to act as a direct client. `173.245.48.0/20` is in the compiled-in ranges, so no network call is needed. Assert on `context.GetCloudflareRequest()`, `context.Connection.RemoteIpAddress`, and the response status. To test `ICloudflareIpLocation`, register your own `IIpGeolocator` that answers from a fixed table, send the `CF-IPCountry` and other location headers from the edge address, and read `context.RequestServices.GetRequiredService<ICloudflareIpLocation>().Current` in the endpoint.

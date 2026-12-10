@@ -393,12 +393,12 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 
 ### Cloudflare
 
-أسماء الـ headers بتاعة Cloudflare، والـ IP ranges بتاعة الـ edge عشان تثق في الـ headers اللي بيبعتها، ومسح الـ cache بتاع الـ zone، والجزء بتاع ASP.NET Core: عنوان الزائر من request متأكدين إنه جاي من Cloudflare، والـ Origin Lock، والـ cache headers بتاعة Cloudflare، وتسجيل الدخول من Cloudflare Access.
+أسماء الـ headers بتاعة Cloudflare، والـ IP ranges بتاعة الـ edge عشان تثق في الـ headers اللي بيبعتها، ومسح الـ cache بتاع الـ zone، والجزء بتاع ASP.NET Core: عنوان الزائر وموقعه من request متأكدين إنه جاي من Cloudflare، والـ Origin Lock، والـ cache headers بتاعة Cloudflare، وتسجيل الدخول من Cloudflare Access.
 
 | Package | الوصف |
 |---------|-------|
 | [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | الـ headers بتاعة Cloudflare، والتحقق من الـ edge IP ranges مع تحديث اختياري، ومسح الـ cache بتاع الـ zone |
-| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access، وموقع الـ request كـ `ICloudflareIpLocation` |
 
 ### Email
 

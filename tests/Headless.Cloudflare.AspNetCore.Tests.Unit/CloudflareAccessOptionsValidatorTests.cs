@@ -38,9 +38,9 @@ public sealed class CloudflareAccessOptionsValidatorTests : TestBase
     [InlineData("myteam..cloudflareaccess.com")]
     public void should_reject_a_team_domain_that_is_not_a_lower_case_host_name(string teamDomain)
     {
-        _Errors(_Valid(o => o.TeamDomain = teamDomain))
-            .Should()
-            .Contain(error => error.Contains("TeamDomain", StringComparison.Ordinal));
+        var expected = string.IsNullOrWhiteSpace(teamDomain) ? "'Team Domain' must not be empty" : "TeamDomain";
+
+        _Errors(_Valid(o => o.TeamDomain = teamDomain)).Should().ContainSingle().Which.Should().Contain(expected);
     }
 
     [Theory]
