@@ -20,6 +20,10 @@ internal static class SetupEntityTagConcurrencyCore
 
         services.TryAddScoped<IfMatchContext>();
         services.TryAddScoped<IIfMatchContext>(static provider => provider.GetRequiredService<IfMatchContext>());
+
+        // The MVC filter and the Minimal API checks write their 428 and 400 problems through the creator, so a host
+        // that registers only this profile still answers a broken precondition with the Headless body, not a 500.
+        services.TryAddHeadlessProblemDetailsCreator();
         return services;
     }
 }

@@ -253,6 +253,42 @@ public sealed class EntityTagConcurrencyTests : TestBase
         response.StatusCode.Should().Be(expected);
     }
 
+    // The filters write their problems through IProblemDetailsCreator, so an app that registers only the entity-tag
+    // profiles must still answer a broken precondition with the body the full setup writes, never a 500 for the
+    // missing service.
+    [Theory]
+    [InlineData("/orders/42")]
+    [InlineData("/metadata-only/42")]
+    [InlineData(_MvcPrefix + "/orders/42")]
+    public async Task should_answer_a_broken_if_match_as_the_full_setup_does_when_only_the_entity_tag_setup_is_registered(
+        string path
+    )
+    {
+        await using var app = await _CreateEntityTagOnlyAppAsync();
+        await using var fullApp = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var fullClient = new HttpClient { BaseAddress = new Uri(fullApp.Urls.Single()) };
+
+        using var missingResponse = await client.PutAsync(path, content: null, AbortToken);
+        using var fullMissingResponse = await fullClient.PutAsync(path, content: null, AbortToken);
+        using var invalidRequest = new HttpRequestMessage(HttpMethod.Put, path);
+        invalidRequest.Headers.TryAddWithoutValidation("If-Match", "W/\"version-42\"");
+        using var invalidResponse = await client.SendAsync(invalidRequest, AbortToken);
+        using var validRequest = new HttpRequestMessage(HttpMethod.Put, path);
+        validRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var validResponse = await client.SendAsync(validRequest, AbortToken);
+
+        missingResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        var missing = await _JsonAsync(missingResponse);
+        var fullMissing = await _JsonAsync(fullMissingResponse);
+        missing.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.IfMatchRequired);
+        _PropertyNames(missing).Should().Equal(_PropertyNames(fullMissing));
+        invalidResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ErrorCodeAsync(invalidResponse)).Should().Be(GeneralErrorCodes.IfMatchInvalid);
+        validResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
+    }
+
     private static HttpRequestMessage _IfNoneMatch(string path, string value)
     {
         var request = new HttpRequestMessage(HttpMethod.Put, path);
@@ -265,6 +301,15 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
         return body.RootElement.GetProperty("error").GetProperty("code").GetString();
     }
+
+    private async Task<JsonElement> _JsonAsync(HttpResponseMessage response)
+    {
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        return body.RootElement.Clone();
+    }
+
+    private static List<string> _PropertyNames(JsonElement element) =>
+        [.. element.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)];
 
     private async Task<string?> _FirstErrorCodeAsync(HttpResponseMessage response)
     {
@@ -350,6 +395,32 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var guarded = app.MapGroup("/guarded").WithMetadata(new RequireIfMatchAttribute());
         guarded.MapPut("/42", (IIfMatchContext ifMatch) => _Version(ifMatch));
         guarded.MapPut("/filtered/42", (IIfMatchContext ifMatch) => _Version(ifMatch)).RequireIfMatch();
+
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
+    // Only the entity-tag profiles: no problem-details setup and no exception handler.
+    private async Task<WebApplication> _CreateEntityTagOnlyAppAsync()
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
+        builder.Services.AddHeadlessMvcEntityTagConcurrency();
+        builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
+
+        var app = builder.Build();
+        app.MapControllers();
+        app.MapPut(
+                "/orders/{id}",
+                (string id, IIfMatchContext ifMatch) =>
+                    TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
+            )
+            .RequireIfMatch();
+        app.MapPut("/metadata-only/42", (IIfMatchContext ifMatch) => _Version(ifMatch))
+            .WithMetadata(new RequireIfMatchAttribute());
 
         await app.StartAsync(AbortToken);
         return app;
