@@ -105,7 +105,7 @@ Keep a source synchronous and free of side effects. Do not trim, lowercase, or s
 - Grammar: dot-separated labels. `{tenant}` captures exactly one label, `?` matches exactly one label, `*` matches zero or more labels, and any other label is a literal. A bare `{tenant}` matches the whole host ([Whole-host identifiers](#whole-host-custom-domain-identifiers)).
 - Matching ignores case and the port, and strips one trailing dot. An IP literal or a host longer than 253 characters yields `None`.
 - Startup rejects an empty template list or a template that does not parse.
-- Each template match has a 100 ms timeout. A timeout, practically unreachable, yields `Invalid` and logs the `HEADLESS_TENANT_HOST_TEMPLATE_TIMEOUT` warning once per process, naming the template only, never the host.
+- Each template match has a 200 ms timeout. A timeout, practically unreachable, yields `Invalid` and logs the `HEADLESS_TENANT_HOST_TEMPLATE_TIMEOUT` warning once per process, naming the template only, never the host.
 - The source reads `Request.Host` after forwarding, never `X-Forwarded-Host`.
 
 **Route.** `AddRouteSource()`, `AddRouteSource("org")`, `AddRouteSource(options => ...)`, or `AddRouteSource(configuration.GetSection("Tenant:Route"))` (a section with a `RouteValueName` key).

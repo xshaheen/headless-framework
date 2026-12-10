@@ -198,7 +198,7 @@ public sealed record Customer(
 | Member | Effect |
 | --- | --- |
 | `UseHmac(hmacSection)`, `UseHmac(configureHmac)` | `Private` and `Identifier` become HMAC pseudonyms keyed by Microsoft's `HmacRedactorOptions`: a Base64 `Key` of at least 44 characters, and a `KeyId`. `Secret` stays erased. |
-| `MaskText(pattern, replacement = "***", scope?)` | Masks value shapes no classification reaches, such as a 14-digit national ID or a card number. The `string` overload compiles the pattern culture-invariant with a 100 ms match timeout. The `Regex` overload uses your options. `MaskText(ILogTextRedactor, scope?)` takes your own redactor. |
+| `MaskText(pattern, replacement = "***", scope?)` | Masks value shapes no classification reaches, such as a 14-digit national ID or a card number. The `string` overload compiles the pattern culture-invariant with a 200 ms match timeout. The `Regex` overload uses your options. `MaskText(ILogTextRedactor, scope?)` takes your own redactor. |
 | `scope` (`LogTextRedactionScope`) | Limits a pattern to `Categories` (prefixes, ordinal, ignoring case, as logging filters match them) and a `MinimumLevel` (default `Trace`). |
 | `ConfigureRedaction(configure)` | Microsoft's `IRedactionBuilder`, applied after the defaults. Map your own classifications or replace a default. |
 | `ClassifyProperty(name, classification)` | Redacts a value by its name, ignoring case, as if it carried `classification`: a structured log property in every entry and scope, an enrichment value, and a span tag (on a tracer with `AddHeadlessTextRedaction`), element by element for a collection, with the same pseudonym. The rendered message carries the redacted value. The name is also dropped from outgoing baggage. |

@@ -20,7 +20,7 @@ namespace Headless.Logging;
 public sealed class HeadlessRedactionSetupBuilder
 {
     // Microsoft's MatchTimeout default is infinite, and a text pattern runs on every log entry.
-    private static readonly TimeSpan _DefaultMatchTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan _DefaultMatchTimeout = RegexPatterns.MatchTimeout;
 
     internal HeadlessRedactionSetupBuilder(IServiceCollection services)
     {
@@ -128,7 +128,7 @@ public sealed class HeadlessRedactionSetupBuilder
     /// values, scope values, and the messages of a logged exception. For value shapes no classification reaches.
     /// </summary>
     /// <remarks>
-    /// The pattern is compiled culture-invariant with a 100 ms match timeout. A timed-out match replaces the whole
+    /// The pattern is compiled culture-invariant with a 200 ms match timeout. A timed-out match replaces the whole
     /// text, so a slow match never lets the value through. A logged exception whose message, or an inner
     /// exception's, matches reaches providers as a masked copy of the same type.
     /// </remarks>

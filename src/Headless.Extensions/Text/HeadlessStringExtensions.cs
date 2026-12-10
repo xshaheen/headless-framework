@@ -750,7 +750,7 @@ public static class HeadlessStringExtensions
     /// <param name="input">The string to strip control characters from.</param>
     /// <returns>A copy of <paramref name="input"/> with all control (hidden) characters removed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="input"/> is <see langword="null"/>.</exception>
-    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 100ms timeout.</exception>
+    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 200 ms timeout.</exception>
     [SystemPure]
     [JetBrainsPure]
     public static string RemoveHiddenChars(this string input)
@@ -762,7 +762,7 @@ public static class HeadlessStringExtensions
     /// <param name="s">The string to strip surrounding quotes from.</param>
     /// <returns>A copy of <paramref name="s"/> with leading and trailing single or double quotes removed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="s"/> is <see langword="null"/>.</exception>
-    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 100ms timeout.</exception>
+    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 200 ms timeout.</exception>
     [SystemPure]
     [JetBrainsPure]
     public static string StripQuotes(this string s)
@@ -805,7 +805,7 @@ public static class HeadlessStringExtensions
     /// <param name="input">The string whose whitespace runs are collapsed.</param>
     /// <returns>A copy of <paramref name="input"/> with each run of whitespace replaced by a single space.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="input"/> is <see langword="null"/>.</exception>
-    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 100ms timeout.</exception>
+    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 200 ms timeout.</exception>
     [SystemPure]
     [JetBrainsPure]
     public static string OneSpace(this string input)
@@ -968,7 +968,7 @@ public static class HeadlessStringExtensions
     /// <param name="text">Unicode text to test.</param>
     /// <returns><see langword="true"/> if at least one character falls in an RTL (Arabic-script) Unicode range; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="text"/> is <see langword="null"/>.</exception>
-    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 100ms timeout.</exception>
+    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 200 ms timeout.</exception>
     [SystemPure]
     [JetBrainsPure]
     public static bool IsRtlText(this string text)

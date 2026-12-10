@@ -34,6 +34,10 @@ public static partial class TenantStorageSegment
     }
 
     // \z, not $: a dollar sign also matches before a final line feed, which would let "acme\n" through.
-    [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\z", RegexOptions.CultureInvariant, 100)]
+    [GeneratedRegex(
+        @"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\z",
+        RegexOptions.CultureInvariant,
+        RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex SegmentRegex { get; }
 }

@@ -167,7 +167,7 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
         }
     }
 
-    [GeneratedRegex(@"\{[A-Za-z]+\}", RegexOptions.None, 100)]
+    [GeneratedRegex(@"\{[A-Za-z]+\}", RegexOptions.None, 200)]
     private static partial Regex _PlaceholderRegex { get; }
 
     private sealed record Person(string Name);
