@@ -197,8 +197,52 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         // then - an absent key, not a zero, so a client cannot read a promise the server never made
         tooMany.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(120);
+        tooMany.Extensions.Should().NotContainKey("limit").And.NotContainKey("windowSeconds");
         unavailableWithoutDuration.Extensions.Should().NotContainKey("retryAfter");
         unavailableWithDuration.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(30);
+    }
+
+    [Fact]
+    public void should_include_optional_quota_metadata_on_too_many_requests_only_when_supplied()
+    {
+        // given
+        var creator = _CreateCreator();
+
+        // when
+        var withBoth = creator.TooManyRequests(retryAfterSeconds: 17, limit: 5, windowSeconds: 60);
+        var withLimitOnly = creator.TooManyRequests(retryAfterSeconds: 1, limit: 10);
+        var withWindowOnly = creator.TooManyRequests(retryAfterSeconds: 30, windowSeconds: 300);
+
+        // then
+        withBoth.Extensions.Should().ContainKey("limit").WhoseValue.Should().Be(5);
+        withBoth.Extensions.Should().ContainKey("windowSeconds").WhoseValue.Should().Be(60);
+
+        withLimitOnly.Extensions.Should().ContainKey("limit").WhoseValue.Should().Be(10);
+        withLimitOnly.Extensions.Should().NotContainKey("windowSeconds");
+
+        withWindowOnly.Extensions.Should().NotContainKey("limit");
+        withWindowOnly.Extensions.Should().ContainKey("windowSeconds").WhoseValue.Should().Be(300);
+    }
+
+    [Theory]
+    [InlineData(0, 60, "limit")]
+    [InlineData(-5, 60, "limit")]
+    [InlineData(5, 0, "windowSeconds")]
+    [InlineData(5, -1, "windowSeconds")]
+    public void should_reject_non_positive_quota_metadata_in_too_many_requests(
+        int limit,
+        int windowSeconds,
+        string expectedParam
+    )
+    {
+        // given
+        var creator = _CreateCreator();
+
+        // when
+        var act = () => creator.TooManyRequests(retryAfterSeconds: 10, limit: limit, windowSeconds: windowSeconds);
+
+        // then
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(expectedParam);
     }
 
     [Fact]

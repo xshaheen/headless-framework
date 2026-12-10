@@ -337,6 +337,7 @@ Their error responses come from the transformers like any other operation's, so 
 
 - The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 413 and 500 carry no `error`.
 - `retryAfter` is required on 429 and optional on 503, matching the `Retry-After` header (required on 429, optional on 503).
+- `limit` and `windowSeconds` on 429 (`TooManyRequestsProblemDetails`) are optional and nullable. They appear only when the rejecting limiter publishes `HeadlessRateLimitMetadata.Limit` or `HeadlessRateLimitMetadata.Window` (such as `PartitionedAttemptRateLimiter`).
 - A 400 declared as `HttpValidationProblemDetails` (`ProducesValidationProblem()`, or the .NET `AddValidation()` filter) gets `BadRequestValidationProblemDetails` instead: the native title, no `detail`, and `errors` as member names mapped to plain message arrays, plus the Headless diagnostics members.
 - The native `ProblemDetails` and `HttpValidationProblemDetails` components a declaration published are removed when no response references them any more.
 - Other media types the endpoint declared for an error response keep their schema. Only `application/problem+json` is typed, and only when the endpoint declared no problem type of its own there. `Produces<SeatTakenProblem>(409, "application/problem+json")` keeps the `SeatTakenProblem` schema and gets no example. The native `ProblemDetails` and `HttpValidationProblemDetails` that `ProducesProblem()`, `ProducesValidationProblem()`, and `[ProducesResponseType<ProblemDetails>]` declare are replaced.

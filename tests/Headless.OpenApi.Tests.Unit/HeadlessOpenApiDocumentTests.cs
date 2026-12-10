@@ -341,7 +341,12 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         _ProblemSchemaRef(responses["422"]!).Should().Be("#/components/schemas/UnprocessableEntityProblemDetails");
         ((int?)responses["422"]!["content"]!["application/problem+json"]!["example"]!["status"]).Should().Be(422);
         _ProblemSchemaRef(responses["429"]!).Should().Be("#/components/schemas/TooManyRequestsProblemDetails");
-        document.Schema("TooManyRequestsProblemDetails").Required().Should().Contain("retryAfter");
+        var tooMany = document.Schema("TooManyRequestsProblemDetails");
+        tooMany.Required().Should().Contain("retryAfter").And.NotContain(["limit", "windowSeconds", "error"]);
+        tooMany["properties"]!["limit"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
+        ((string?)tooMany["properties"]!["limit"]!["format"]).Should().Be("int32");
+        tooMany["properties"]!["windowSeconds"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
+        ((string?)tooMany["properties"]!["windowSeconds"]!["format"]).Should().Be("int32");
 
         var authorized = document.Operation("/orders/{id}", "get")["responses"]!;
         _ProblemSchemaRef(authorized["401"]!).Should().Be("#/components/schemas/UnauthorizedProblemDetails");
