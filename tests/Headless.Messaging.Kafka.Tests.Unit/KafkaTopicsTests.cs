@@ -45,6 +45,19 @@ public sealed class KafkaTopicsTests : TestBase
     }
 
     [Fact]
+    public async Task should_retry_a_name_still_being_deleted_when_a_runtime_subscription_creates_it()
+    {
+        // given — the overload a runtime subscription calls runs its one back-off on the system clock
+        _CreateAnswers(_Refused(("orders", _MarkedForDeletion("orders"))), _Accepted);
+
+        // when
+        await KafkaTopics.CreateAsync(_admin, ["orders"], _topicOptions, AbortToken);
+
+        // then
+        _created.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task should_treat_a_topic_that_already_exists_as_created_without_a_retry()
     {
         // given — a plain TopicAlreadyExists names a live topic, not one the broker is deleting

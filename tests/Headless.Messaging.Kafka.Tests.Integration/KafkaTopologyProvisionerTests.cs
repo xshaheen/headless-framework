@@ -186,6 +186,10 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         // given
         var (provider, topic) = _Build();
         await using var _ = provider;
+        using var probe = KafkaTopics.BuildAdminClient(
+            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
+        );
+        var racedDeletes = 0;
 
         // Round 0 provisions a fresh name. Every later round deletes the topic and provisions it again at once, inside
         // the window in which the broker still refuses a create because it marks the name for deletion.
@@ -195,6 +199,11 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             if (round > 0)
             {
                 await provider.DeleteResourcesAsync(AbortToken);
+
+                if (await _ProbeCreateAsync(probe, topic, AbortToken) is "deleting")
+                {
+                    racedDeletes++;
+                }
             }
 
             await provider.ProvisionResourcesAsync(AbortToken);
@@ -212,6 +221,8 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
                 .Should()
                 .BeTrue("provision reported the topic created in round {0}", round);
         }
+
+        racedDeletes.Should().BePositive("a round proves the retry only when its provision raced the delete");
 
         // and when — a consumer subscribes right after the last provision
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -297,33 +308,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         );
 
         var answer = await Eventually.UntilAsync(
-            async token =>
-            {
-                try
-                {
-                    await admin
-                        .CreateTopicsAsync(
-                            [
-                                new TopicSpecification
-                                {
-                                    Name = topic,
-                                    NumPartitions = 1,
-                                    ReplicationFactor = 1,
-                                },
-                            ],
-                            new CreateTopicsOptions { ValidateOnly = true }
-                        )
-                        .WaitAsync(token);
-
-                    return "free";
-                }
-                catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
-                {
-                    return e.Results[0].Error.Reason.Contains("marked for deletion", StringComparison.OrdinalIgnoreCase)
-                        ? "deleting"
-                        : "exists";
-                }
-            },
+            token => _ProbeCreateAsync(admin, topic, token),
             static answer => answer is not "deleting",
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMilliseconds(20),
@@ -331,6 +316,39 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         );
 
         return answer is "exists";
+    }
+
+    // Answers "free", "deleting", or "exists" for a name without creating anything.
+    private static async Task<string> _ProbeCreateAsync(
+        IAdminClient admin,
+        string topic,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await admin
+                .CreateTopicsAsync(
+                    [
+                        new TopicSpecification
+                        {
+                            Name = topic,
+                            NumPartitions = 1,
+                            ReplicationFactor = 1,
+                        },
+                    ],
+                    new CreateTopicsOptions { ValidateOnly = true }
+                )
+                .WaitAsync(cancellationToken);
+
+            return "free";
+        }
+        catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
+        {
+            return e.Results[0].Error.Reason.Contains("marked for deletion", StringComparison.OrdinalIgnoreCase)
+                ? "deleting"
+                : "exists";
+        }
     }
 
     private async Task<int?> _PartitionsAsync(string topic)

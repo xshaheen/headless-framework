@@ -227,7 +227,7 @@ internal static class KafkaTopics
     public static IAdminClient BuildAdminClient(AdminClientConfig config) => new AdminClientBuilder(config).Build();
 
     /// <summary>
-    /// The longest a create waits for the broker to finish deleting a name, or to serve a topic it created.
+    /// The longest one create runs, its retries and the wait for the broker to serve the topics included.
     /// <c>resources provision</c> sets no budget by default, and a broker that never finishes a delete (one with
     /// <c>delete.topic.enable=false</c> keeps the mark) would otherwise hold the deploy step forever.
     /// </summary>
@@ -351,8 +351,8 @@ internal static class KafkaTopics
                     CultureInfo.InvariantCulture,
                     $"Kafka topic {topics} is not ready after {ReadyTimeout.TotalSeconds} seconds."
                 )
-                    + " Run 'resources provision' again once the broker has finished deleting the topic or electing "
-                    + "its partition leaders.",
+                    + " Run 'resources provision' again once the broker is reachable and has finished deleting the "
+                    + "topic or electing its partition leaders.",
                 e
             );
         }
