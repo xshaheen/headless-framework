@@ -42,7 +42,8 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposed;
 
-    // Bumped by every drain, so a rejected message whose delay was pending when the queue was drained is dropped too.
+    // Bumped by every drain, so a rejected message whose delay was pending when the queue was drained is dropped too,
+    // and by DropPendingRedeliveries, which drops only those.
     private int _drainGeneration;
 
     // The delivery the listening loop has read and holds at the pause gate, before its callback starts.
@@ -135,6 +136,12 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         _DropPendingDeliveries();
         Volatile.Read(ref _deliveryAtPauseGate)?.Drop();
     }
+
+    /// <summary>
+    /// Drops every rejected message whose redelivery delay is still pending, and leaves the queued deliveries for the
+    /// listening loop.
+    /// </summary>
+    internal void DropPendingRedeliveries() => Interlocked.Increment(ref _drainGeneration);
 
     private void _DropPendingDeliveries()
     {

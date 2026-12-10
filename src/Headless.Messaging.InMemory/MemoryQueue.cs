@@ -181,6 +181,24 @@ internal sealed class MemoryQueue(ILogger<MemoryQueue> logger)
     }
 
     /// <summary>
+    /// Drops every rejected message whose redelivery delay is still pending on any consumer client, and leaves the
+    /// deliveries already queued for a consumer.
+    /// </summary>
+    internal void DropPendingRedeliveries()
+    {
+        List<InMemoryConsumerClient> snapshot;
+        lock (_lock)
+        {
+            snapshot = [.. _consumerClients.Values.SelectMany(static clients => clients)];
+        }
+
+        foreach (var client in snapshot)
+        {
+            client.DropPendingRedeliveries();
+        }
+    }
+
+    /// <summary>
     /// Sends a transport message to all subscribed bus consumer groups.
     /// When no subscriber is registered for the message name the message is silently dropped (no-op),
     /// matching real-broker semantics (Kafka, RabbitMQ, Redis all treat publish-without-subscriber as a no-op).

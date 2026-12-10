@@ -787,6 +787,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // takes nothing in until it resumes, so what it holds is dropped on each pass instead of holding the reset.
         var transport = ServiceProvider.GetService<MemoryQueue>();
 
+        // A rejected message waits out its redelivery delay outside the transport, so nothing below waits on it; left
+        // pending, a delay that ends during the wait hands it to its consumer again, and the reset then waits for a
+        // message it promised to drop.
+        transport?.DropPendingRedeliveries();
+
         // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never allows.
         // With a monitoring API this is also the wait for in-flight work to settle.
         await _FlushBatchesAsync(
@@ -1093,7 +1098,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// holds no message a consumer has not taken in, or throws <see cref="TimeoutException"/> naming
     /// <paramref name="operation"/> once <paramref name="timeout"/> passes. With
     /// <paramref name="dropPausedConsumerMessages"/>, each pass first drops what paused consumers hold, so only
-    /// consumers that will take their messages in are waited on. With <paramref name="hostWork"/>, a stored row counts
+    /// consumers that will take their messages in are waited on, and every redelivery still waiting out its delay. With <paramref name="hostWork"/>, a stored row counts
     /// only when this host took it on, so a row another host stored and abandoned does not hold the wait.
     /// </summary>
     private static async Task _WaitForStorageIdleAsync(
@@ -1121,6 +1126,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             if (dropPausedConsumerMessages)
             {
                 transport?.DrainPausedConsumers();
+
+                // A consumer that rejects a message during the wait schedules a redelivery the reset's first drop
+                // never saw.
+                transport?.DropPendingRedeliveries();
             }
 
             // The transport is read on both sides of the storage probe: a message no consumer has taken in yet has no
