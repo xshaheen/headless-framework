@@ -36,6 +36,7 @@ internal sealed class CoordinationTables
         Metadata = column("Metadata");
         LastBeat = column("LastBeat");
         LeftAt = column("LeftAt");
+        DutyAges = column("DutyAges");
 
         NodeKey = [new(ClusterName, "ClusterName"), new(NodeId, "NodeId")];
         IncarnationKey = [new(ClusterName, "ClusterName"), new(NodeId, "NodeId"), new(Incarnation, "Incarnation")];
@@ -79,6 +80,9 @@ internal sealed class CoordinationTables
     public string LastBeat { get; }
 
     public string LeftAt { get; }
+
+    /// <summary>Gets the liveness column holding the duty-age map the latest heartbeat published, as JSON.</summary>
+    public string DutyAges { get; }
 
     /// <summary>Gets the key columns for the generation row.</summary>
     public IReadOnlyList<SqlKeyColumn> NodeKey { get; }

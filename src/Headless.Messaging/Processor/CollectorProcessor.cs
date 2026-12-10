@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using Headless.Coordination;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,7 +14,14 @@ namespace Headless.Messaging.Processor;
 
 internal sealed class CollectorProcessor : IProcessor
 {
+    internal const string PrimaryDuty = "messaging.collector";
+    internal const string OutboxDutyPrefix = PrimaryDuty + ":";
+
     private const int _ItemBatch = 1000;
+
+    // An outbox name has no length limit, while a duty name must fit the election's; a longer name is replaced by its
+    // hash, which every host derives the same way.
+    private const int _ReadableOutboxNameLength = 64;
 
     private static readonly CleanupCategory[] _Categories =
     [
@@ -29,6 +39,11 @@ internal sealed class CollectorProcessor : IProcessor
     private readonly string _publishedTableName;
     private readonly string _receivedTableName;
     private readonly TimeSpan _waitingInterval;
+
+    // One duty per store the collector cleans, keyed by duty name: every host sharing a store asks the same duty, and
+    // each store is elected on its own so their cleanup spreads across hosts.
+    private readonly Lock _dutyGate = new();
+    private readonly Dictionary<string, IClusterDuty> _duties = new(StringComparer.Ordinal);
 
     public CollectorProcessor(
         ILogger<CollectorProcessor> logger,
@@ -49,8 +64,37 @@ internal sealed class CollectorProcessor : IProcessor
 
     public async Task ProcessAsync(ProcessingContext context)
     {
-        context.ThrowIfStopping();
-        await _CollectAdditionalOutboxesAsync(context).ConfigureAwait(false);
+        try
+        {
+            context.ThrowIfStopping();
+            var cleanedOutbox = await _CollectAdditionalOutboxesAsync(context).ConfigureAwait(false);
+            var cleanedPrimary = await _CollectPrimaryAsync(context).ConfigureAwait(false);
+
+            // A host that holds no duty does no I/O in a pass, so with a zero interval it would spin; it waits at
+            // least the batch pause instead. A host that cleaned keeps the configured cadence, zero included.
+            var wait = cleanedOutbox || cleanedPrimary || _waitingInterval >= _delay ? _waitingInterval : _delay;
+
+            await context.WaitAsync(wait).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.IsStopping)
+        {
+            // A stopped collector cleans nothing, so it stops publishing its duties and another host holds them at
+            // their normal cadence instead of waiting out a takeover window.
+            _WithdrawDuties();
+
+            throw;
+        }
+    }
+
+    private async Task<bool> _CollectPrimaryAsync(ProcessingContext context)
+    {
+        var duty = _GetDuty(PrimaryDuty, primary: true);
+
+        if (!duty.ShouldRun())
+        {
+            return false;
+        }
+
         var storage = _serviceProvider.GetRequiredService<IDataStorage>();
         var cutoffs = await storage
             .GetInboxHistoryRetentionCutoffsAsync(context.CancellationToken)
@@ -101,17 +145,74 @@ internal sealed class CollectorProcessor : IProcessor
                     throw;
                 }
             }
+
+            // Record progress only after every category in the round succeeded, so a category that keeps throwing
+            // behind one that succeeded does not hide the failure from standby takeover, while a long multi-round
+            // drain still reports progress every round.
+            duty.RecordProgress();
         } while (deletedInRound);
 
-        await context.WaitAsync(_waitingInterval).ConfigureAwait(false);
+        return true;
+    }
+
+    private static string _OutboxDuty(string outboxName)
+    {
+        return outboxName.Length <= _ReadableOutboxNameLength
+            ? OutboxDutyPrefix + outboxName
+            : OutboxDutyPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(outboxName)));
+    }
+
+    private IClusterDuty _GetDuty(string name, bool primary)
+    {
+        lock (_dutyGate)
+        {
+            if (_duties.TryGetValue(name, out var duty))
+            {
+                return duty;
+            }
+
+            duty = _ElectionFor(primary).Declare(name, _waitingInterval);
+            _duties.Add(name, duty);
+
+            return duty;
+        }
+    }
+
+    // Without coordination every host cleans every store, as before. A process-local primary storage is cleaned only
+    // by the process that owns it, so it never joins the cluster election. Additional outboxes are always shared
+    // databases.
+    private IClusterDutyElection _ElectionFor(bool primary)
+    {
+        var processLocal =
+            primary
+            && _serviceProvider.GetService<IMessagingCapabilityModel>()?.StorageInboxGuarantee
+                == InboxGuarantee.ProcessLocal;
+
+        return processLocal
+            ? new LocalClusterDutyElection()
+            : _serviceProvider.GetService<IClusterDutyElection>() ?? new LocalClusterDutyElection();
+    }
+
+    private void _WithdrawDuties()
+    {
+        lock (_dutyGate)
+        {
+            foreach (var duty in _duties.Values)
+            {
+                duty.Dispose();
+            }
+
+            _duties.Clear();
+        }
     }
 
     // Additional outboxes hold only published rows, so only their expired published rows are swept. Each runs
     // before the primary sweep and absorbs its own failure: one unreachable database must not stop the cleanup of
     // the primary storage or of the other outboxes.
-    private async Task _CollectAdditionalOutboxesAsync(ProcessingContext context)
+    private async Task<bool> _CollectAdditionalOutboxesAsync(ProcessingContext context)
     {
         var secondaries = _serviceProvider.GetService<MessagingOutboxes>()?.Secondaries ?? [];
+        var cleanedAny = false;
 
         foreach (var outbox in secondaries)
         {
@@ -123,6 +224,15 @@ internal sealed class CollectorProcessor : IProcessor
             var category = $"{nameof(CleanupCategory.Published)} ({outbox.Name})";
             try
             {
+                var duty = _GetDuty(_OutboxDuty(outbox.Name), primary: false);
+
+                if (!duty.ShouldRun())
+                {
+                    continue;
+                }
+
+                cleanedAny = true;
+
                 var table = outbox.Initializer.GetPublishedTableName();
                 var time = _timeProvider.GetUtcNow();
                 int deletedCount;
@@ -133,6 +243,7 @@ internal sealed class CollectorProcessor : IProcessor
                     deletedCount = await outbox
                         .Storage.DeleteExpiresAsync(table, time, _ItemBatch, context.CancellationToken)
                         .ConfigureAwait(false);
+                    duty.RecordProgress();
 
                     if (deletedCount != 0)
                     {
@@ -146,6 +257,8 @@ internal sealed class CollectorProcessor : IProcessor
                 _logger.ExpiredDataDeleteFailed(ex, category, ex.Message);
             }
         }
+
+        return cleanedAny;
     }
 
     private enum CleanupCategory

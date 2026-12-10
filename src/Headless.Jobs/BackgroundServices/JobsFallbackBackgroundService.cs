@@ -24,9 +24,22 @@ internal sealed class JobsFallbackBackgroundService(
     INodeMembership? membership = null,
     JobsDeadOwnerReclaimer? deadOwnerReclaimer = null,
     IOptions<CoordinationOptions>? coordinationOptions = null,
-    JobsFallbackWake? wake = null
+    JobsFallbackWake? wake = null,
+    IClusterDutyElection? dutyElection = null
 ) : BackgroundService
 {
+    internal const string StallReclaimDuty = "jobs.stall-reclaim";
+    internal const string OrphanReclaimDuty = "jobs.orphan-reclaim";
+    internal const string ReservationsDuty = "jobs.reservations";
+
+    // Only the durable path shares its rows with other hosts. The in-memory store is this process's alone, so every
+    // host must sweep its own even when coordination is registered for something else.
+    private readonly IClusterDutyElection _dutyElection =
+        deadOwnerReclaimer is null || dutyElection is null ? new LocalClusterDutyElection() : dutyElection;
+
+    private IClusterDuty? _stallDuty;
+    private IClusterDuty? _orphanDuty;
+    private IClusterDuty? _reservationDuty;
     private int _started;
     private long _lastOrphanSweepTimestamp;
     private long _lastStallSweepTimestamp;
@@ -84,6 +97,20 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
+        try
+        {
+            await _RunPassesAsync(loopToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _WithdrawDuties();
+        }
+
+        _LogMembershipLossIfLost(stoppingToken);
+    }
+
+    private async Task _RunPassesAsync(CancellationToken loopToken)
+    {
         while (!loopToken.IsCancellationRequested)
         {
             try
@@ -92,11 +119,17 @@ internal sealed class JobsFallbackBackgroundService(
                 // skip queuing fallback work to avoid throwing and stopping the host.
                 if (jobsTaskScheduler.IsFrozen || jobsTaskScheduler.IsDisposed)
                 {
+                    // A frozen host sweeps nothing, so it stops publishing its duties and another host holds them at
+                    // their normal cadence instead of waiting out a takeover window.
+                    _WithdrawDuties();
+
                     // Waits on the wake too: a manual start resumes the pool mid-wait, and the scheduler's first late
                     // poll must not then wait out the rest of this period.
                     await _WaitForNextPassAsync(loopToken).ConfigureAwait(false);
                     continue;
                 }
+
+                _DeclareDuties();
 
                 // #316: reclaim jobs stalled InProgress with a lapsed lease before re-queuing timed-out work, so
                 // a Retry row released to Idle here is picked up by RunTimedOutTickers in the same tick. Closes the
@@ -199,8 +232,30 @@ internal sealed class JobsFallbackBackgroundService(
                     .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
+    }
 
-        _LogMembershipLossIfLost(stoppingToken);
+    // Declared on the first sweep pass rather than at construction, so a host still behind the activation barrier, or
+    // frozen, never holds a duty it cannot run.
+    private void _DeclareDuties()
+    {
+        _stallDuty ??= _dutyElection.Declare(StallReclaimDuty, _fallbackJobPeriod);
+        _reservationDuty ??= _dutyElection.Declare(ReservationsDuty, _fallbackJobPeriod);
+
+        // Without membership the orphan sweep never runs, so declaring it would only publish a duty that never moves.
+        if (membership is not null)
+        {
+            _orphanDuty ??= _dutyElection.Declare(OrphanReclaimDuty, OrphanSweepInterval);
+        }
+    }
+
+    private void _WithdrawDuties()
+    {
+        _stallDuty?.Dispose();
+        _stallDuty = null;
+        _reservationDuty?.Dispose();
+        _reservationDuty = null;
+        _orphanDuty?.Dispose();
+        _orphanDuty = null;
     }
 
     // Runs on the way out of the queuing loop, possibly while an exception unwinds, so it never throws: a fault here
@@ -250,10 +305,17 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastStallSweepTimestamp = timeProvider.GetTimestamp();
 
+        // Asked after the gate is stamped, so a host that skips keeps today's cadence and asks again next period.
+        if (_stallDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         try
         {
             var reclaimed = await internalJobsManager.ReclaimStalledResources(cancellationToken).ConfigureAwait(false);
             JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
+            _stallDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {
@@ -278,7 +340,13 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastReservationSweepTimestamp = timeProvider.GetTimestamp();
 
+        if (_reservationDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         await internalJobsManager.DeleteExpiredIdempotencyReservationsAsync(cancellationToken).ConfigureAwait(false);
+        _reservationDuty?.RecordProgress();
     }
 
     // Recovers rows stamped by an owner identity that is no longer a live member: a Dead identity, a superseded
@@ -313,10 +381,19 @@ internal sealed class JobsFallbackBackgroundService(
 
         _lastOrphanSweepTimestamp = timeProvider.GetTimestamp();
 
+        // Only the decision to sweep may use the election's cached snapshot; the reclaim below still reads its own
+        // fresh snapshot after the scan, or a node registering between the two reads would be reclaimed while alive.
+        if (_orphanDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
         var stamped = await internalJobsManager.GetActiveOwnerIdsAsync(cancellationToken).ConfigureAwait(false);
 
         if (stamped.Length == 0)
         {
+            _orphanDuty?.RecordProgress();
+
             return;
         }
 
@@ -346,7 +423,14 @@ internal sealed class JobsFallbackBackgroundService(
             orphanedOwners.Add(owner);
         }
 
-        if (orphanedOwners.Count == 0 || ownerIdentity.MembershipLostToken.IsCancellationRequested)
+        if (orphanedOwners.Count == 0)
+        {
+            _orphanDuty?.RecordProgress();
+
+            return;
+        }
+
+        if (ownerIdentity.MembershipLostToken.IsCancellationRequested)
         {
             return;
         }
@@ -364,6 +448,7 @@ internal sealed class JobsFallbackBackgroundService(
                 .ReleaseDeadNodeResources(orphanedOwners, CancellationToken.None)
                 .ConfigureAwait(false);
             JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
+            _orphanDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {

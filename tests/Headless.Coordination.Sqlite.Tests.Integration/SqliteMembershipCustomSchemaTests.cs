@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Coordination;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,5 +70,53 @@ public sealed class SqliteMembershipCustomSchemaTests(SqliteMembershipFixture fi
                 $"{schema}_coordination_liveness"
             );
         (await fixture.ListTablesAsync(AbortToken)).Should().Contain(contribution.HostStateTables);
+    }
+
+    [Fact]
+    public async Task should_keep_registered_nodes_when_the_duty_age_step_runs_again()
+    {
+        // given: a node whose liveness row exists before the column-adding step is re-applied
+        var schema = $"coord_{Faker.Random.AlphaNumeric(8).ToLowerInvariant()}";
+        await using var node = await fixture.CreateNodeInSchemaAsync(
+            Faker.Random.AlphaNumeric(10),
+            "node-a",
+            schema,
+            AbortToken
+        );
+        var identity = await node.Membership.RegisterAsync(AbortToken);
+        var step = node
+            .Services.GetServices<SchemaContribution>()
+            .Single(c => string.Equals(c.Feature, "Coordination", StringComparison.Ordinal))
+            .Steps.Single(s => string.Equals(s.Version, "2", StringComparison.Ordinal));
+
+        // when: the runner applies a step again after a crash before its history row, or a deploy script runs twice
+        await fixture.ExecuteAsync(step.Sql, AbortToken);
+        await fixture.ExecuteAsync(step.Sql, AbortToken);
+
+        // then: the node is still live and its heartbeat still publishes duty ages
+        (await node.Membership.GetLiveNodesAsync(AbortToken))
+            .Should()
+            .Equal([identity]);
+        var store = node.Services.GetRequiredService<IMembershipStore>();
+        var accepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest
+            {
+                Identity = identity,
+                DutyAges = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.reservations"] = TimeSpan.FromSeconds(3),
+                },
+            },
+            AbortToken
+        );
+
+        accepted.Should().BeTrue();
+        (await node.Membership.GetLivenessSnapshotAsync(AbortToken))
+            .Should()
+            .ContainSingle(x => x.Identity == identity)
+            .Which.DutyAges.Should()
+            .ContainKey("jobs.reservations")
+            .WhoseValue.Should()
+            .Be(TimeSpan.FromSeconds(3));
     }
 }

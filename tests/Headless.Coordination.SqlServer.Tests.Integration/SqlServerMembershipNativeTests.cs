@@ -119,9 +119,18 @@ public sealed class SqlServerMembershipNativeTests(SqlServerMembershipFixture fi
             new NodeIncarnation(secondIdentity.Incarnation.Value + 1)
         );
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
-        var impossibleAccepted = await store.HeartbeatAsync(impossibleIdentity, AbortToken);
-        var currentAccepted = await store.HeartbeatAsync(secondIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
+        var impossibleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = impossibleIdentity },
+            AbortToken
+        );
+        var currentAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = secondIdentity },
+            AbortToken
+        );
         var currentIncarnation = await _ReadCurrentIncarnationAsync(cluster);
 
         staleAccepted.Should().BeFalse();

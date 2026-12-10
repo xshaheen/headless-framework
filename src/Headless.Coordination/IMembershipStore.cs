@@ -37,10 +37,18 @@ public interface IMembershipStore
     ValueTask<bool> UpsertDescriptorAsync(NodeDescriptor descriptor, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Refreshes a live current incarnation. Returns <see langword="false"/> when the incarnation is superseded,
-    /// dead, gracefully left, or missing/pruned; implementations must not recreate terminal liveness here.
+    /// Refreshes a live current incarnation and replaces the duty ages it publishes, in one fenced write. Returns
+    /// <see langword="false"/> when the incarnation is superseded, dead, gracefully left, or missing/pruned;
+    /// implementations must not recreate terminal liveness here, and a refused heartbeat writes no duty ages.
     /// </summary>
-    ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default);
+    /// <param name="heartbeat">The incarnation to refresh and the duty ages to publish with it.</param>
+    /// <param name="cancellationToken">Token used to cancel the heartbeat.</param>
+    /// <remarks>
+    /// The duty ages ride in the same statement or script as the beat, so a heartbeat costs no extra round trip, and a
+    /// later <see cref="ReadLivenessAsync"/> returns exactly the latest accepted map on
+    /// <see cref="NodeLivenessSnapshot.DutyAges"/> at millisecond precision. An empty map reads back empty.
+    /// </remarks>
+    ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken);
 
     /// <summary>
     /// Gracefully marks <paramref name="identity"/> as having left the cluster, transitioning its liveness to a

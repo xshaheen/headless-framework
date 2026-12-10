@@ -199,6 +199,9 @@ public static class SetupMessaging
         services.TryAddKeyedSingleton<IDistributedLock, NullDistributedLock>(MessagingKeys.LockProvider);
         services.TryAddSingleton<INodeMembership, NullNodeMembership>();
 
+        // Every host cleans every store until AddHeadlessCoordination replaces this with the cluster-wide election.
+        services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
+
         //Processors
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IProcessingServer, IDispatcher>(sp => sp.GetRequiredService<IDispatcher>())

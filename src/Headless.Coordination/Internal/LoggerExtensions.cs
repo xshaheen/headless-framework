@@ -141,4 +141,41 @@ internal static partial class LoggerExtensions
         Message = "Coordination membership registration was refused because local membership was lost; restart the process to register a new incarnation."
     )]
     internal static partial void MembershipRegistrationRefusedAfterLoss(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 16,
+        EventName = "ClusterDutyTakenOver",
+        Level = LogLevel.Warning,
+        Message = "Taking over cluster duty {Duty} at rank {Rank}: the freshest published progress above this host is {FreshestAge} old, so the hosts ranked above this one have stalled."
+    )]
+    internal static partial void ClusterDutyTakenOver(this ILogger logger, string duty, int rank, TimeSpan freshestAge);
+
+    [LoggerMessage(
+        EventId = 17,
+        EventName = "ClusterDutyHandedBack",
+        Level = LogLevel.Information,
+        Message = "Stopped taking over cluster duty {Duty} at rank {Rank}: a higher-ranked host published progress {FreshestAge} ago."
+    )]
+    internal static partial void ClusterDutyHandedBack(
+        this ILogger logger,
+        string duty,
+        int rank,
+        TimeSpan freshestAge
+    );
+
+    [LoggerMessage(
+        EventId = 18,
+        EventName = "ClusterDutySkipped",
+        Level = LogLevel.Debug,
+        Message = "Skipped cluster duty {Duty}: a host ranked above this one (rank {Rank}) holds it."
+    )]
+    internal static partial void ClusterDutySkipped(this ILogger logger, string duty, int rank);
+
+    [LoggerMessage(
+        EventId = 19,
+        EventName = "ClusterDutyNotCandidate",
+        Level = LogLevel.Debug,
+        Message = "Skipped cluster duty {Duty}: this host is not yet a live candidate for it in the latest liveness snapshot."
+    )]
+    internal static partial void ClusterDutyNotCandidate(this ILogger logger, string duty);
 }

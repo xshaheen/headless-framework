@@ -262,9 +262,18 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             new NodeIncarnation(secondIdentity.Incarnation.Value + 1)
         );
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
-        var impossibleAccepted = await store.HeartbeatAsync(impossibleIdentity, AbortToken);
-        var currentAccepted = await store.HeartbeatAsync(secondIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
+        var impossibleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = impossibleIdentity },
+            AbortToken
+        );
+        var currentAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = secondIdentity },
+            AbortToken
+        );
         var live = await second.Membership.GetLiveNodesAsync(AbortToken);
 
         staleAccepted.Should().BeFalse();
@@ -284,7 +293,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.DeadButRetainedWait, AbortToken);
 
-        (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
+        (await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]
@@ -296,7 +307,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var store = node.Services.GetRequiredService<IMembershipStore>();
         await store.LeaveAsync(identity, AbortToken);
 
-        (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
+        (await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]
@@ -311,7 +324,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterShortPruneWait, AbortToken);
         (await node.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
-        (await store.HeartbeatAsync(identity, AbortToken)).Should().BeFalse();
+        (await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]
@@ -330,7 +345,10 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
         var live = await second.Membership.GetLiveNodesAsync(AbortToken);
 
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
@@ -685,6 +703,128 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var afterBeat = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
         var entryAfterBeat = afterBeat.Should().ContainSingle(x => x.Identity == identity).Subject;
         entryAfterBeat.Endpoints["headless.dashboard"].Should().Be("https://node-endpoints.internal:5001");
+    }
+
+    [Fact]
+    public virtual async Task should_keep_the_current_duty_ages_when_a_superseded_incarnation_beats()
+    {
+        // given a node id whose first incarnation published ages before a newer incarnation replaced it
+        await using var node = await fixture.CreateNodeAsync(_Cluster(), "node-a", AbortToken);
+        var store = node.Services.GetRequiredService<IMembershipStore>();
+        var nodeId = new NodeId("duty-fenced");
+        var superseded = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
+        (await store.UpsertDescriptorAsync(_Descriptor(superseded), AbortToken)).Should().BeTrue();
+        (await store.HeartbeatAsync(_DutyBeat(superseded, "a", 1), AbortToken)).Should().BeTrue();
+        var current = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
+        (await store.UpsertDescriptorAsync(_Descriptor(current), AbortToken)).Should().BeTrue();
+        (await store.HeartbeatAsync(_DutyBeat(current, "a", 2), AbortToken)).Should().BeTrue();
+
+        // when
+        var accepted = await store.HeartbeatAsync(_DutyBeat(superseded, "b", 3), AbortToken);
+
+        // then
+        accepted.Should().BeFalse();
+        var snapshot = await store.ReadLivenessAsync(AbortToken);
+        snapshot.Should().NotContain(x => x.Identity == superseded);
+        snapshot
+            .Should()
+            .ContainSingle(x => x.Identity == current)
+            .Which.DutyAges.Should()
+            .Equal(new Dictionary<string, TimeSpan>(StringComparer.Ordinal) { ["a"] = TimeSpan.FromSeconds(2) });
+    }
+
+    private static MembershipHeartbeatRequest _DutyBeat(NodeIdentity identity, string duty, int ageSeconds)
+    {
+        return new MembershipHeartbeatRequest
+        {
+            Identity = identity,
+            DutyAges = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+            {
+                [duty] = TimeSpan.FromSeconds(ageSeconds),
+            },
+        };
+    }
+
+    [Fact]
+    public virtual async Task should_round_trip_duty_ages_through_the_heartbeat()
+    {
+        // given
+        var cluster = _Cluster();
+        await using var node = await fixture.CreateNodeAsync(cluster, "node-duties", AbortToken);
+        var identity = await node.Membership.RegisterAsync(AbortToken);
+        var store = node.Services.GetRequiredService<IMembershipStore>();
+
+        // then: a registered node publishes no duty until its first heartbeat
+        (await node.Membership.GetLivenessSnapshotAsync(AbortToken))
+            .Should()
+            .ContainSingle(x => x.Identity == identity)
+            .Which.DutyAges.Should()
+            .BeEmpty();
+
+        // when
+        var accepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest
+            {
+                Identity = identity,
+                DutyAges = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromMilliseconds(1500),
+                    ["messaging.collector:audit"] = TimeSpan.Zero,
+                },
+            },
+            AbortToken
+        );
+
+        // then
+        accepted.Should().BeTrue();
+        var published = (await node.Membership.GetLivenessSnapshotAsync(AbortToken))
+            .Should()
+            .ContainSingle(x => x.Identity == identity)
+            .Subject;
+        published
+            .DutyAges.Should()
+            .BeEquivalentTo(
+                new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromMilliseconds(1500),
+                    ["messaging.collector:audit"] = TimeSpan.Zero,
+                }
+            );
+
+        // when: the next heartbeat replaces the map rather than merging into it
+        await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest
+            {
+                Identity = identity,
+                DutyAges = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromMilliseconds(250),
+                },
+            },
+            AbortToken
+        );
+
+        // then
+        (await node.Membership.GetLivenessSnapshotAsync(AbortToken))
+            .Should()
+            .ContainSingle(x => x.Identity == identity)
+            .Which.DutyAges.Should()
+            .Equal(
+                new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromMilliseconds(250),
+                }
+            );
+
+        // when: a heartbeat that declares nothing clears the map
+        await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken);
+
+        // then
+        (await node.Membership.GetLivenessSnapshotAsync(AbortToken))
+            .Should()
+            .ContainSingle(x => x.Identity == identity)
+            .Which.DutyAges.Should()
+            .BeEmpty();
     }
 
     private static string _Cluster()

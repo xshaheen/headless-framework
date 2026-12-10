@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Coordination;
 using Headless.Messaging;
+using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Testing.Tests;
@@ -8,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Tests.Helpers;
 
 namespace Tests.Processor;
 
@@ -198,16 +201,313 @@ public sealed class CollectorProcessorTests : TestBase
         error.GetArguments()[2]!.ToString().Should().Contain("category InboxAudits");
     }
 
-    private static ServiceProvider _CreateProvider(IDataStorage storage, TimeProvider clock)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_clean_only_the_stores_whose_duty_this_host_holds(bool holdsPrimary)
+    {
+        // given a primary storage and one additional outbox, of which this host holds exactly one
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        var election = new ScriptedDutyElection(
+            holdsPrimary ? CollectorProcessor.PrimaryDuty : CollectorProcessor.OutboxDutyPrefix + "billing"
+        );
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            election,
+            AdditionalOutboxDoubles.CreateOutboxes(storage, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        election.Declared.Should().BeEquivalentTo(CollectorProcessor.PrimaryDuty, "messaging.collector:billing");
+        await storage
+            .Received(holdsPrimary ? 1 : 0)
+            .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(holdsPrimary ? 1 : 0).GetInboxHistoryRetentionCutoffsAsync(AbortToken);
+        await billing
+            .Storage.Received(holdsPrimary ? 0 : 1)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        clock.Delays.Should().Equal(TimeSpan.FromSeconds(37));
+    }
+
+    [Fact]
+    public async Task should_clean_an_outbox_whose_name_is_longer_than_a_duty_name_allows()
+    {
+        // given an outbox name that would overflow the election's duty-name limit
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var outbox = AdditionalOutboxDoubles.CreateOutbox("archive", name: new string('a', 300));
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, outbox)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        await outbox
+            .Storage.Received(1)
+            .DeleteExpiresAsync("archive.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_pause_between_passes_when_it_holds_no_duty_even_with_a_zero_interval()
+    {
+        // given
+        var storage = Substitute.For<IDataStorage>();
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, new ScriptedDutyElection());
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            NullLogger<CollectorProcessor>.Instance,
+            Options.Create(new MessagingOptions { CollectorCleaningInterval = 0 }),
+            provider
+        );
+
+        // when
+        await sut.ProcessAsync(context);
+
+        // then
+        await storage.DidNotReceive().DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        clock.Delays.Should().Equal(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task should_keep_cleaning_the_other_stores_when_one_outbox_duty_fails()
+    {
+        // given an election that cannot declare the "broken" outbox's duty
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var broken = AdditionalOutboxDoubles.CreateOutbox("broken");
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new FailingOutboxDutyElection(CollectorProcessor.OutboxDutyPrefix + "broken"),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, broken, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        await billing
+            .Storage.Received(1)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_record_progress_after_each_completed_round()
+    {
+        // given a first round that deletes a full published batch and finishes every category, then a second round
+        // where published throws
+        var storage = Substitute.For<IDataStorage>();
+        var publishedCalls = 0;
+        storage
+            .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns(_ => ++publishedCalls == 2 ? throw new InvalidOperationException("store unavailable") : 1000);
+        var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election);
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        var act = () => _CreateCollector(provider).ProcessAsync(context);
+
+        // then the completed first round counts, and the failed second round does not
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        election.ProgressOf(CollectorProcessor.PrimaryDuty).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_record_progress_when_a_later_category_fails_after_an_earlier_one_succeeded()
+    {
+        // given Published succeeds while Received throws on every pass
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns<int>(_ => throw new InvalidOperationException("received table unavailable"));
+        var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election);
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        var act = () => _CreateCollector(provider).ProcessAsync(context);
+
+        // then no progress is recorded, so a standby can take over the failing collector
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        election.ProgressOf(CollectorProcessor.PrimaryDuty).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_clean_a_process_local_primary_storage_whoever_holds_the_duty()
+    {
+        // given an in-memory primary storage and an election this host holds nothing in
+        var storage = Substitute.For<IDataStorage>();
+        var capabilities = Substitute.For<IMessagingCapabilityModel>();
+        capabilities.StorageInboxGuarantee.Returns(InboxGuarantee.ProcessLocal);
+        var election = new ScriptedDutyElection();
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election, capabilities: capabilities);
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        election.Declared.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_withdraw_its_duties_when_it_stops()
+    {
+        // given a collector that declared its duty on its first cycle
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var storage = Substitute.For<IDataStorage>();
+        var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election);
+        await using var context = new ProcessingContext(provider, clock, cancellation.Token);
+        var sut = _CreateCollector(provider);
+        await sut.ProcessAsync(context);
+        election.Declared.Should().ContainSingle();
+
+        // when
+        await cancellation.CancelAsync();
+        var act = () => sut.ProcessAsync(context);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        election.Declared.Should().BeEmpty();
+    }
+
+    private static ServiceProvider _CreateProvider(
+        IDataStorage storage,
+        TimeProvider clock,
+        IClusterDutyElection? election = null,
+        MessagingOutboxes? outboxes = null,
+        IMessagingCapabilityModel? capabilities = null
+    )
     {
         var tableNames = Substitute.For<IStorageTableNames>();
         tableNames.GetPublishedTableName().Returns("published");
         tableNames.GetReceivedTableName().Returns("received");
-        return new ServiceCollection()
-            .AddSingleton(storage)
-            .AddSingleton(clock)
-            .AddSingleton(tableNames)
-            .BuildServiceProvider();
+        var services = new ServiceCollection().AddSingleton(storage).AddSingleton(clock).AddSingleton(tableNames);
+
+        if (election is not null)
+        {
+            services.AddSingleton(election);
+        }
+
+        if (outboxes is not null)
+        {
+            services.AddSingleton(outboxes);
+        }
+
+        if (capabilities is not null)
+        {
+            services.AddSingleton(capabilities);
+        }
+
+        return services.BuildServiceProvider();
+    }
+
+    /// <summary>A local election that throws when asked to declare one named duty.</summary>
+    private sealed class FailingOutboxDutyElection(string failingDuty) : IClusterDutyElection
+    {
+        private readonly LocalClusterDutyElection _inner = new();
+
+        public IClusterDuty Declare(string name, TimeSpan interval)
+        {
+            return string.Equals(name, failingDuty, StringComparison.Ordinal)
+                ? throw new InvalidOperationException($"{name} cannot be declared.")
+                : _inner.Declare(name, interval);
+        }
+    }
+
+    /// <summary>An election that runs exactly the named duties on this host and counts their progress.</summary>
+    private sealed class ScriptedDutyElection(params string[] held) : IClusterDutyElection
+    {
+        private readonly Lock _gate = new();
+        private readonly HashSet<string> _declared = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _progress = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<string> Declared
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _declared];
+                }
+            }
+        }
+
+        public int ProgressOf(string duty)
+        {
+            lock (_gate)
+            {
+                return _progress.GetValueOrDefault(duty);
+            }
+        }
+
+        private bool _Holds(string name)
+        {
+            return held.Contains(name, StringComparer.Ordinal);
+        }
+
+        public IClusterDuty Declare(string name, TimeSpan interval)
+        {
+            lock (_gate)
+            {
+                if (!_declared.Add(name))
+                {
+                    throw new InvalidOperationException($"{name} is already declared.");
+                }
+            }
+
+            return new Duty(this, name);
+        }
+
+        private sealed class Duty(ScriptedDutyElection election, string name) : IClusterDuty
+        {
+            public string Name => name;
+
+            public bool ShouldRun()
+            {
+                return election._Holds(name);
+            }
+
+            public void RecordProgress()
+            {
+                lock (election._gate)
+                {
+                    election._progress[name] = election._progress.GetValueOrDefault(name) + 1;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (election._gate)
+                {
+                    election._declared.Remove(name);
+                }
+            }
+        }
     }
 
     private static CollectorProcessor _CreateCollector(IServiceProvider provider) =>
