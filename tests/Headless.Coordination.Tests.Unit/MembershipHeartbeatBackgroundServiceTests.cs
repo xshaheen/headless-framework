@@ -52,6 +52,40 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_registering_and_log_once_when_membership_is_lost_between_registration_attempts()
+    {
+        // given: the first attempt fails on a store error, then another caller registers and the node fences itself
+        // before the retry fires
+        var store = new FakeMembershipStore { FailingRegistrations = 1 };
+        var timeProvider = new RetryTimeProvider();
+        using var logs = new RecordingLoggerProvider();
+        var logger = logs.CreateLogger<MembershipHeartbeatBackgroundService>();
+        var (sut, _, membership) = _CreateSut(store, timeProvider: timeProvider, logger: logger);
+        using var serviceLifetime = sut;
+        await sut.StartAsync(AbortToken);
+        var retryDelay = await timeProvider
+            .RetryDelays.Reader.ReadAsync(AbortToken)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        var identity = await membership.RegisterAsync(AbortToken);
+        await membership.FailStopAsync(identity);
+        var allocationsBeforeRetry = store.AllocateIncarnationCalls;
+
+        // when
+        timeProvider.Advance(retryDelay);
+        await sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then: the retry made no further attempt, warned for no refusal, and reported the loss once
+        store.AllocateIncarnationCalls.Should().Be(allocationsBeforeRetry);
+        logs.Entries.Should().ContainSingle(e => e.EventId.Name == "MembershipRegistrationRetry");
+        logs.Entries.Should()
+            .ContainSingle(e =>
+                e.EventId.Name == "MembershipRegistrationRefusedAfterLoss" && e.Level == LogLevel.Critical
+            );
+        membership.Identity.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_not_read_liveness_when_local_heartbeat_is_rejected()
     {
         // given

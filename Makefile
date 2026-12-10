@@ -555,6 +555,8 @@ test-query: ## Run tests matching QUERY (MTP --filter-query). Solution-wide unle
 # under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder an earlier run lost, which a
 # prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
 # read with a fallback rather than given a default because bench-compare and messaging-integration-scope read it too.
+# The dry-run check reads only the first word of MAKEFLAGS, which holds the single-letter flags: command-line variable
+# values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
 PROVE_FILTER ?= --filter-class
 PROVE_PATHS ?= tests
 PROVE_TEST = $(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --results-directory "$(TEST_RESULTS_DIR)/prove" $(TEST_ARGS) $(PROVE_FILTER) '$(TEST)' $(MSBUILD_ARGS)
@@ -562,7 +564,7 @@ PROVE_TEST = $(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFI
 .PHONY: prove
 prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base.
 	@[ -n "$(TEST)" ] && [ -n "$(TEST_PROJECT)" ] || { echo "TEST and TEST_PROJECT select the tests that hold the fix. Example: make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj BASE=origin/main" >&2; exit 2; }
-	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(foreach w,$(MAKEFLAGS),$(if $(findstring =,$(w)),,$(w))))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
+	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
 	logs='$(CLI_DIR)/prove'; dir="$$logs/base"; mkdir -p "$$logs"; \
 	git worktree remove --force "$$dir" 2>/dev/null || true; \
