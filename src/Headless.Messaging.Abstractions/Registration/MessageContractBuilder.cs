@@ -69,6 +69,20 @@ public interface IMessageContractBuilder<TMessage>
     /// <returns>This builder, for chaining.</returns>
     IMessageContractBuilder<TMessage> RouteBy(Func<TMessage, string?> selector);
 
+    /// <summary>
+    /// Sets the default delivery deadline of the message on both lanes: a publish, enqueue, or outbox write that passes
+    /// no <see cref="MessageOptions.DeliverWithin" /> behaves as if it passed <paramref name="deliverWithin" />.
+    /// </summary>
+    /// <remarks>
+    /// A per-call <see cref="MessageOptions.DeliverWithin" /> overrides the default, shorter or longer. The deadline
+    /// counts from the publish call, so a <c>Delay</c> or <c>ScheduledAt</c> due at or after it throws at publish; pass
+    /// a longer per-call value for such a message. A request ignores the default and keeps its own reply deadline.
+    /// </remarks>
+    /// <param name="deliverWithin">How long after the publish call the message may still be delivered.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="deliverWithin" /> is zero or negative.</exception>
+    IMessageContractBuilder<TMessage> DeliverWithin(TimeSpan deliverWithin);
+
     /// <summary>Configures settings of the message's Bus route only.</summary>
     /// <param name="configure">Changes the Bus route settings.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -147,6 +161,7 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
     private readonly LaneBuilder _queue;
     private Func<TMessage, string?>? _correlationSelector;
     private Func<TMessage, string?>? _routingAffinityKeySelector;
+    private TimeSpan? _deliverWithin;
 
     public MessageContractBuilder(string name, string version)
     {
@@ -170,6 +185,17 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
         Argument.IsNotNull(selector);
         EnsureNotCompleted();
         _routingAffinityKeySelector = selector;
+        return this;
+    }
+
+    public IMessageContractBuilder<TMessage> DeliverWithin(TimeSpan deliverWithin)
+    {
+        Argument.IsPositive(
+            deliverWithin,
+            "DeliverWithin must be a positive period; the message is dropped once it passes."
+        );
+        EnsureNotCompleted();
+        _deliverWithin = deliverWithin;
         return this;
     }
 
@@ -203,7 +229,8 @@ internal sealed class MessageContractBuilder<TMessage> : MessageContractBuilder,
             _bus.Build(),
             _queue.Build(),
             routingAffinityKeySelector,
-            routingAffinityKeySelector is null ? null : message => routingAffinityKeySelector((TMessage)message)
+            routingAffinityKeySelector is null ? null : message => routingAffinityKeySelector((TMessage)message),
+            _deliverWithin
         );
     }
 
@@ -357,6 +384,7 @@ internal sealed record MessageContractLaneSettings(
 /// <param name="CorrelationSelector">The selector adapted to the untyped publish pipeline.</param>
 /// <param name="Bus">Settings of the Bus route.</param>
 /// <param name="Queue">Settings of the Queue route.</param>
+/// <param name="DeliverWithin">The default delivery deadline on both lanes, or <see langword="null"/> for none.</param>
 internal sealed record MessageContract(
     Type MessageType,
     string Name,
@@ -366,7 +394,8 @@ internal sealed record MessageContract(
     MessageContractLaneSettings Bus,
     MessageContractLaneSettings Queue,
     Delegate? DeclaredRoutingAffinityKeySelector = null,
-    Func<object, string?>? RoutingAffinityKeySelector = null
+    Func<object, string?>? RoutingAffinityKeySelector = null,
+    TimeSpan? DeliverWithin = null
 ) : MessageDeclaration(MessageType)
 {
     /// <summary>Whether two declarations describe the same contract and may merge.</summary>
@@ -377,6 +406,7 @@ internal sealed record MessageContract(
             && string.Equals(Version, other.Version, StringComparison.Ordinal)
             && Equals(DeclaredCorrelationSelector, other.DeclaredCorrelationSelector)
             && Equals(DeclaredRoutingAffinityKeySelector, other.DeclaredRoutingAffinityKeySelector)
+            && DeliverWithin == other.DeliverWithin
             && Bus.Equals(other.Bus)
             && Queue.Equals(other.Queue);
     }
@@ -387,6 +417,7 @@ internal sealed record MessageContract(
         return $"Message<{MessageType.Name}>(\"{Name}\", \"{Version}\") "
             + $"[correlation {(DeclaredCorrelationSelector is null ? "none" : "set")}; "
             + $"route {(DeclaredRoutingAffinityKeySelector is null ? "none" : "set")}; "
+            + $"deliver within {(DeliverWithin is { } deliverWithin ? deliverWithin.ToString("c", CultureInfo.InvariantCulture) : "none")}; "
             + $"Bus: {Bus.Describe()}; Queue: {Queue.Describe()}]";
     }
 }

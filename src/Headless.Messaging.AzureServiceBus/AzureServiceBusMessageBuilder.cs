@@ -10,6 +10,7 @@ internal static class AzureServiceBusMessageBuilder
 {
     /// <summary>Maps a framework transport message onto a Service Bus message.</summary>
     /// <param name="transportMessage">The message to map.</param>
+    /// <param name="lane">The lane the message is sent on, which decides whether its request headers make it a request.</param>
     /// <param name="enableSessions">Whether the destination entity requires a session id.</param>
     /// <param name="now">
     /// The sender's current time on the app clock, used to turn a delivery deadline into the remaining
@@ -17,6 +18,7 @@ internal static class AzureServiceBusMessageBuilder
     /// </param>
     public static ServiceBusMessage Build(
         TransportMessage transportMessage,
+        MessageLane lane,
         bool enableSessions,
         DateTimeOffset? now = null
     )
@@ -87,15 +89,13 @@ internal static class AzureServiceBusMessageBuilder
         }
 
         // A delivery deadline the broker can enforce itself: with a per-message TTL an undelivered message expires
-        // inside the entity instead of lingering past the instant nobody may consume it at. The relay drops an
-        // already-expired message before it ever reaches this send, so the remaining time is positive.
-        if (DeliverByEnvelope.GetDeadline(transportMessage.Headers) is { } deliverBy)
+        // inside the entity instead of lingering past the instant nobody may consume it at.
+        if (
+            DeliverByEnvelope.GetTimeToLive(lane, transportMessage.Headers, now ?? TimeProvider.System.GetUtcNow()) is
+            { } remaining
+        )
         {
-            var remaining = deliverBy - (now ?? TimeProvider.System.GetUtcNow());
-            if (remaining > TimeSpan.Zero)
-            {
-                message.TimeToLive = remaining;
-            }
+            message.TimeToLive = remaining;
         }
 
         foreach (var header in transportMessage.Headers)

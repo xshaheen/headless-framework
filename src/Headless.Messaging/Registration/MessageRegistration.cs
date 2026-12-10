@@ -28,7 +28,9 @@ internal sealed record MessageRegistration(
     bool DeclaresMessage = true,
     // Only a contract accepts deliveries without the envelope headers; a consumer registration never opts a route in.
     bool RawPayload = false,
-    Func<object, string?>? RoutingAffinityKeySelector = null
+    Func<object, string?>? RoutingAffinityKeySelector = null,
+    // Only a contract sets a default delivery deadline; a consumer registration leaves it null.
+    TimeSpan? DeliverWithin = null
 )
 {
     /// <summary>
