@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using FluentValidation;
 using FluentValidation.Results;
 using FluentValidation.TestHelper;
@@ -137,7 +138,60 @@ public sealed class FluentValidationExtensionsTests
         error.Params.Should().NotBeNull().And.ContainKey("couponCode").WhoseValue.Should().BeNull();
     }
 
+    [Fact]
+    public void should_drop_property_value_and_keep_scalar_params_when_converting_rule_failure()
+    {
+        var validator = ValidatorAssert.Rule<string>(r => r.Length(3, 5));
+
+        var failure = validator.Validate(new Box<string>("submitted-secret")).Errors.Single();
+        var error = new[] { failure }.ToErrorDescriptors()["value"].Single();
+
+        failure.FormattedMessagePlaceholderValues.Should().ContainKey("PropertyValue");
+        error.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
+        error.Params!["maxLength"].Should().Be(5);
+        error.Params["propertyName"].Should().NotBeNull();
+        error.Params.Values.Should().NotContain("submitted-secret");
+    }
+
+    [Fact]
+    public void should_return_serializable_errors_when_validator_refuses_nested_object_with_null_property()
+    {
+        var validator = ValidatorAssert.Rule<NameModel>(r => r.Must(name => name.First is not null));
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { RespectNullableAnnotations = true };
+
+        var failure = validator.Validate(new Box<NameModel>(new NameModel())).Errors.Single();
+        var converted = new[] { failure }.ToErrorDescriptors();
+        var serialize = () => JsonSerializer.Serialize(converted, options);
+
+        var error = converted["value"].Single();
+        error.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
+        serialize.Should().NotThrow();
+    }
+
+    [Fact]
+    public void should_drop_non_scalar_param_when_descriptor_param_is_an_object()
+    {
+        var descriptor = new ErrorDescriptor(
+            "order:invalid_items",
+            "The items are invalid.",
+            ("max", 5),
+            ("items", new[] { "a", "b" }),
+            ("owner", new NameModel())
+        );
+
+        var error = new[] { descriptor.ToValidationFailure("items") }.ToErrorDescriptors()["items"].Single();
+
+        error.Params.Should().NotBeNull();
+        error.Params.Should().ContainKey("max").And.NotContainKey("items").And.NotContainKey("owner");
+    }
+
     private sealed record CountModel(int Count);
+
+    // Non-nullable on purpose: the serializer refuses to write its null when it respects nullable annotations.
+    private sealed class NameModel
+    {
+        public string First { get; set; } = null!;
+    }
 }
 
 internal sealed record Box<T>(T Value);

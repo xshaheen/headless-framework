@@ -45,13 +45,13 @@ public sealed class PhoneNumberValidatorsInternationalMobileNumberTests
     }
 
     [Fact]
-    public void should_carry_the_phone_number_as_a_param_in_the_converted_error()
+    public void should_not_carry_the_phone_number_as_a_param_in_the_converted_error()
     {
         var result = _sut.TestValidate(new TestModel("+20123"));
 
         var error = result.Errors.ToErrorDescriptors()["phoneNumber"].Single();
 
-        error.Params.Should().NotBeNull().And.ContainKey("propertyValue").WhoseValue.Should().Be("+20123");
+        error.Params.Should().BeNull();
     }
 
     [Theory]

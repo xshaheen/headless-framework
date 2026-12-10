@@ -236,14 +236,11 @@ public static class HeadlessUrlValidators
         // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
         var message = description.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
 
-        // The same values the formatter would have put on a rule's failure, so the 422 carries them as params.
+        // The scheme goes to the 422 as a param. The origin stays out: a 422 never echoes the caller's submitted value.
         var parameters = new Dictionary<string, object?>(
             descriptor.Params ?? new Dictionary<string, object?>(),
             StringComparer.OrdinalIgnoreCase
-        )
-        {
-            ["PropertyValue"] = origin,
-        };
+        );
 
         if (scheme is not null)
         {
