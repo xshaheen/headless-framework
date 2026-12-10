@@ -131,7 +131,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                               AND g.{t.CurrentIncarnation} = @Incarnation
                         )
                     """,
-                    Set: $"{t.LastBeat} = {_Later(t.LastBeat, now)}",
+                    Set: $"{t.LastBeat} = {_Later(t.LastBeat, now)}, {t.DutyAges} = @DutyAges",
                     Returning: [t.LastBeat]
                 )
             );
@@ -205,7 +205,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
         _readLivenessSql = dialect.Render(
             new SqlClockedStatement(
                 $"""
-                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}, d.{t.Endpoints}
+                SELECT l.{t.NodeId}, l.{t.Incarnation}, d.{t.Role}, d.{t.Metadata}, {state}, l.{t.LastBeat}, d.{t.Endpoints}, l.{t.DutyAges}
                 FROM {t.Liveness} l
                 {currentGeneration}
                 LEFT JOIN {t.Descriptor} d
@@ -331,9 +331,13 @@ internal sealed class RelationalMembershipStore : IMembershipStore
             .ConfigureAwait(false);
     }
 
-    public ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+    public ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken)
     {
+        Argument.IsNotNull(heartbeat);
         cancellationToken.ThrowIfCancellationRequested();
+
+        var identity = heartbeat.Identity;
+        var dutyAges = MembershipDutyAgesFormat.Serialize(heartbeat.DutyAges);
 
         return _RunAsync(
             "coordination.heartbeat",
@@ -342,6 +346,7 @@ internal sealed class RelationalMembershipStore : IMembershipStore
                 await using var command = _Command(_heartbeatSql, connection, transaction);
                 _AddIncarnation(command, identity);
                 _dialect.AddDuration(command, "DeadThreshold", _options.DeadThreshold);
+                _dialect.AddParameter(command, "DutyAges", SqlColumnType.Json, dutyAges);
 
                 var beat = await SqlFencedCommand
                     .ExecuteAsync(
@@ -616,9 +621,14 @@ internal sealed class RelationalMembershipStore : IMembershipStore
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : _Deserialize(reader.GetString(6));
 
+        var dutyAges = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
+            ? null
+            : reader.GetString(7);
+
         return new NodeLivenessSnapshot(identity, _State(reader.GetValue(4)), role, metadata, lastBeat)
         {
             Endpoints = endpoints,
+            DutyAges = MembershipDutyAgesFormat.Parse(dutyAges),
         };
     }
 

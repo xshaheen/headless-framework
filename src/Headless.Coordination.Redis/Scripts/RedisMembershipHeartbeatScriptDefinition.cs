@@ -39,7 +39,8 @@ internal sealed class RedisMembershipHeartbeatScriptDefinition : RedisScriptDefi
               last_beat_ms = nowMs,
               role = @role,
               metadata = @metadata,
-              endpoints = @endpoints
+              endpoints = @endpoints,
+              duty_ages = @dutyAges
             })
 
             redis.call('zadd', @liveKey, hardExpiryMs, @member)
@@ -66,6 +67,7 @@ internal readonly record struct HeartbeatParams(
     int allowCreate,
     string role,
     string metadata,
-    string endpoints
+    string endpoints,
+    string dutyAges
 );
 #pragma warning restore IDE1006

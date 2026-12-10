@@ -7,11 +7,12 @@ namespace Headless.Coordination.Sqlite;
 
 /// <summary>
 /// The Coordination feature's schema contribution for SQLite: the membership generation, descriptor, and liveness
-/// tables plus the liveness index, as one idempotent step the Headless schema runner applies.
+/// tables plus the liveness index, as idempotent steps the Headless schema runner applies.
 /// </summary>
 internal static class SqliteMembershipSchemaContribution
 {
     public const string TablesStepVersion = "1";
+    public const string DutyAgesStepVersion = "2";
 
     public static SchemaContribution Create(
         SqliteCoordinationOptions providerOptions,
@@ -63,6 +64,38 @@ internal static class SqliteMembershipSchemaContribution
                 ON {t.Liveness} ({t.ClusterName}, {t.LastBeat});
             """;
 
+        // Added after the tables step shipped. SQLite has no ADD COLUMN IF NOT EXISTS and no procedural guard, so the
+        // step rebuilds the liveness table with the column instead: the runner applies a step in one transaction and
+        // SQLite's DDL is transactional, so the rebuild is atomic, and running it again only rebuilds the table again.
+        // The duty ages are rewritten by the next heartbeat, so the copy leaves them out.
+        var rebuilt = SqliteDialect.QualifiedName(schema, t.LivenessTableName + "_rebuild");
+        var copied = $"{t.ClusterName}, {t.NodeId}, {t.Incarnation}, {t.LastBeat}, {t.LeftAt}";
+        var dutyAgesSql = $"""
+            DROP TABLE IF EXISTS {dialect.Quote(rebuilt)};
+
+            CREATE TABLE {dialect.Quote(rebuilt)} (
+                {t.ClusterName} TEXT NOT NULL,
+                {t.NodeId} TEXT NOT NULL,
+                {t.Incarnation} INTEGER NOT NULL,
+                {t.LastBeat} TEXT NOT NULL,
+                {t.LeftAt} TEXT NULL,
+                {t.DutyAges} TEXT NULL,
+                CONSTRAINT {pk(t.LivenessTableName)} PRIMARY KEY ({t.ClusterName}, {t.NodeId}, {t.Incarnation})
+            );
+
+            INSERT INTO {dialect.Quote(rebuilt)} ({copied})
+            SELECT {copied} FROM {t.Liveness};
+
+            DROP TABLE {t.Liveness};
+
+            ALTER TABLE {dialect.Quote(rebuilt)} RENAME TO {t.Liveness};
+
+            CREATE INDEX IF NOT EXISTS {dialect.Quote(
+                SqliteDialect.QualifiedName(schema, "ix_" + t.LivenessTableName + "_cluster_lastbeat")
+            )}
+                ON {t.Liveness} ({t.ClusterName}, {t.LastBeat});
+            """;
+
         return new SchemaContribution(
             feature: "Coordination",
             dialect: SqliteSchemaDialect.Instance,
@@ -74,6 +107,11 @@ internal static class SqliteMembershipSchemaContribution
                     TablesStepVersion,
                     "Create the membership generation, descriptor, and liveness tables.",
                     tablesSql
+                ),
+                new SchemaStep(
+                    DutyAgesStepVersion,
+                    "Add the duty-age column the heartbeat publishes to the liveness table.",
+                    dutyAgesSql
                 ),
             ],
             // SQLite has no schemas: the schema is a prefix of each table's name, so the stored table is named with it.

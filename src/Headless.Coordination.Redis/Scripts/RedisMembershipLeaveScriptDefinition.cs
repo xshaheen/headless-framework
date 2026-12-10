@@ -34,6 +34,7 @@ internal sealed class RedisMembershipLeaveScriptDefinition : RedisScriptDefiniti
             local metadata = payload['metadata'] or @metadata
             local endpoints = payload['endpoints'] or @endpoints
 
+            -- The re-encoded payload drops duty_ages: a left node is never a duty candidate, so its ages mean nothing.
             redis.call('hset', @knownKey, @member, cjson.encode({
               last_beat_ms = lastBeatMs,
               role = role,

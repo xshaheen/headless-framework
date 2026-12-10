@@ -165,7 +165,9 @@ internal sealed class MembershipService(
         // LastBeat + DeadThreshold, so anchoring the next fence to the call's return would grant this node overhang
         // equal to the beat's completion latency.
         var started = realTimeProvider.GetTimestamp();
-        var accepted = await store.HeartbeatAsync(lease.Identity, cancellationToken).ConfigureAwait(false);
+        var accepted = await store
+            .HeartbeatAsync(new MembershipHeartbeatRequest { Identity = lease.Identity }, cancellationToken)
+            .ConfigureAwait(false);
 
         if (!accepted)
         {

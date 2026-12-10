@@ -113,7 +113,9 @@ public static class SandboxCluster
             {
                 // A later seed superseded these peers and runs its own loop, so this one stops instead of beating for
                 // an identity the store refuses until the host stops.
-                if (!await store.HeartbeatAsync(steady, cancellationToken))
+                if (
+                    !await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = steady }, cancellationToken)
+                )
                 {
                     return;
                 }
@@ -121,7 +123,10 @@ public static class SandboxCluster
                 // One beat after registering, then silence: it turns suspected, then dead, while the steady peer stays.
                 if (beats++ == 0)
                 {
-                    await store.HeartbeatAsync(stopping, cancellationToken);
+                    await store.HeartbeatAsync(
+                        new MembershipHeartbeatRequest { Identity = stopping },
+                        cancellationToken
+                    );
                 }
             }
         }
