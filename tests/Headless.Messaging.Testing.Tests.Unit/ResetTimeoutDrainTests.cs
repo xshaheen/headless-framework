@@ -25,7 +25,10 @@ public sealed class ResetTimeoutDrainTests : TestBase
         await harness.Publisher.PublishAsync(new HeldEvent("first"), cancellationToken: AbortToken);
         await consumer.FirstStarted.WaitAsync(AbortToken);
         await harness.Publisher.PublishAsync(new HeldEvent("queued"), cancellationToken: AbortToken);
-        await harness.WaitForPublishedAsync<HeldEvent>(e => e.Id == "queued", cancellationToken: AbortToken);
+        await harness.WaitForPublishedAsync<HeldEvent>(
+            e => string.Equals(e.Id, "queued", StringComparison.Ordinal),
+            cancellationToken: AbortToken
+        );
 
         try
         {
