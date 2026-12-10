@@ -149,7 +149,11 @@ public sealed class CloudflareEdgeCacheTests : TestBase
                 context.Response.OnStarting(
                     static state =>
                     {
-                        ((HttpContext)state).Response.Cookies.Append("sid", "secret");
+                        ((HttpContext)state).Response.Cookies.Append(
+                            "sid",
+                            "secret",
+                            new CookieOptions { Secure = true, HttpOnly = true }
+                        );
                         return Task.CompletedTask;
                     },
                     context

@@ -333,7 +333,12 @@ public sealed class CloudflareComposedHostTests : TestBase
         );
 
         // The ray the client sent marks the entry, so each test finds its own among every host's.
-        var marker = context.Request.Headers[CloudflareHeaders.Ray].ToString().Split('-')[0];
+        var marker = context
+            .Request.Headers[CloudflareHeaders.Ray]
+            .ToString()
+            .Split('-')[0]
+            .Replace("\r", "", StringComparison.Ordinal)
+            .Replace("\n", "", StringComparison.Ordinal);
         logger.LogInformation("Served {Marker}", marker);
 
         return "ok";
