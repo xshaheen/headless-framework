@@ -150,7 +150,11 @@ public sealed class CdnCacheControlTests : TestBase
                     "/cached",
                     (HttpContext context) =>
                     {
-                        context.Response.Cookies.Append("session", "value");
+                        context.Response.Cookies.Append(
+                            "session",
+                            "value",
+                            new CookieOptions { Secure = true, HttpOnly = true }
+                        );
 
                         return "ok";
                     }
@@ -285,7 +289,11 @@ public sealed class CdnCacheControlTests : TestBase
                 context.Response.OnStarting(
                     static state =>
                     {
-                        ((HttpContext)state).Response.Cookies.Append("sid", "secret");
+                        ((HttpContext)state).Response.Cookies.Append(
+                            "sid",
+                            "secret",
+                            new CookieOptions { Secure = true, HttpOnly = true }
+                        );
                         return Task.CompletedTask;
                     },
                     context
