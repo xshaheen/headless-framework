@@ -130,9 +130,6 @@ internal sealed class CollectorProcessor : IProcessor
                         _ => throw new UnreachableException(),
                     };
 
-                    // Each batch that returns is progress, so a long sweep never reads as stalled to other hosts.
-                    duty.RecordProgress();
-
                     if (deletedCount != 0)
                     {
                         deletedInRound = true;
@@ -148,6 +145,11 @@ internal sealed class CollectorProcessor : IProcessor
                     throw;
                 }
             }
+
+            // Record progress only after every category in the round succeeded, so a category that keeps throwing
+            // behind one that succeeded does not hide the failure from standby takeover, while a long multi-round
+            // drain still reports progress every round.
+            duty.RecordProgress();
         } while (deletedInRound);
 
         return true;

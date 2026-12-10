@@ -309,9 +309,10 @@ public sealed class CollectorProcessorTests : TestBase
     }
 
     [Fact]
-    public async Task should_record_progress_after_each_delete_call_that_returns()
+    public async Task should_record_progress_after_each_completed_round()
     {
-        // given a first round that deletes a full published batch, then a published batch that throws
+        // given a first round that deletes a full published batch and finishes every category, then a second round
+        // where published throws
         var storage = Substitute.For<IDataStorage>();
         var publishedCalls = 0;
         storage
@@ -325,9 +326,30 @@ public sealed class CollectorProcessorTests : TestBase
         // when
         var act = () => _CreateCollector(provider).ProcessAsync(context);
 
-        // then the four calls of the first round count, and the one that threw does not
+        // then the completed first round counts, and the failed second round does not
         await act.Should().ThrowAsync<InvalidOperationException>();
-        election.ProgressOf(CollectorProcessor.PrimaryDuty).Should().Be(4);
+        election.ProgressOf(CollectorProcessor.PrimaryDuty).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_record_progress_when_a_later_category_fails_after_an_earlier_one_succeeded()
+    {
+        // given Published succeeds while Received throws on every pass
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .DeleteExpiresAsync("received", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns<int>(_ => throw new InvalidOperationException("received table unavailable"));
+        var election = new ScriptedDutyElection(CollectorProcessor.PrimaryDuty);
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election);
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        var act = () => _CreateCollector(provider).ProcessAsync(context);
+
+        // then no progress is recorded, so a standby can take over the failing collector
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        election.ProgressOf(CollectorProcessor.PrimaryDuty).Should().Be(0);
     }
 
     [Fact]

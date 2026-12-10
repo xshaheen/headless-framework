@@ -130,7 +130,7 @@ On the durable store, three sweeps of the fallback loop run on one host of the c
 
 - Every host keeps its own timer for each sweep and asks the duty when the timer fires. Re-dispatching timed-out work is not a duty: every host still does it.
 - A host whose sweep hangs or keeps throwing while it still heartbeats is replaced within `2 × interval + DeadThreshold + HeartbeatInterval + interval`: 125 seconds for the stall sweep at the defaults. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + interval`: 50 seconds.
-- While a hung host keeps heartbeating, the replacement runs the sweep about every `2 × interval + DeadThreshold` (90 seconds for the stall sweep at the defaults) instead of every interval, until the hung host makes progress again.
+- While a hung host keeps heartbeating, the replacement keeps running the sweep at its normal interval until a higher-ranked host makes progress again.
 - A host whose scheduler is stopped through `IJobsHostScheduler` withdraws its duties, so another host takes the sweeps at the normal interval. It declares them again when the scheduler resumes.
 - The orphan sweep decides whether to run from the cached liveness snapshot, then still reads a fresh snapshot after it scans the stamped owners, so a node that registers in between is never reclaimed.
 - The in-memory store keeps its rows in the process, so every host runs every sweep. So does a host with no coordination heartbeat, or whose latest liveness read is older than `DeadThreshold`.

@@ -105,7 +105,7 @@ How a host decides:
 
 - Each heartbeat publishes, for every declared duty, how long ago the host last called `RecordProgress()` (`DutyAges`). A duty that never made progress publishes at least one takeover window `T`, so a host that just declared it never looks fresher than a stalled holder.
 - The candidates are the `Alive` nodes whose `DutyAges` contain the duty. Every host ranks them by a stable hash of the duty name and `node@incarnation`, and the top-ranked node holds the duty. Different duties spread across nodes, and a node joining or leaving moves only the duties it held or would hold.
-- The node at rank `r` also runs once the freshest progress any candidate published is older than `r × T`, where `T = 2 × interval + DeadThreshold`. Ages are anchored to the store clock through `LastHeartbeatAt`, so skewed application clocks do not change who runs.
+- The node at rank `r` also runs once the freshest progress published by candidates ranked above it is older than `r × T`, where `T = 2 × interval + DeadThreshold`. Ages are anchored to the store clock through `LastHeartbeatAt`, so skewed application clocks do not change who runs.
 - Every host runs every duty when Coordination is not registered, when the host runs no membership heartbeat (`DisableMembershipHeartbeat()`), when its latest liveness snapshot is missing or older than `DeadThreshold`, or when no `Alive` node has published the duty yet. A host that declared a duty but has not published it yet skips while other candidates hold it.
 
 Bounds and cadence, with `interval` the duty's own interval:
@@ -115,11 +115,11 @@ Bounds and cadence, with `interval` the duty's own interval:
 | The holder's loop hangs or every run throws, while its heartbeat continues | `T + HeartbeatInterval + interval` | 125 seconds |
 | The holder stops heartbeating | `SuspicionThreshold + HeartbeatInterval + interval` | 50 seconds |
 
-While a hung holder keeps heartbeating, the standby runs the duty about once per `T` instead of once per interval, because its own run resets the freshest age: every 90 seconds instead of every 30 at the defaults above. When the holder records progress again, the standby stops at its next run. A cold cluster can run a duty on two hosts in its first interval, before the holder's first progress is published.
+While a hung holder keeps heartbeating, the standby keeps running the duty at its normal `interval` until a higher-ranked host records progress again, while lower-ranked hosts stay quiet because the standby's own progress stays fresh. A cold cluster can run a duty on two hosts in its first interval, before the holder's first progress is published.
 
 Hosts that share a `ClusterName` must share the store behind every duty name they declare: the election spreads each name over the whole cluster.
 
-The election logs EventId 16 `ClusterDutyTakenOver` (Warning) each time a node below rank 0 runs a duty, and EventId 17 `ClusterDutyHandedBack` (Information) when it stops because another node made progress. Skips log at Debug (EventIds 18 and 19).
+The election logs EventId 16 `ClusterDutyTakenOver` (Warning) when a node below rank 0 begins taking over a duty, and EventId 17 `ClusterDutyHandedBack` (Information) when it stops because a higher-ranked host made progress. Skips log at Debug (EventIds 18 and 19).
 
 **Verify:** start two hosts on one cluster that declare the same duty. After one heartbeat, `GetLivenessSnapshotAsync()` lists the duty in both nodes' `DutyAges`, and `ShouldRun()` returns `true` on exactly one of them.
 

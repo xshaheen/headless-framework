@@ -11,9 +11,10 @@ namespace Headless.Coordination;
 /// With <c>AddHeadlessCoordination</c> and its membership heartbeat, each host publishes how long ago every duty it
 /// declared last made progress, and the hosts that declare a duty rank themselves by a stable hash of the duty name and
 /// their node identity. The top-ranked host runs the duty. The host at rank <c>r</c> runs it too once the freshest
-/// progress any candidate published is older than <c>r × (2 × interval + DeadThreshold)</c>, so a host whose duty loop
-/// hangs while its heartbeat continues is replaced within
-/// <c>2 × interval + DeadThreshold + HeartbeatInterval + interval</c>. A host that stops heartbeating leaves the
+/// progress published by candidates ranked above it is older than <c>r × (2 × interval + DeadThreshold)</c>, so a host
+/// whose duty loop hangs while its heartbeat continues is replaced within
+/// <c>2 × interval + DeadThreshold + HeartbeatInterval + interval</c> and the standby keeps running at
+/// <c>interval</c> until a higher-ranked host progresses again. A host that stops heartbeating leaves the
 /// candidates once the store reads it as suspected, and the next host takes over within
 /// <c>SuspicionThreshold + HeartbeatInterval + interval</c>.
 /// </para>

@@ -146,7 +146,7 @@ internal static partial class LoggerExtensions
         EventId = 16,
         EventName = "ClusterDutyTakenOver",
         Level = LogLevel.Warning,
-        Message = "Taking over cluster duty {Duty} at rank {Rank}: its freshest published progress is {FreshestAge} old, so the hosts ranked above this one have stalled."
+        Message = "Taking over cluster duty {Duty} at rank {Rank}: the freshest published progress above this host is {FreshestAge} old, so the hosts ranked above this one have stalled."
     )]
     internal static partial void ClusterDutyTakenOver(this ILogger logger, string duty, int rank, TimeSpan freshestAge);
 
@@ -154,7 +154,7 @@ internal static partial class LoggerExtensions
         EventId = 17,
         EventName = "ClusterDutyHandedBack",
         Level = LogLevel.Information,
-        Message = "Stopped taking over cluster duty {Duty} at rank {Rank}: another host published progress {FreshestAge} ago."
+        Message = "Stopped taking over cluster duty {Duty} at rank {Rank}: a higher-ranked host published progress {FreshestAge} ago."
     )]
     internal static partial void ClusterDutyHandedBack(
         this ILogger logger,

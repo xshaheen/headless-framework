@@ -27,16 +27,25 @@ internal static class ClusterDutyRank
                 continue;
             }
 
-            var name = candidate.Identity.ToString();
-            var score = Score(duty, name);
-
-            if (score > selfScore || (score == selfScore && string.CompareOrdinal(name, selfName) < 0))
+            if (Outranks(duty, candidate.Identity, selfName, selfScore))
             {
                 rank++;
             }
         }
 
         return rank;
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="candidate"/> ranks above the host whose formatted identity and score are
+    /// <paramref name="selfName"/> and <paramref name="selfScore"/>.
+    /// </summary>
+    public static bool Outranks(string duty, NodeIdentity candidate, string selfName, ulong selfScore)
+    {
+        var name = candidate.ToString();
+        var score = Score(duty, name);
+
+        return score > selfScore || (score == selfScore && string.CompareOrdinal(name, selfName) < 0);
     }
 
     // SHA-256 rather than string.GetHashCode, which is randomized per process and would give each host its own order.

@@ -58,6 +58,10 @@ internal sealed class MembershipService(
     // reconcile from it instead of each repeating the same store read.
     private volatile LivenessRead? _lastLivenessRead;
 
+    // The latest accepted heartbeat on the registered app clock, paired with the incarnation it refreshed, so the duty
+    // election can advance this host's own beat stamp even when a non-heartbeat reader refreshes _lastLivenessRead.
+    private volatile AcceptedBeat? _lastAcceptedBeat;
+
     public string ClusterName => options.ClusterName;
 
     public NodeIdentity? Identity => _lease is { } lease && !_IsPastFence(lease) ? lease.Identity : null;
@@ -203,6 +207,10 @@ internal sealed class MembershipService(
         {
             return false;
         }
+
+        // Capture AFTER the beat returned: elapsed time from here never overestimates how long ago the store stamped
+        // this host's LastBeat, so peer progress ages anchored to it never trigger a premature takeover.
+        _lastAcceptedBeat = new AcceptedBeat(renewed.Identity, timeProvider.GetTimestamp());
 
         _ArmFence(renewed);
 
@@ -391,6 +399,24 @@ internal sealed class MembershipService(
         return false;
     }
 
+    /// <summary>
+    /// Returns the registered-clock timestamp recorded right after <paramref name="identity"/>'s latest accepted
+    /// heartbeat completed.
+    /// </summary>
+    internal bool TryGetLastAcceptedBeat(NodeIdentity identity, out long completedAt)
+    {
+        if (_lastAcceptedBeat is { } beat && beat.Identity == identity)
+        {
+            completedAt = beat.CompletedAt;
+
+            return true;
+        }
+
+        completedAt = 0;
+
+        return false;
+    }
+
     private void _RecordLivenessRead(LivenessRead read)
     {
         // Concurrent readers can finish out of order; keep the read that started last so an older one finishing late
@@ -570,4 +596,7 @@ internal sealed class MembershipService(
 
     /// <summary>A liveness snapshot and the registered-clock timestamp taken just before its read started.</summary>
     private sealed record LivenessRead(IReadOnlyList<NodeLivenessSnapshot> Snapshot, long StartedAt);
+
+    /// <summary>An accepted heartbeat incarnation and the registered-clock timestamp taken when it completed.</summary>
+    private sealed record AcceptedBeat(NodeIdentity Identity, long CompletedAt);
 }

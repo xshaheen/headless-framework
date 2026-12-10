@@ -51,14 +51,30 @@ internal sealed class MembershipClusterDutyElection(
             return true;
         }
 
+        if (readAge < TimeSpan.Zero)
+        {
+            readAge = TimeSpan.Zero;
+        }
+
         var name = duty.Name;
         var self = membership.Identity;
         NodeLivenessSnapshot? selfRow = null;
+        var latestBeat = DateTimeOffset.MinValue;
         List<NodeLivenessSnapshot> candidates = [];
 
         foreach (var row in snapshot)
         {
-            if (row.State != NodeLivenessState.Alive || !row.DutyAges.ContainsKey(name))
+            if (row.State != NodeLivenessState.Alive)
+            {
+                continue;
+            }
+
+            if (row.LastHeartbeatAt > latestBeat)
+            {
+                latestBeat = row.LastHeartbeatAt;
+            }
+
+            if (!row.DutyAges.ContainsKey(name))
             {
                 continue;
             }
@@ -85,18 +101,31 @@ internal sealed class MembershipClusterDutyElection(
             return false;
         }
 
-        var rank = ClusterDutyRank.Of(name, selfRow.Identity, candidates);
+        // Estimate current store time without ever comparing two hosts' wall clocks: both the freshest beat in the
+        // snapshot plus time since the read and this host's own beat plus elapsed time since it completed are lower
+        // bounds on store now, so taking the later one stays non-negative and avoids underestimating peer ages when a
+        // non-heartbeat caller refreshes the cached snapshot between beats.
+        var anchor = latestBeat + readAge;
 
-        if (rank == 0)
+        if (membership.TryGetLastAcceptedBeat(selfRow.Identity, out var lastBeatAt))
         {
-            duty.TakingOver = false;
+            var selfBeatElapsed = timeProvider.GetElapsedTime(lastBeatAt);
 
-            return true;
+            if (selfBeatElapsed > TimeSpan.Zero)
+            {
+                var fromSelfBeat = selfRow.LastHeartbeatAt + selfBeatElapsed;
+
+                if (fromSelfBeat > anchor)
+                {
+                    anchor = fromSelfBeat;
+                }
+            }
         }
 
-        // Every other candidate's age is anchored to this host's beat through the two store-clock stamps from the same
-        // read, then advanced by the time since the read, so no host's wall clock is compared with another's.
-        var freshestOther = TimeSpan.MaxValue;
+        var selfName = selfRow.Identity.ToString();
+        var selfScore = ClusterDutyRank.Score(name, selfName);
+        var rank = 0;
+        var freshestAbove = TimeSpan.MaxValue;
 
         foreach (var row in candidates)
         {
@@ -105,31 +134,45 @@ internal sealed class MembershipClusterDutyElection(
                 continue;
             }
 
-            var anchored = row.DutyAges[name] + (selfRow.LastHeartbeatAt - row.LastHeartbeatAt) + readAge;
-
-            if (anchored < freshestOther)
+            if (!ClusterDutyRank.Outranks(name, row.Identity, selfName, selfScore))
             {
-                freshestOther = anchored;
+                continue;
+            }
+
+            rank++;
+
+            var anchored = row.DutyAges[name] + (anchor - row.LastHeartbeatAt);
+
+            if (anchored < freshestAbove)
+            {
+                freshestAbove = anchored;
             }
         }
 
-        var ownAge = duty.Registration.Age;
-        var freshest = ownAge < freshestOther ? ownAge : freshestOther;
-        var threshold = duty.TakeoverAfter * rank;
-
-        if (freshest > threshold)
+        if (rank == 0)
         {
-            duty.TakingOver = true;
-            logger.ClusterDutyTakenOver(name, rank, freshest);
+            duty.TakingOver = false;
 
             return true;
         }
 
-        // Only another candidate's progress ends a takeover; this host's own recent run keeps it the standby.
-        if (duty.TakingOver && freshestOther <= threshold)
+        var threshold = duty.TakeoverAfter * rank;
+
+        if (freshestAbove > threshold)
+        {
+            if (!duty.TakingOver)
+            {
+                duty.TakingOver = true;
+                logger.ClusterDutyTakenOver(name, rank, freshestAbove);
+            }
+
+            return true;
+        }
+
+        if (duty.TakingOver)
         {
             duty.TakingOver = false;
-            logger.ClusterDutyHandedBack(name, rank, freshestOther);
+            logger.ClusterDutyHandedBack(name, rank, freshestAbove);
         }
         else
         {
@@ -153,8 +196,6 @@ internal sealed class MembershipClusterDutyElection(
         private volatile bool _disposed;
 
         public string Name => registration.Name;
-
-        public ClusterDutyRegistry.Registration Registration => registration;
 
         public TimeSpan TakeoverAfter => takeoverAfter;
 

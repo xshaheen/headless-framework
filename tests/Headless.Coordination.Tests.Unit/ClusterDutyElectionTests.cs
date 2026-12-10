@@ -90,14 +90,26 @@ public sealed class ClusterDutyElectionTests : TestBase
         var holderLoop = loops.Single(loop => loop.Host == ranked[0]);
 
         // when the holder's loop hangs after its last run while its heartbeat continues
+        var logCountBeforeHang = cluster.Logs.Entries.Count;
         holderLoop.Mode = DutyLoopMode.Hung;
         var hungAt = warmUp.Last(run => run.Host == ranked[0]).At;
         var duringHang = await cluster.RunAsync(loops, 10 * _Interval, AbortToken);
 
-        // then the next-ranked host takes over within the bound, and the host below it never runs
-        duringHang.Should().NotBeEmpty().And.OnlyContain(run => run.Host == ranked[1]);
+        // then the next-ranked host takes over within the bound, keeps running at the normal interval, and the host
+        // below it never runs
+        duringHang.Should().HaveCountGreaterThanOrEqualTo(6).And.OnlyContain(run => run.Host == ranked[1]);
         duringHang[0].At.Should().BeLessThanOrEqualTo(hungAt + _HungBound(cluster.Options));
-        cluster.Logs.Entries.Should().Contain(entry => entry.EventId.Id == 16 && entry.Level == LogLevel.Warning);
+
+        for (var i = 1; i < duringHang.Count; i++)
+        {
+            (duringHang[i].At - duringHang[i - 1].At).Should().Be(_Interval);
+        }
+
+        cluster
+            .Logs.Entries.Skip(logCountBeforeHang)
+            .Where(entry => entry.EventId.Id == 16 && entry.Level == LogLevel.Warning)
+            .Should()
+            .ContainSingle();
 
         // when the holder makes progress again
         holderLoop.Mode = DutyLoopMode.Healthy;
@@ -442,6 +454,69 @@ public sealed class ClusterDutyElectionTests : TestBase
 
         cluster.Advance(cluster.Options.DeadThreshold + TimeSpan.FromSeconds(1));
         leaving.Duty.ShouldRun().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_underestimate_peer_age_when_a_non_heartbeat_read_refreshes_the_snapshot_between_beats()
+    {
+        // given a hung holder whose last beat published an age 5 seconds short of the takeover window
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b");
+        var ranked = _RankedHosts(cluster, _Duty);
+        var holder = loops.Single(loop => loop.Host == ranked[0]).Duty;
+        var standby = loops.Single(loop => loop.Host == ranked[1]).Duty;
+
+        holder.RecordProgress();
+
+        // 85s after holder's last progress, beating every HeartbeatInterval so both nodes stay Alive
+        for (var elapsed = 0; elapsed < 85; elapsed += 5)
+        {
+            cluster.Advance(TimeSpan.FromSeconds(5));
+            await cluster.BeatAllAsync(AbortToken);
+        }
+
+        standby.ShouldRun().Should().BeFalse();
+
+        // when 10s pass (true age = 95s > 90s) and another caller reads the snapshot before the next heartbeat
+        cluster.Advance(TimeSpan.FromSeconds(10));
+        await ranked[1].Membership.GetLivenessSnapshotAsync(AbortToken);
+
+        // then the standby still sees the peer past the takeover window instead of losing the 10s since its beat
+        standby.ShouldRun().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_keep_accurate_peer_age_when_the_holder_beats_after_the_standby()
+    {
+        // given the standby beats first, then the hung holder beats 4s later with an age 2s short of the window
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b");
+        var ranked = _RankedHosts(cluster, _Duty);
+        var holder = loops.Single(loop => loop.Host == ranked[0]).Duty;
+        var standby = loops.Single(loop => loop.Host == ranked[1]).Duty;
+
+        holder.RecordProgress();
+
+        for (var elapsed = 0; elapsed < 80; elapsed += 5)
+        {
+            cluster.Advance(TimeSpan.FromSeconds(5));
+            await cluster.BeatAllAsync(AbortToken);
+        }
+
+        cluster.Advance(TimeSpan.FromSeconds(4));
+        await ranked[1].BeatAsync(AbortToken);
+
+        cluster.Advance(TimeSpan.FromSeconds(4));
+        await ranked[0].BeatAsync(AbortToken);
+        await ranked[1].Membership.GetLivenessSnapshotAsync(AbortToken);
+        standby.ShouldRun().Should().BeFalse();
+
+        // when 3 more seconds pass (true age = 91s > 90s) and the standby reads the snapshot before beating again
+        cluster.Advance(TimeSpan.FromSeconds(3));
+        await ranked[1].Membership.GetLivenessSnapshotAsync(AbortToken);
+
+        // then anchoring to the later beat estimate still takes over rather than subtracting (selfBeat - peerBeat)
+        standby.ShouldRun().Should().BeTrue();
     }
 
     // The takeover bound for a holder whose loop hangs while it keeps beating: the takeover window, then one beat to
