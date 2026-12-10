@@ -1286,14 +1286,7 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
                         _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, _PurgeBatchSize);
                         _dialect.AddDuration(command, "OlderThan", age);
 
-                        try
-                        {
-                            return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                        }
-                        catch (DbException ex) when (ct.IsCancellationRequested)
-                        {
-                            throw new OperationCanceledException(ex.Message, ex, ct);
-                        }
+                        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                     },
                     cancellationToken
                 )

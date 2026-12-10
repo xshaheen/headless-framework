@@ -808,14 +808,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, limit);
                 _dialect.AddDuration(command, "OlderThan", age);
 
-                try
-                {
-                    return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
-                catch (DbException ex) when (ct.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException(ex.Message, ex, ct);
-                }
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             },
             cancellationToken
         );

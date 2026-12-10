@@ -112,4 +112,31 @@ public sealed class SqlAutonomousReadTests : TestBase
         await act.Should().ThrowAsync<FakeDbException>();
         connections.Should().HaveCount(TransientRetry.MaxAttempts);
     }
+
+    [Fact]
+    public async Task should_surface_a_database_fault_raised_after_the_caller_cancelled_as_the_cancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var connections = new List<FakeConnection>();
+        var fault = SqlAutonomousFakes.Transient("driver-flag");
+
+        var act = async () =>
+            await SqlAutonomousRead.RunAsync<int>(
+                "test.read",
+                () => SqlAutonomousFakes.Track(connections),
+                async (_, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    throw fault;
+                },
+                TimeProvider.System,
+                cancellation.Token
+            );
+
+        var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        canceled.CancellationToken.Should().Be(cancellation.Token);
+        canceled.InnerException.Should().BeSameAs(fault);
+        connections.Should().ContainSingle();
+    }
 }
