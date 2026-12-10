@@ -244,9 +244,6 @@ public static class TransportConformanceManifest
     private const string _AzureServiceBusReplyChannelIssueUrl =
         "https://github.com/xshaheen/headless-framework/issues/1070";
 
-    /// <summary>The open issue that tracks a delivery budget for the brokers that have none, Kafka and Redis.</summary>
-    private const string _DeliveryBudgetIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1288";
-
     /// <summary>The open issue that tracks the real-namespace cells only the protected Azure workflow can prove.</summary>
     private const string _AzureWorkflowIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1760";
 
@@ -534,13 +531,7 @@ public static class TransportConformanceManifest
                     )
                 )
                 .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
-                .WithScenario(
-                    TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                    ConformanceSupport.Unsupported(
-                        "A header builder failure seeks back to the record, which is redelivered without end: Kafka has no delivery budget and the provider adds none.",
-                        _DeliveryBudgetIssueUrl
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.DeadLetterSingleCopy,
                     ConformanceSupport.NotApplicable(
@@ -778,13 +769,7 @@ public static class TransportConformanceManifest
                     TransportConformanceScenario.StartupRejectionBeforeSideEffects,
                     ConformanceSupport.Supported
                 )
-                .WithScenario(
-                    TransportConformanceScenario.HeaderBuilderFailureRedelivery,
-                    ConformanceSupport.Unsupported(
-                        "A header builder failure leaves the entry pending, and the claim pass redelivers it without end: Redis has no delivery budget and the provider adds none.",
-                        _DeliveryBudgetIssueUrl
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.HeaderBuilderFailureRedelivery, ConformanceSupport.Supported)
                 .WithScenario(
                     TransportConformanceScenario.DeadLetterSingleCopy,
                     ConformanceSupport.NotApplicable(

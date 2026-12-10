@@ -68,6 +68,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
                 StaleSettlement,
                 HandlerFailureRedelivery,
                 BoundedGracefulShutdown,
+                HeaderBuilderFailureRedelivery,
                 StandardHeaderRoundTrip,
                 HandlerConcurrencyCap,
                 PerKeyOrdering,
