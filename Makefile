@@ -1352,9 +1352,10 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 
 .PHONY: test-affected-integration
 # Agent-run and local only: CI runs no integration suite. verify-affected already gates the packages without an
-# integration project, so this target judges only the edited packages that own one: it runs their unit suites beside
-# the affected integration suites, both with coverage, and holds those packages' changed lines to the floors. With no
-# such package edited (a build-wide change, say) it runs the integration suites without coverage, which costs less.
+# integration project, so this target judges only the edited packages that own one: it runs every unit suite that
+# references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
+# holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
+# integration suites without coverage, which costs less.
 test-affected-integration: ## Build the affected set, run its integration tests, and gate the changed lines of edited packages that own an integration project on merged unit + integration coverage (needs Docker; local only).
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-integration"; \
 	run="$(PROOF_RUN)-integration"; status=0; units=integration-unit; coverage="$(INTEGRATION_COVERAGE)"; \

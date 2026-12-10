@@ -80,6 +80,9 @@ jobs:
       - name: "Verify imported build-file scoping"
         run: bash tests/scripts/test-affected-imports.sh
 
+      - name: "Verify integration-gate unit suite selection"
+        run: bash tests/scripts/test-affected-integration-units.sh
+
       - name: "Verify proof analyzer stage"
         run: bash tests/scripts/test-proof-analyzers.sh
 
