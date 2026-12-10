@@ -354,12 +354,12 @@ Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA
 
 ### Cloudflare
 
-Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cache purge, and the ASP.NET Core side: the verified visitor address, Origin Lock, and Cloudflare cache headers.
+Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cache purge, and the ASP.NET Core side: the verified visitor address, Origin Lock, Cloudflare cache headers, and Cloudflare Access sign-in.
 
 | Package | Description |
 |---------|-------------|
 | [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | Cloudflare headers, edge IP range checks with opt-in refresh, and zone cache purge |
-| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, and `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers, and the Cloudflare Access authentication scheme |
 
 ### Email
 

@@ -42,6 +42,8 @@ Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for H
 
 There is no custom-validator mode. To sign operators in with your own credential check, write an ASP.NET Core authentication handler, register it in the host, and use host mode over it.
 
+Behind Cloudflare Zero Trust Access, use host mode over the `AddCloudflareAccess` scheme from `Headless.Cloudflare.AspNetCore`: the dashboard signs the operator in from the Access token, with no sign-in page of its own. List that scheme in the view and operate policies, require `identity_type` = `user` in both so an Access service token never gets a session, and set `Revalidate` so the session ends with the Access session. [Sign in to the dashboard with Cloudflare Access](cloudflare.md#sign-in-to-the-dashboard-with-cloudflare-access) has the recipe.
+
 ## Topics
 
 | Read when | Topic |
