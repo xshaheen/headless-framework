@@ -5,7 +5,7 @@ packages: Cloudflare, Cloudflare.AspNetCore
 
 # Cloudflare
 
-> Name Cloudflare's request and response headers, tell a Cloudflare edge address from any other, purge a zone's cache by URL, tag, prefix, host, or everything, and, in an ASP.NET Core host, take the visitor's address and location from a verified Cloudflare request and set Cloudflare's cache headers.
+> Name Cloudflare's request and response headers, tell a Cloudflare edge address from any other, purge a zone's cache by URL, tag, prefix, host, or everything, and, in an ASP.NET Core host, take the visitor's address and location from a verified Cloudflare request, set Cloudflare's cache headers, and sign users in from Cloudflare Access tokens.
 
 ## Orientation
 
@@ -27,7 +27,7 @@ builder.Services.AddHeadlessCloudflare(cf =>
 
 **Verify:** the host starts. A malformed `ZoneId`, an empty `ApiToken`, or a plain-HTTP `ApiBaseUrl` that is not loopback fails startup with an `OptionsValidationException`.
 
-`Headless.Cloudflare.AspNetCore` adds the web host's side: `UseCloudflareProxy` on the same builder, the `app.UseCloudflareProxy()` middleware that verifies a request came through Cloudflare, and the `Cloudflare-CDN-Cache-Control` and `Cache-Tag` response helpers. See [Headless.Cloudflare.AspNetCore](#headlesscloudflareaspnetcore).
+`Headless.Cloudflare.AspNetCore` adds the web host's side: `UseCloudflareProxy` on the same builder, the `app.UseCloudflareProxy()` middleware that verifies a request came through Cloudflare, the `Cloudflare-CDN-Cache-Control` and `Cache-Tag` response helpers, and `AddCloudflareAccess`, an ASP.NET Core authentication scheme for apps behind Cloudflare Zero Trust Access. See [Headless.Cloudflare.AspNetCore](#headlesscloudflareaspnetcore) and [Cloudflare Access authentication](#cloudflare-access-authentication).
 
 ## Agent Rules
 
@@ -46,6 +46,9 @@ builder.Services.AddHeadlessCloudflare(cf =>
 - Read Cloudflare data through `HttpContext.GetCloudflareRequest()` and check `IsFromCloudflare`, not through `CF-*` request headers. The middleware leaves an unverified request's headers in place, and any client can send them.
 - Set an origin secret (`OriginSecretHeader` and `OriginSecrets`) whenever the origin is reachable from outside Cloudflare. Cloudflare's addresses are shared by every Cloudflare customer, so the address check alone proves only that some Cloudflare zone sent the request, not yours.
 - Leave `TrustTrueClientIpHeader` off unless the zone has Cloudflare's Enterprise "True-Client-IP Header" setting on. Otherwise the header is whatever the client sent.
+- Authenticate users of an app behind Cloudflare Access with `AddCloudflareAccess` on the `AuthenticationBuilder`, never by reading `Cf-Access-Authenticated-User-Email` or decoding `Cf-Access-Jwt-Assertion` without checking its signature. Any client that reaches the origin directly can send both headers.
+- Require `identity_type` = `user` in every policy meant for people when `AllowServiceTokens` is on. A service token authenticates with `identity_type` = `service_token` and passes a policy that only asks for an authenticated user.
+- Protect every browser-reachable state-changing endpoint behind Cloudflare Access with antiforgery tokens or a `Sec-Fetch-Site` check. Cloudflare's edge copies the browser's `CF_Authorization` cookie into `Cf-Access-Jwt-Assertion` on every request, a cross-site one included, so the scheme behaves like cookie authentication whatever `AllowCookieFallback` says.
 - Do not wrap a purge in your own retry for a 429 with a long `Retry-After`. The purger already retries transient failures whose `Retry-After` is at most 5 seconds; a longer wait surfaces as `CloudflareApiException.RetryAfter` so the caller can schedule the retry, for example as a job.
 
 ---
@@ -314,6 +317,126 @@ public sealed class ProductsController : ControllerBase { }
 - Cloudflare keys its cache by URL. Do not cache a response that varies by tenant, by `Accept-Language` or another request culture, or by any other header, unless the zone's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
 
 **Verify:** `curl -sI https://<host>/catalog/products/1` through Cloudflare shows `CF-Cache-Status: MISS` and then `HIT` on the second call. Sent to the origin, the response shows `Cloudflare-CDN-Cache-Control: max-age=600` and `Cache-Tag: catalog,product-1`. Cloudflare removes `Cache-Tag` before the response reaches the visitor.
+
+### Cloudflare Access authentication
+
+Use `AddCloudflareAccess` when Cloudflare Zero Trust Access protects the app's hostname. Access signs the user in at the edge and sends every request on with a signed token in `Cf-Access-Jwt-Assertion`. The scheme checks that token and turns it into the request's user. It needs no `UseCloudflareProxy()`, because the token's signature, not the peer address, proves where it came from.
+
+```csharp
+builder.Services
+    .AddAuthentication(CloudflareAccessDefaults.AuthenticationScheme)
+    .AddCloudflareAccess(builder.Configuration.GetSection("Cloudflare:Access"));
+
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("people", policy => policy
+        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+        .RequireClaim(CloudflareAccessDefaults.IdentityTypeClaimType, CloudflareAccessDefaults.UserIdentityType));
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+```
+
+```json
+{
+  "Cloudflare": {
+    "Access": {
+      "TeamDomain": "myteam.cloudflareaccess.com",
+      "AllowedAudiences": ["<the application's AUD tag>"]
+    }
+  }
+}
+```
+
+- `AddCloudflareAccess` takes `Action<CloudflareAccessOptions>` or `IConfiguration`, each with an optional scheme name and display name. The default scheme name is `CloudflareAccessDefaults.AuthenticationScheme` (`CloudflareAccess`). Register one scheme per Zero Trust team; each scheme keeps its own signing keys.
+- Take `TeamDomain` from the Zero Trust dashboard's settings, and each AUD tag from the Access application's Overview page.
+
+**Verify:** a request through Cloudflare to an endpoint that returns `User.Identity.Name` shows the signed-in email. `curl -H "Cf-Access-Jwt-Assertion: x" https://<origin>/<endpoint that requires the scheme>` sent straight to the origin gets `401`. A wrong `TeamDomain` or an empty `AllowedAudiences` fails startup with `OptionsValidationException`.
+
+#### Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `TeamDomain` | required | Lower-case host name of the team, such as `myteam.cloudflareaccess.com`. A scheme, port, path, user information, IP address, or upper-case letter fails startup. Tokens must be issued by `https://{TeamDomain}`. |
+| `AllowedAudiences` | required | AUD tags of the Access applications whose tokens the scheme accepts. A token must carry one of them. |
+| `AllowServiceTokens` | `false` | Whether an Access service token authenticates. Off, a service token gets `401`. |
+| `AllowCookieFallback` | `false` | Whether to read the `CF_Authorization` cookie when the header is absent. The edge always sends the header, so only a request that bypassed the edge needs it. The header wins when both are present. |
+| `MaxTokenLength` | 16384 | Longest token read, in characters. A longer one gets `401` before it is parsed. At most 262144. |
+| `MetadataAddress` | `https://{TeamDomain}/cdn-cgi/access/certs` | Where the signing keys are fetched. Set it only in tests. It must be `https`, or `http` on a loopback host. |
+| `JwksAutomaticRefreshInterval` | 12 hours | How long fetched keys are used before they are fetched again. Between 5 minutes and 30 days. |
+| `JwksRefreshCooldown` | 30 seconds | Shortest time between two key fetches, successful or not. Between 1 second and 1 hour, and at most `JwksAutomaticRefreshInterval`. |
+| `ClockSkew` | 2 minutes | How far past its expiry a token is still accepted. At most 15 minutes. |
+| `NameClaimType` | `ClaimTypes.Name` | Claim type the identity's name is written as. |
+| `RoleClaimType` | `ClaimTypes.Role` | Claim type `IsInRole` reads. Access tokens carry no roles; add them in an `IClaimsTransformation`. |
+
+#### Behavior
+
+- A request with no token gets no result, so another scheme may still authenticate it. A request with an invalid token fails, and is never treated as anonymous: an endpoint whose policy lists only this scheme answers `401`.
+- A token authenticates only when it is signed with `RS256` or `ES256` by one of the team's current keys, was issued by `https://{TeamDomain}` for one of `AllowedAudiences`, has not expired on the host's registered `TimeProvider`, and has `type` = `app`. Two `Cf-Access-Jwt-Assertion` headers get `401`.
+- A person's token (a non-empty `sub`) authenticates with `ClaimTypes.NameIdentifier` = `sub`, `ClaimTypes.Email` = `email`, a name of `email` (or `sub` when the token has no email), `country` when the token has one, and `identity_type` = `user`.
+- A service token (an empty `sub` and a `common_name`, the token's Client ID) authenticates only under `AllowServiceTokens`, with `ClaimTypes.NameIdentifier` and the name set to `common_name`, and `identity_type` = `service_token`. A token with neither `sub` nor `common_name` gets `401`.
+- The scheme fetches the keys on the first token, again after `JwksAutomaticRefreshInterval`, and at once when a token names a key it does not have (a key rotation), at most once per `JwksRefreshCooldown`. Concurrent requests share one fetch. A token that fails any check needing no key (length, format, algorithm, issuer, audience, expiry) fails before the fetch, so forged tokens cannot hold back a rotation. A failed fetch keeps the last keys; with none ever fetched, every token gets `401`.
+- The keys come through a named `HttpClient` with the standard resilience pipeline for safe reads.
+- The scheme logs a rejected token at Information with a fixed reason, never the token, email, or name.
+
+#### Cross-site requests
+
+Cloudflare's edge copies a browser's `CF_Authorization` cookie into `Cf-Access-Jwt-Assertion` on every request to the application, so a page on another site that makes the browser send a request to the app sends it authenticated. `AllowCookieFallback = false` does not change that. On every browser-reachable endpoint that changes state:
+
+- Validate an antiforgery token (`app.UseAntiforgery()` with forms, or a request header the page sets), or refuse a request whose `Sec-Fetch-Site` is present and not `same-origin`.
+- Set the Access application's cookie `SameSite` attribute to `Lax` or `Strict` in its settings.
+
+The dashboard shell already requires an `X-Requested-With` header on every state-changing request.
+
+#### Sign in to the dashboard with Cloudflare Access
+
+`Headless.Dashboard` host mode works over the Access scheme. The dashboard signs the user in from the Access token alone, with no sign-in page of its own.
+
+```csharp
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("dashboard-view", policy => policy
+        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+        .RequireClaim(CloudflareAccessDefaults.IdentityTypeClaimType, CloudflareAccessDefaults.UserIdentityType))
+    .AddPolicy("dashboard-operate", policy => policy
+        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+        .RequireClaim(CloudflareAccessDefaults.IdentityTypeClaimType, CloudflareAccessDefaults.UserIdentityType)
+        .RequireClaim(ClaimTypes.Email, "ops@example.com"));
+
+builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithHostAuthentication(host =>
+{
+    host.ViewPolicy = "dashboard-view";
+    host.OperatePolicy = "dashboard-operate";
+    host.RevalidationInterval = TimeSpan.FromMinutes(5);
+    // Ends the dashboard session once the Access session ends or another user signs in.
+    host.Revalidate = async (context, session) =>
+    {
+        var access = await context.AuthenticateAsync(CloudflareAccessDefaults.AuthenticationScheme);
+        return access.Succeeded
+            && access.Principal?.FindFirstValue(ClaimTypes.NameIdentifier) == session.FindFirstValue(ClaimTypes.NameIdentifier);
+    };
+}));
+
+app.MapPost("/sign-out", async context =>
+{
+    await context.SignOutHeadlessDashboardAsync();
+    context.Response.Redirect("/cdn-cgi/access/logout");
+});
+```
+
+- List the Access scheme in both policies. The dashboard then authenticates that scheme for sign-in even when it is not the host's default.
+- Require `identity_type` = `user` in both policies, so a service token never gets a dashboard session. A service token that fails the view policy gets `403` and no cookie.
+- Set `Revalidate`. Without it, a dashboard session outlives the Access session for up to `SessionLifetime`.
+- End the host's sign-out at `/cdn-cgi/access/logout`, which ends the Access session at the edge. Protect the sign-out endpoint as [Cross-site requests](#cross-site-requests) says.
+
+**Verify:** through Cloudflare, `GET /headless/auth/sign-in` answers `302` with a `__Host-headless-dashboard-<application>` cookie, and `GET /headless/api/auth/info` with that cookie reports `authenticated: true`, the email as `name`, and `canOperate` from the operate policy.
+
+#### Test the Access scheme
+
+Register a `FakeTimeProvider` as `TimeProvider` and a stub key endpoint, then sign tokens with your own key:
+
+- Serve `{"keys":[<the public JWK, with kid, kty, alg, use: "sig">]}` from a stub primary handler set on every client through `services.ConfigureAll<HttpClientFactoryOptions>(o => o.HttpMessageHandlerBuilderActions.Add(b => { b.AdditionalHandlers.Clear(); b.PrimaryHandler = stub; }))`. Clearing the additional handlers removes the resilience retries, so a failing stub fails at once.
+- Sign with `JsonWebTokenHandler.CreateToken` and an `RsaSecurityKey` or `ECDsaSecurityKey` whose `KeyId` matches the JWK, with `iss` = `https://{TeamDomain}`, `aud` = an allowed AUD tag, `type` = `app`, and `sub` and `email`. Set `IssuedAt`, `NotBefore`, and `Expires` from the fake clock, and set `SetDefaultTimesOnTokenCreation = false`, or the token carries wall-clock times.
+- Send the token in `Cf-Access-Jwt-Assertion`, and advance the fake clock past the expiry to test expiry.
 
 ### Test
 
