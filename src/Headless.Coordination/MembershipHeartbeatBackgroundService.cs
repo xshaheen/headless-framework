@@ -328,6 +328,15 @@ internal sealed class MembershipHeartbeatBackgroundService(
                 // race the other process for the generation again.
                 throw;
             }
+            catch (Exception ex) when (membership.LocalMembershipLostToken.IsCancellationRequested)
+            {
+                // The service refuses to register again in this process after a loss, so every further attempt would
+                // fail the same way. The loss already enacted MembershipLostBehavior (it stops the host under
+                // StopApplication), so this ends the registration without faulting the service a second time.
+                logger.MembershipRegistrationRefusedAfterLoss(ex);
+
+                return false;
+            }
             catch (Exception ex) when (attempt < maxAttempts)
             {
                 logger.MembershipRegistrationRetry(ex, attempt, maxAttempts);
