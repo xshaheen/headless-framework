@@ -134,6 +134,28 @@ public sealed class RabbitMqTransportTests : TestBase
     }
 
     [Fact]
+    public async Task should_set_expiration_from_a_queue_request_reply_deadline()
+    {
+        // given — a request nobody answers in time should leave the broker rather than wait for a responder to drop it
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
+        await using var transport = _CreateTransport(MessageLane.Queue, clock);
+        var message = _CreateMessage(
+            extraHeaders:
+            [
+                (MessagingHeaders.ReplyTo, "reply-address"),
+                (MessagingHeaders.RequestDeadline, "2026-10-15T12:00:20.0000000+00:00"),
+            ]
+        );
+
+        // when
+        var result = await transport.SendAsync(message, AbortToken);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _SinglePublishedCall().Properties.Expiration.Should().Be("20000");
+    }
+
+    [Fact]
     public async Task should_return_failed_result_with_inner_exception_and_return_channel_on_publish_error()
     {
         await using var transport = _CreateTransport();

@@ -221,6 +221,49 @@ public sealed class DeliverWithinPublishTests : TestBase
         DeliverByEnvelope.IsExpired(headers, _Now).Should().Be(expired);
     }
 
+    [Theory]
+    [InlineData(MessageLane.Queue, 90, null, false, 90)] // deliver-by alone
+    [InlineData(MessageLane.Queue, null, 20, true, 20)] // a request's reply deadline alone
+    [InlineData(MessageLane.Queue, 90, 20, true, 20)] // both: the earlier wins
+    [InlineData(MessageLane.Queue, 20, 90, true, 20)] // both, other order
+    [InlineData(MessageLane.Bus, null, 20, true, null)] // request headers on a Bus message make no request
+    [InlineData(MessageLane.Queue, null, 20, false, null)] // a deadline without a reply address is no request
+    [InlineData(MessageLane.Queue, -5, null, false, null)] // already passed
+    [InlineData(MessageLane.Queue, null, -5, true, null)] // request already expired
+    [InlineData(MessageLane.Queue, null, null, false, null)] // no deadline at all
+    public void should_derive_broker_time_to_live_from_the_earliest_deadline(
+        MessageLane lane,
+        int? deliverBySeconds,
+        int? requestDeadlineSeconds,
+        bool hasReplyTo,
+        int? expectedSeconds
+    )
+    {
+        // given
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (deliverBySeconds is { } deliverBy)
+        {
+            headers[Headers.DeliverBy] = _Now.AddSeconds(deliverBy).ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (requestDeadlineSeconds is { } requestDeadline)
+        {
+            headers[Headers.RequestDeadline] = _Now.AddSeconds(requestDeadline)
+                .ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (hasReplyTo)
+        {
+            headers[Headers.ReplyTo] = "reply-address";
+        }
+
+        // when
+        var timeToLive = DeliverByEnvelope.GetTimeToLive(lane, headers, _Now);
+
+        // then
+        timeToLive.Should().Be(expectedSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+    }
+
     [Fact]
     public void should_stamp_contract_deliver_within_on_every_lane_when_the_publish_sets_none()
     {
