@@ -59,6 +59,8 @@ public abstract class ApiControllerBase : ControllerBase
 
     /// <summary>
     /// Returns a 200 OK response with the localized display values for enum <typeparamref name="T"/>.
+    /// Prefer <see cref="LocaleValuesEnvelope{T}"/> to wrap the array in a <see cref="CollectionEnvelope{T}"/>
+    /// (<c>{ "items": [...] }</c>).
     /// </summary>
     /// <typeparam name="T">The enum type to retrieve locale values for.</typeparam>
     /// <returns>200 OK with the <see cref="EnumLocale{T}"/> array.</returns>
@@ -70,6 +72,37 @@ public abstract class ApiControllerBase : ControllerBase
         var result = LocaleAccessor.GetLocale<T>();
 
         return Ok(result);
+    }
+
+    /// <summary>
+    /// Returns a 200 OK response with the localized display values for enum <typeparamref name="T"/> wrapped in a
+    /// <see cref="CollectionEnvelope{T}"/> (<c>{ "items": [...] }</c>).
+    /// </summary>
+    /// <typeparam name="T">The enum type to retrieve locale values for.</typeparam>
+    /// <returns>200 OK with the wrapped <see cref="CollectionEnvelope{T}"/> of <see cref="EnumLocale{T}"/> values.</returns>
+    /// <exception cref="InvalidOperationException"><c>IEnumLocaleAccessor</c> is not registered in the DI container.</exception>
+    [NonAction]
+    protected ActionResult<CollectionEnvelope<EnumLocale<T>>> LocaleValuesEnvelope<T>()
+        where T : struct, Enum
+    {
+        return OkCollection(LocaleAccessor.GetLocale<T>());
+    }
+
+    /// <summary>
+    /// Returns a 200 OK response wrapping <paramref name="items"/> in a <see cref="CollectionEnvelope{T}"/>
+    /// (<c>{ "items": [...] }</c>). A <see langword="null"/> source produces an empty envelope.
+    /// </summary>
+    /// <typeparam name="T">The element type of the collection.</typeparam>
+    /// <param name="items">The items to wrap, or <see langword="null"/> for an empty envelope.</param>
+    /// <returns>200 OK with the wrapped <see cref="CollectionEnvelope{T}"/>.</returns>
+    [NonAction]
+    protected ActionResult<CollectionEnvelope<T>> OkCollection<T>(IEnumerable<T>? items)
+    {
+        var envelope = items is IReadOnlyCollection<T> collection
+            ? CollectionEnvelope.From(collection)
+            : CollectionEnvelope.FromEnumerable(items);
+
+        return Ok(envelope);
     }
 
     /// <summary>
