@@ -32,23 +32,39 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
         CancellationToken cancellationToken
-    ) => _StartAsync(BuildCaller(driver, contracts), cancellationToken);
+    ) => StartCallerAsync(driver, contracts, clock: null, cancellationToken);
+
+    /// <summary>Starts a caller host whose app clock is <paramref name="clock"/>, or the system clock when null.</summary>
+    public static Task<RequestReplyConformanceHost> StartCallerAsync(
+        TransportProviderConformanceDriver driver,
+        RequestReplyConformanceContracts contracts,
+        TimeProvider? clock,
+        CancellationToken cancellationToken
+    ) => _StartAsync(_Build(driver, contracts, isCaller: true, clock), cancellationToken);
 
     public static Task<RequestReplyConformanceHost> StartResponderAsync(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
         CancellationToken cancellationToken
-    ) => _StartAsync(BuildResponder(driver, contracts), cancellationToken);
+    ) => StartResponderAsync(driver, contracts, clock: null, cancellationToken);
+
+    /// <summary>Starts a responder host whose app clock is <paramref name="clock"/>, or the system clock when null.</summary>
+    public static Task<RequestReplyConformanceHost> StartResponderAsync(
+        TransportProviderConformanceDriver driver,
+        RequestReplyConformanceContracts contracts,
+        TimeProvider? clock,
+        CancellationToken cancellationToken
+    ) => _StartAsync(_Build(driver, contracts, isCaller: false, clock), cancellationToken);
 
     public static ServiceProvider BuildCaller(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts
-    ) => _Build(driver, contracts, isCaller: true);
+    ) => _Build(driver, contracts, isCaller: true, clock: null);
 
     public static ServiceProvider BuildResponder(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts
-    ) => _Build(driver, contracts, isCaller: false);
+    ) => _Build(driver, contracts, isCaller: false, clock: null);
 
     public Task<ConformanceQuote> RequestAsync<TRequest>(
         TRequest request,
@@ -99,12 +115,20 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     private static ServiceProvider _Build(
         TransportProviderConformanceDriver driver,
         RequestReplyConformanceContracts contracts,
-        bool isCaller
+        bool isCaller,
+        TimeProvider? clock
     )
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<RequestReplyConformanceProbe>();
+
+        // Registered before messaging, whose own registration only fills a missing clock.
+        if (clock is not null)
+        {
+            services.AddSingleton(clock);
+        }
+
         services.ConfigureMessaging(messaging =>
         {
             contracts.Name(messaging);
