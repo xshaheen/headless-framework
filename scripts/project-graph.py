@@ -322,13 +322,16 @@ def select_affected(
         return sorted(key for key in keys if projects[key].kind in kinds)
 
     # An edited package that owns a <Package>.Tests.Integration project is one whose coverage only the integration
-    # gate can judge, so that gate needs just these packages' own unit suites beside the integration run.
+    # gate can judge, so that gate runs, beside the integration suites, every unit suite that references one of these
+    # packages directly. A package's unit tests do not always sit in <Package>.Tests.Unit (Headless.Permissions is
+    # tested in Headless.Permissions.Composition.Tests.Unit), and a suite the gate skips leaves the lines it runs
+    # reported as uncovered.
     by_name = {project.name: key for key, project in projects.items()}
     integration_packages = sorted(
         key for key in edited if projects[key].kind == "src" and f"{projects[key].name}.Tests.Integration" in by_name
     )
     integration_unit_tests = sorted(
-        by_name[f"{projects[key].name}.Tests.Unit"] for key in integration_packages if f"{projects[key].name}.Tests.Unit" in by_name
+        {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "unit"}
     )
 
     return {
