@@ -41,6 +41,39 @@ public sealed class MembershipServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_each_declared_duty_age_with_the_heartbeat()
+    {
+        // given
+        var store = new FakeMembershipStore();
+        var clock = new FakeTimeProvider();
+        var registry = new ClusterDutyRegistry(clock);
+        using var sut = _CreateService(store, timeProvider: clock, dutyRegistry: registry);
+        await sut.RegisterAsync(AbortToken);
+        var stalled = registry.Add("jobs.stall-reclaim", initialAge: TimeSpan.FromSeconds(90));
+        registry.Add("messaging.collector", initialAge: TimeSpan.Zero).RecordProgress();
+        clock.Advance(TimeSpan.FromSeconds(4));
+
+        // when
+        await sut.HeartbeatAsync(AbortToken);
+        registry.Remove(stalled);
+        await sut.HeartbeatAsync(AbortToken);
+
+        // then
+        store.HeartbeatRequests.Should().HaveCount(2);
+        store
+            .HeartbeatRequests[0]
+            .DutyAges.Should()
+            .Equal(
+                new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromSeconds(94),
+                    ["messaging.collector"] = TimeSpan.FromSeconds(4),
+                }
+            );
+        store.HeartbeatRequests[1].DutyAges.Should().ContainSingle().Which.Key.Should().Be("messaging.collector");
+    }
+
+    [Fact]
     public async Task should_return_only_alive_nodes_in_deterministic_order()
     {
         // given
@@ -683,7 +716,8 @@ public sealed class MembershipServiceTests : TestBase
         string nodeId = "node-a",
         TimeProvider? timeProvider = null,
         MembershipEventSource? source = null,
-        TimeProvider? realTimeProvider = null
+        TimeProvider? realTimeProvider = null,
+        ClusterDutyRegistry? dutyRegistry = null
     )
     {
         return new MembershipService(
@@ -694,7 +728,8 @@ public sealed class MembershipServiceTests : TestBase
             timeProvider ?? new FakeTimeProvider(),
             realTimeProvider ?? new FakeTimeProvider(),
             lifetime,
-            NullLogger<MembershipService>.Instance
+            NullLogger<MembershipService>.Instance,
+            dutyRegistry
         );
     }
 

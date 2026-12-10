@@ -18,6 +18,7 @@ namespace Headless.Coordination;
 /// Real elapsed time (<see cref="CoordinationRealTimeClock"/>): the fence anchors, the budget left on them, and the
 /// fence timer, because the store judges this node dead on its own clock however a test moves the app clock.
 /// </param>
+/// <param name="dutyRegistry">The duties whose ages each heartbeat publishes; none when absent.</param>
 internal sealed class MembershipService(
     IMembershipStore store,
     INodeIdProvider nodeIdProvider,
@@ -26,7 +27,8 @@ internal sealed class MembershipService(
     TimeProvider timeProvider,
     TimeProvider realTimeProvider,
     IHostApplicationLifetime? hostApplicationLifetime,
-    ILogger<MembershipService> logger
+    ILogger<MembershipService> logger,
+    ClusterDutyRegistry? dutyRegistry = null
 ) : INodeMembership, IDisposable
 {
     private readonly CancellationTokenSource _localMembershipLost = new();
@@ -165,9 +167,11 @@ internal sealed class MembershipService(
         // LastBeat + DeadThreshold, so anchoring the next fence to the call's return would grant this node overhang
         // equal to the beat's completion latency.
         var started = realTimeProvider.GetTimestamp();
-        var accepted = await store
-            .HeartbeatAsync(new MembershipHeartbeatRequest { Identity = lease.Identity }, cancellationToken)
-            .ConfigureAwait(false);
+        var request = dutyRegistry is null
+            ? new MembershipHeartbeatRequest { Identity = lease.Identity }
+            : new MembershipHeartbeatRequest { Identity = lease.Identity, DutyAges = dutyRegistry.GetAges() };
+
+        var accepted = await store.HeartbeatAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!accepted)
         {
@@ -351,6 +355,29 @@ internal sealed class MembershipService(
             && read.StartedAt > startedAfter
             && timeProvider.GetElapsedTime(read.StartedAt) <= limit
         )
+        {
+            snapshot = read.Snapshot;
+            startedAt = read.StartedAt;
+
+            return true;
+        }
+
+        snapshot = null;
+        startedAt = 0;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the latest liveness snapshot read through this service, however old, with the registered-clock timestamp
+    /// taken just before that read started. The duty election judges the read's age against its own bound.
+    /// </summary>
+    internal bool TryGetLatestLivenessRead(
+        [NotNullWhen(true)] out IReadOnlyList<NodeLivenessSnapshot>? snapshot,
+        out long startedAt
+    )
+    {
+        if (_lastLivenessRead is { } read)
         {
             snapshot = read.Snapshot;
             startedAt = read.StartedAt;
