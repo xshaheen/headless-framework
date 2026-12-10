@@ -13,7 +13,6 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
@@ -481,11 +480,12 @@ internal sealed partial class HeadlessApiExceptionHandler(
         return _DbUpdateConcurrencyTypeCache.GetValue(ex.GetType(), _DbUpdateConcurrencyFactory).Value;
     }
 
-    // The If-Match filters fill IIfMatchContext only after validating the tag, and only on an endpoint that requires it.
-    // RequestServices is null on a context no host built, which has no precondition to read.
+    // The If-Match check marks the request only after accepting the tag, and only on an endpoint that requires it. It
+    // reads the request's features, not IIfMatchContext: a handler configured with CreateScopeForErrors runs in a fresh
+    // service scope whose IIfMatchContext is empty.
     private static bool _SentIfMatchTag(HttpContext httpContext)
     {
-        return httpContext.RequestServices?.GetService<IIfMatchContext>() is { HasValue: true };
+        return httpContext.Features.Get<IfMatchTagAccepted>() is not null;
     }
 
     private string _LoggablePath(HttpContext httpContext)

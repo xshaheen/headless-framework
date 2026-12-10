@@ -1367,6 +1367,8 @@ When `IsCreateOnly` is `true` and the resource already exists, throw `Preconditi
 | `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
 | `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
 
+A 412 for `DbUpdateConcurrencyException` means only that the request carried an accepted `If-Match` tag and the save hit a concurrency conflict. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
+
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs.
 
 `EntityTag` is an HTTP representation value, independent of persistence. Keep database concurrency versions provider-native (`uint` for PostgreSQL `xmin`, `byte[]` for SQL Server `rowversion`) and convert them with `EntityTag.FromUInt32(...)` or `EntityTag.FromBytes(...)` at the response boundary.

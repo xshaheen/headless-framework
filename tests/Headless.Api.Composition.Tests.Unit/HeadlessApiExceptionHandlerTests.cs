@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -181,10 +180,11 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     {
         // given
         var harness = _CreateHarness();
-        var ifMatch = Substitute.For<IIfMatchContext>();
-        ifMatch.HasValue.Returns(sentIfMatch);
-        var services = new ServiceCollection().AddSingleton(ifMatch).BuildServiceProvider();
-        var httpContext = new DefaultHttpContext { RequestServices = services };
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
 
         // when
         var result = await harness.Handler.TryHandleAsync(

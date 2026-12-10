@@ -5,6 +5,7 @@ using System.Text.Json;
 using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
+using Headless.Api.ServiceDefaults;
 using Headless.Checks;
 using Headless.Context;
 using Headless.Primitives;
@@ -129,6 +130,24 @@ public sealed class EntityTagConcurrencyTests : TestBase
     public async Task should_answer_412_when_a_write_fails_on_a_stale_if_match_tag(string prefix)
     {
         await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/stale/42");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+    }
+
+    // An error handler path with CreateScopeForErrors runs the exception handler in a fresh service scope, whose
+    // IIfMatchContext never saw the request's tag, so the accepted precondition must reach the handler another way.
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_answer_412_on_a_stale_if_match_tag_when_errors_run_in_a_fresh_scope(string prefix)
+    {
+        await using var app = await _CreateAppWithErrorScopeAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
         using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/stale/42");
@@ -336,7 +355,45 @@ public sealed class EntityTagConcurrencyTests : TestBase
         return app;
     }
 
+    // The full Headless host with an error handler path, the setup whose exception handler runs in a new scope.
+    private async Task<WebApplication> _CreateAppWithErrorScopeAsync()
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+        });
+        builder.Services.AddAuthentication();
+        builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
+        builder.Services.AddHeadlessMvcEntityTagConcurrency();
+        builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
+
+        var app = builder.Build();
+        app.UseHeadless(options =>
+        {
+            options.UseHttpsRedirection = false;
+            options.UseHsts = false;
+            options.ExceptionHandlerPath = _ErrorPagePath;
+            options.CreateScopeForErrors = true;
+        });
+
+        app.MapHeadlessEndpoints();
+        app.MapControllers();
+        app.MapPut("/stale/42", () => _ThrowStaleWrite()).RequireIfMatch();
+        // Answers only if the exception handler declined the error, so a fall-through shows as a 500 page, not a 412.
+        app.Map(_ErrorPagePath, () => Results.Content("error page", "text/plain"));
+
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
     private static string _Version(IIfMatchContext ifMatch) => ifMatch.EntityTag?.OpaqueValue ?? "unchecked";
+
+    private const string _ErrorPagePath = "/error";
 
     private static string _ThrowStaleWrite() => throw new DbUpdateConcurrencyException("The order changed.");
 

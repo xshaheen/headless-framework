@@ -58,6 +58,7 @@ internal static class IfMatchRequestValidator
         }
 
         context.RequestServices.GetRequiredService<IfMatchContext>().EntityTag = entityTag;
+        context.Features.Set(IfMatchTagAccepted.Instance);
         return null;
     }
 }
