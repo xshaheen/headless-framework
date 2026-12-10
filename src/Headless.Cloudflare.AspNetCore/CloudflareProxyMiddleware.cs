@@ -74,7 +74,7 @@ internal sealed class CloudflareProxyMiddleware
 
     public Task InvokeAsync(HttpContext context)
     {
-        var peer = _Unwrap(context.Connection.RemoteIpAddress);
+        var peer = Unwrap(context.Connection.RemoteIpAddress);
         var trustedPeer = peer is not null && _IsTrustedPeer(peer);
         var validSecret = trustedPeer && _HasValidSecret(context.Request.Headers);
         var verified = trustedPeer && validSecret;
@@ -208,8 +208,8 @@ internal sealed class CloudflareProxyMiddleware
             Region = _Single(headers, CloudflareHeaders.Region),
             RegionCode = _Single(headers, CloudflareHeaders.RegionCode),
             PostalCode = _Single(headers, CloudflareHeaders.PostalCode),
-            Latitude = _ParseDouble(_Single(headers, CloudflareHeaders.IpLatitude)),
-            Longitude = _ParseDouble(_Single(headers, CloudflareHeaders.IpLongitude)),
+            Latitude = _ParseCoordinate(_Single(headers, CloudflareHeaders.IpLatitude), 90),
+            Longitude = _ParseCoordinate(_Single(headers, CloudflareHeaders.IpLongitude), 180),
             Timezone = _Single(headers, CloudflareHeaders.Timezone),
             IsTorExitNode = string.Equals(country, "T1", StringComparison.OrdinalIgnoreCase),
         };
@@ -240,7 +240,8 @@ internal sealed class CloudflareProxyMiddleware
         return TenantCatalogRejectionWriter.WriteAsync(context, StatusCodes.Status403Forbidden, problemDetails);
     }
 
-    private static IPAddress? _Unwrap(IPAddress? address) =>
+    /// <summary>Reads an IPv4 address that a dual-stack socket reports as <c>::ffff:a.b.c.d</c> as its IPv4 form.</summary>
+    internal static IPAddress? Unwrap(IPAddress? address) =>
         address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address;
 
     private static bool _InAny(IPNetwork[] networks, IPAddress address)
@@ -269,7 +270,7 @@ internal sealed class CloudflareProxyMiddleware
         var value = _Single(headers, name);
 
         return value is { Length: <= _MaxForwardedValueLength } && IPAddress.TryParse(value, out var address)
-            ? _Unwrap(address)
+            ? Unwrap(address)
             : null;
     }
 
@@ -366,9 +367,11 @@ internal sealed class CloudflareProxyMiddleware
         return Task.CompletedTask;
     }
 
-    private static double? _ParseDouble(string? value) =>
+    /// <summary>Parses a coordinate in decimal degrees; <see langword="null"/> when malformed or beyond ±<paramref name="limit"/>.</summary>
+    private static double? _ParseCoordinate(string? value, double limit) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var result)
         && double.IsFinite(result)
+        && Math.Abs(result) <= limit
             ? result
             : null;
 }

@@ -44,10 +44,14 @@ public interface ICloudflareRequestFeature
     /// <summary>The visitor's postal code from <c>CF-Postal-Code</c>.</summary>
     string? PostalCode { get; }
 
-    /// <summary>The visitor's latitude from <c>CF-IPLatitude</c>.</summary>
+    /// <summary>
+    /// The visitor's latitude from <c>CF-IPLatitude</c>; <see langword="null"/> when malformed or outside -90 to 90.
+    /// </summary>
     double? Latitude { get; }
 
-    /// <summary>The visitor's longitude from <c>CF-IPLongitude</c>.</summary>
+    /// <summary>
+    /// The visitor's longitude from <c>CF-IPLongitude</c>; <see langword="null"/> when malformed or outside -180 to 180.
+    /// </summary>
     double? Longitude { get; }
 
     /// <summary>The visitor's IANA time zone from <c>CF-Timezone</c>, such as <c>Europe/London</c>.</summary>

@@ -3,6 +3,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Headless.Api;
 using Headless.Checks;
+using Headless.IpGeolocation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -155,6 +156,122 @@ public static class SetupCloudflareProxy
             services.TryAddSingleton<CloudflareProxyRegistration>();
             services.AddHttpContextAccessor();
             services.AddLogEnricher<CloudflareLogEnricher>();
+        });
+
+        return setup;
+    }
+}
+
+/// <summary>Registers <see cref="ICurrentIpLocation"/> backed by the visitor location Cloudflare verified.</summary>
+[PublicAPI]
+[SuppressMessage(
+    "Naming",
+    "CA1708:Identifiers should differ by more than case",
+    Justification = "C# 14 extension member blocks emit compiler-generated marker members differing only by case."
+)]
+public static class SetupCloudflareGeolocation
+{
+    private const string _Feature = "aspnetcore-geolocation";
+
+    extension(HeadlessCloudflareSetupBuilder setup)
+    {
+        /// <summary>
+        /// Registers <see cref="ICurrentIpLocation"/> with the default <see cref="CloudflareGeolocationOptions"/>: the
+        /// location of a request <c>UseCloudflareProxy()</c> verified, with empty values filled from a registered
+        /// <see cref="IIpGeolocator"/> (<see cref="CloudflareGeolocationFallbackMode.EnrichWithGeolocator"/>).
+        /// </summary>
+        /// <remarks>
+        /// Only a verified request's Cloudflare headers are read, so register <c>UseCloudflareProxy</c> and call
+        /// <c>app.UseCloudflareProxy()</c> too. Without them, no request is verified and the location comes from
+        /// <see cref="IIpGeolocator"/> alone.
+        /// </remarks>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">The Cloudflare geolocation is already registered.</exception>
+        public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation() =>
+            _UseCloudflareGeolocation(
+                setup,
+                static services =>
+                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
+                        (Action<CloudflareGeolocationOptions>?)null
+                    )
+            );
+
+        /// <summary>
+        /// Registers <see cref="ICurrentIpLocation"/>, binding <see cref="CloudflareGeolocationOptions"/> from
+        /// configuration.
+        /// </summary>
+        /// <param name="configuration">The configuration section to bind, such as <c>Headless:Cloudflare:Geolocation</c>.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">The Cloudflare geolocation is already registered.</exception>
+        public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation(IConfiguration configuration)
+        {
+            Argument.IsNotNull(configuration);
+
+            return _UseCloudflareGeolocation(
+                setup,
+                services =>
+                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
+                        configuration
+                    )
+            );
+        }
+
+        /// <summary>
+        /// Registers <see cref="ICurrentIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
+        /// delegate.
+        /// </summary>
+        /// <param name="setupAction">The delegate that configures the options.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">The Cloudflare geolocation is already registered.</exception>
+        public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation(Action<CloudflareGeolocationOptions> setupAction)
+        {
+            Argument.IsNotNull(setupAction);
+
+            return _UseCloudflareGeolocation(
+                setup,
+                services =>
+                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
+            );
+        }
+
+        /// <summary>
+        /// Registers <see cref="ICurrentIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
+        /// delegate that can read services.
+        /// </summary>
+        /// <param name="setupAction">The delegate that configures the options.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">The Cloudflare geolocation is already registered.</exception>
+        public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation(
+            Action<CloudflareGeolocationOptions, IServiceProvider> setupAction
+        )
+        {
+            Argument.IsNotNull(setupAction);
+
+            return _UseCloudflareGeolocation(
+                setup,
+                services =>
+                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
+            );
+        }
+    }
+
+    private static HeadlessCloudflareSetupBuilder _UseCloudflareGeolocation(
+        HeadlessCloudflareSetupBuilder setup,
+        Action<IServiceCollection> configureOptions
+    )
+    {
+        if (!setup.TryAddFeature(_Feature))
+        {
+            throw new InvalidOperationException(
+                "The Cloudflare geolocation is already registered. Call UseCloudflareGeolocation once."
+            );
+        }
+
+        setup.Registrations.Add(services =>
+        {
+            configureOptions(services);
+            services.AddHttpContextAccessor();
+            services.Replace(ServiceDescriptor.Scoped<ICurrentIpLocation, CloudflareCurrentIpLocation>());
         });
 
         return setup;
