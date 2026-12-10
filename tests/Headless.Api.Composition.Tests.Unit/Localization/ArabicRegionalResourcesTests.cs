@@ -227,6 +227,6 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         return directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
     }
 
-    [GeneratedRegex(@"\{[^{}]+\}", RegexOptions.None, 100)]
+    [GeneratedRegex(@"\{[^{}]+\}", RegexOptions.None, 200)]
     private static partial Regex _PlaceholderRegex { get; }
 }

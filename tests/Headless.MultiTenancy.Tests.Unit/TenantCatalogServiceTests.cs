@@ -544,7 +544,7 @@ public sealed partial class TenantCatalogServiceTests : TestBase
     // A custom IdentifierPattern can admit characters the default slug rejects, and the identifier is caller
     // input on the pre-auth path. The cache key is the fixed prefix plus the normalized identifier verbatim.
 
-    [GeneratedRegex(@"^[a-z0-9:*?\[\]._-]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    [GeneratedRegex(@"^[a-z0-9:*?\[\]._-]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 200)]
     private static partial Regex _PermissivePattern { get; }
 
     [Theory]

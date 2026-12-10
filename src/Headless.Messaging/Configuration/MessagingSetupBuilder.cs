@@ -194,7 +194,11 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     }
 
     // \z, not $: in .NET $ also matches before a final newline, which would admit "billing\n" beside "billing".
-    [GeneratedRegex(@"^[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, 100)]
+    [GeneratedRegex(
+        @"^[A-Za-z0-9_-]+\z",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex _OutboxNamePattern { get; }
 
     /// <summary>

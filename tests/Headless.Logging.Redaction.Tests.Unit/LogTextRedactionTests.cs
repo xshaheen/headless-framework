@@ -569,7 +569,7 @@ public sealed partial class LogTextRedactionTests : TestBase
     private static TException _Thrown<TException>(Action action)
         where TException : Exception => action.Should().Throw<TException>().Which;
 
-    private static Regex _Pattern() => new(@"\b\d{14}\b", RegexOptions.None, TimeSpan.FromMilliseconds(100));
+    private static Regex _Pattern() => new(@"\b\d{14}\b", RegexOptions.None, TimeSpan.FromMilliseconds(200));
 
     private static ServiceProvider _Build(CapturingProvider sink, Action<HeadlessRedactionSetupBuilder>? setup = null)
     {

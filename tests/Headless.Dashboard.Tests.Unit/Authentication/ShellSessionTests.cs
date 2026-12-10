@@ -251,7 +251,7 @@ public sealed partial class ShellSessionTests : TestBase
     }
 
     // RFC 6265 cookie names are RFC 7230 tokens.
-    [GeneratedRegex(@"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$", RegexOptions.None, matchTimeoutMilliseconds: 100)]
+    [GeneratedRegex(@"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$", RegexOptions.None, matchTimeoutMilliseconds: 200)]
     private static partial Regex _CookieTokenRegex { get; }
 }
 

@@ -89,6 +89,10 @@ public static partial class HeadlessSqlConnectionExtensions
     // whose value is empty, so the keyword is looked for in the raw string.
     private static bool _NamesPassword(string connectionString) => _PasswordKeyword.IsMatch(connectionString);
 
-    [GeneratedRegex(@"(?:^|;)\s*(?:password|pwd)\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 100)]
+    [GeneratedRegex(
+        @"(?:^|;)\s*(?:password|pwd)\s*=",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        Headless.RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex _PasswordKeyword { get; }
 }
