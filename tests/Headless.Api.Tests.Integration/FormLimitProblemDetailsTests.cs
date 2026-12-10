@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -30,6 +31,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
 {
     private const string _TooManyFields = "too-many-fields";
     private const string _OversizedFile = "oversized-file";
+    private const string _LongField = "long-field";
+    private const int _BufferBodyLengthLimit = 32;
     private const int _ValueCountLimit = 2;
     private const int _MultipartBodyLengthLimit = 16;
     private const string _ErrorPagePath = "/error";
@@ -43,6 +46,18 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             { "/minimal/form-limits/fields", _TooManyFields },
             { "/minimal/form-limits/file", _OversizedFile },
             { "/middleware/form-limits", _TooManyFields },
+            { "/middleware/form-limits", _OversizedFile },
+        };
+
+    // FormOptions.BufferBody on: the stream that buffers the body refuses it, not the form reader.
+    public static TheoryData<string, string> OversizedBufferedForms =>
+        new()
+        {
+            { "/mvc/form-limits/fields", _LongField },
+            { "/mvc/form-limits/file", _OversizedFile },
+            { "/minimal/form-limits/fields", _LongField },
+            { "/minimal/form-limits/file", _OversizedFile },
+            { "/middleware/form-limits", _LongField },
             { "/middleware/form-limits", _OversizedFile },
         };
 
@@ -304,6 +319,112 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
     }
 
+    [Theory]
+    [MemberData(nameof(OversizedBufferedForms))]
+    public async Task should_answer_413_problem_details_when_a_buffered_form_exceeds_its_buffer_limit(
+        string path,
+        string form
+    )
+    {
+        // given
+        await using var app = await _CreateAppAsync(bufferBodyLengthLimit: _BufferBodyLengthLimit);
+        using var client = _CreateClient(app);
+        using var content = _CreateForm(form);
+
+        // when
+        using var response = await client.PostAsync(path, content, AbortToken);
+
+        // then - the same answer as a form over any other FormOptions limit
+        await _VerifyPayloadTooLargeAsync(response);
+    }
+
+    [Theory]
+    [InlineData("/mvc/form-limits/fields", "application/json")]
+    [InlineData("/minimal/form-limits/fields", "application/json")]
+    [InlineData("/middleware/form-limits", "application/json")]
+    [InlineData("/mvc/form-limits/fields", "text/plain")]
+    [InlineData("/minimal/form-limits/fields", "text/plain")]
+    [InlineData("/middleware/form-limits", "text/plain")]
+    public async Task should_log_a_buffered_form_over_its_buffer_limit_at_debug_and_never_as_an_error(
+        string path,
+        string accept
+    )
+    {
+        // given - a client error, so it must not page anyone, whatever the client accepts
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await _CreateAppAsync(logs: logs, bufferBodyLengthLimit: _BufferBodyLengthLimit);
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = _CreateForm(_LongField) };
+        request.Headers.Accept.ParseAdd(accept);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        logs.Entries.Should().ContainSingle(e => e.EventId.Id == 5015).Which.Level.Should().Be(LogLevel.Debug);
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
+    }
+
+    [Theory]
+    [InlineData("/mvc/form-limits/fields")]
+    [InlineData("/minimal/form-limits/fields")]
+    public async Task should_answer_bad_request_for_a_buffered_form_over_its_limit_when_the_app_turns_throw_on_bad_request_off(
+        string path
+    )
+    {
+        // given - both stacks follow the switch, as for every other form limit
+        await using var app = await _CreateAppAsync(
+            throwOnBadRequest: false,
+            bufferBodyLengthLimit: _BufferBodyLengthLimit
+        );
+        using var client = _CreateClient(app);
+        using var content = _CreateForm(_LongField);
+
+        // when
+        using var response = await client.PostAsync(path, content, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task should_keep_the_400_when_an_endpoint_rejects_a_buffered_form_within_its_limit()
+    {
+        // given - the form was read whole, and the endpoint answered 400 for its own reason
+        await using var app = await _CreateAppAsync(bufferBodyLengthLimit: _BufferBodyLengthLimit);
+        using var client = _CreateClient(app);
+        using var content = new FormUrlEncodedContent([new("name", "a")]);
+
+        // when
+        using var response = await client.PostAsync("/minimal/form-limits/rejects", content, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+    }
+
+    [Theory]
+    [InlineData("/minimal/form-limits/app-io-error")]
+    [InlineData("/minimal/form-limits/response-buffer")]
+    public async Task should_answer_500_when_an_io_exception_with_the_buffer_limit_message_is_not_the_request_buffer(
+        string path
+    )
+    {
+        // given - the application's own IOException, and the response-side buffering stream over its limit, both
+        // carry the request buffer's message while a buffered form is posted
+        await using var app = await _CreateAppAsync(bufferBodyLengthLimit: _BufferBodyLengthLimit);
+        using var client = _CreateClient(app);
+        using var content = new FormUrlEncodedContent([new("name", "a")]);
+
+        // when
+        using var response = await client.PostAsync(path, content, AbortToken);
+
+        // then - a server fault, not the client's 413
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+    }
+
     private static async Task _VerifyPayloadTooLargeAsync(HttpResponseMessage response)
     {
         var json = await response.Content.ReadAsStringAsync(AbortToken);
@@ -330,6 +451,11 @@ public sealed class FormLimitProblemDetailsTests : TestBase
 
     private static HttpContent _CreateForm(string form)
     {
+        if (string.Equals(form, _LongField, StringComparison.Ordinal))
+        {
+            return new FormUrlEncodedContent([new("name", new string('a', _BufferBodyLengthLimit * 4))]);
+        }
+
         if (string.Equals(form, _TooManyFields, StringComparison.Ordinal))
         {
             return new FormUrlEncodedContent([new("name", "a"), new("note", "b"), new("extra", "c")]);
@@ -348,7 +474,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         long? maxRequestBodySize = null,
         bool useExceptionHandler = true,
         RecordingLoggerProvider? logs = null,
-        string? exceptionHandlerPath = null
+        string? exceptionHandlerPath = null,
+        long? bufferBodyLengthLimit = null
     )
     {
         var builder = WebApplication.CreateBuilder(
@@ -366,6 +493,14 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         builder.Services.AddControllers().AddApplicationPart(typeof(FormLimitsController).Assembly);
         builder.Services.Configure<FormOptions>(options =>
         {
+            if (bufferBodyLengthLimit is { } bufferLimit)
+            {
+                // Only the buffer limit is small enough to reach.
+                options.BufferBody = true;
+                options.BufferBodyLengthLimit = bufferLimit;
+                return;
+            }
+
             options.ValueCountLimit = _ValueCountLimit;
             options.MultipartBodyLengthLimit = _MultipartBodyLengthLimit;
         });
@@ -410,6 +545,17 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         minimal.MapPost("fields", ([FromForm] string? name, [FromForm] string? note) => Results.Ok());
         minimal.MapPost("file", (IFormFile file) => Results.Ok(file.Length));
         minimal.MapPost("app-error", IResult () => throw new InvalidDataException("The archive is corrupt."));
+        minimal.MapPost("rejects", ([FromForm] string? name) => Results.BadRequest());
+        minimal.MapPost("app-io-error", IResult () => throw new IOException("Buffer limit exceeded."));
+        minimal.MapPost(
+            "response-buffer",
+            async Task<IResult> () =>
+            {
+                await using var buffer = new FileBufferingWriteStream(memoryThreshold: 4, bufferLimit: 8);
+                await buffer.WriteAsync(new byte[64], AbortToken);
+                return Results.Ok();
+            }
+        );
         app.MapPost("/middleware/form-limits", () => Results.Ok()).DisableAntiforgery();
         app.Map(_ErrorPagePath, () => Results.Content(_ErrorPageBody, "text/html")).DisableAntiforgery();
 

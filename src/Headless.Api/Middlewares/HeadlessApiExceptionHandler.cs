@@ -321,10 +321,11 @@ internal sealed partial class HeadlessApiExceptionHandler(
                             : _CreateNormalized(statusCode);
                     break;
 
-                // Middleware or a handler that reads the form itself gets the form reader's error unwrapped. Only
-                // that error is matched: an InvalidDataException the application throws stays its own.
-                case InvalidDataException formLimit when FormLimitExceeded.Is(formLimit):
-                    _LogBadHttpRequest(logger, formLimit, StatusCodes.Status413PayloadTooLarge);
+                // Middleware or a handler that reads the form itself gets the form reader's error unwrapped, or the
+                // buffering stream's IOException for a buffered form. Only those errors are matched: an
+                // InvalidDataException or IOException the application throws, or a dropped connection, stays its own.
+                case not null when FormLimitExceeded.Is(exception):
+                    _LogBadHttpRequest(logger, exception, StatusCodes.Status413PayloadTooLarge);
                     statusCode = StatusCodes.Status413PayloadTooLarge;
                     unreadableRequest = true;
                     problemDetails = _CreateNormalized(statusCode);
