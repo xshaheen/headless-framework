@@ -91,13 +91,34 @@ internal sealed class FakePartitionLog
 
     /// <summary>
     /// Returns <paramref name="record"/> from the next poll whatever the partition's position or pause, as librdkafka
-    /// can for a record it fetched before a pause or seek took effect.
+    /// can for a record it fetched before a pause or seek took effect. <paramref name="whileServing"/> runs on the poll
+    /// thread after the record left the fetch queue and before <c>Consume</c> returns it, as a seek from another thread
+    /// can.
     /// </summary>
-    public void ServeStale(ConsumeResult<string, byte[]> record)
+    public void ServeStale(ConsumeResult<string, byte[]> record, Action? whileServing = null)
     {
         lock (_lock)
         {
-            _stale.Enqueue(record);
+            _stale.Enqueue((record, whileServing));
+        }
+    }
+
+    /// <summary>
+    /// Removes the record at <paramref name="offset"/>, as compaction or retention can remove a record after the consumer
+    /// read it. The partition's fetch position stays on the record it would return next.
+    /// </summary>
+    public void Remove(TopicPartition partition, long offset)
+    {
+        lock (_lock)
+        {
+            var records = _records[partition];
+            var index = records.FindIndex(record => record.Offset == offset);
+            records.RemoveAt(index);
+
+            if (_positions[partition] > index)
+            {
+                _positions[partition]--;
+            }
         }
     }
 
@@ -106,11 +127,13 @@ internal sealed class FakePartitionLog
 
     private readonly List<(TopicPartition Partition, TaskCompletionSource Signal)> _pauseWaiters = [];
     private readonly List<(int Remaining, TaskCompletionSource Signal)> _pollWaiters = [];
-    private readonly Queue<ConsumeResult<string, byte[]>> _stale = new();
+    private readonly Queue<(ConsumeResult<string, byte[]> Record, Action? WhileServing)> _stale = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource> _storeSignals = new();
 
     private ConsumeResult<string, byte[]>? _Next()
     {
+        (ConsumeResult<string, byte[]> Record, Action? WhileServing) stale;
+
         lock (_lock)
         {
             for (var i = _pollWaiters.Count - 1; i >= 0; i--)
@@ -127,34 +150,38 @@ internal sealed class FakePartitionLog
                 }
             }
 
-            if (_stale.TryDequeue(out var stale))
+            if (!_stale.TryDequeue(out stale))
             {
-                return stale;
-            }
-
-            foreach (var (partition, records) in _records)
-            {
-                var position = _positions[partition];
-                if (!_paused.Contains(partition) && position < records.Count)
+                foreach (var (partition, records) in _records)
                 {
-                    _positions[partition] = position + 1;
-                    return records[position];
+                    var position = _positions[partition];
+                    if (!_paused.Contains(partition) && position < records.Count)
+                    {
+                        _positions[partition] = position + 1;
+                        return records[position];
+                    }
                 }
+
+                // A real consumer blocks for the poll timeout when nothing is fetchable; yielding keeps an idle loop
+                // from starving the threads the test's own continuations run on.
+                Thread.Yield();
+                return null;
             }
         }
 
-        // A real consumer blocks for the poll timeout when nothing is fetchable; yielding keeps an idle loop from
-        // starving the threads the test's own continuations run on.
-        Thread.Yield();
-        return null;
+        // Outside the lock, so the action can seek or pause this log as another thread would.
+        stale.WhileServing?.Invoke();
+        return stale.Record;
     }
 
     private void _Seek(TopicPartitionOffset target)
     {
         lock (_lock)
         {
+            // Like a real log, a seek to an offset that no longer exists lands on the next record after it.
             var records = _records[target.TopicPartition];
-            _positions[target.TopicPartition] = records.FindIndex(record => record.Offset == target.Offset);
+            var position = records.FindIndex(record => record.Offset >= target.Offset);
+            _positions[target.TopicPartition] = position < 0 ? records.Count : position;
         }
     }
 

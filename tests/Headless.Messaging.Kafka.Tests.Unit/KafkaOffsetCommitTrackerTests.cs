@@ -201,6 +201,54 @@ public sealed class KafkaOffsetCommitTrackerTests : TestBase
     }
 
     [Fact]
+    public void should_fence_a_record_above_a_pending_replay_once_then_end_the_replay_when_its_start_is_gone()
+    {
+        // given: record 50 was rejected, so the partition replays from 50
+        var tracker = new KafkaConsumerClient.KafkaOffsetCommitTracker();
+        tracker.MarkRejected(tracker.Track(_Record(50))).Should().BeTrue();
+
+        // when: record 55 arrives, which may have been fetched before the reject's seek
+        var first = tracker.FenceReplay(_Partition, 55);
+
+        // then: the caller seeks back to the replay start
+        first.Should().Be(50);
+
+        // when: after that seek the next record is still above 50, so 50 is no longer in the log
+        var second = tracker.FenceReplay(_Partition, 52);
+
+        // then: the replay ends, and the record commits like any other
+        second.Should().BeNull();
+        _OffsetsOf(tracker.MarkCommitted(tracker.Track(_Record(52)))).Should().Equal([53]);
+    }
+
+    [Fact]
+    public void should_not_fence_the_replayed_record_or_a_partition_without_a_replay()
+    {
+        // given
+        var tracker = new KafkaConsumerClient.KafkaOffsetCommitTracker();
+        tracker.MarkRejected(tracker.Track(_Record(50))).Should().BeTrue();
+
+        // when, then
+        tracker.FenceReplay(_Partition, 50).Should().BeNull();
+        tracker.FenceReplay(new TopicPartition(_Topic, new Partition(1)), 70).Should().BeNull();
+    }
+
+    [Fact]
+    public void should_fence_again_after_a_new_reject()
+    {
+        // given: a fenced replay of 50
+        var tracker = new KafkaConsumerClient.KafkaOffsetCommitTracker();
+        tracker.MarkRejected(tracker.Track(_Record(50))).Should().BeTrue();
+        tracker.FenceReplay(_Partition, 55).Should().Be(50);
+
+        // when: the replayed record is handed out and rejected again
+        tracker.MarkRejected(tracker.Track(_Record(50))).Should().BeTrue();
+
+        // then: a record above it may again predate the new seek
+        tracker.FenceReplay(_Partition, 51).Should().Be(50);
+    }
+
+    [Fact]
     public void should_keep_watermark_at_rejected_offset_until_the_replay_arrives()
     {
         // given

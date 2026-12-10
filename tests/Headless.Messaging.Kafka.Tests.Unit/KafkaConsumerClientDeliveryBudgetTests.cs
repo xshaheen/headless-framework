@@ -64,14 +64,11 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
             Interlocked.Increment(ref attempts);
             throw new InvalidOperationException("callback failure");
         };
-        var firstHold = log.NextPauseAsync(_Partition);
-
         // when: two failures wait out their delays, and the third reaches the budget
         await using var listening = new Listening(client);
-        await firstHold.Bounded();
-        var secondHold = log.NextPauseAsync(_Partition);
+        await _FailedAsync(1).Bounded();
         _clock.Advance(_PastAnyRedeliveryDelay);
-        await secondHold.Bounded();
+        await _FailedAsync(2).Bounded();
         var exhausted = _LoggedAsync("reaching MaxDeliveryCount");
         _clock.Advance(_PastAnyRedeliveryDelay);
         await log.StoredAsync(6).Bounded();
@@ -80,7 +77,18 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // then
         Volatile.Read(ref attempts).Should().Be(3);
         log.StoredOffsets.Should().Equal(6);
-        log.Consumer.Received(2).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
+
+        // Each redelivery sought back to the record; a redelivery that met the failed handler's busy slot seeks again.
+        log.Consumer.ReceivedCalls()
+            .Count(call =>
+                string.Equals(
+                    call.GetMethodInfo().Name,
+                    nameof(IConsumer<string, byte[]>.Seek),
+                    StringComparison.Ordinal
+                ) && call.GetArguments()[0] is TopicPartitionOffset { Offset.Value: 5 }
+            )
+            .Should()
+            .BeGreaterThanOrEqualTo(2);
         _logs
             .Should()
             .ContainSingle(reason => reason.Contains("reaching MaxDeliveryCount", StringComparison.Ordinal))
@@ -160,9 +168,9 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         await using var listening = new Listening(client);
         await log.StoredAsync(6).Bounded();
 
-        // then: every reject was redelivered at once, and the record was handled, not given up on
+        // then: every reject was redelivered without a redelivery delay, and the record was handled, not given up on
         Volatile.Read(ref attempts).Should().Be(4);
-        log.Consumer.DidNotReceiveWithAnyArgs().Pause(default!);
+        _logs.Should().NotContain(reason => reason.Contains("is redelivered after", StringComparison.Ordinal));
         _logs.Should().NotContain(reason => reason.Contains("MaxDeliveryCount", StringComparison.Ordinal));
     }
 
@@ -181,12 +189,10 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         );
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
         client.PartitionsAssigned([_Partition]);
-        var firstHold = log.NextPauseAsync(_Partition);
         await using var listening = new Listening(client);
-        await firstHold.Bounded();
-        var secondHold = log.NextPauseAsync(_Partition);
+        await _FailedAsync(1).Bounded();
         _clock.Advance(_PastAnyRedeliveryDelay);
-        await secondHold.Bounded();
+        await _FailedAsync(2).Bounded();
 
         // when: a rebalance takes the partition away and hands it back, with its redelivery delay still running
         var firstFailureAgain = _LoggedAsync("failed 1 times", count: 2);
@@ -334,18 +340,16 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
             }
         );
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
-        var hold = log.NextPauseAsync(_Partition);
         await using var listening = new Listening(client);
 
         // when: the record fails well past the default budget
-        for (var i = 0; i < 12; i++)
+        for (var failures = 1; failures <= 12; failures++)
         {
-            await hold.Bounded();
-            hold = log.NextPauseAsync(_Partition);
+            await _FailedAsync(failures).Bounded();
             _clock.Advance(_PastAnyRedeliveryDelay);
         }
 
-        await hold.Bounded();
+        await _FailedAsync(13).Bounded();
 
         // then
         Volatile.Read(ref attempts).Should().Be(13);
@@ -402,6 +406,10 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // then
         await redelivered.Task.Bounded();
     }
+
+    // A failure's log line, not a pause of its partition, marks it: a redelivery that finds the failed handler still
+    // holding its slot is paused again for backpressure before it runs.
+    private Task _FailedAsync(int count) => _LoggedAsync("is redelivered after", count);
 
     /// <summary>Completes once <paramref name="count"/> logged reasons contain <paramref name="fragment"/>.</summary>
     private Task _LoggedAsync(string fragment, int count = 1)
