@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Capabilities;
 using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
@@ -34,10 +35,14 @@ public static class TransportRequestReplyConformance
         Timeout = TimeSpan.FromMilliseconds(200),
     };
 
+    // The late-reply scenario runs in-process hosts on a fake clock it advances by exactly this much, so the length only
+    // has to match itself.
     private static readonly RequestOptions _InProcessLateReplyTimeout = new()
     {
         Timeout = TimeSpan.FromMilliseconds(400),
     };
+
+    private static readonly DateTimeOffset _FakeClockStart = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>A request reaches the responder once and its typed response completes the call.</summary>
     public static async Task AssertRoundTripAsync(
@@ -281,6 +286,13 @@ public static class TransportRequestReplyConformance
     }
 
     /// <summary>A reply arriving after its call timed out completes nothing and is dropped as late.</summary>
+    /// <remarks>
+    /// An in-process provider runs both hosts on one fake clock that reaches the call's timeout only after the responder
+    /// started the request. On the real clock, a busy test process could let the request's deadline pass before the
+    /// responder reads it, which drops the request unrun, or let the caller forget the timed-out call before the reply
+    /// arrives, which counts the reply as unknown instead of late. A real broker keeps the real clock, whose timeout is
+    /// long enough to cover its delivery.
+    /// </remarks>
     public static Task AssertLateReplyIsDroppedAsync(
         TransportProviderConformanceDriver driver,
         CancellationToken cancellationToken
@@ -299,26 +311,37 @@ public static class TransportRequestReplyConformance
             MessagingMetrics.RequestReplyDroppedRepliesName,
             MessagingMetrics.TagRequestReplyDropReason
         );
+        var clock = _IsInProcess(driver) ? new FakeTimeProvider(_FakeClockStart) : null;
         await using var responder = await RequestReplyConformanceHost.StartResponderAsync(
             driver,
             contracts,
+            clock,
             cancellationToken
         );
         await using var caller = await RequestReplyConformanceHost.StartCallerAsync(
             driver,
             contracts,
+            clock,
             cancellationToken
         );
 
         var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessLateReplyTimeout);
-        var act = () => caller.RequestAsync(new ConformanceHeldRequest("sku-1"), timeout, cancellationToken);
+#pragma warning disable AsyncFixer04 // False positive: the call is started so the responder can hold it, and is awaited before the using scope ends.
+        var call = caller.RequestAsync(new ConformanceHeldRequest("sku-1"), timeout, cancellationToken);
+#pragma warning restore AsyncFixer04
 
-        await act.Should().ThrowAsync<RequestTimeoutException>();
         await RequestReplyConformanceWait.ForAsync(
             responder.Probe.HeldStarted.Task,
             "the responder started the held request",
             cancellationToken
         );
+
+        // The caller armed its timeout before it sent the request, so this fires it. The caller keeps the timed-out call
+        // for one more timeout, which this clock never reaches, so the reply below is late whenever it arrives.
+        clock?.Advance(timeout.Timeout!.Value);
+        var act = () => call;
+
+        await act.Should().ThrowAsync<RequestTimeoutException>();
         responder.Probe.HeldRelease.TrySetResult();
         await RequestReplyConformanceWait.UntilAsync(
             () => drops.Values.Contains(MessagingMetrics.DropReasonLate),
@@ -621,11 +644,13 @@ public static class TransportRequestReplyConformance
             return new RequestOptions { Timeout = explicitTimeout };
         }
 
-        return
-            TransportConformanceManifest.Providers.TryGetValue(driver.ProviderName, out var profile)
-            && !profile.IsRealBrokerLeafEnabled
-            ? inProcessDefault
-            : _Impatient;
+        return _IsInProcess(driver) ? inProcessDefault : _Impatient;
+    }
+
+    private static bool _IsInProcess(TransportProviderConformanceDriver driver)
+    {
+        return TransportConformanceManifest.Providers.TryGetValue(driver.ProviderName, out var profile)
+            && !profile.IsRealBrokerLeafEnabled;
     }
 
     private static void _RequireSupport(TransportProviderConformanceDriver driver)
