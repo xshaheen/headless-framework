@@ -48,6 +48,9 @@ public sealed class OutboxStoreBatchTests : TestBase
         harness.BatchedRows.Should().Equal(receipts, (row, receipt) => row.Message.StorageId == receipt.StorageId);
         harness.BatchedTransactions.Should().ContainSingle().Which.Should().BeSameAs(harness.Transaction);
         harness.Dispatcher.CommittedMessages.Should().Equal(harness.BatchedRows.Select(row => row.Message));
+        harness
+            .WorkObserver.PublishedRows.Should()
+            .Equal(receipts.Select(receipt => receipt.StorageId.GetValueOrDefault()));
     }
 
     [Fact]
@@ -287,12 +290,15 @@ public sealed class OutboxStoreBatchTests : TestBase
         await using var batch = new OutboxStoreBatch(harness.Publisher, unitOfWork);
 
         // when
-        await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
-        await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
+        var first = await batch.PublishAsync(new BatchMessage("a"), options: null, AbortToken);
+        var second = await batch.PublishAsync(new BatchMessage("b"), options: null, AbortToken);
         await batch.FlushAsync(AbortToken);
 
         // then
         harness.Log.Should().Equal("single", "single");
+        harness
+            .WorkObserver.PublishedRows.Should()
+            .Equal(first.StorageId.GetValueOrDefault(), second.StorageId.GetValueOrDefault());
     }
 
     #region Harness
@@ -357,11 +363,13 @@ public sealed class OutboxStoreBatchTests : TestBase
 #pragma warning disable CA2000 // The dispatcher and transaction own nothing to release; the harness record holds them for the test's lifetime.
         var dispatcher = new RecordingCommittedDispatcher();
         var optionsAccessor = Options.Create(new MessagingOptions());
+        var workObserver = new RecordingWorkObserver();
         var writer = new OutboxMessageWriter(
             storage,
             dispatcher,
             new JsonUtf8Serializer(optionsAccessor),
-            TimeProvider.System
+            TimeProvider.System,
+            workObserver: workObserver
         );
         var registry = new ConsumerRegistry();
         registry.RegisterMessageName(typeof(BatchMessage), "batch.message");
@@ -400,7 +408,7 @@ public sealed class OutboxStoreBatchTests : TestBase
         var transaction = new TestDbTransaction();
 #pragma warning restore CA2000
 
-        return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions);
+        return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions, workObserver);
     }
 
     private static MediumMessage _Stored(MediumMessage envelope)
@@ -421,7 +429,8 @@ public sealed class OutboxStoreBatchTests : TestBase
         TestDbTransaction Transaction,
         List<string> Log,
         List<(string Name, MediumMessage Message)> BatchedRows,
-        List<DbTransaction> BatchedTransactions
+        List<DbTransaction> BatchedTransactions,
+        RecordingWorkObserver WorkObserver
     )
     {
         public FakeUnitOfWork CreateUnit(bool transactionPerRead = false)
@@ -443,6 +452,17 @@ public sealed class OutboxStoreBatchTests : TestBase
     }
 
     private sealed record BatchMessage(string Value);
+
+    private sealed class RecordingWorkObserver : IMessageWorkObserver
+    {
+        public List<Guid> PublishedRows { get; } = [];
+
+        public void OnWorkTaken(MessageType messageType, Guid storageId)
+        {
+            messageType.Should().Be(MessageType.Publish);
+            PublishedRows.Add(storageId);
+        }
+    }
 
     private sealed record WrappedMessage(string Value);
 

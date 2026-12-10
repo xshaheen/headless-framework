@@ -574,6 +574,8 @@ internal sealed partial class ConsumerRegister
                         .ConfigureAwait(false);
 
                     runtimeMessage.Origin = message;
+                    // Reported before the delivery counts as taken in, so no reader sees the stored row as nobody's.
+                    _workObserver?.OnWorkTaken(MessageType.Subscribe, runtimeMessage.StorageId);
                     clientHandle.RecordDeliveryTakenIn();
                     _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                     consumeOutcomeRecorded = true;
@@ -614,6 +616,13 @@ internal sealed partial class ConsumerRegister
                         hostShutdownToken
                     )
                     .ConfigureAwait(false);
+
+                // Only a winner runs here; a duplicate's row belongs to whichever host admitted it first. Reported before
+                // the delivery counts as taken in, so no reader sees the stored row as nobody's.
+                if (admission.ShouldDispatch)
+                {
+                    _workObserver?.OnWorkTaken(MessageType.Subscribe, admission.Message.StorageId);
+                }
 
                 clientHandle.RecordDeliveryTakenIn();
                 admission.Message.Origin = message;

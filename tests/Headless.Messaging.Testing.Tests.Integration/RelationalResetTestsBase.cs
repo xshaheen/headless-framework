@@ -50,13 +50,18 @@ public sealed class GatedModule : IMessagingModule
 }
 
 /// <summary>
-/// Proves that <see cref="MessagingTestHarness.ResetAsync"/> waits for in-flight work on a relational storage, as it
+/// Proves that <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> waits for in-flight work on a relational storage, as it
 /// does on in-memory storage, so a shared host on the application's database resets without clearing observations
 /// under a consumer that is still running. Each engine runs the same tests through its own derived class.
 /// </summary>
 public abstract class RelationalResetTestsBase : TestBase
 {
     private const string _MessageName = "tests.messaging-testing.gated-event";
+    private const string _AbandonedName = "orders.placed";
+
+    // An upper bound for a reset expected to succeed, not a wait: SQL Server under parallel suites has taken over five
+    // seconds to commit a consumer's inbox transaction, the harness's default timeout.
+    private static readonly TimeSpan _LoadedDatabaseBound = TimeSpan.FromSeconds(30);
 
     private static readonly MessageListQuery _ScheduledReceives = new()
     {
@@ -206,10 +211,125 @@ public abstract class RelationalResetTestsBase : TestBase
         (await monitoring.CountMessagesAsync(queued, cancellationToken: AbortToken)).Count.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_not_wait_for_a_row_another_host_stored_and_abandoned_when_scoped_to_this_host()
+    {
+        // given: the shared host and another host on one database; the other host stores a received row as its
+        // consumer does before handing it to the dispatcher, then stops before it ever runs
+        var connectionString = await CreateDatabaseAsync("reset_foreign");
+        await using var host = await _StartHostOnAsync(connectionString);
+        var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
+        var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+
+        await _StoreAndAbandonOnAnotherHostAsync(connectionString);
+        (await monitoring.CountMessagesAsync(_ScheduledReceives, cancellationToken: AbortToken)).Count.Should().Be(1);
+
+        // when: the default scope waits on every row in the database
+        var waitOnAll = () => harness.ResetAsync(TimeSpan.FromMilliseconds(500), AbortToken);
+
+        // then
+        var thrown = await waitOnAll.Should().ThrowAsync<TimeoutException>();
+        thrown.Which.Message.Should().Contain($"received '{_AbandonedName}' (Scheduled)");
+
+        // when: the reset is scoped to this host; the timeout only bounds a loaded database's reads, because the
+        // abandoned row never settles, so a reset that waited on it would still throw
+        var waitOnThisHost = () =>
+            harness.ResetAsync(
+                new MessagingHarnessResetOptions
+                {
+                    Timeout = _LoadedDatabaseBound,
+                    StorageWait = StorageWaitScope.ThisHost,
+                },
+                AbortToken
+            );
+
+        // then: it returns, and the relational store keeps the abandoned row
+        await waitOnThisHost.Should().NotThrowAsync();
+        (await monitoring.CountMessagesAsync(_ScheduledReceives, cancellationToken: AbortToken)).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_wait_for_its_own_running_consumer_when_scoped_to_this_host()
+    {
+        // given: the shared host's consumer is mid-execution beside a row another host abandoned
+        var connectionString = await CreateDatabaseAsync("reset_own");
+        await using var host = await _StartHostOnAsync(connectionString);
+        var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
+        var consumer = host.Provider.GetRequiredService<GatedConsumer>();
+
+        await _StoreAndAbandonOnAnotherHostAsync(connectionString);
+        await harness.Publisher.PublishAsync(new GatedEvent("G5"), cancellationToken: AbortToken);
+        await consumer.Started.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        try
+        {
+            // when
+            var act = () =>
+                harness.ResetAsync(
+                    new MessagingHarnessResetOptions
+                    {
+                        Timeout = TimeSpan.FromMilliseconds(500),
+                        StorageWait = StorageWaitScope.ThisHost,
+                    },
+                    AbortToken
+                );
+
+            // then: its own running row holds the reset, named alone
+            var thrown = await act.Should().ThrowAsync<TimeoutException>();
+            thrown
+                .Which.Message.Should()
+                .Contain("never settled")
+                .And.Contain(_MessageName)
+                .And.NotContain(_AbandonedName);
+        }
+        finally
+        {
+            consumer.Release();
+        }
+
+        // and: once the consumer finishes, the scoped reset waits for its row to settle and clears its observations;
+        // the bound covers the inbox commit on a database other suites are loading, and the reset returns once it lands
+        await harness.ResetAsync(
+            new MessagingHarnessResetOptions
+            {
+                Timeout = _LoadedDatabaseBound,
+                StorageWait = StorageWaitScope.ThisHost,
+            },
+            AbortToken
+        );
+        consumer.Finished.Should().BeTrue();
+        harness.Consumed.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Starts a second host on <paramref name="connectionString"/>, stores a received row through its storage as its
+    /// consumer does before handing the row to its dispatcher, and stops the host before it hands the row over.
+    /// </summary>
+    private async Task _StoreAndAbandonOnAnotherHostAsync(string connectionString)
+    {
+        await using var other = await _StartHostOnAsync(connectionString);
+
+        var message = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = Guid.NewGuid().ToString("N"),
+                [Headers.MessageName] = _AbandonedName,
+            },
+            value: null
+        );
+
+        await other
+            .Provider.GetRequiredService<IDataStorage>()
+            .StoreReceivedMessageAsync(_AbandonedName, "another-host.orders", message, AbortToken);
+    }
+
     private async Task<HarnessHost> _StartHostAsync(string databaseSuffix)
     {
-        var connectionString = await CreateDatabaseAsync(databaseSuffix);
+        return await _StartHostOnAsync(await CreateDatabaseAsync(databaseSuffix));
+    }
 
+    private async Task<HarnessHost> _StartHostOnAsync(string connectionString)
+    {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<GatedConsumer>();

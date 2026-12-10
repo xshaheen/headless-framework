@@ -13,7 +13,8 @@ internal sealed class OutboxMessageWriter(
     IDispatcher dispatcher,
     IMessageSerializer serializer,
     TimeProvider timeProvider,
-    MessagingTelemetry? telemetry = null
+    MessagingTelemetry? telemetry = null,
+    IMessageWorkObserver? workObserver = null
 )
 {
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
@@ -126,6 +127,7 @@ internal sealed class OutboxMessageWriter(
                 _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
                 _AttachPreparedTransport(mediumMessage, envelope.Origin, transport);
+                workObserver?.OnWorkTaken(MessageType.Publish, mediumMessage.StorageId);
                 buffer.Add(unitOfWork, mediumMessage);
 
                 return mediumMessage.StorageId;
@@ -146,6 +148,7 @@ internal sealed class OutboxMessageWriter(
             _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
             _AttachPreparedTransport(immediateMessage, envelope.Origin, transport);
+            workObserver?.OnWorkTaken(MessageType.Publish, immediateMessage.StorageId);
 
             if (decision.PublishAt is not null)
             {
@@ -224,6 +227,7 @@ internal sealed class OutboxMessageWriter(
         {
             _TracingAfter(row.Trace, row.Origin, row.Lane);
             _AttachPreparedTransport(row.Message, row.Origin, row.Transport);
+            workObserver?.OnWorkTaken(MessageType.Publish, row.Message.StorageId);
             row.Buffer.Add(row.UnitOfWork, row.Message);
         }
     }

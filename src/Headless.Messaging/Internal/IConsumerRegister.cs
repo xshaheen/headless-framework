@@ -72,6 +72,7 @@ internal sealed partial class ConsumerRegister(
     // Resolved on start, beside the other pipeline services; null only in a host built without messaging's setup.
     private IDistributedLock? _lockProvider;
     private SequentialIntakeHolds? _intakeHolds;
+    private IMessageWorkObserver? _workObserver;
 
 #pragma warning disable CA2213 // False positive: the container owns the shared singleton and disposes it with the host.
     private readonly ConsumerRateLimiters? _rateLimiters = serviceProvider.GetService<ConsumerRateLimiters>();
@@ -178,6 +179,7 @@ internal sealed partial class ConsumerRegister(
         _subscribeInvoker = serviceProvider.GetRequiredService<ISubscribeInvoker>();
         _lockProvider = serviceProvider.GetKeyedService<IDistributedLock>(MessagingKeys.LockProvider);
         _intakeHolds = serviceProvider.GetService<SequentialIntakeHolds>();
+        _workObserver = serviceProvider.GetService<IMessageWorkObserver>();
 
         try
         {

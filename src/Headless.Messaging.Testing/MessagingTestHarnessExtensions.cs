@@ -132,12 +132,21 @@ public static class MessagingTestHarnessExtensions
 
     /// <summary>
     /// Resets the <see cref="MessagingTestHarness"/> registered in <paramref name="services"/>, after its in-flight
-    /// publish and consume work has settled (see <see cref="MessagingTestHarness.ResetAsync"/>). Does nothing when
-    /// no harness is registered, so a shared test-state reset can call it for hosts with and without messaging.
+    /// publish and consume work has settled (see
+    /// <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/>). Does nothing
+    /// when no harness is registered, so a shared test-state reset can call it for hosts with and without messaging.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Call it from a fixture's per-test reset against the host's root provider, for example
     /// <c>await server.Services.ResetMessagingHarnessAsync(cancellationToken)</c>.
+    /// </para>
+    /// <para>
+    /// It waits on every in-flight row in the storage (<see cref="StorageWaitScope.All"/>). When several hosts share
+    /// one database, resolve the harness and call
+    /// <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> with
+    /// <see cref="StorageWaitScope.ThisHost"/> instead, so a row another host stored and abandoned does not hold it.
+    /// </para>
     /// </remarks>
     /// <param name="services">The host's service provider.</param>
     /// <param name="cancellationToken">Cancels the wait for in-flight work.</param>
