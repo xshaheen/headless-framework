@@ -540,6 +540,53 @@ public sealed class InMemoryConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_only_the_redelivery_still_waiting_on_its_delay_when_dropping_pending_redeliveries()
+    {
+        // given: msg-1 was rejected and waits out its redelivery delay, while msg-2 is queued for the paused client
+        var clock = new FakeTimeProvider();
+        await using var client = new InMemoryConsumerClient(_queue, "redeliveries-group", 1, redeliveryClock: clock);
+        await client.SubscribeAsync(["redeliveries-messageName"], AbortToken);
+
+        var deliveredIds = new ConcurrentQueue<string>();
+        var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sentinelDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = async (message, sender) =>
+        {
+            deliveredIds.Enqueue(message.Id);
+            if (string.Equals(message.Id, "msg-1", StringComparison.Ordinal))
+            {
+                await client.RejectAsync(sender, AbortToken);
+                rejected.TrySetResult();
+                return;
+            }
+
+            await client.CommitAsync(sender, AbortToken);
+            if (string.Equals(message.Id, "sentinel", StringComparison.Ordinal))
+            {
+                sentinelDelivered.TrySetResult();
+            }
+        };
+
+        using var cts = new CancellationTokenSource();
+        _StartListening(client, cts.Token);
+        _queue.SendBus(_CreateTestMessage("msg-1", "redeliveries-messageName"));
+        await rejected.Task.Bounded();
+        await client.PauseAsync(AbortToken);
+        _queue.SendBus(_CreateTestMessage("msg-2", "redeliveries-messageName"));
+
+        // when
+        _queue.DropPendingRedeliveries();
+        clock.Advance(ReconnectBackoff.Ceiling);
+
+        // then: msg-2 still runs once the client resumes, and msg-1 does not come back ahead of a sentinel sent now
+        await client.ResumeAsync(AbortToken);
+        _queue.SendBus(_CreateTestMessage("sentinel", "redeliveries-messageName"));
+        await sentinelDelivered.Task.Bounded();
+        await cts.CancelAsync();
+        deliveredIds.Should().Equal("msg-1", "msg-2", "sentinel");
+    }
+
+    [Fact]
     public async Task should_not_throw_or_redeliver_when_rejecting_after_the_client_stopped()
     {
         // given

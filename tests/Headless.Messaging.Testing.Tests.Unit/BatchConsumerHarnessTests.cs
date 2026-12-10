@@ -5,6 +5,7 @@ using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -252,6 +253,38 @@ public sealed class BatchConsumerHarnessTests : TestBase
     }
 
     [Fact]
+    public async Task should_drop_a_rejected_message_whose_redelivery_comes_due_while_a_reset_waits()
+    {
+        // given: the consumer handed o-1 back to the transport before storing it, so the transport waits out its
+        // redelivery delay on the back-off clock, and o-2 holds the reset open in the receive stage
+        var backoffClock = new TimerSignalingFakeTimeProvider(_Start);
+        var receiver = new FirstDeliveryRejecter();
+        await using var harness = await _CreateHarnessAsync(
+            maxSize: 100,
+            rejecter: receiver,
+            backoffClock: backoffClock
+        );
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        // The first redelivery waits about a second; the host keeps longer timers of its own on the same clock.
+        await backoffClock.WaitForTimerAsync(
+            static due => due > TimeSpan.Zero && due <= TimeSpan.FromSeconds(1),
+            AbortToken
+        );
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await receiver.Gate.Entered.WaitAsync(AbortToken);
+
+        // when: o-1's delay ends while the reset waits for o-2
+        var reset = harness.ResetAsync(cancellationToken: AbortToken);
+        backoffClock.Advance(TimeSpan.FromMinutes(1));
+        receiver.Gate.Release();
+        await reset;
+
+        // then: o-1 never reached the consumer again, so the reset neither ran it nor waited on it
+        receiver.Deliveries.Should().HaveCount(2);
+        _log.Batches.SelectMany(static batch => batch).Should().Equal("o-2");
+    }
+
+    [Fact]
     public async Task should_refuse_to_flush_when_the_host_replaced_the_dispatcher()
     {
         // given: a host whose own dispatcher, not the framework's, owns its batches
@@ -268,7 +301,9 @@ public sealed class BatchConsumerHarnessTests : TestBase
         int maxSize,
         bool replaceDispatcher = false,
         ReceiveGate? gate = null,
-        ConsumerClientRecorder? clients = null
+        ConsumerClientRecorder? clients = null,
+        FirstDeliveryRejecter? rejecter = null,
+        TimeProvider? backoffClock = null
     )
     {
         return MessagingTestHarness.CreateAsync(
@@ -278,6 +313,12 @@ public sealed class BatchConsumerHarnessTests : TestBase
                 {
                     // Registered before AddHeadlessMessaging so it wins the framework's TryAdd.
                     services.AddSingleton<IDispatcher, IdleDispatcher>();
+                }
+
+                if (backoffClock is not null)
+                {
+                    // Registered before AddHeadlessMessaging so it wins the framework's TryAdd.
+                    services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, backoffClock);
                 }
 
                 services.AddSingleton<TimeProvider>(_clock);
@@ -302,6 +343,12 @@ public sealed class BatchConsumerHarnessTests : TestBase
                 {
                     services.AddSingleton(gate);
                     messaging.AddReceiveMiddleware<ReceiveGateMiddleware>();
+                }
+
+                if (rejecter is not null)
+                {
+                    services.AddSingleton(rejecter);
+                    messaging.AddReceiveMiddleware<FirstDeliveryRejecterMiddleware>();
                 }
 
                 if (clients is not null)
@@ -351,6 +398,43 @@ public sealed class ReceiveGateMiddleware(ReceiveGate gate) : IReceiveMiddleware
     public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
     {
         await gate.PassAsync().ConfigureAwait(false);
+        await next().ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// Cancels the first delivery in the receive stage, before its received row is stored, which the core answers by
+/// rejecting it to the transport for a later redelivery; holds every later delivery at <see cref="Gate"/>.
+/// </summary>
+public sealed class FirstDeliveryRejecter
+{
+    private readonly ConcurrentQueue<string> _deliveries = new();
+    private int _received;
+
+    /// <summary>The message id of every delivery that reached the receive stage, in order.</summary>
+    public IReadOnlyList<string> Deliveries => [.. _deliveries];
+
+    public ReceiveGate Gate { get; } = new();
+
+    internal async ValueTask ReceiveAsync(string messageId, CancellationToken cancellationToken)
+    {
+        _deliveries.Enqueue(messageId);
+        if (Interlocked.Increment(ref _received) == 1)
+        {
+            // Bound to the receive's own token, as a stopping host cancels it, so the core rejects the delivery to
+            // the transport instead of storing it as poison.
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        await Gate.PassAsync().ConfigureAwait(false);
+    }
+}
+
+public sealed class FirstDeliveryRejecterMiddleware(FirstDeliveryRejecter rejecter) : IReceiveMiddleware
+{
+    public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    {
+        await rejecter.ReceiveAsync(context.MessageId, context.CancellationToken).ConfigureAwait(false);
         await next().ConfigureAwait(false);
     }
 }
