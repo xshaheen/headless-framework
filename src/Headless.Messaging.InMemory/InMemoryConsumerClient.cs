@@ -125,7 +125,32 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         }
 
         Interlocked.Increment(ref _drainGeneration);
-        while (_messageQueue.Reader.TryRead(out _)) { }
+        _DropPendingDeliveries();
+    }
+
+    private void _DropPendingDeliveries()
+    {
+        while (_messageQueue.Reader.TryRead(out var delivery))
+        {
+            delivery.TakeIn();
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="delivery"/> for the listening loop, counted on the queue as outstanding until a consumer
+    /// takes it in, so a reader of the queue's counts knows a message is in flight before it has a received row.
+    /// </summary>
+    private bool _TryHandOver(Delivery delivery)
+    {
+        _queue.DeliveryOutstanding();
+        if (_messageQueue.Writer.TryWrite(delivery))
+        {
+            _queue.DeliveryHandedOver();
+            return true;
+        }
+
+        delivery.TakeIn();
+        return false;
     }
 
     /// <summary>
@@ -135,7 +160,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     /// <param name="message">The transport message to add</param>
     public void AddSubscribeMessage(TransportMessage message)
     {
-        if (!_messageQueue.Writer.TryWrite(new Delivery(message, deliveryCount: 1)))
+        if (!_TryHandOver(new Delivery(message, deliveryCount: 1, _queue)))
         {
             OnLogCallback?.Invoke(
                 new LogMessageEventArgs
@@ -173,59 +198,75 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
                 break;
             }
 
-            await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
-            if (_groupConcurrent > 0)
+            // Taken in here once the delivery leaves this loop, unless a concurrent handler owns it by then: a
+            // callback that returns without settling, or a stop while the delivery waits, would otherwise count it
+            // outstanding for good.
+            var handlerOwnsDelivery = false;
+            try
             {
-                try
-                {
-                    await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
-                {
-                    // Shut down while waiting for a slot: the delivery goes with the client.
-                    break;
-                }
-
-                var handler = Task.Run(
-                    async () =>
-                    {
-                        try
-                        {
-                            // The delivery is the settlement token: a reject requeues it from there.
-                            await (
-                                OnMessageCallback?.Invoke(delivery.Message, delivery) ?? Task.CompletedTask
-                            ).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            _ReleaseSemaphore();
-                        }
-                    },
-                    CancellationToken.None // Ensure semaphore release even if cancellation is requested during handler execution
-                );
-
-                // Tracked so shutdown waits for the handler before it disposes the semaphore the handler releases.
-                _inFlightHandlers.Track(handler);
-                _ObserveBackgroundFault(handler, delivery);
-            }
-            else
-            {
-                if (OnMessageCallback is not null)
+                await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+                if (_groupConcurrent > 0)
                 {
                     try
                     {
-                        await OnMessageCallback.Invoke(delivery.Message, delivery).ConfigureAwait(false);
+                        await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
                     {
-                        throw;
+                        // Shut down while waiting for a slot: the delivery goes with the client.
+                        break;
                     }
-                    catch (Exception ex)
+
+                    var handler = Task.Run(
+                        async () =>
+                        {
+                            try
+                            {
+                                // The delivery is the settlement token: a reject requeues it from there.
+                                await (
+                                    OnMessageCallback?.Invoke(delivery.Message, delivery) ?? Task.CompletedTask
+                                ).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                delivery.TakeIn();
+                                _ReleaseSemaphore();
+                            }
+                        },
+                        CancellationToken.None // Ensure semaphore release even if cancellation is requested during handler execution
+                    );
+                    handlerOwnsDelivery = true;
+
+                    // Tracked so shutdown waits for the handler before it disposes the semaphore the handler releases.
+                    _inFlightHandlers.Track(handler);
+                    _ObserveBackgroundFault(handler, delivery);
+                }
+                else
+                {
+                    if (OnMessageCallback is not null)
                     {
-                        // Mirror the concurrent branch: keep consuming, so a single bad message does not poison the
-                        // in-memory listener loop.
-                        _ReleaseFaultedDelivery(delivery, ex, "Unhandled exception in message handler");
+                        try
+                        {
+                            await OnMessageCallback.Invoke(delivery.Message, delivery).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            // Mirror the concurrent branch: keep consuming, so a single bad message does not poison the
+                            // in-memory listener loop.
+                            _ReleaseFaultedDelivery(delivery, ex, "Unhandled exception in message handler");
+                        }
                     }
+                }
+            }
+            finally
+            {
+                if (!handlerOwnsDelivery)
+                {
+                    delivery.TakeIn();
                 }
             }
         }
@@ -327,10 +368,10 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             return;
         }
 
-        var redelivery = new Delivery(delivery.Message, delivery.DeliveryCount + 1);
+        var redelivery = new Delivery(delivery.Message, delivery.DeliveryCount + 1, _queue);
 
         // A completed channel (the client was disposed) refuses the write as well, so a late redelivery is dropped.
-        if (!_messageQueue.Writer.TryWrite(redelivery) && Volatile.Read(ref _disposed) == 0)
+        if (!_TryHandOver(redelivery) && Volatile.Read(ref _disposed) == 0)
         {
             OnLogCallback?.Invoke(
                 new LogMessageEventArgs
@@ -419,6 +460,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         _messageQueue.Writer.TryComplete();
         _queue.Unsubscribe(_lane, _groupId, this);
 
+        // Messages still pending go with the client; the queue no longer counts them in flight.
+        _DropPendingDeliveries();
+
         // Drain running handlers before disposing the semaphore they release. Bounded so a stuck handler cannot block
         // shutdown; one that outlives the drain finishes against the disposed semaphore, which its release tolerates.
         try
@@ -446,9 +490,11 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     /// <summary>A message handed to the consumer callback, and the settlement token that callback passes back.</summary>
     /// <param name="message">The delivered message.</param>
     /// <param name="deliveryCount">How many times the message has been delivered, this delivery included.</param>
-    private sealed class Delivery(TransportMessage message, long deliveryCount)
+    /// <param name="queue">The queue that counts the delivery outstanding until a consumer takes it in.</param>
+    private sealed class Delivery(TransportMessage message, long deliveryCount, MemoryQueue queue)
     {
         private int _settled;
+        private int _takenIn;
 
         public TransportMessage Message { get; } = message;
 
@@ -459,6 +505,24 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         /// Marks the delivery settled. Only the first commit, reject, or callback fault wins, so a delivery is never
         /// redelivered twice and a settled one is never redelivered by a later fault.
         /// </summary>
-        public bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
+        public bool TrySettle()
+        {
+            // The consumer settles a delivery only after it stores the received row, or decides it needs none.
+            TakeIn();
+
+            return Interlocked.Exchange(ref _settled, 1) == 0;
+        }
+
+        /// <summary>
+        /// Stops counting the delivery outstanding on its queue: it settled, its callback ended, or it was dropped. Only
+        /// the first call counts, whichever path makes it.
+        /// </summary>
+        public void TakeIn()
+        {
+            if (Interlocked.Exchange(ref _takenIn, 1) == 0)
+            {
+                queue.DeliveryTakenIn();
+            }
+        }
     }
 }

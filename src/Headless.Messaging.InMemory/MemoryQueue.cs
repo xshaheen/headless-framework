@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.InMemory;
@@ -19,6 +20,37 @@ internal sealed class MemoryQueue(ILogger<MemoryQueue> logger)
     // Reply addresses live here rather than on a transport instance, so hosts that share one MemoryQueue also share
     // reply addresses, as processes sharing one broker do.
     private readonly Dictionary<string, InMemoryReplyListener> _replyListeners = new(StringComparer.Ordinal);
+
+    // A delivery written to a consumer client has no received row until that consumer takes it in, so these counts are
+    // the only sign it is still in flight: every delivery handed over, and those no consumer has taken in yet.
+    private long _deliveriesHandedOver;
+    private long _deliveriesOutstanding;
+
+    /// <summary>
+    /// Reads how many deliveries consumer clients have been handed, and how many of them no consumer has taken in yet:
+    /// settled, finished by its callback, or dropped.
+    /// </summary>
+    /// <remarks>
+    /// A caller that reads no outstanding delivery, then reads the storage, then reads the same handed-over count again
+    /// knows that every message handed over before the storage read has its received row stored. The handed-over count
+    /// is read first, and a client counts a delivery outstanding before it writes it and as handed over after, so a
+    /// delivery written between the two reads of one call is either still outstanding or already taken in.
+    /// </remarks>
+    internal InMemoryDeliveryCounts ReadDeliveryCounts()
+    {
+        var handedOver = Interlocked.Read(ref _deliveriesHandedOver);
+
+        return new InMemoryDeliveryCounts(handedOver, Interlocked.Read(ref _deliveriesOutstanding));
+    }
+
+    /// <summary>Counts a delivery a client is about to write as outstanding.</summary>
+    internal void DeliveryOutstanding() => Interlocked.Increment(ref _deliveriesOutstanding);
+
+    /// <summary>Counts a delivery a client wrote as handed over.</summary>
+    internal void DeliveryHandedOver() => Interlocked.Increment(ref _deliveriesHandedOver);
+
+    /// <summary>Counts an outstanding delivery as taken in, or as never written.</summary>
+    internal void DeliveryTakenIn() => Interlocked.Decrement(ref _deliveriesOutstanding);
 
     /// <summary>
     /// Registers a consumer client for a specific group.
@@ -262,6 +294,12 @@ internal sealed class MemoryQueue(ILogger<MemoryQueue> logger)
         );
     }
 }
+
+/// <summary>
+/// How many deliveries an in-memory queue handed to consumer clients, and how many of them no consumer has taken in yet.
+/// </summary>
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct InMemoryDeliveryCounts(long HandedOver, long Outstanding);
 
 internal static partial class MemoryQueueLog
 {
