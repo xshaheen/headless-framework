@@ -739,12 +739,20 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 return;
             }
 
+            // A held partition was already sought back to its failed record, which is at or below any record fetched
+            // before the hold paused it; seeking to this record would skip the failed one and every record between.
+            if (_partitionPauses.IsHeld(consumerResult.TopicPartition))
+            {
+                consumerClient.Pause([consumerResult.TopicPartition]);
+                return;
+            }
+
             consumerClient.Seek(consumerResult.TopicPartitionOffset);
 
             // A partition assigned during the pause fetches until paused itself; without this the loop would fetch
             // and rewind the same record on every poll. Checked under the lock ResumeAsync takes, so a resume that
             // already ran is never undone.
-            if (_pauseGate.IsPaused || _partitionPauses.IsHeld(consumerResult.TopicPartition))
+            if (_pauseGate.IsPaused)
             {
                 consumerClient.Pause([consumerResult.TopicPartition]);
             }

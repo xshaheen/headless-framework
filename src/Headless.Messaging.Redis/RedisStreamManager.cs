@@ -778,9 +778,13 @@ internal sealed class RedisStreamManager(
         };
     }
 
+    // Entries given up on were read too, so they count toward the batch a read returned.
     private bool _HasFullBatch(RedisStreamMessages[] streams)
     {
-        return Array.Exists(streams, stream => stream.Entries.Length >= _options.StreamEntriesCount);
+        return Array.Exists(
+            streams,
+            stream => stream.Entries.Length + (stream.Exhausted?.Length ?? 0) >= _options.StreamEntriesCount
+        );
     }
 
     private static long _ToRedisMilliseconds(TimeSpan value)

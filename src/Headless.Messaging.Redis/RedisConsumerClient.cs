@@ -600,7 +600,18 @@ internal sealed class RedisConsumerClient(
         foreach (var entry in exhausted)
         {
             var entryId = entry.Id.ToString();
-            await redis.Ack(streamKey, _groupName, entryId, CancellationToken.None).ConfigureAwait(false);
+
+            try
+            {
+                await redis.Ack(streamKey, _groupName, entryId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The entry stays pending, so the next claim finds it past its budget and gives up on it again; a
+                // broker that is down fails the next read, which is what reports it unreachable.
+                logger.RedisDeliveryBudgetAckFailed(ex, streamKey, _groupName, entryId);
+                continue;
+            }
 
             logger.RedisDeliveryBudgetExhausted(
                 streamKey,
@@ -867,6 +878,20 @@ internal static partial class RedisConsumerClientLog
         string entryId,
         int deliveryCount,
         int? maxDeliveryCount
+    );
+
+    [LoggerMessage(
+        EventId = 3024,
+        EventName = "RedisDeliveryBudgetAckFailed",
+        Level = LogLevel.Warning,
+        Message = "Redis entry {EntryId} on stream {StreamKey} of group {GroupId} is past MaxDeliveryCount, but acknowledging it failed; it stays pending and the next claim gives up on it again"
+    )]
+    internal static partial void RedisDeliveryBudgetAckFailed(
+        this ILogger logger,
+        Exception exception,
+        string streamKey,
+        string groupId,
+        string entryId
     );
 
     [LoggerMessage(

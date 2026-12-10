@@ -89,11 +89,24 @@ internal sealed class FakePartitionLog
         }
     }
 
+    /// <summary>
+    /// Returns <paramref name="record"/> from the next poll whatever the partition's position or pause, as librdkafka
+    /// can for a record it fetched before a pause or seek took effect.
+    /// </summary>
+    public void ServeStale(ConsumeResult<string, byte[]> record)
+    {
+        lock (_lock)
+        {
+            _stale.Enqueue(record);
+        }
+    }
+
     /// <summary>Unpauses <paramref name="partition"/>, as librdkafka does for a partition it assigns again.</summary>
     public void Reassign(TopicPartition partition) => _SetPaused([partition], paused: false);
 
     private readonly List<(TopicPartition Partition, TaskCompletionSource Signal)> _pauseWaiters = [];
     private readonly List<(int Remaining, TaskCompletionSource Signal)> _pollWaiters = [];
+    private readonly Queue<ConsumeResult<string, byte[]>> _stale = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource> _storeSignals = new();
 
     private ConsumeResult<string, byte[]>? _Next()
@@ -112,6 +125,11 @@ internal sealed class FakePartitionLog
                 {
                     _pollWaiters[i] = (remaining - 1, signal);
                 }
+            }
+
+            if (_stale.TryDequeue(out var stale))
+            {
+                return stale;
             }
 
             foreach (var (partition, records) in _records)

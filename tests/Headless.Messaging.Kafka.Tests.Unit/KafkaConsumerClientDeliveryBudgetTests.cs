@@ -26,6 +26,7 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
 
     private readonly FakeTimeProvider _clock = new();
     private readonly ConcurrentQueue<string> _logs = new();
+    private readonly List<(string Fragment, int Count, TaskCompletionSource Signal)> _logWaiters = [];
 
     [Theory]
     [InlineData((byte)1, false)]
@@ -71,8 +72,10 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         var secondHold = log.NextPauseAsync(_Partition);
         _clock.Advance(_PastAnyRedeliveryDelay);
         await secondHold.Bounded();
+        var exhausted = _LoggedAsync("reaching MaxDeliveryCount");
         _clock.Advance(_PastAnyRedeliveryDelay);
         await log.StoredAsync(6).Bounded();
+        await exhausted.Bounded();
 
         // then
         Volatile.Read(ref attempts).Should().Be(3);
@@ -186,11 +189,11 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         await secondHold.Bounded();
 
         // when: a rebalance takes the partition away and hands it back, with its redelivery delay still running
+        var firstFailureAgain = _LoggedAsync("failed 1 times", count: 2);
         client.PartitionsRevoked([new TopicPartitionOffset(_Partition, new Offset(5))]);
-        var holdAfterReassign = log.NextPauseAsync(_Partition);
         client.PartitionsAssigned([_Partition]);
         log.Reassign(_Partition);
-        await holdAfterReassign.Bounded();
+        await firstFailureAgain.Bounded();
 
         // then: the reassigned partition fetched at once, and its first failure is counted as the first again
         log.StoredOffsets.Should().BeEmpty();
@@ -203,7 +206,7 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
     {
         // given: record 5 is still being handled when record 6 fails its only allowed delivery
         var log = new FakePartitionLog(_Record(5), _Record(6));
-        var exhausted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exhausted = _LoggedAsync("reaching MaxDeliveryCount");
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var client = _CreateClient(
             log,
@@ -222,17 +225,8 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         };
 
         // when
-        await using var listening = new Listening(
-            client,
-            reason =>
-            {
-                if (reason.Contains("reaching MaxDeliveryCount", StringComparison.Ordinal))
-                {
-                    exhausted.TrySetResult();
-                }
-            }
-        );
-        await exhausted.Task.Bounded();
+        await using var listening = new Listening(client);
+        await exhausted.Bounded();
 
         // then: nothing is stored while record 5 is in flight
         log.StoredOffsets.Should().BeEmpty();
@@ -243,6 +237,82 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
 
         // then: one store covers both records
         log.StoredOffsets.Should().Equal(7);
+    }
+
+    [Fact]
+    public async Task should_not_skip_the_failed_record_when_a_record_fetched_before_its_hold_arrives()
+    {
+        // given: records 5 and 6 are handled concurrently, and record 5's builder fails once
+        var log = new FakePartitionLog(_Record(5), _Record(6));
+        var callsForFive = 0;
+        var retriedFive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(
+            log,
+            concurrency: 2,
+            options =>
+                options.CustomHeadersBuilder = (record, _) =>
+                {
+                    if (record.Offset != 5)
+                    {
+                        return [];
+                    }
+
+                    if (Interlocked.Increment(ref callsForFive) == 1)
+                    {
+                        throw new TimeoutException("The header lookup timed out.");
+                    }
+
+                    retriedFive.TrySetResult();
+                    return [];
+                }
+        );
+        client.OnMessageCallback = (_, sender) => client.CommitAsync(sender, AbortToken).AsTask();
+        var hold = log.NextPauseAsync(_Partition);
+        await using var listening = new Listening(client);
+        await hold.Bounded();
+
+        // when: a copy of record 6 fetched before the hold paused the partition reaches the poll loop
+        log.ServeStale(_Record(6));
+        await log.PolledAsync(3).Bounded();
+        _clock.Advance(_PastAnyRedeliveryDelay);
+
+        // then: the partition replays from record 5, so both records are handled and committed
+        await retriedFive.Task.Bounded();
+        await log.StoredAsync(7).Bounded();
+        log.Consumer.DidNotReceive().Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 6));
+    }
+
+    [Fact]
+    public async Task should_count_a_handled_record_from_one_again_when_it_is_delivered_again()
+    {
+        // given: record 5 failed once, then was handled and committed
+        var log = new FakePartitionLog(_Record(5));
+        var builderCalls = 0;
+        await using var client = _CreateClient(
+            log,
+            options =>
+                options.CustomHeadersBuilder = (_, _) =>
+                    Interlocked.Increment(ref builderCalls) is 1 or 3
+                        ? throw new TimeoutException("The header lookup timed out.")
+                        : []
+        );
+        client.OnMessageCallback = (_, sender) => client.CommitAsync(sender, AbortToken).AsTask();
+        var hold = log.NextPauseAsync(_Partition);
+        await using var listening = new Listening(client);
+        await hold.Bounded();
+        _clock.Advance(_PastAnyRedeliveryDelay);
+        await log.StoredAsync(6).Bounded();
+
+        // when: the record is delivered again, as after an offset reset, and fails
+        var secondFailure = _LoggedAsync("is redelivered after", count: 2);
+        log.Consumer.Seek(new TopicPartitionOffset(_Partition, new Offset(5)));
+        await secondFailure.Bounded();
+
+        // then: the commit cleared its count, so this failure is its first again
+        _logs
+            .Where(reason => reason.Contains("is redelivered after", StringComparison.Ordinal))
+            .Should()
+            .AllSatisfy(reason => reason.Should().Contain("failed 1 times"));
     }
 
     [Fact]
@@ -333,6 +403,48 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         await redelivered.Task.Bounded();
     }
 
+    /// <summary>Completes once <paramref name="count"/> logged reasons contain <paramref name="fragment"/>.</summary>
+    private Task _LoggedAsync(string fragment, int count = 1)
+    {
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_logWaiters)
+        {
+            _logWaiters.Add((fragment, count, signal));
+        }
+
+        _SignalLogWaiters();
+        return signal.Task;
+    }
+
+    private void _OnLog(string reason)
+    {
+        _logs.Enqueue(reason);
+        _SignalLogWaiters();
+    }
+
+    private void _SignalLogWaiters()
+    {
+        lock (_logWaiters)
+        {
+            foreach (var (fragment, count, signal) in _logWaiters)
+            {
+                var matches = 0;
+                foreach (var reason in _logs)
+                {
+                    if (reason.Contains(fragment, StringComparison.Ordinal))
+                    {
+                        matches++;
+                    }
+                }
+
+                if (matches >= count)
+                {
+                    signal.TrySetResult();
+                }
+            }
+        }
+    }
+
     private KafkaConsumerClient _CreateFailingOnce(out FakePartitionLog log, out TaskCompletionSource redelivered)
     {
         log = new FakePartitionLog(_Record(5));
@@ -384,7 +496,7 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
             provisionsTopology: false
         )
         {
-            OnLogCallback = args => _logs.Enqueue(args.Reason ?? ""),
+            OnLogCallback = args => _OnLog(args.Reason ?? ""),
         };
     }
 
@@ -415,18 +527,8 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
     {
         private readonly CancellationTokenSource _stop = new();
 
-        public Listening(KafkaConsumerClient client, Action<string>? onLog = null)
+        public Listening(KafkaConsumerClient client)
         {
-            if (onLog is not null)
-            {
-                var log = client.OnLogCallback;
-                client.OnLogCallback = args =>
-                {
-                    log?.Invoke(args);
-                    onLog(args.Reason ?? "");
-                };
-            }
-
             Task = Task.Run(() => client.ListeningAsync(TimeSpan.FromMilliseconds(10), _stop.Token).AsTask());
         }
 

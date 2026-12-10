@@ -682,6 +682,67 @@ public sealed class RedisConsumerClientTests : TestBase
             .And.Contain("11 times");
     }
 
+    [Fact]
+    public async Task should_keep_reading_and_leave_an_entry_pending_when_acknowledging_it_past_its_budget_fails()
+    {
+        // given: a claim returned one entry past its budget, and acknowledging it fails
+        _StubGroupReads(stale: _ =>
+            _Messages(
+                new RedisStreamMessages(
+                    "test-stream",
+                    [_ValidEntry("2-0")],
+                    [new RedisExhaustedEntry("1-0", DeliveryCount: 11)]
+                )
+            )
+        );
+        _mockStreamManager
+            .Ack("test-stream", "test-group", "1-0", CancellationToken.None)
+            .Returns(
+                Task.FromException(
+                    new RedisConnectionException(
+                        ConnectionFailureType.SocketFailure,
+                        CommandFlags.None,
+                        "XACK failed",
+                        innerException: null
+                    )
+                )
+            );
+        var reports = new ConcurrentQueue<RedisMessagingOptions.ConsumeErrorContext>();
+        var withinBudgetHandled = _Signal();
+        var options = Options.Create(
+            new RedisMessagingOptions
+            {
+                Configuration = ConfigurationOptions.Parse("localhost:6379"),
+                OnConsumeError = context =>
+                {
+                    reports.Enqueue(context);
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        var logger = new CapturingLogger<RedisConsumerClient>();
+        await using var client = await _SubscribeClientAsync(
+            topics: ["test-stream"],
+            onMessage: (_, _) =>
+            {
+                withinBudgetHandled.TrySetResult();
+                return Task.CompletedTask;
+            },
+            subscriptionName: "test-group",
+            concurrency: 0,
+            options: options,
+            logger: logger
+        );
+
+        // when
+        await _ListenDuringAsync(client, () => withinBudgetHandled.Task.Bounded(), TimeSpan.Zero);
+
+        // then: the read went on, and the entry was neither reported nor logged as given up on
+        reports.Should().BeEmpty();
+        logger.Entries.Should().NotContain(log => log.EventId == 3023);
+        logger.Entries.Should().ContainSingle(log => log.EventId == 3024).Which.Message.Should().Contain("1-0");
+    }
+
     // -------------------------------------------------------------------------
     // PauseAsync / ResumeAsync
     // -------------------------------------------------------------------------
