@@ -8,7 +8,6 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -29,6 +28,9 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
     // Short enough to keep the suite fast: a job that waits for cancellation is cancelled when this runs out.
     private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromSeconds(2);
+
+    // The scheduler loop sleeps this long when its poll finds nothing due.
+    private static readonly TimeSpan _IdleSchedulerSleep = TimeSpan.FromDays(1);
 
     [Fact]
     public async Task should_release_a_zero_retry_job_uncharged_and_let_the_next_host_run_it_once()
@@ -129,12 +131,18 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         NodeDeathPolicy policy
     )
     {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var probe = new StopProbe(StopProbeMode.BlockIgnoringCancellation);
         using var host = _BuildHost(probe, fallbackInterval: TimeSpan.FromHours(1), timeProvider: clock);
         await host.StartAsync(AbortToken);
         var store = _Store(host);
         var scheduler = _Scheduler(host);
+
+        // The scheduler loop's first poll runs once activation opens, after the start returns. A poll that lands on
+        // the enqueue can claim the row first, and the loop then dispatches it only after a sleep on this clock, which
+        // stays frozen until the job has started. Enqueue once the loop has polled the empty store and gone idle, so
+        // the immediate dispatch is the only claim.
+        await clock.WhenTimerCreated(_IdleSchedulerSleep).Bounded();
 
         try
         {
