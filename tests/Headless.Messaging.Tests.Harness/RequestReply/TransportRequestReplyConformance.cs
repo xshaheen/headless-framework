@@ -28,13 +28,16 @@ public static class TransportRequestReplyConformance
     // Long enough for a held responder to start before the caller gives up, and short enough to keep the scenario quick.
     private static readonly RequestOptions _Impatient = new() { Timeout = TimeSpan.FromSeconds(3) };
 
-    // In-process providers (InMemory, Simulator) deliver in sub-millisecond time, so much tighter timeout windows stay
-    // deterministic while keeping the fast tier quick. Real broker leaves keep the 3-second default.
+    // In-process providers (InMemory, Simulator) keep the fast tier quick with a short timeout. A call to no responder
+    // times out however late its timer fires, so this one may run on the wall clock. Real broker leaves keep the
+    // 3-second default.
     private static readonly RequestOptions _InProcessNoResponderTimeout = new()
     {
         Timeout = TimeSpan.FromMilliseconds(200),
     };
 
+    // The late-reply scenario runs in-process hosts on a simulated clock and steps it by this much, so its length never
+    // decides whether the reply arrives in time.
     private static readonly RequestOptions _InProcessLateReplyTimeout = new()
     {
         Timeout = TimeSpan.FromMilliseconds(400),
