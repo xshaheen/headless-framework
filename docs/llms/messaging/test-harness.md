@@ -71,9 +71,9 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **`RecordedMessage`.** `RequestedDeliveryMode` and `ResolvedDeliveryMode` report what was asked for and what ran. `IsEnlisted` (`bool?`) reports whether the row was written inside a unit of work.
 - **`RecordedStorageTransition`.** Carries `StorageId`, `Direction` (`MessageType.Publish` or `MessageType.Subscribe`), `Status` (`StatusName`), `IsTerminal`, `Retries`, `InlineAttempts`, `ExceptionInfo`, and the deserialized payload and headers.
 - **`RunInUnitOfWorkAsync(...)`** creates a service scope, begins a resource-less unit of work on it, and passes the delegate both that scope's `IServiceProvider` and the `IUnitOfWork` (`Func<IServiceProvider, IUnitOfWork, Task>`, plus a `Task<TResult>` overload). Publish through the unit's `Outbox` inside the delegate to test an enlisted publish against a real commit or rollback.
-- **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does.
+- **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does. `ResetAsync(MessagingHarnessResetOptions, cancellationToken)` takes the same reset with options: `Timeout` (`null` means `DefaultTimeout`) and `StorageWait`, which selects the stored rows it waits on. `StorageWaitScope.All`, the default and the behavior of `ResetAsync()`, waits on every row in the storage. `StorageWaitScope.ThisHost` waits only on rows this host stored or picked up. See [Share a database across hosts](#share-a-database-across-hosts).
 - **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches and every message published before the call to settle. See [Test batch consumers](#test-batch-consumers).
-- **`IServiceProvider.ResetMessagingHarnessAsync()`** resolves the registered harness and calls `ResetAsync()`, and does nothing when no harness is registered. A shared test host resets through it, for example `await server.Services.ResetMessagingHarnessAsync(cancellationToken)`.
+- **`IServiceProvider.ResetMessagingHarnessAsync()`** resolves the registered harness and calls `ResetAsync()`, so it waits on every stored row, and does nothing when no harness is registered. A shared test host resets through it, for example `await server.Services.ResetMessagingHarnessAsync(cancellationToken)`.
 - **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so the source generator cannot register it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
 
 ### Rules and behavior
@@ -83,12 +83,39 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **Store-first, like production.** `MessagingOptions.DefaultDeliveryMode` stays `Durable`. `PublishAsync` returns once the row is in storage, and the send, the `Published` record, and consumption follow on dispatcher threads. Assert through `WaitFor*`, never by reading the collections right after a publish.
 - **Order of records.** For any one message, `Published` is always observable before `Consumed` or `Faulted`, so reading `harness.Published` after `WaitForConsumedAsync` is safe.
 - **`ResetAsync()`** flushes open batches, then waits until no published row is `Scheduled` or `Queued`, no received row is `Scheduled`, and the in-memory transport holds no message a running consumer has not stored yet, so a message published just before the reset runs before it returns. It then drops transport messages still pending and clears observations. A paused consumer, such as one whose circuit is open, does not hold the reset: the reset drops the messages it holds instead of waiting on them. It waits the same way on every storage, the application's database included. It clears stored rows only on in-memory storage. A relational store keeps them. A publish delayed by more than a minute is not awaited and still fires when due. When the wait outlives its timeout, it throws `TimeoutException` naming the messages still in flight.
-- **Give a harness on a relational store a database or schema of its own.** The reset counts every row in the storage tables. A row that another host, or an earlier test that ended mid-consume, left `Scheduled` holds every later reset until it times out.
+- **Scope the reset to this host when hosts share a database.** By default the reset counts every row in the storage tables. A row that another host, or an earlier test that ended mid-consume, left `Scheduled` holds every later reset until it times out. When a host variant a test disposed, a host that ran seeders, or a tool host writes to the same database, reset with `StorageWait = StorageWaitScope.ThisHost` (see [Share a database across hosts](#share-a-database-across-hosts)). Otherwise give each harness a database or schema of its own.
 - **Commit or roll back your own transaction before you reset.** The reset waits for a consumer's inbox commit in progress on every engine. On SQL Server without `READ_COMMITTED_SNAPSHOT`, it also waits for any messaging row an open transaction has written, so a reset called while the test's own transaction holds one times out.
 - **Reset the harness before the database.** Call `ResetMessagingHarnessAsync()` before a database reset such as `ResetDatabaseAsync()`. A database reset that runs first deletes the outbox and inbox rows the wait reads, so the wait returns while consumers are still running.
 - **Enlistment comes only from the unit passed to the delegate.** In-memory storage is the one storage that joins a resource-less unit (see [Delivery Modes](publishing.md#delivery-modes)), so `unit.Outbox` publishes inside `RunInUnitOfWorkAsync` are captured on the unit. Completion stores them and hands them to the dispatcher. An exception from the delegate rolls the unit back, discards the rows, and records nothing. Each call opens its own scope and unit: a nested call is a second unit. `harness.Publisher`, `harness.Queue`, and `IBus`/`IQueue` resolved anywhere are autonomous, so their publishes are standalone durable writes that survive a rollback, even inside the delegate.
 - **Unit of work registration.** `AddHeadlessMessaging(...)` registers the unit of work, so any host with messaging resolves a real `IUnitOfWorkFactory`. The harness entry points register nothing extra for it.
 - **Deterministic dispatch.** Transport parallelism is off inside the harness.
+
+### Share a database across hosts
+
+A suite often runs several hosts against one relational database: a host variant one test builds and disposes, a host that provisions the schema and runs seeders, a tool host. Such a host can store a row and stop before its own dispatcher settles it. The shared host picks that row up only through its retry pickup, after the dispatch grace, which a frozen `FakeTimeProvider` never reaches. With the default scope, every later reset waits on that row and throws `TimeoutException` naming it, before the database reset that would delete it runs.
+
+Reset the shared host with `StorageWaitScope.ThisHost`. `ResetMessagingHarnessAsync()` always waits on every row, so resolve the harness and call it directly, still before the database reset:
+
+```csharp
+var harness = provider.GetRequiredService<MessagingTestHarness>();
+
+// Waits only on rows this host stored or picked up; a row another host abandoned does not hold the reset.
+await harness.ResetAsync(
+    new MessagingHarnessResetOptions
+    {
+        Timeout = TimeSpan.FromSeconds(5),
+        StorageWait = StorageWaitScope.ThisHost,
+    },
+    cancellationToken
+);
+```
+
+- **What still holds the reset.** A publish this host stored, a message its consumer took in or is still running, a row its retry or delayed pickup took over, a batch still gathering, and a message in the in-memory transport. A reset that outlives its timeout throws `TimeoutException` naming only those rows.
+- **What no longer holds it.** A row another host stored that this host never took on. The reset does not delete it from a relational store, and this host's retry pickup can still run it later, as in production.
+- **Locks still count.** On SQL Server without `READ_COMMITTED_SNAPSHOT`, a row any host's open transaction has written still holds the reset, because the wait cannot read past it.
+- **`FlushBatchesAsync()` waits on every row.** It takes no scope. On a shared database, call it only when no other host has left a row in flight.
+
+**Verify:** with a row another host stored as `Scheduled` and abandoned, `ResetAsync()` throws `TimeoutException` naming it, and the `ThisHost` reset returns before its timeout.
 
 ### Test batch consumers
 

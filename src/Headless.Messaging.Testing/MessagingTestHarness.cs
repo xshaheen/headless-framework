@@ -43,7 +43,8 @@ namespace Headless.Messaging.Testing;
 /// consumption follow on dispatcher threads. Assert through the <c>WaitFor*</c> methods; for any one message the
 /// <see cref="Published"/> observation is recorded before its <see cref="Consumed"/> or <see cref="Faulted"/> one,
 /// so the collections are safe to read once the matching wait returns. When a harness is shared across tests call
-/// <see cref="ResetAsync"/> between them — it waits for that in-flight tail before clearing.
+/// <see cref="ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> between them — it waits for that in-flight
+/// tail before clearing.
 /// <see cref="RunInUnitOfWorkAsync(Func{IServiceProvider, IUnitOfWork, Task})"/> opens a scoped unit of work and
 /// hands it to the delegate, so a test can exercise an enlisted publish against a live commit or rollback.
 /// </para>
@@ -152,6 +153,13 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         _DecorateBatchPipeline(services, store, awaitPublishedRecord: busRecorded || queueRecorded);
         _DecorateOnTerminal(services, store);
         _RegisterStorageObserver(services, store);
+
+        // Registered with the rest of the harness, before the host runs, so the rows a host stores while it starts
+        // (seeders, startup publishes) count as its own when a reset is scoped to this host.
+        var hostWork = new HostStorageWork();
+        services.AddSingleton(hostWork);
+        services.AddSingleton<IMessageWorkObserver>(hostWork);
+        services.AddSingleton<IMessageStateObserver>(hostWork);
 
         // Register the harness itself — does NOT own the ServiceProvider.
         services.AddSingleton(sp => new MessagingTestHarness(sp, store, ownsSp: false));
@@ -676,12 +684,30 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // two only the transport knows the message is still in flight.
         return _FlushBatchesAsync(
             ServiceProvider.GetService<MemoryQueue>(),
+            hostWork: null,
             dropPausedConsumerMessages: false,
             nameof(FlushBatchesAsync),
             TimeProvider.System.GetTimestamp(),
             timeout ?? DefaultTimeout,
             cancellationToken
         );
+    }
+
+    /// <summary>
+    /// Waits for in-flight messaging work to settle, then resets the harness: recorded observations, pending
+    /// transport messages, and, on in-memory storage, the stored rows. Call between tests that share a harness.
+    /// </summary>
+    /// <remarks>
+    /// Equivalent to <see cref="ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> with
+    /// <see cref="MessagingHarnessResetOptions.Timeout"/> set to <paramref name="timeout"/> and the default
+    /// <see cref="StorageWaitScope.All"/>, which waits on every in-flight row in the storage.
+    /// </remarks>
+    /// <param name="timeout">How long to wait for in-flight work; defaults to <see cref="DefaultTimeout"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <exception cref="TimeoutException">In-flight work did not settle within <paramref name="timeout"/>.</exception>
+    public Task ResetAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        return ResetAsync(new MessagingHarnessResetOptions { Timeout = timeout }, cancellationToken);
     }
 
     /// <summary>
@@ -705,12 +731,16 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </para>
     /// <para>
     /// The wait reads the registered storage through its <see cref="IMonitoringApi"/>, so it holds on every storage.
-    /// A relational store keeps its rows after the reset, and the wait counts every row in its tables: a row another
-    /// host or an earlier test left <c>Scheduled</c> holds the reset until the timeout. Give each harness a database
-    /// or schema of its own. A row an open transaction is moving out of an in-flight state, such as a received row
-    /// whose inbox commit is in progress, still counts as in flight on every engine. On SQL Server without snapshot
-    /// reads, any messaging row an open transaction has written holds the reset, so a reset called while the test's own
-    /// transaction holds one times out.
+    /// A relational store keeps its rows after the reset. With the default <see cref="StorageWaitScope.All"/>, the wait
+    /// counts every row in its tables: a row another host or an earlier test left <c>Scheduled</c> holds the reset
+    /// until the timeout. When several hosts share one database, such as a host variant a test disposed, a host that
+    /// ran seeders, or a tool host, set <see cref="MessagingHarnessResetOptions.StorageWait"/> to
+    /// <see cref="StorageWaitScope.ThisHost"/>: the wait then counts only the rows this host stored or picked up, so a
+    /// row another host stored and abandoned does not hold the reset, and the transport and batch waits stay the same.
+    /// Otherwise give each harness a database or schema of its own. A row an open transaction is moving out of an
+    /// in-flight state, such as a received row whose inbox commit is in progress, still counts as in flight on every
+    /// engine. On SQL Server without snapshot reads, any messaging row an open transaction has written holds the reset,
+    /// whichever host wrote it, so a reset called while the test's own transaction holds one times out.
     /// </para>
     /// <para>
     /// A publish that is not yet due is clock-parked and is not awaited: the dispatcher stores it as <c>Queued</c>
@@ -726,18 +756,31 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// so the reset first flushes them as <see cref="FlushBatchesAsync"/> does, and keeps flushing while it waits.
     /// </para>
     /// </remarks>
-    /// <param name="timeout">How long to wait for in-flight work; defaults to <see cref="DefaultTimeout"/>.</param>
+    /// <param name="options">The reset's timeout and which stored rows it waits on.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <exception cref="TimeoutException">In-flight work did not settle within <paramref name="timeout"/>.</exception>
-    public async Task ResetAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
+    /// <see cref="MessagingHarnessResetOptions.StorageWait"/> is not a defined <see cref="StorageWaitScope"/>.
+    /// </exception>
+    /// <exception cref="TimeoutException">
+    /// In-flight work did not settle within <see cref="MessagingHarnessResetOptions.Timeout"/>.
+    /// </exception>
+    public async Task ResetAsync(MessagingHarnessResetOptions options, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(options);
+        Argument.IsInEnum(options.StorageWait);
+
         // Read through the monitoring API rather than a storage type, so a relational store is drained as the
         // in-memory one is.
         var monitoring = ServiceProvider.GetService<IDataStorage>()?.GetMonitoringApi();
         // The dispatcher decides when a parked publish is due on the host clock, which a test host may fake.
         var hostClock = ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
-        var waitBudget = timeout ?? DefaultTimeout;
+        var waitBudget = options.Timeout ?? DefaultTimeout;
         var startedAt = TimeProvider.System.GetTimestamp();
+        var hostWork =
+            options.StorageWait is StorageWaitScope.ThisHost
+                ? ServiceProvider.GetRequiredService<HostStorageWork>()
+                : null;
 
         // The transport hands a message to its consumer before the consumer stores the received row, so between the
         // two only the transport knows the message is still in flight; a drain there would drop it. A paused consumer
@@ -748,6 +791,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // With a monitoring API this is also the wait for in-flight work to settle.
         await _FlushBatchesAsync(
                 transport,
+                hostWork,
                 dropPausedConsumerMessages: true,
                 nameof(ResetAsync),
                 startedAt,
@@ -767,6 +811,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     hostClock,
                     _Dispatcher(),
                     transport,
+                    hostWork,
                     dropPausedConsumerMessages: true,
                     nameof(ResetAsync),
                     startedAt,
@@ -996,10 +1041,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <summary>
     /// Flushes the open batches, then waits for the storage, and <paramref name="transport"/> when given, to go idle
     /// while flushing every batch that opens meanwhile, or, on a storage with no monitoring API, for the flushed batches
-    /// to finish.
+    /// to finish. With <paramref name="hostWork"/>, only the rows this host took on count as in flight.
     /// </summary>
     private async Task _FlushBatchesAsync(
         MemoryQueue? transport,
+        HostStorageWork? hostWork,
         bool dropPausedConsumerMessages,
         string operation,
         long startedAt,
@@ -1019,6 +1065,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     hostClock,
                     dispatcher,
                     transport,
+                    hostWork,
                     dropPausedConsumerMessages,
                     operation,
                     startedAt,
@@ -1046,13 +1093,15 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// holds no message a consumer has not taken in, or throws <see cref="TimeoutException"/> naming
     /// <paramref name="operation"/> once <paramref name="timeout"/> passes. With
     /// <paramref name="dropPausedConsumerMessages"/>, each pass first drops what paused consumers hold, so only
-    /// consumers that will take their messages in are waited on.
+    /// consumers that will take their messages in are waited on. With <paramref name="hostWork"/>, a stored row counts
+    /// only when this host took it on, so a row another host stored and abandoned does not hold the wait.
     /// </summary>
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
         Dispatcher? dispatcher,
         MemoryQueue? transport,
+        HostStorageWork? hostWork,
         bool dropPausedConsumerMessages,
         string operation,
         long startedAt,
@@ -1081,7 +1130,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
             var probe = await _ReadAsync(
                     remaining,
-                    token => _HasInFlightWorkAsync(monitoring, hostClock.GetUtcNow(), token),
+                    token => _HasInFlightWorkAsync(monitoring, hostClock.GetUtcNow(), hostWork, token),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -1099,7 +1148,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                 var described = probe.Completed
                     ? await _ReadAsync(
                             TimeSpan.Zero,
-                            token => _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), token),
+                            token => _DescribeInFlightAsync(monitoring, hostClock.GetUtcNow(), hostWork, token),
                             cancellationToken
                         )
                         .ConfigureAwait(false)
@@ -1190,23 +1239,35 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     private static async Task<bool> _HasInFlightWorkAsync(
         IMonitoringApi monitoring,
         DateTimeOffset now,
+        HostStorageWork? hostWork,
         CancellationToken cancellationToken
     )
     {
         if (
-            await _AnyAsync(monitoring, _ScheduledPublishes, cancellationToken).ConfigureAwait(false)
-            || await _AnyAsync(monitoring, _ScheduledReceives, cancellationToken).ConfigureAwait(false)
+            await _AnyAsync(monitoring, _ScheduledPublishes, _TakenBy(hostWork, MessageType.Publish), cancellationToken)
+                .ConfigureAwait(false)
+            || await _AnyAsync(
+                    monitoring,
+                    _ScheduledReceives,
+                    _TakenBy(hostWork, MessageType.Subscribe),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
         )
         {
             return true;
         }
 
-        if (!await _AnyAsync(monitoring, _QueuedPublishes, cancellationToken).ConfigureAwait(false))
+        if (
+            !await _AnyAsync(monitoring, _QueuedPublishes, _TakenBy(hostWork, MessageType.Publish), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             return false;
         }
 
-        var due = await _ReadDueQueuedPublishesAsync(monitoring, now, 1, cancellationToken).ConfigureAwait(false);
+        var due = await _ReadDueQueuedPublishesAsync(monitoring, now, hostWork, 1, cancellationToken)
+            .ConfigureAwait(false);
 
         return due.Count > 0;
     }
@@ -1214,69 +1275,126 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     private static async Task<bool> _AnyAsync(
         IMonitoringApi monitoring,
         MessageListQuery query,
+        Func<MessageView, bool>? include,
         CancellationToken cancellationToken
     )
     {
-        // A one-row list, not CountMessagesAsync: SQL Server counts skip a row an open transaction holds, such as a
-        // received row whose inbox commit is in progress, while a list waits for it (or, under snapshot reads, sees it
-        // as last committed, as PostgreSQL always does), so a held row stays in flight instead of reading as idle.
-        var page = await monitoring
-            .ListMessagesAsync(query, after: null, pageSize: 1, cancellationToken)
-            .ConfigureAwait(false);
+        // A list, not CountMessagesAsync: SQL Server counts skip a row an open transaction holds, such as a received row
+        // whose inbox commit is in progress, while a list waits for it (or, under snapshot reads, sees it as last
+        // committed, as PostgreSQL always does), so a held row stays in flight instead of reading as idle.
+        var rows = await _ListAsync(monitoring, query, include, limit: 1, cancellationToken).ConfigureAwait(false);
 
-        return page.Items.Count > 0;
+        return rows.Count > 0;
+    }
+
+    /// <summary>
+    /// Lists up to <paramref name="limit"/> rows of <paramref name="query"/> that <paramref name="include"/> accepts,
+    /// or the first <paramref name="limit"/> rows when it is <see langword="null"/>.
+    /// </summary>
+    private static async Task<List<MessageView>> _ListAsync(
+        IMonitoringApi monitoring,
+        MessageListQuery query,
+        Func<MessageView, bool>? include,
+        int limit,
+        CancellationToken cancellationToken
+    )
+    {
+        List<MessageView> rows = [];
+        MessageListPosition? after = null;
+
+        do
+        {
+            // Without a filter every row counts, so one page of the limit answers; with one, a page can hold only rows
+            // the filter rejects, such as rows another host left, so the read pages on past them.
+            var page = await monitoring
+                .ListMessagesAsync(
+                    query,
+                    after,
+                    include is null ? limit : MessageListPage.MaxPageSize,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            rows.AddRange((include is null ? page.Items : page.Items.Where(include)).Take(limit - rows.Count));
+            after = page.Next;
+        } while (include is not null && after is not null && rows.Count < limit);
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Accepts the rows of <paramref name="messageType"/> that <paramref name="hostWork"/> took on, or returns
+    /// <see langword="null"/> to count every row when the wait is not scoped to this host.
+    /// </summary>
+    private static Func<MessageView, bool>? _TakenBy(HostStorageWork? hostWork, MessageType messageType)
+    {
+        return hostWork is null ? null : row => hostWork.Holds(messageType, row.StorageId);
     }
 
     private static async Task<List<string>> _DescribeInFlightAsync(
         IMonitoringApi monitoring,
         DateTimeOffset now,
+        HostStorageWork? hostWork,
         CancellationToken cancellationToken
     )
     {
-        var scheduledPublishes = await monitoring
-            .ListMessagesAsync(_ScheduledPublishes, after: null, _DescribedRowLimit, cancellationToken)
+        var scheduledPublishes = await _ListAsync(
+                monitoring,
+                _ScheduledPublishes,
+                _TakenBy(hostWork, MessageType.Publish),
+                _DescribedRowLimit,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        var duePublishes = await _ReadDueQueuedPublishesAsync(monitoring, now, _DescribedRowLimit, cancellationToken)
+        var duePublishes = await _ReadDueQueuedPublishesAsync(
+                monitoring,
+                now,
+                hostWork,
+                _DescribedRowLimit,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        var scheduledReceives = await monitoring
-            .ListMessagesAsync(_ScheduledReceives, after: null, _DescribedRowLimit, cancellationToken)
+        var scheduledReceives = await _ListAsync(
+                monitoring,
+                _ScheduledReceives,
+                _TakenBy(hostWork, MessageType.Subscribe),
+                _DescribedRowLimit,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         return
         [
             .. scheduledPublishes
-                .Items.Concat(duePublishes)
+                .Concat(duePublishes)
                 .Select(static row => $"published '{row.Name}' ({row.StatusName})"),
-            .. scheduledReceives.Items.Select(static row => $"received '{row.Name}' ({row.StatusName})"),
+            .. scheduledReceives.Select(static row => $"received '{row.Name}' ({row.StatusName})"),
         ];
     }
 
-    /// <summary>Reads up to <paramref name="limit"/> Queued published rows whose publish time has arrived.</summary>
-    private static async Task<List<MessageView>> _ReadDueQueuedPublishesAsync(
+    /// <summary>
+    /// Reads up to <paramref name="limit"/> Queued published rows whose publish time has arrived, only those
+    /// <paramref name="hostWork"/> took on when it is given.
+    /// </summary>
+    private static Task<List<MessageView>> _ReadDueQueuedPublishesAsync(
         IMonitoringApi monitoring,
         DateTimeOffset now,
+        HostStorageWork? hostWork,
         int limit,
         CancellationToken cancellationToken
     )
     {
-        List<MessageView> due = [];
-        MessageListPosition? after = null;
+        var taken = _TakenBy(hostWork, MessageType.Publish);
 
-        do
-        {
-            var page = await monitoring
-                .ListMessagesAsync(_QueuedPublishes, after, MessageListPage.MaxPageSize, cancellationToken)
-                .ConfigureAwait(false);
-
-            // Every store keeps a published row's scheduled publish time in ExpiresAt; a Queued row with no time is
-            // treated as due.
-            due.AddRange(
-                page.Items.Where(row => row.ExpiresAt is not { } publishAt || publishAt <= now).Take(limit - due.Count)
-            );
-            after = page.Next;
-        } while (after is not null && due.Count < limit);
-
-        return due;
+        // Every store keeps a published row's scheduled publish time in ExpiresAt; a Queued row with no time is treated
+        // as due.
+        return _ListAsync(
+            monitoring,
+            _QueuedPublishes,
+            row => (row.ExpiresAt is not { } publishAt || publishAt <= now) && (taken is null || taken(row)),
+            limit,
+            cancellationToken
+        );
     }
 
     /// <summary>

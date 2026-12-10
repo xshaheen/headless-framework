@@ -955,6 +955,54 @@ public sealed class DispatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_every_row_it_is_handed_to_the_work_observer()
+    {
+        // given: a host that observes the rows its dispatcher takes on
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var observer = new RecordingWorkObserver();
+        await using var services = new ServiceCollection()
+            .AddSingleton<IMessageWorkObserver>(observer)
+            .BuildServiceProvider();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            timeProvider: clock,
+            serviceProvider: services
+        );
+        var delayed = _CreateTestMessage(_StorageGuid(4));
+        delayed.ExpiresAt = clock.GetUtcNow().AddSeconds(30);
+
+        // when: a row arrives through each way into the dispatcher
+        await dispatcher.EnqueueToPublish(_CreateTestMessage(_StorageGuid(1)), AbortToken);
+        // The publish channel has room, so the hand-off never reads its wait budget's start.
+        await ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(
+            _CreateTestMessage(_StorageGuid(2)),
+            waitStartedAt: 0
+        );
+        await dispatcher.EnqueueToScheduler(
+            _CreateTestMessage(_StorageGuid(3)),
+            clock.GetUtcNow().AddSeconds(30),
+            cancellationToken: AbortToken
+        );
+        ((ICommittedDelayedMessageDispatcher)dispatcher).HandOffCommittedDelayedMessage(delayed);
+        await ((IRetryDispatcher)dispatcher).DispatchPublishedAsync(_CreateTestMessage(_StorageGuid(5)), AbortToken);
+        await dispatcher.EnqueueToExecute(_CreateTestMessage(_StorageGuid(6)), descriptor: null, AbortToken);
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(_CreateTestMessage(_StorageGuid(7)), AbortToken);
+
+        // then: each row is reported against its table
+        observer
+            .Taken.Distinct()
+            .Should()
+            .BeEquivalentTo([
+                (MessageType.Publish, _StorageGuid(1)),
+                (MessageType.Publish, _StorageGuid(2)),
+                (MessageType.Publish, _StorageGuid(3)),
+                (MessageType.Publish, _StorageGuid(4)),
+                (MessageType.Publish, _StorageGuid(5)),
+                (MessageType.Subscribe, _StorageGuid(6)),
+                (MessageType.Subscribe, _StorageGuid(7)),
+            ]);
+    }
+
+    [Fact]
     public async Task should_hand_off_a_committed_delayed_row_only_when_it_is_due_within_the_claim_lookahead()
     {
         await using var dispatcher = await _CreateStartedDispatcherAsync(configure: o => o.SchedulerBatchSize = 1);
@@ -1362,7 +1410,8 @@ public sealed class DispatcherTests : TestBase
         ISubscribeExecutor? executor = null,
         IDataStorage? storage = null,
         TimeProvider? timeProvider = null,
-        IHostApplicationLifetime? lifetime = null
+        IHostApplicationLifetime? lifetime = null,
+        IServiceProvider? serviceProvider = null
     )
     {
         var options = new MessagingOptions { EnablePublishParallelSend = false };
@@ -1375,7 +1424,8 @@ public sealed class DispatcherTests : TestBase
             storage ?? _storage,
             timeProvider ?? TimeProvider.System,
             _scopeFactory,
-            lifetime
+            lifetime,
+            serviceProvider: serviceProvider
         );
     }
 
@@ -1387,10 +1437,19 @@ public sealed class DispatcherTests : TestBase
         Action<MessagingOptions>? configure = null,
         IHostApplicationLifetime? lifetime = null,
         TimeSpan? committedCapacityWait = null,
-        CancellationToken? stoppingToken = null
+        CancellationToken? stoppingToken = null,
+        IServiceProvider? serviceProvider = null
     )
     {
-        var dispatcher = _CreateDispatcher(sender, configure, executor, storage, timeProvider, lifetime);
+        var dispatcher = _CreateDispatcher(
+            sender,
+            configure,
+            executor,
+            storage,
+            timeProvider,
+            lifetime,
+            serviceProvider
+        );
         if (committedCapacityWait.HasValue)
         {
             dispatcher.CommittedCapacityWait = committedCapacityWait.Value;
@@ -1567,6 +1626,15 @@ public sealed class DispatcherTests : TestBase
     }
 
     private static Guid _StorageGuid(int value) => Guid.Parse($"00000000-0000-0000-0000-{value:000000000000}");
+
+    private sealed class RecordingWorkObserver : IMessageWorkObserver
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(MessageType, Guid)> _taken = new();
+
+        public IReadOnlyCollection<(MessageType, Guid)> Taken => [.. _taken];
+
+        public void OnWorkTaken(MessageType messageType, Guid storageId) => _taken.Enqueue((messageType, storageId));
+    }
 
     /// <summary>Holds every send until <see cref="Release"/>, without blocking a thread, then records it.</summary>
     private sealed class GatedMessageSender : IMessageSender
